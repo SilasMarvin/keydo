@@ -11,12 +11,13 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
-use keydo_core::mode::Mode;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::clap;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -72,7 +73,7 @@ pub(crate) struct BatchArgs {
 }
 
 /// Launches a floating client that will run `action`.
-pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, action: String) -> PluginActionResult {
+pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, action: String) -> PluginActionResult {
     let mut command = Command::new("kdc");
     command.arg("--action");
     command.arg(action);
@@ -91,7 +92,7 @@ pub(crate) trait Located: PickerItem {
 }
 
 /// The pane beside the list, showing the file the selected row is in.
-pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePreviewWidget<T> {
+pub(crate) fn file_preview<T: Located>(ctx: Ctx<'_, InWindow>) -> FilePreviewWidget<T> {
     FilePreviewWidget::new(
         // The preview counts lines from zero and a row counts from one.
         Box::new(|item: &T| {
@@ -101,33 +102,17 @@ pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePrevie
     )
 }
 
-/// Opens `widget` as this window's main focus.
-pub(crate) fn focus<D, M, T>(ctx: &mut dyn ExecutionContext, widget: PickerWidget<M, T>, what: &str)
-where
-    D: Mode<Widget = PickerWidget<M, T>>,
-    M: PickerMatcher<T>,
-    T: PickerItem,
-{
-    let Some(mut window) = ctx.current_window() else { return };
-    if let Err(err) = widget.open::<D>(&mut window) {
-        tracing::error!("failed to focus the {what} picker: {err}");
-    }
-}
-
 /// Opens the selected row in the window the picker was launched from, and closes the picker.
 pub(crate) fn open_selected<M, T>(
     picker: &mut PickerWidget<M, T>,
-    widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<PickerWidget<M, T>>>,
 ) -> WidgetActionResult<PickerWidget<M, T>>
 where
     M: PickerMatcher<T>,
     T: Located,
 {
-    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         // Opening a path that is not there makes an empty buffer and takes the one it replaces
         // with it, unsaved edits included.
@@ -137,9 +122,7 @@ where
                 "{path} is not a file on disk"
             )));
             picker.close();
-            if let Some(mut window) = ctx.current_window() {
-                window.remove_widget(widget_id);
-            }
+            ctx.remove();
             return Ok(WidgetActionOutcome::Done);
         }
         let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
@@ -151,9 +134,7 @@ where
         }
     }
     picker.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
+    ctx.remove();
     Ok(WidgetActionOutcome::Done)
 }
 

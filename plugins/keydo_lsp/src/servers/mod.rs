@@ -28,6 +28,7 @@ use gen_lsp_types::TextDocumentIdentifier;
 use gen_lsp_types::TextDocumentItem;
 use gen_lsp_types::Uri;
 use gen_lsp_types::VersionedTextDocumentIdentifier;
+use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::UserNotification;
@@ -147,6 +148,7 @@ pub struct CapabilitiesLearned;
 
 impl KeydoEvent for CapabilitiesLearned {
     type Payload = LearnedCapabilities;
+    type Scope = Global;
 }
 
 #[derive(Debug)]

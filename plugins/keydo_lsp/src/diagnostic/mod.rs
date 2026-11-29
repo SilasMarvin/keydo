@@ -20,7 +20,10 @@ use gen_lsp_types::UnchangedDocumentDiagnosticReport;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::Mark;
 use keydo_core::mark::MarkNamespace;
@@ -28,7 +31,6 @@ use keydo_core::mark::MarkOptions;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::theme::Theme;
-use keydo_core::tui::widget::ViewContext;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -205,6 +207,7 @@ pub struct PublishedDiagnostics {
 
 impl KeydoEvent for DiagnosticsPublished {
     type Payload = PublishedDiagnostics;
+    type Scope = Global;
 }
 
 /// A server said what it knows may have gone out of date, so it should be asked again.
@@ -212,6 +215,7 @@ pub struct DiagnosticsStale;
 
 impl KeydoEvent for DiagnosticsStale {
     type Payload = StaleDiagnostics;
+    type Scope = Global;
 }
 
 pub struct StaleDiagnostics {
@@ -223,6 +227,7 @@ pub struct DiagnosticsReported;
 
 impl KeydoEvent for DiagnosticsReported {
     type Payload = ReportedDiagnostics;
+    type Scope = Global;
 }
 
 pub struct ReportedDiagnostics {
@@ -377,7 +382,7 @@ impl LspPlugin {
     pub(crate) fn on_diagnostics_published(
         &mut self,
         published: &PublishedDiagnostics,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let buffer_ids = self.buffers_for_path(&published.path);
         if buffer_ids.is_empty() {
@@ -419,14 +424,14 @@ impl LspPlugin {
     }
 
     /// Asks for diagnostics once the editing stops.
-    pub(crate) fn pull_due_diagnostics(&mut self, ctx: &mut dyn ExecutionContext) {
+    pub(crate) fn pull_due_diagnostics(&mut self, ctx: &mut CtxMut<'_, Global>) {
         for buffer_id in self.diagnostics.take_due() {
             self.pull_diagnostics(buffer_id, ctx);
         }
     }
 
     /// Asks every attached server that serves diagnostics about one buffer.
-    fn pull_diagnostics(&mut self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
+    fn pull_diagnostics(&mut self, buffer_id: BufferId, ctx: &mut CtxMut<'_, Global>) {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return;
         };
@@ -510,7 +515,7 @@ impl LspPlugin {
     pub(crate) fn on_diagnostics_reported(
         &mut self,
         reported: &ReportedDiagnostics,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
             // The buffer that asked is gone, so nothing will draw this report.
@@ -582,7 +587,7 @@ impl LspPlugin {
     pub(crate) fn on_diagnostics_stale(
         &mut self,
         stale: &StaleDiagnostics,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let attached = stale.server.clone();
         // What the server compared against is gone, so ask for everything afresh.
@@ -592,7 +597,7 @@ impl LspPlugin {
     }
 
     /// Queues every buffer this server holds, at the next quiet moment.
-    pub(crate) fn ask_again(&mut self, attached: &ServerKey, ctx: &mut dyn ExecutionContext) {
+    pub(crate) fn ask_again(&mut self, attached: &ServerKey, ctx: &mut CtxMut<'_, Global>) {
         let due: Vec<BufferId> = self
             .tracked
             .iter()
@@ -655,9 +660,9 @@ impl Counts {
 }
 
 /// The focused buffer's diagnostic counts.
-pub fn counts_for(ctx: &ViewContext<'_>) -> Counts {
+pub fn counts_for(ctx: Ctx<'_, InWindow>) -> Counts {
     let Some(buffer_arc) =
-        ctx.window().active_buffer_id().and_then(|buffer_id| ctx.buffers().get(buffer_id))
+        ctx.active_buffer_id().and_then(|buffer_id| ctx.buffers().get(buffer_id))
     else {
         return Counts::default();
     };
@@ -1428,7 +1433,7 @@ mod pull_tests {
         let path = plugin.tracked[&buffer_id].path.clone();
         plugin.diagnostics.compared_against(&server, &path, Some("r1"));
 
-        serving.stage.handle(|ctx| plugin.pull_diagnostics(buffer_id, ctx));
+        serving.stage.handle_windowless(|ctx| plugin.pull_diagnostics(buffer_id, ctx));
 
         let Ok(Outbound::Request { method, params, .. }) = serving.received.try_recv() else {
             panic!("a pull went out");
@@ -1451,7 +1456,7 @@ mod pull_tests {
         let behind = Held { text: Rope::from_str("fn mai() {}\n"), version: 0 };
         plugin.sent.insert(path, behind);
 
-        serving.stage.handle(|ctx| plugin.pull_diagnostics(buffer_id, ctx));
+        serving.stage.handle_windowless(|ctx| plugin.pull_diagnostics(buffer_id, ctx));
 
         assert!(serving.received.try_recv().is_err(), "nothing asked");
         assert!(plugin.diagnostics.take_due().contains(&buffer_id), "asked once told");

@@ -34,7 +34,10 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mode::ModeId;
@@ -46,7 +49,7 @@ use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::ActiveHandle;
-use keydo_core::window::FocusHandle;
+use keydo_core::window::Handle;
 use keydo_core::window::WindowId;
 use nucleo::Config;
 use nucleo::Matcher;
@@ -86,10 +89,10 @@ pub(crate) struct CompletionDocsWanted;
 
 impl KeydoEvent for CompletionDocsWanted {
     type Payload = WantedDocs;
+    type Scope = InWindow;
 }
 
 pub(crate) struct WantedDocs {
-    pub window_id: WindowId,
     pub key: ItemKey,
     /// The item as the server sent it, handed back to it.
     pub item: Arc<CompletionItem>,
@@ -100,10 +103,10 @@ pub(crate) struct CompletionDocsResolved;
 
 impl KeydoEvent for CompletionDocsResolved {
     type Payload = ResolvedDocs;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedDocs {
-    pub window_id: WindowId,
     pub asked_id: i64,
     pub key: ItemKey,
     pub documentation: Option<String>,
@@ -123,6 +126,7 @@ pub(crate) struct CompletionResolved;
 
 impl KeydoEvent for CompletionResolved {
     type Payload = ResolvedCompletion;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedCompletion {
@@ -137,7 +141,6 @@ pub(crate) struct ResolvedCompletion {
 /// What a window asked for completions about, the same for every server asked.
 #[derive(Clone, Copy)]
 pub(crate) struct Question {
-    pub window_id: WindowId,
     /// The editor, in the mode the edit was typed in, that a new list opens over; `None` when
     /// the edit was not typed, which only refreshes a list already up.
     pub anchor: Option<ActiveHandle<Editor>>,
@@ -151,10 +154,10 @@ pub(crate) struct CompletionImportsResolved;
 
 impl KeydoEvent for CompletionImportsResolved {
     type Payload = ResolvedImports;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedImports {
-    pub window_id: WindowId,
     /// The buffer and version at the accept, which the edits were measured against.
     pub accepted: Asked,
     /// Where the accepted name starts; only edits that end at or before it are applied.
@@ -185,9 +188,9 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    /// What `window_id` is showing now.
-    fn now(window_id: WindowId, ctx: &mut dyn ExecutionContext) -> Option<Asked> {
-        let buffer_id = ctx.window(window_id)?.active_buffer_id()?;
+    /// What the window is showing now.
+    fn now(ctx: Ctx<'_, InWindow>) -> Option<Asked> {
+        let buffer_id = ctx.active_buffer_id()?;
         let epoch = ctx.buffers().get(buffer_id)?.read().history.mutation_epoch();
         Some(Asked { buffer_id, epoch })
     }
@@ -522,7 +525,7 @@ pub(crate) fn completes_after(caps: &Capabilities, trigger: Option<&str>) -> boo
 /// Whether the cursor is still inside the name that starts at `anchor`.
 ///
 /// False once it has moved before the name, or past something a name cannot contain.
-pub(crate) fn still_completing(ctx: &mut dyn ExecutionContext, anchor: usize) -> bool {
+pub(crate) fn still_completing(ctx: Ctx<'_, InWindow>, anchor: usize) -> bool {
     let Some((buffer_id, cursor)) = cursor_in_window(ctx) else { return false };
     let Some(buffer) = ctx.buffers().get(buffer_id) else { return false };
     let guard = buffer.read();
@@ -538,13 +541,9 @@ pub(crate) fn cursor_still_in_name(text: RopeSlice<'_>, anchor: usize, cursor: u
 }
 
 /// The current window's active buffer and primary cursor.
-fn cursor_in_window(ctx: &mut dyn ExecutionContext) -> Option<(BufferId, usize)> {
-    let (buffer_id, selection) = {
-        let window = ctx.current_window()?;
-        let buffer_id = window.active_buffer_id()?;
-        let editor = window.main_ref::<Editor>()?;
-        (buffer_id, editor.document.selection().clone())
-    };
+fn cursor_in_window(ctx: Ctx<'_, InWindow>) -> Option<(BufferId, usize)> {
+    let buffer_id = ctx.active_buffer_id()?;
+    let selection = ctx.read_main::<Editor>()?.document.selection();
     let buffer = ctx.buffers().get(buffer_id)?;
     let guard = buffer.read();
     Some((buffer_id, selection.primary().cursor(guard.rope.slice(..))))
@@ -665,32 +664,31 @@ impl LspPlugin {
     pub(crate) fn maybe_ask_for_completion(
         &mut self,
         edit: &BufferEdit,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) {
-        let Some(window_id) = edit.window else { return };
+        let Some(mut window) = edit.window.and_then(|window_id| ctx.window_by_id_mut(window_id))
+        else {
+            return;
+        };
         let opens = self.worth_completing(edit);
-        if !opens && open_list(window_id, ctx).is_none() {
+        if !opens && open_list(window.read_only()).is_none() {
             return;
         }
-        let shows_it = ctx
-            .window(window_id)
-            .and_then(|window| window.active_buffer_id())
-            .is_some_and(|active| active == edit.buffer_id);
-        if !shows_it {
+        if window.active_buffer_id() != Some(edit.buffer_id) {
             return;
         }
         // An edit that took the cursor out of the name closes the list instead of asking.
         let in_a_name =
-            self.name_at_cursor(window_id, ctx).is_some_and(|(_, name)| !name.is_empty());
+            name_at_cursor(window.read_only()).is_some_and(|(_, name)| !name.is_empty());
         if opens || in_a_name {
             // A refresh can mount too: one server's answer may have emptied the list before
             // another's arrives with rows for it.
             let anchor = edit.typed_in;
             // Narrowing a list asks as a name character does, whatever the edit was.
             let trigger = typed(&edit.changes).filter(|_| opens).and_then(trigger_of);
-            self.ask_completion(window_id, edit.buffer_id, anchor, trigger, ctx);
+            self.ask_completion(edit.buffer_id, anchor, trigger, &mut window);
         } else {
-            self.close_completion(window_id, ctx);
+            self.close_completion(&mut window);
         }
     }
 
@@ -699,22 +697,21 @@ impl LspPlugin {
     /// that asked, if one did.
     pub(crate) fn ask_completion(
         &mut self,
-        window_id: WindowId,
         buffer_id: BufferId,
         typed_in: Option<ModeId>,
         trigger: Option<&str>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) {
-        let Some(at) = self.selected(window_id, buffer_id, ctx) else { return };
-        // The editor as it was typed into, even if a key since has moved it to another mode.
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else { return };
+        // A key since that moved the editor out of the typed mode would take the list down anyway.
         let anchor = typed_in.and_then(|mode| {
-            let editor = ctx.window(window_id)?.focused_widget().typed::<Editor>()?;
-            Some(ActiveHandle { handle: editor.handle, mode })
+            ctx.focused_widget().typed::<Editor>().filter(|editor| editor.mode() == mode)
         });
-        let Some(asked) = Asked::now(window_id, ctx) else { return };
-        let question = Question { window_id, anchor, asked, cursor: at.offset };
+        let Some(asked) = Asked::now(ctx.read_only()) else { return };
+        let question = Question { anchor, asked, cursor: at.offset };
         let dispatch = ctx.dispatch().clone();
-        self.ask_completion_at(&dispatch, buffer_id, at.position, trigger, question);
+        let window_id = ctx.window_id();
+        self.ask_completion_at(&dispatch, window_id, buffer_id, at.position, trigger, question);
     }
 
     /// Asks every server of `buffer_id` that completes after `trigger` what could go at
@@ -722,6 +719,7 @@ impl LspPlugin {
     pub(crate) fn ask_completion_at(
         &mut self,
         dispatch: &DispatchBus,
+        window_id: WindowId,
         buffer_id: BufferId,
         position: Position,
         trigger: Option<&str>,
@@ -743,7 +741,7 @@ impl LspPlugin {
         // Asked as the user types, so "nobody here offers that" and "the server has gone" are
         // ordinary rather than worth a toast on each keystroke.
         let _ = self.ask_each::<CompletionRequest>(
-            question.window_id,
+            window_id,
             buffer_id,
             |_, caps| completes_after(caps, trigger),
             params,
@@ -761,12 +759,10 @@ impl LspPlugin {
                         }
                     };
                     tracing::debug!(server = %server.name, "{} completions offered", items.len());
-                    dispatch.dispatch_event::<CompletionResolved>(ResolvedCompletion {
-                        server,
-                        asked_id,
-                        question,
-                        items,
-                    });
+                    dispatch.dispatch_in::<CompletionResolved>(
+                        window_id,
+                        ResolvedCompletion { server, asked_id, question, items },
+                    );
                 })
             },
         );
@@ -776,18 +772,17 @@ impl LspPlugin {
     pub(crate) fn on_completion_resolved(
         &mut self,
         resolved: &ResolvedCompletion,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
         let question = resolved.question;
-        let window_id = question.window_id;
-        if !self.take_answer(window_id, Feature::Completion, resolved.asked_id) {
+        if !self.take_answer(ctx.window_id(), Feature::Completion, resolved.asked_id) {
             return Ok(());
         }
         // Ignore an answer about text or a cursor that has since moved.
-        let Some((cursor, prefix)) = self.name_at_cursor(window_id, ctx) else {
+        let Some((cursor, prefix)) = name_at_cursor(ctx.read_only()) else {
             return Ok(());
         };
-        if Asked::now(window_id, ctx) != Some(question.asked) || cursor != question.cursor {
+        if Asked::now(ctx.read_only()) != Some(question.asked) || cursor != question.cursor {
             return Ok(());
         }
         let start = cursor.saturating_sub(prefix.chars().count());
@@ -802,82 +797,55 @@ impl LspPlugin {
             items: Arc::clone(&resolved.items),
             asked: question.asked,
         };
-        let open = open_list(window_id, ctx);
+        let open = open_list(ctx.read_only());
         let Some(landing) = landing(open, question.anchor, bucket, start, &prefix) else {
             return Ok(());
         };
-        let Some(mut window) = ctx.window(window_id) else { return Ok(()) };
         match landing {
             // A list left with no rows removes itself as it settles, leaving the other servers'
             // questions out.
             Landing::Refresh(list, bucket) => {
-                window.with_focus(list, move |list| list.show(bucket, start, &prefix));
+                ctx.reach(list, move |list| list.show(bucket, start, &prefix));
             }
             // Core drops the mount if the editor has left the mode it was typing in.
-            Landing::Mount(anchor, list) => panel::mount(&mut window, anchor, *list),
+            Landing::Mount(anchor, list) => panel::mount(ctx, anchor, *list),
         }
         Ok(())
     }
 
-    /// Where `window_id`'s cursor is, and the name being typed at it as far back as it goes.
-    ///
-    /// Takes an id because `CompletionResolved` runs with no current window.
-    fn name_at_cursor(
-        &self,
-        window_id: WindowId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> Option<(usize, String)> {
-        let buffer_id = ctx.window(window_id)?.active_buffer_id()?;
-        let buffer_arc = ctx.buffers().get(buffer_id)?;
-        let window = ctx.window(window_id)?;
-        let editor = window.main_ref::<Editor>()?;
-        let selection = editor.document.selection().clone();
-        let buffer = buffer_arc.read();
-        let text = buffer.rope.slice(..);
-        let cursor = selection.primary().cursor(text);
-        // Only the line, and only back to its start: a name does not span one.
-        let line = text.char_to_line(cursor);
-        let start = text.line_to_char(line);
-        Some((cursor, typed_prefix(&text.slice(start..cursor).to_string())))
-    }
-
     /// Takes this window's list down and withdraws its outstanding question.
-    fn close_completion(&mut self, window_id: WindowId, ctx: &mut dyn ExecutionContext) {
+    fn close_completion(&mut self, ctx: &mut CtxMut<'_, InWindow>) {
+        let window_id = ctx.window_id();
         self.withdraw(|feature, asked_by| feature == Feature::Completion && *asked_by == window_id);
         self.withdraw_docs(window_id);
-        if let Some(list) = open_list(window_id, ctx)
-            && let Some(mut window) = ctx.window(window_id)
-        {
-            window.remove_widget(list.id().widget_id());
+        if let Some(list) = open_list(ctx.read_only()) {
+            ctx.remove_widget(list);
         }
     }
 
     pub(crate) fn accept_completion(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else {
-            return Ok(PluginActionOutcome::Done);
-        };
-        let chosen = ctx.window(window_id).and_then(|window| {
-            let (_, list) = window.iter_focus::<panel::CompletionPanel>().next()?;
-            list.chosen().map(|(item, asked)| (item.clone(), asked))
-        });
+        let chosen = ctx
+            .read_all::<panel::CompletionPanel>()
+            .next()
+            .and_then(|(_, list)| list.chosen().map(|(item, asked)| (item.clone(), asked)));
         let Some((item, asked)) = chosen else {
             return Ok(PluginActionOutcome::Done);
         };
         // Read before the list closes: the typed letters are what the item replaces.
-        let typed = self.name_at_cursor(window_id, ctx).map_or_else(String::new, |(_, it)| it);
-        self.close_completion(window_id, ctx);
-        let accepted = Asked::now(window_id, ctx);
-        let name_start = self.insert_completion(window_id, &item, asked, &typed, ctx)?;
+        let typed = name_at_cursor(ctx.read_only()).map_or_else(String::new, |(_, it)| it);
+        self.close_completion(ctx);
+        let accepted = Asked::now(ctx.read_only());
+        let name_start = self.insert_completion(&item, asked, &typed, ctx)?;
         // The name goes in now; what the server left out follows when it answers, so nothing
         // typed meanwhile is lost.
         if let (Some(resolve), Some(accepted), Some(name_start)) =
             (imports_left_out(&item), accepted, name_start)
         {
-            self.resolve_imports(window_id, &item.server, resolve, accepted, name_start, ctx);
+            self.resolve_imports(&item.server, resolve, accepted, name_start, ctx);
         }
         Ok(PluginActionOutcome::Done)
     }
@@ -886,9 +854,9 @@ impl LspPlugin {
     pub(crate) fn on_completion_docs_wanted(
         &mut self,
         wanted: &WantedDocs,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
-        let window_id = wanted.window_id;
+        let window_id = ctx.window_id();
         self.withdraw_docs(window_id);
         let dispatch = ctx.dispatch().clone();
         let key = wanted.key.clone();
@@ -909,8 +877,8 @@ impl LspPlugin {
                         None
                     }
                 };
-                let resolved = ResolvedDocs { window_id, asked_id: id, key, documentation };
-                dispatch.dispatch_event::<CompletionDocsResolved>(resolved);
+                let resolved = ResolvedDocs { asked_id: id, key, documentation };
+                dispatch.dispatch_in::<CompletionDocsResolved>(window_id, resolved);
             }),
         );
         Ok(())
@@ -920,19 +888,18 @@ impl LspPlugin {
     pub(crate) fn on_completion_docs_resolved(
         &mut self,
         resolved: &ResolvedDocs,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
-        let window_id = resolved.window_id;
+        let window_id = ctx.window_id();
         // Only the window's latest question: an older answer may be about another name's list.
         let answered = self.in_flight_documentation.get(&window_id).map(|(_, id)| *id);
         if answered != Some(resolved.asked_id) {
             return Ok(());
         }
         self.in_flight_documentation.remove(&window_id);
-        let Some(list) = open_list(window_id, ctx) else { return Ok(()) };
-        let Some(mut window) = ctx.window(window_id) else { return Ok(()) };
+        let Some(list) = open_list(ctx.read_only()) else { return Ok(()) };
         let (key, documentation) = (resolved.key.clone(), resolved.documentation.clone());
-        window.with_focus(list, move |list| list.document(key, documentation));
+        ctx.reach(list, move |list| list.document(key, documentation));
         Ok(())
     }
 
@@ -946,13 +913,13 @@ impl LspPlugin {
     /// Asks `server` for the extra edits an item it offered, `resolve`, left out.
     fn resolve_imports(
         &mut self,
-        window_id: WindowId,
         server: &ServerKey,
         resolve: Arc<CompletionItem>,
         accepted: Asked,
         name_start: Position,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) {
+        let window_id = ctx.window_id();
         let dispatch = ctx.dispatch().clone();
         let server_name = server.name.clone();
         let id = self.servers.next_request_id();
@@ -972,8 +939,7 @@ impl LspPlugin {
                 match extra_edits_of(result) {
                     Ok(edits) if edits.is_empty() => {}
                     Ok(edits) => {
-                        dispatch.dispatch_event::<CompletionImportsResolved>(ResolvedImports {
-                            window_id,
+                        dispatch.dispatch_in::<CompletionImportsResolved>(window_id, ResolvedImports {
                             accepted,
                             name_start,
                             edits,
@@ -991,13 +957,13 @@ impl LspPlugin {
     pub(crate) fn on_completion_imports_resolved(
         &mut self,
         resolved: &ResolvedImports,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
-        let Some(now) = Asked::now(resolved.window_id, ctx) else { return Ok(()) };
+        let Some(now) = Asked::now(ctx.read_only()) else { return Ok(()) };
         if now.buffer_id != resolved.accepted.buffer_id {
             return Ok(());
         }
-        if self.edited_elsewhere(resolved.accepted, resolved.window_id) {
+        if self.edited_elsewhere(resolved.accepted, ctx.window_id()) {
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
                 "Completion's import skipped: the file was edited while it was fetched".to_string(),
             ));
@@ -1014,7 +980,7 @@ impl LspPlugin {
             snippet: false,
         })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
         }
         Ok(())
     }
@@ -1023,13 +989,13 @@ impl LspPlugin {
     /// name starts, or `None` when nothing was inserted.
     fn insert_completion(
         &mut self,
-        window_id: WindowId,
         item: &Item,
         asked: Asked,
         typed: &str,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<Option<Position>> {
-        let Some(now) = Asked::now(window_id, ctx) else { return Ok(None) };
+        let window_id = ctx.window_id();
+        let Some(now) = Asked::now(ctx.read_only()) else { return Ok(None) };
         if now.buffer_id != asked.buffer_id || !self.tracked.contains_key(&now.buffer_id) {
             return Ok(None);
         }
@@ -1039,7 +1005,7 @@ impl LspPlugin {
             ));
             return Ok(None);
         }
-        let Some(at) = self.selected(window_id, now.buffer_id, ctx) else { return Ok(None) };
+        let Some(at) = self.selected(now.buffer_id, ctx.read_only()) else { return Ok(None) };
         let Some(buffer_arc) = ctx.buffers().get(now.buffer_id) else { return Ok(None) };
         let name = {
             let buffer = buffer_arc.read();
@@ -1079,22 +1045,29 @@ impl LspPlugin {
     pub(crate) fn cancel_completion(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        if let Some(window_id) = ctx.current_window_id() {
-            self.close_completion(window_id, ctx);
-        }
+        self.close_completion(ctx);
         Ok(PluginActionOutcome::Done)
     }
 }
 
-/// The list `window_id` has up, if it has one.
-fn open_list(
-    window_id: WindowId,
-    ctx: &mut dyn ExecutionContext,
-) -> Option<FocusHandle<panel::CompletionPanel>> {
-    let window = ctx.window(window_id)?;
-    window.iter_focus::<panel::CompletionPanel>().next().map(|(handle, _)| handle)
+/// Where the window's cursor is, and the name being typed at it as far back as it goes.
+fn name_at_cursor(ctx: Ctx<'_, InWindow>) -> Option<(usize, String)> {
+    let buffer_arc = ctx.buffers().get(ctx.active_buffer_id()?)?;
+    let selection = ctx.read_main::<Editor>()?.document.selection();
+    let buffer = buffer_arc.read();
+    let text = buffer.rope.slice(..);
+    let cursor = selection.primary().cursor(text);
+    // Only the line, and only back to its start: a name does not span one.
+    let line = text.char_to_line(cursor);
+    let start = text.line_to_char(line);
+    Some((cursor, typed_prefix(&text.slice(start..cursor).to_string())))
+}
+
+/// The list the window has up, if it has one.
+fn open_list(ctx: Ctx<'_, InWindow>) -> Option<Handle<panel::CompletionPanel>> {
+    ctx.read_all::<panel::CompletionPanel>().next().map(|(handle, _)| handle)
 }
 
 #[cfg(test)]
@@ -1107,7 +1080,6 @@ mod tests {
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::widget::editor::Editor;
-    use keydo_core::window::WindowView;
     use ropey::Rope;
     use serde_json::json;
 
@@ -1719,9 +1691,8 @@ mod tests {
         let asked = Asked { buffer_id: serving.buffer_id(), epoch: 0 };
         let bucket = panel::Bucket { server, order: 0, items: items.into(), asked };
         serving.stage.handle(|ctx| {
-            let mut window = ctx.current_window().expect("a window");
-            let editor = window.focused_widget().typed::<Editor>().expect("the editor");
-            panel::mount(&mut window, editor, panel::CompletionPanel::new(bucket, start, ""));
+            let editor = ctx.focused_widget().typed::<Editor>().expect("the editor");
+            panel::mount(ctx, editor, panel::CompletionPanel::new(bucket, start, ""));
         });
         serving.pump();
     }
@@ -1736,7 +1707,7 @@ mod tests {
         let text = "fn main() {\n    let x = f(val\n}\n";
         let start = text.find("val").expect("the name");
         let mut serving = Serving::new(text);
-        serving.stage.act::<Editor, _>(|editor, _, _| {
+        serving.stage.act::<Editor, _>(|editor, _| {
             editor.set_selection(Selection::point(start + 3));
         });
         listing_from(&mut serving, start, &["value", "valid"]);
@@ -1755,7 +1726,7 @@ mod tests {
         let text = "fn main() {\n    let x = f(val\n}\n";
         let start = text.find("val").expect("the name");
         let mut serving = Serving::new(text);
-        serving.stage.act::<Editor, _>(|editor, _, _| {
+        serving.stage.act::<Editor, _>(|editor, _| {
             editor.set_selection(Selection::point(start + 3));
         });
         listing_from(&mut serving, start, &["value"]);
@@ -1772,10 +1743,8 @@ mod tests {
 
     /// Moves the open list's choice by `by` rows, and hands the plugin what that fired.
     fn choose(serving: &mut Serving, by: isize) {
-        serving.stage.handle(|ctx| {
-            let list = open_list(ctx.current_window_id().expect("a window"), ctx).expect("a list");
-            ctx.current_window().expect("a window").with_focus(list, move |list| list.step(by));
-        });
+        let list = serving.stage.read_only(open_list).expect("a list");
+        serving.stage.act_on(list, |list, _| list.step(by));
         serving.pump();
     }
 
@@ -1795,9 +1764,8 @@ mod tests {
     }
 
     fn shown(serving: &mut Serving) -> Option<String> {
-        serving.stage.handle(|ctx| {
-            let window = ctx.current_window().expect("a window");
-            let (_, list) = window.iter_focus::<panel::CompletionPanel>().next()?;
+        serving.stage.read_only(|ctx| {
+            let (_, list) = ctx.read_all::<panel::CompletionPanel>().next()?;
             list.documentation().map(str::to_string)
         })
     }
@@ -1821,9 +1789,8 @@ mod tests {
             asked,
         };
         serving.stage.handle(|ctx| {
-            let mut window = ctx.current_window().expect("a window");
-            let editor = window.focused_widget().typed::<Editor>().expect("the editor");
-            panel::mount(&mut window, editor, panel::CompletionPanel::new(bucket, 0, ""));
+            let editor = ctx.focused_widget().typed::<Editor>().expect("the editor");
+            panel::mount(ctx, editor, panel::CompletionPanel::new(bucket, 0, ""));
         });
 
         let plugin = serving.plugged.plugin();
@@ -1882,24 +1849,18 @@ mod tests {
         let asked = Asked { buffer_id: serving.buffer_id(), epoch: 0 };
         let bucket = panel::Bucket { server, order: 0, items: items.into(), asked };
         serving.stage.handle(|ctx| {
-            let mut window = ctx.current_window().expect("a window");
-            let editor = window.focused_widget().typed::<Editor>().expect("the editor");
-            panel::mount(&mut window, editor, panel::CompletionPanel::new(bucket, 0, ""));
+            let editor = ctx.focused_widget().typed::<Editor>().expect("the editor");
+            panel::mount(ctx, editor, panel::CompletionPanel::new(bucket, 0, ""));
         });
         serving.pump();
     }
 
     /// Runs the list's action that scrolls its documentation down.
     fn scroll_docs_down(serving: &mut Serving) {
-        let list = serving
-            .stage
-            .handle(|ctx| open_list(ctx.current_window_id().expect("a window"), ctx))
-            .expect("a list");
-        let id = list.id().widget_id();
-        serving.stage.act_on(id, |widget, ctx| {
-            let list = widget.as_any_mut().downcast_mut::<panel::CompletionPanel>().expect("it");
-            list.scroll_documentation_down(id, &(), ctx).map(|_| ())
-        });
+        let list = serving.stage.read_only(open_list).expect("a list");
+        let scrolled =
+            serving.stage.act_on(list, |list, ctx| list.scroll_documentation_down(&(), ctx));
+        assert!(scrolled.is_ok());
     }
 
     #[tokio::test]
@@ -1907,14 +1868,12 @@ mod tests {
         let mut serving = Serving::new("fn main() {}\n");
         documented_listing(&mut serving, &["push"], "Appends.");
         let docs = |serving: &Serving| {
-            WindowView::new(serving.stage.window()).iter_render::<panel::CompletionDocs>().count()
+            serving.stage.read_only(|ctx| ctx.read_all::<panel::CompletionDocs>().count())
         };
         assert_eq!(docs(&serving), 1, "mounted with the list");
 
-        serving.stage.handle(|ctx| {
-            let list = open_list(ctx.current_window_id().expect("a window"), ctx).expect("a list");
-            ctx.current_window().expect("a window").remove_widget(list.id().widget_id());
-        });
+        let list = serving.stage.read_only(open_list).expect("a list");
+        serving.stage.handle(|ctx| ctx.remove_widget(list));
 
         assert_eq!(docs(&serving), 0);
     }
@@ -1998,10 +1957,8 @@ mod tests {
         let mut serving = Serving::new("fn main() {}\n");
         listing(&mut serving, &["push"]);
         let (_, _) = traffic(&mut serving);
-        let window_id = serving.stage.window().id;
-
         let plugin = serving.plugged.plugin();
-        serving.stage.handle(|ctx| plugin.close_completion(window_id, ctx));
+        serving.stage.handle(|ctx| plugin.close_completion(ctx));
 
         let (_, cancelled) = traffic(&mut serving);
         assert_eq!(cancelled.len(), 1);
@@ -2033,7 +1990,10 @@ pub mod panel {
     use keydo_core::action::WidgetActionOutcome;
     use keydo_core::action::WidgetActionResult;
     use keydo_core::attachment::Lifetime;
-    use keydo_core::context::ExecutionContext;
+    use keydo_core::context::Ctx;
+    use keydo_core::context::CtxMut;
+    use keydo_core::context::InWindow;
+    use keydo_core::context::Of;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Position;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -2050,19 +2010,15 @@ pub mod panel {
     use keydo_core::tui::popup::Scroll;
     use keydo_core::tui::popup::ScrollDirection;
     use keydo_core::tui::popup::Side;
-    use keydo_core::tui::widget::CurrentWidgetContext;
-    use keydo_core::tui::widget::FloatSpace;
+    use keydo_core::tui::popup::beside;
     use keydo_core::tui::widget::Floatable;
+    use keydo_core::tui::widget::Focus;
     use keydo_core::tui::widget::Focusable;
+    use keydo_core::tui::widget::RenderOnly;
     use keydo_core::tui::widget::Renderable;
-    use keydo_core::tui::widget::ViewContext;
-    use keydo_core::tui::widget::WidgetId;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::window::ActiveHandle;
-    use keydo_core::window::FocusHandle;
-    use keydo_core::window::RenderHandle;
-    use keydo_core::window::WindowContext;
-    use keydo_core::window::WindowView;
+    use keydo_core::window::Handle;
     use unicode_segmentation::UnicodeSegmentation;
 
     use super::Asked;
@@ -2111,14 +2067,16 @@ pub mod panel {
         /// How wide the widest label and the widest kind among the rows are.
         columns: (usize, usize),
         /// The documentation drawn beside it.
-        docs: Option<RenderHandle<CompletionDocs>>,
+        docs: Option<Handle<CompletionDocs>>,
+        /// The editor it is attached to, in the mode it was attached in.
+        host: Option<ActiveHandle<Editor>>,
     }
 
     /// The chosen offer's documentation, drawn beside its list.
     pub struct CompletionDocs {
-        list: FocusHandle<CompletionPanel>,
+        list: Handle<CompletionPanel>,
         /// The editor the list completes in, whose language the signatures are written in.
-        editor: FocusHandle<Editor>,
+        editor: Handle<Editor>,
         scroll: Scroll,
         /// The item the scroll is for; another one starts from the top.
         scrolled: Option<ItemKey>,
@@ -2149,6 +2107,7 @@ pub mod panel {
                 typed: String::new(),
                 columns: (0, 0),
                 docs: None,
+                host: None,
             };
             list.show(bucket, start, typed);
             list
@@ -2255,9 +2214,8 @@ pub mod panel {
 
         pub(crate) fn select_next(
             &mut self,
-            _: WidgetId,
             _: &(),
-            _: &mut dyn ExecutionContext,
+            _: &mut CtxMut<'_, Of<Self>>,
         ) -> WidgetActionResult<Self> {
             self.step(1);
             Ok(WidgetActionOutcome::Done)
@@ -2265,9 +2223,8 @@ pub mod panel {
 
         pub(crate) fn select_prev(
             &mut self,
-            _: WidgetId,
             _: &(),
-            _: &mut dyn ExecutionContext,
+            _: &mut CtxMut<'_, Of<Self>>,
         ) -> WidgetActionResult<Self> {
             self.step(-1);
             Ok(WidgetActionOutcome::Done)
@@ -2283,9 +2240,8 @@ pub mod panel {
 
         pub(crate) fn scroll_documentation_down(
             &mut self,
-            _: WidgetId,
             _: &(),
-            ctx: &mut dyn ExecutionContext,
+            ctx: &mut CtxMut<'_, Of<Self>>,
         ) -> WidgetActionResult<Self> {
             scroll_documentation(self.docs, ScrollDirection::Down, ctx);
             Ok(WidgetActionOutcome::Done)
@@ -2293,9 +2249,8 @@ pub mod panel {
 
         pub(crate) fn scroll_documentation_up(
             &mut self,
-            _: WidgetId,
             _: &(),
-            ctx: &mut dyn ExecutionContext,
+            ctx: &mut CtxMut<'_, Of<Self>>,
         ) -> WidgetActionResult<Self> {
             scroll_documentation(self.docs, ScrollDirection::Up, ctx);
             Ok(WidgetActionOutcome::Done)
@@ -2341,77 +2296,85 @@ pub mod panel {
             (!docs.is_empty()).then(|| show(&docs))
         }
 
-        /// Where `space`'s host drew the start of the name being completed.
-        fn name_cell(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Position> {
-            let host = space.host?;
-            let editor = host.widget.as_any().downcast_ref::<Editor>()?;
-            editor.document.laid(host.area?, Some(host.mode), ctx).cell_of(self.start)
+        /// Where its host drew the start of the name being completed.
+        fn name_cell(&self, ctx: Ctx<'_, InWindow>) -> Option<Position> {
+            let host = self.host?;
+            let editor = ctx.read(host.handle())?;
+            let area = ctx.area_of(host.handle().id())?;
+            editor.document.laid(area, Some(host.mode()), ctx).cell_of(self.start)
         }
 
-        /// Under the name's line, with its labels under the name.
-        fn list_area(&self, space: FloatSpace<'_>, name: Option<Position>) -> Rect {
-            let at = labels_at(name, space.cursor.get(), space.main);
-            let size = Size { width: self.width(), height: self.height(space.main) };
-            space.beside(at, size, Side::Below)
+        /// Under the name's line within `main`, clear of `avoid`, with its labels under the name.
+        fn list_area(
+            &self,
+            main: Rect,
+            avoid: impl IntoIterator<Item = Rect>,
+            cursor: Option<Position>,
+            name: Option<Position>,
+        ) -> Rect {
+            let at = labels_at(name, cursor, main);
+            let size = Size { width: self.width(), height: self.height(main) };
+            beside(main, avoid, at, size, Side::Below)
         }
 
         /// Where the chosen item's documentation goes beside the list drawn in `list`, if it has
         /// any and there is room.
         fn documentation_beside(
             &self,
-            space: FloatSpace<'_>,
+            main: Rect,
+            cursor: Option<Position>,
             list: Rect,
             language: Option<&str>,
         ) -> Option<Rect> {
             if list.height == 0 {
                 return None;
             }
-            let below = space.cursor.get().is_some_and(|cursor| list.y > cursor.y);
-            self.with_docs(language, |docs| documentation_area(space.main, list, below, docs))?
+            let below = cursor.is_some_and(|cursor| list.y > cursor.y);
+            self.with_docs(language, |docs| documentation_area(main, list, below, docs))?
         }
     }
 
     /// Mounts `list` over `editor` while the editor stays focused in the mode it is in, with its
     /// documentation attached to it.
     pub(crate) fn mount(
-        window: &mut WindowContext<'_>,
+        ctx: &mut CtxMut<'_, InWindow>,
         editor: ActiveHandle<Editor>,
-        list: CompletionPanel,
+        mut list: CompletionPanel,
     ) {
-        let in_editor = editor.handle;
+        list.host = Some(editor);
         let lifetime = Lifetime::WhileFocusedInMode;
         let list =
-            window.attach_floating_focus::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
-        let handle = list.handle;
+            ctx.attach_floating_focus::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
         let docs = CompletionDocs {
-            list: handle,
-            editor: in_editor,
+            list: list.handle(),
+            editor: editor.handle(),
             scroll: Scroll::default(),
             scrolled: None,
         };
-        let docs = window.attach_floating_render_only_to(list, docs, COMPLETION_Z);
-        window.with_focus(handle, move |list| list.docs = Some(docs));
+        let docs =
+            ctx.attach_floating_render_only(list, docs, COMPLETION_Z, Lifetime::UntilDetached);
+        ctx.reach(list.handle(), move |list| list.docs = Some(docs));
     }
 
     /// Asks `docs` to move half the height it is shown at.
     fn scroll_documentation(
-        docs: Option<RenderHandle<CompletionDocs>>,
+        docs: Option<Handle<CompletionDocs>>,
         direction: ScrollDirection,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Of<CompletionPanel>>,
     ) {
-        if let (Some(docs), Some(mut window)) = (docs, ctx.current_window()) {
-            window.with_render(docs, move |docs| docs.scroll.ask(direction));
+        if let Some(docs) = docs {
+            ctx.reach(docs, move |docs| docs.scroll.ask(direction));
         }
     }
 
     impl CompletionDocs {
         /// Its list, and the language the list's signatures are written in.
-        fn list<'w>(
+        fn list<'a>(
             &self,
-            window: &'w WindowView<'_>,
-        ) -> Option<(&'w CompletionPanel, Option<String>)> {
-            let list = window.read_focus(self.list)?;
-            Some((list, window.read_focus(self.editor).and_then(Editor::language_name)))
+            ctx: Ctx<'a, InWindow>,
+        ) -> Option<(&'a CompletionPanel, Option<String>)> {
+            let list = ctx.read(self.list)?;
+            Some((list, ctx.read(self.editor).and_then(Editor::language_name)))
         }
     }
 
@@ -2496,29 +2459,21 @@ pub mod panel {
     }
 
     impl Renderable for CompletionPanel {
+        type Mount = Focus;
+
         /// Asks for the chosen item's documentation; gone once nothing matches or the name is left.
-        fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
-            if !self.is_empty() && still_completing(ctx, self.start) {
-                if let (Some(window_id), Some((key, item))) =
-                    (ctx.current_window_id(), self.take_question())
-                {
-                    let wanted = WantedDocs { window_id, key, item };
-                    ctx.dispatch().dispatch_event::<CompletionDocsWanted>(wanted);
+        fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
+            if !self.is_empty() && still_completing(ctx.in_window(), self.start) {
+                if let Some((key, item)) = self.take_question() {
+                    let wanted = WantedDocs { key, item };
+                    ctx.dispatch().dispatch_in::<CompletionDocsWanted>(ctx.window_id(), wanted);
                 }
                 return;
             }
-            if let Some(mut window) = ctx.current_window() {
-                window.remove_widget(current.id());
-            }
+            ctx.remove();
         }
 
-        fn render(
-            &self,
-            list: Rect,
-            buf: &mut Buffer,
-            ctx: &ViewContext,
-            _current: CurrentWidgetContext,
-        ) {
+        fn render(&self, list: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
             if self.rows.is_empty() {
                 return;
             }
@@ -2570,40 +2525,29 @@ pub mod panel {
             let first = u16::try_from(first).unwrap_or(u16::MAX);
             PopupFrame::scrollbar(list, buf, theme, total, first);
         }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
     }
 
     /// Attached to the editor: its keys arrive as actions bound in its mode, never as raw input.
     impl Focusable for CompletionPanel {}
 
     impl Floatable for CompletionPanel {
-        fn place(
-            &self,
-            space: FloatSpace<'_>,
-            ctx: &ViewContext,
-            _: CurrentWidgetContext,
-        ) -> Option<Rect> {
-            Some(self.list_area(space, self.name_cell(space, ctx)))
+        fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+            let beneath = ctx.placed().filter(|placed| placed.floating).map(|placed| placed.area);
+            let name = self.name_cell(ctx.in_window());
+            Some(self.list_area(ctx.main_area(), beneath, ctx.cursor(), name))
         }
     }
 
     impl Renderable for CompletionDocs {
+        type Mount = RenderOnly;
+
         /// Starts another item's documentation from the top, and settles a scroll asked for.
-        fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
-            let shown = ctx.view().and_then(|view| {
-                let window = view.window();
-                let (list, language) = self.list(&window)?;
+        fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
+            let shown = self.list(ctx.in_window()).map(|(list, language)| {
                 let rows = ctx
                     .area()
                     .and_then(|area| list.with_docs(language.as_deref(), |docs| docs.rows(area)));
-                Some((list.chosen().map(|(item, _)| item.key()), rows))
+                (list.chosen().map(|(item, _)| item.key()), rows)
             });
             let (chosen, rows) = shown.unwrap_or_default();
             if chosen != self.scrolled {
@@ -2617,15 +2561,8 @@ pub mod panel {
             }
         }
 
-        fn render(
-            &self,
-            area: Rect,
-            buf: &mut Buffer,
-            ctx: &ViewContext,
-            _current: CurrentWidgetContext,
-        ) {
-            let window = ctx.window();
-            let Some((list, language)) = self.list(&window) else { return };
+        fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
+            let Some((list, language)) = self.list(ctx.in_window()) else { return };
             let theme = ctx.runtime().theme();
             let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
             let scroll = Some(&self.scroll);
@@ -2633,33 +2570,19 @@ pub mod panel {
                 docs.render(area, buf, theme, &highlight, scroll)
             });
         }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
     }
 
     impl Floatable for CompletionDocs {
         /// Beside its list, when the chosen item has documentation and there is room.
-        fn place(
-            &self,
-            space: FloatSpace<'_>,
-            ctx: &ViewContext,
-            _: CurrentWidgetContext,
-        ) -> Option<Rect> {
-            let window = ctx.window();
-            let (list, language) = self.list(&window)?;
-            list.documentation_beside(space, space.host?.area?, language.as_deref())
+        fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+            let (list, language) = self.list(ctx.in_window())?;
+            let beside = ctx.area_of(self.list.id())?;
+            list.documentation_beside(ctx.main_area(), ctx.cursor(), beside, language.as_deref())
         }
     }
 
     #[cfg(test)]
     mod tests {
-        use keydo_core::tui::widget::FloatCursor;
 
         use super::*;
         use crate::completion::Landing;
@@ -2680,12 +2603,14 @@ pub mod panel {
             /// Where the list goes and, as its documentation widget places it, what is beside it.
             fn lay_out(
                 &self,
-                space: FloatSpace<'_>,
+                main: Rect,
+                cursor: Option<Position>,
                 name: Option<Position>,
                 language: Option<&str>,
             ) -> Layout {
-                let list = self.list_area(space, name);
-                Layout { list, documentation: self.documentation_beside(space, list, language) }
+                let list = self.list_area(main, std::iter::empty(), cursor, name);
+                let documentation = self.documentation_beside(main, cursor, list, language);
+                Layout { list, documentation }
             }
         }
 
@@ -2750,7 +2675,7 @@ pub mod panel {
 
         #[test]
         fn an_empty_panel_takes_no_room() {
-            assert_eq!(panel_of(0).lay_out(FloatSpace::bare(full()), None, None).list.height, 0);
+            assert_eq!(panel_of(0).lay_out(full(), None, None, None).list.height, 0);
             assert_eq!(panel_of(0).window(MAX_ROWS).0.len(), 0);
         }
 
@@ -2759,7 +2684,7 @@ pub mod panel {
             let panel = panel_of(200);
 
             assert_eq!(
-                panel.lay_out(FloatSpace::bare(full()), None, None).list.height,
+                panel.lay_out(full(), None, None, None).list.height,
                 MAX_ROWS as u16 + PopupFrame::CHROME.height
             );
         }
@@ -2933,11 +2858,7 @@ pub mod panel {
         /// Where a list documented with `documentation` goes, with no host, from `cursor`.
         fn documented_at(full: Rect, (x, y): (u16, u16), documentation: &str) -> Layout {
             let cursor = Some(Position { x, y });
-            documented(documentation).lay_out(
-                FloatSpace { cursor: FloatCursor::at(cursor), ..FloatSpace::bare(full) },
-                None,
-                None,
-            )
+            documented(documentation).lay_out(full, cursor, None, None)
         }
 
         #[test]
@@ -3049,13 +2970,13 @@ pub mod panel {
         #[test]
         fn the_list_sits_under_the_line_being_typed_without_a_host() {
             let panel = panel_of(3);
-            let space = FloatSpace {
-                cursor: FloatCursor::at(Some(Position::new(8, 20))),
-                ..FloatSpace::bare(full())
-            };
+            let cursor = Some(Position::new(8, 20));
 
             let x = 8 - PopupFrame::BORDER - PopupFrame::PADDING;
-            assert_eq!(panel.lay_out(space, None, None).list.as_position(), (x, 21).into());
+            assert_eq!(
+                panel.lay_out(full(), cursor, None, None).list.as_position(),
+                (x, 21).into()
+            );
         }
 
         #[test]

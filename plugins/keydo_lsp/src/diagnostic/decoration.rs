@@ -1,10 +1,11 @@
 //! Drawing diagnostics: squiggles, the message at the cursor, and signs in the margin.
 
 use keydo_core::chars::word_at;
+use keydo_core::context::Ctx;
+use keydo_core::context::InWindow;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::theme::ThemedStyle;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
@@ -225,7 +226,7 @@ impl GutterRenderer for DiagnosticGutter {
 
     fn on_line(
         &self,
-        render_ctx: &ViewContext,
+        render_ctx: Ctx<'_, InWindow>,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,

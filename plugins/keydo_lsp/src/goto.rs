@@ -14,13 +14,13 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
-use keydo_core::window::WindowId;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -49,10 +49,10 @@ pub(crate) struct DefinitionResolved;
 
 impl KeydoEvent for DefinitionResolved {
     type Payload = ResolvedDefinition;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedDefinition {
-    pub window_id: WindowId,
     pub gathered: Gathered<Vec<Target>>,
 }
 
@@ -123,16 +123,15 @@ impl LspPlugin {
     pub(crate) fn goto_definition(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::Definition, window_id);
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
-        else {
+        let Some(buffer_id) = ctx.active_buffer_id() else {
             return Ok(PluginActionOutcome::Done);
         };
-        let Some(at) = self.selected(window_id, buffer_id, ctx) else {
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
@@ -150,10 +149,8 @@ impl LspPlugin {
             params,
             |_, result| all_targets(result),
             move |gathered| {
-                dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
-                    window_id,
-                    gathered,
-                });
+                dispatch
+                    .dispatch_in::<DefinitionResolved>(window_id, ResolvedDefinition { gathered });
             },
         )
     }
@@ -162,10 +159,10 @@ impl LspPlugin {
     pub(crate) fn on_definition_resolved(
         &mut self,
         resolved: &ResolvedDefinition,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
         let gathered = &resolved.gathered;
-        if !self.take_gathered(Feature::Definition, resolved.window_id, gathered.id) {
+        if !self.take_gathered(Feature::Definition, ctx.window_id(), gathered.id) {
             return Ok(());
         }
         gathered.log_failures();
@@ -177,14 +174,14 @@ impl LspPlugin {
                 }
                 Ok(())
             }
-            1 => jump(resolved.window_id, &targets.remove(0), ctx),
-            _ => self.offer_locations(resolved.window_id, "Definitions".into(), targets, ctx),
+            1 => jump(&targets.remove(0), ctx),
+            _ => self.offer_locations("Definitions".into(), targets, ctx),
         }
     }
 }
 
-/// Opens `target` in `window_id`.
-fn jump(window_id: WindowId, target: &Target, ctx: &mut dyn ExecutionContext) -> PluginResult {
+/// Opens `target` in this window.
+fn jump(target: &Target, ctx: &mut CtxMut<'_, InWindow>) -> PluginResult {
     // Opening a path that is not there makes an empty buffer and takes the one it replaces
     // with it, unsaved edits included.
     if !target.path.is_file() {
@@ -199,7 +196,7 @@ fn jump(window_id: WindowId, target: &Target, ctx: &mut dyn ExecutionContext) ->
         position: Some(FilePosition { line: target.line, column: Some(target.column) }),
     })?;
     if let Some(invocation) = request.resolve(ctx.action_registry())? {
-        ctx.dispatch().dispatch_action_to(window_id, invocation);
+        ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
     }
     Ok(())
 }

@@ -18,7 +18,9 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
@@ -26,7 +28,6 @@ use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
-use keydo_core::window::WindowId;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
@@ -49,10 +50,10 @@ pub(crate) struct ReferencesResolved;
 
 impl KeydoEvent for ReferencesResolved {
     type Payload = ResolvedReferences;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedReferences {
-    pub window_id: WindowId,
     pub gathered: Gathered<Vec<Target>>,
 }
 
@@ -116,12 +117,12 @@ register_mode! {
 }
 
 /// Builds the picker and mounts it as this window's main focus.
-pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Target>) {
-    let root = ctx.workspace().active_root().clone();
+pub(crate) fn mount(ctx: &mut CtxMut<'_, InWindow>, title: &str, targets: Vec<Target>) {
+    let root = ctx.active_root();
     let references: Vec<Reference> = ordered(targets)
         .into_iter()
         .map(|target| Reference {
-            rel: picker::under_root(&root, &target.path),
+            rel: picker::under_root(root, &target.path),
             path: target.path,
             line: target.line,
             column: target.column,
@@ -132,7 +133,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
         title: format!("{title} ({})", references.len()),
         placeholder: "Filter…".into(),
         columns: vec![ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start()],
-        preview: Some(Box::new(picker::file_preview::<Reference>(&*ctx))),
+        preview: Some(Box::new(picker::file_preview::<Reference>(ctx.read_only()))),
         debounce_ms: 0,
         recreate_injector_on_query_change: false,
     };
@@ -143,7 +144,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
         injector.push(reference);
     }
 
-    picker::focus::<ReferencesMode, _, _>(ctx, widget, "references");
+    widget.open::<ReferencesMode>(ctx);
 }
 
 /// Every server's references in turn, less any at a place already named, by an earlier server or
@@ -213,7 +214,7 @@ impl KeydoAction for ShowReferences {
 register_action!(ShowReferences, crate::LspPlugin::show_references);
 
 /// Launches the floating client that will run [`ShowReferences`].
-pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, batch: u64) -> PluginActionResult {
+pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, batch: u64) -> PluginActionResult {
     picker::spawn_float(ctx, format!("{} {batch}", ShowReferences::ID))
 }
 
@@ -278,16 +279,15 @@ impl LspPlugin {
     pub(crate) fn find_references(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::References, window_id);
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
-        else {
+        let Some(buffer_id) = ctx.active_buffer_id() else {
             return Ok(PluginActionOutcome::Done);
         };
-        let Some(at) = self.selected(window_id, buffer_id, ctx) else {
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
@@ -307,10 +307,8 @@ impl LspPlugin {
             params,
             |_, result| goto::all_targets(result),
             move |gathered| {
-                dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
-                    window_id,
-                    gathered,
-                });
+                dispatch
+                    .dispatch_in::<ReferencesResolved>(window_id, ResolvedReferences { gathered });
             },
         )
     }
@@ -319,10 +317,10 @@ impl LspPlugin {
     pub(crate) fn on_references_resolved(
         &mut self,
         resolved: &ResolvedReferences,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
         let gathered = &resolved.gathered;
-        if !self.take_gathered(Feature::References, resolved.window_id, gathered.id) {
+        if !self.take_gathered(Feature::References, ctx.window_id(), gathered.id) {
             return Ok(());
         }
         gathered.log_failures();
@@ -333,22 +331,21 @@ impl LspPlugin {
             }
             return Ok(());
         }
-        self.offer_locations(resolved.window_id, "References".into(), targets, ctx)
+        self.offer_locations("References".into(), targets, ctx)
     }
 
-    /// Parks `targets` and asks `window_id` to open the picker on them.
+    /// Parks `targets` and asks this window to open the picker on them.
     pub(crate) fn offer_locations(
         &mut self,
-        window_id: WindowId,
         title: String,
         targets: Vec<Target>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
         let batch = self.references.park(ParkedLocations { title, targets });
         let request =
             ActionRequest::typed_plugin::<OpenReferences, _>(picker::BatchArgs { batch })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(window_id, invocation);
+            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
         }
         Ok(())
     }
@@ -357,16 +354,16 @@ impl LspPlugin {
     pub(crate) fn open_references(
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        spawn_float(ctx, payload.params.batch)
+        spawn_float(ctx.read_only(), payload.params.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_references(
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         let Some(parked) = self.references.claim(payload.params.batch) else {
             return Ok(PluginActionOutcome::Done);

@@ -30,7 +30,9 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::keymap::ParamsSource;
@@ -72,10 +74,10 @@ pub(crate) struct DocumentSymbolsResolved;
 
 impl KeydoEvent for DocumentSymbolsResolved {
     type Payload = ResolvedSymbols;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedSymbols {
-    pub window_id: WindowId,
     /// `None` from a server whose answer arrived after the buffer closed.
     pub gathered: Gathered<Option<Vec<Symbol>>>,
 }
@@ -369,12 +371,12 @@ fn columns(name_width: u16) -> Vec<ColumnSpec> {
 }
 
 /// Mounts the picker over one file's symbols.
-pub(crate) fn mount_document(ctx: &mut dyn ExecutionContext, symbols: Vec<Symbol>) {
+pub(crate) fn mount_document(ctx: &mut CtxMut<'_, InWindow>, symbols: Vec<Symbol>) {
     let config = PickerConfig {
         title: format!("Document Symbols ({})", symbols.len()),
         placeholder: "Filter symbols…".into(),
         columns: columns(60),
-        preview: Some(Box::new(picker::file_preview::<Symbol>(&*ctx))),
+        preview: Some(Box::new(picker::file_preview::<Symbol>(ctx.read_only()))),
         debounce_ms: 0,
         recreate_injector_on_query_change: false,
     };
@@ -383,17 +385,17 @@ pub(crate) fn mount_document(ctx: &mut dyn ExecutionContext, symbols: Vec<Symbol
     for symbol in symbols {
         injector.push(symbol);
     }
-    picker::focus::<SymbolsMode, _, _>(ctx, widget, "symbols");
+    widget.open::<SymbolsMode>(ctx);
 }
 
 /// Mounts the picker over the project, empty until something is typed.
-pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, results: Results) {
-    let Some(window_id) = ctx.current_window_id() else { return };
+pub(crate) fn mount_workspace(ctx: &mut CtxMut<'_, InWindow>, batch: u64, results: Results) {
+    let window_id = ctx.window_id();
     let config = PickerConfig {
         title: "Workspace Symbols".into(),
         placeholder: "Search the project…".into(),
         columns: columns(45),
-        preview: Some(Box::new(picker::file_preview::<Symbol>(&*ctx))),
+        preview: Some(Box::new(picker::file_preview::<Symbol>(ctx.read_only()))),
         // Every keystroke would otherwise be a question for the server.
         debounce_ms: 150,
         recreate_injector_on_query_change: true,
@@ -403,7 +405,7 @@ pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, result
     let on_query_change = search_as_typed(dispatch.clone(), window_id, batch, results);
     let (widget, _injector): (SymbolsWidget, _) =
         PickerWidget::new(config, None, Some(on_query_change), dispatch);
-    picker::focus::<SymbolsMode, _, _>(ctx, widget, "symbols");
+    widget.open::<SymbolsMode>(ctx);
 }
 
 /// Asks the plugin, in `window_id`, to search for each query typed into `batch`'s picker.
@@ -523,17 +525,11 @@ impl KeydoAction for SearchWorkspaceSymbols {
 
 register_action!(SearchWorkspaceSymbols, crate::LspPlugin::search_workspace_symbols);
 
-pub(crate) fn spawn_document_float(
-    ctx: &mut dyn ExecutionContext,
-    batch: u64,
-) -> PluginActionResult {
+pub(crate) fn spawn_document_float(ctx: Ctx<'_, InWindow>, batch: u64) -> PluginActionResult {
     picker::spawn_float(ctx, format!("{} {batch}", ShowDocumentSymbols::ID))
 }
 
-pub(crate) fn spawn_workspace_float(
-    ctx: &mut dyn ExecutionContext,
-    batch: u64,
-) -> PluginActionResult {
+pub(crate) fn spawn_workspace_float(ctx: Ctx<'_, InWindow>, batch: u64) -> PluginActionResult {
     picker::spawn_float(ctx, format!("{} {batch}", ShowWorkspaceSymbols::ID))
 }
 
@@ -598,13 +594,12 @@ impl LspPlugin {
     pub(crate) fn document_symbols(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::DocumentSymbol, window_id);
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
-        else {
+        let Some(buffer_id) = ctx.active_buffer_id() else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
@@ -618,7 +613,7 @@ impl LspPlugin {
         };
         let dispatch = ctx.dispatch().clone();
         // Converting the answer's UTF-16 columns needs the text.
-        let buffers = Arc::clone(ctx.buffers());
+        let buffers = ctx.buffers().clone();
         self.ask_all::<DocumentSymbolRequest, _>(
             window_id,
             buffer_id,
@@ -629,10 +624,10 @@ impl LspPlugin {
                 Some(in_document(result, &path, buffer.rope.slice(..)))
             },
             move |gathered| {
-                dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
+                dispatch.dispatch_in::<DocumentSymbolsResolved>(
                     window_id,
-                    gathered,
-                });
+                    ResolvedSymbols { gathered },
+                );
             },
         )
     }
@@ -641,10 +636,10 @@ impl LspPlugin {
     pub(crate) fn on_document_symbols_resolved(
         &mut self,
         resolved: &ResolvedSymbols,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
         let gathered = &resolved.gathered;
-        if !self.take_gathered(Feature::DocumentSymbol, resolved.window_id, gathered.id) {
+        if !self.take_gathered(Feature::DocumentSymbol, ctx.window_id(), gathered.id) {
             return Ok(());
         }
         gathered.log_failures();
@@ -661,7 +656,7 @@ impl LspPlugin {
         let request =
             ActionRequest::typed_plugin::<OpenDocumentSymbols, _>(picker::BatchArgs { batch })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
         }
         Ok(())
     }
@@ -670,16 +665,16 @@ impl LspPlugin {
     pub(crate) fn open_document_symbols(
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        spawn_document_float(ctx, payload.params.batch)
+        spawn_document_float(ctx.read_only(), payload.params.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_document_symbols(
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         let Some(symbols) = self.document_symbols.claim(payload.params.batch) else {
             return Ok(PluginActionOutcome::Done);
@@ -692,20 +687,20 @@ impl LspPlugin {
     pub(crate) fn workspace_symbols(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         if !self.any_server_offers(WorkspaceSymbolRequest::FEATURE) {
             return Err(crate::nobody_offers(WorkspaceSymbolRequest::FEATURE));
         }
         self.next_search += 1;
-        spawn_workspace_float(ctx, self.next_search)
+        spawn_workspace_float(ctx.read_only(), self.next_search)
     }
 
     /// Mounts the empty project search, in the floating client.
     pub(crate) fn show_workspace_symbols(
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         mount_workspace(ctx, payload.params.batch, Arc::clone(&self.workspace_symbol_results));
         Ok(PluginActionOutcome::Done)
@@ -715,10 +710,10 @@ impl LspPlugin {
     pub(crate) fn search_workspace_symbols(
         &mut self,
         payload: &ParsedActionParams<Query>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         let query = &payload.params;
-        let root = ctx.workspace().active_root().clone();
+        let root = ctx.active_root().to_path_buf();
         let servers: Vec<ServerKey> = self
             .capabilities
             .iter()

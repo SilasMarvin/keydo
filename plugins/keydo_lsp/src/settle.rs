@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use tokio::task::JoinHandle;
@@ -14,6 +15,7 @@ pub struct Settled;
 
 impl KeydoEvent for Settled {
     type Payload = u64;
+    type Scope = Global;
 }
 
 /// Times [`Settled`], once per burst of editing.

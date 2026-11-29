@@ -12,8 +12,9 @@ use gen_lsp_types::Position;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::Tendril;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::store::BufferStore;
-use keydo_core::context::ExecutionContext;
+use keydo_core::buffer::store::BufferReads;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
@@ -38,6 +39,7 @@ pub struct HintsStale;
 
 impl KeydoEvent for HintsStale {
     type Payload = StaleHints;
+    type Scope = Global;
 }
 
 pub struct StaleHints {
@@ -49,6 +51,7 @@ pub struct HintsResolved;
 
 impl KeydoEvent for HintsResolved {
     type Payload = ResolvedHints;
+    type Scope = Global;
 }
 
 pub struct ResolvedHints {
@@ -119,7 +122,7 @@ fn hint_of(hint: InlayHint) -> Option<Hint> {
 
 impl LspPlugin {
     /// Asks every server that offers them for each stale buffer's hints.
-    pub(crate) fn pull_due_hints(&mut self, ctx: &mut dyn ExecutionContext) {
+    pub(crate) fn pull_due_hints(&mut self, ctx: &mut CtxMut<'_, Global>) {
         let dispatch = ctx.dispatch().clone();
         for buffer_id in std::mem::take(&mut self.stale_hints) {
             self.pull_hints(buffer_id, ctx.buffers(), &dispatch);
@@ -127,7 +130,7 @@ impl LspPlugin {
     }
 
     /// Asks for the whole file, so a scroll needs no new question.
-    fn pull_hints(&mut self, buffer_id: BufferId, buffers: &BufferStore, dispatch: &DispatchBus) {
+    fn pull_hints(&mut self, buffer_id: BufferId, buffers: &BufferReads, dispatch: &DispatchBus) {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return;
         };
@@ -184,13 +187,13 @@ impl LspPlugin {
     pub(crate) fn on_hints_resolved(
         &mut self,
         resolved: &ResolvedHints,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         self.anchor_hints(resolved, ctx.buffers())
     }
 
     /// Anchors a server's hints in the buffer, replacing whatever it said last time.
-    fn anchor_hints(&mut self, resolved: &ResolvedHints, buffers: &BufferStore) -> PluginResult {
+    fn anchor_hints(&mut self, resolved: &ResolvedHints, buffers: &BufferReads) -> PluginResult {
         let asking = (resolved.server.clone(), resolved.buffer_id);
         if self.in_flight_hints.get(&asking) != Some(&resolved.id) {
             return Ok(());
@@ -227,7 +230,7 @@ impl LspPlugin {
     }
 
     /// Clears `attached`'s hints from the buffers it was attached to.
-    pub(crate) fn drop_hints_of(&self, attached: &ServerKey, buffers: &BufferStore) {
+    pub(crate) fn drop_hints_of(&self, attached: &ServerKey, buffers: &BufferReads) {
         for (buffer_id, tracked) in &self.tracked {
             if !tracked.servers.contains(attached) {
                 continue;
@@ -243,7 +246,7 @@ impl LspPlugin {
     pub(crate) fn on_hints_stale(
         &mut self,
         stale: &StaleHints,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let attached = &stale.server;
         let holding = self
@@ -279,7 +282,6 @@ impl LayoutProvider for InlayLayout {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
@@ -342,18 +344,17 @@ mod tests {
     /// A plugin tracking one buffer against `servers`, all of which offer hints.
     struct Fixture {
         plugin: LspPlugin,
-        buffers: Arc<BufferStore>,
+        buffers: BufferReads,
         buffer_id: BufferId,
     }
 
     fn fixture(servers: &[ServerKey]) -> Fixture {
-        let buffers = Arc::new(BufferStore::new());
         let buffer = Buffer::builder()
             .from_rope("test", Rope::from_str("let total = f(1);\n"))
             .build()
             .expect("buffer");
         let buffer_id = buffer.id;
-        buffers.insert(buffer);
+        let buffers = crate::tests::reads_holding(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.rs", servers.to_vec());
         let held = Held { text: Rope::from_str("let total = f(1);\n"), version: 0 };

@@ -47,8 +47,11 @@ use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
-use keydo_core::buffer::store::BufferStore;
-use keydo_core::context::ExecutionContext;
+use keydo_core::buffer::store::BufferReads;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::ModeId;
@@ -58,10 +61,9 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
-use keydo_core::window::RenderHandle;
+use keydo_core::window::Handle;
 use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
@@ -213,7 +215,7 @@ pub struct LspPlugin {
     /// Numbers the next project search.
     next_search: u64,
     /// Each open window's panel for the signature of the call being typed into.
-    signature_panels: HashMap<WindowId, RenderHandle<SignaturePanel>>,
+    signature_panels: HashMap<WindowId, Handle<SignaturePanel>>,
     /// Windows currently showing a signature, and the server that answered. An open panel
     /// keeps asking it as the arguments are typed, which moves the highlight along and closes
     /// it at the end of a call.
@@ -323,9 +325,9 @@ impl LspPlugin {
     }
 
     /// Marks this buffer due and restarts the wait for the typing to stop.
-    fn ask_when_settled(&mut self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
+    fn ask_when_settled(&mut self, buffer_id: BufferId, dispatch: &DispatchBus) {
         self.mark_due([buffer_id]);
-        self.settling.arm(ctx.dispatch());
+        self.settling.arm(dispatch);
     }
 
     /// Marks these buffers' diagnostics and hints to be asked for at the next quiet moment.
@@ -338,7 +340,7 @@ impl LspPlugin {
     }
 
     /// Asks everything marked due, unless newer editing has already superseded this wait.
-    fn on_settled(&mut self, generation: &u64, ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn on_settled(&mut self, generation: &u64, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
         if self.settling.is_current(*generation) {
             self.pull_due_diagnostics(ctx);
             self.pull_due_hints(ctx);
@@ -350,7 +352,7 @@ impl LspPlugin {
     fn on_buffer_opened(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
@@ -394,7 +396,7 @@ impl LspPlugin {
 
         // Document URIs are canonical, so the root they sit under has to be too, or the
         // server is handed files that fall outside the workspace it was given.
-        let editor_root = ctx.workspace().active_root().clone();
+        let editor_root = ctx.cwd().to_path_buf();
         let editor_root = editor_root.canonicalize().unwrap_or(editor_root);
         let uri = uri::from_path(&path);
         let mut started = Vec::new();
@@ -450,7 +452,7 @@ impl LspPlugin {
         );
         self.sent.insert(path, Held { text: rope, version });
         // A pull-model server says nothing until asked.
-        self.ask_when_settled(*buffer_id, ctx);
+        self.ask_when_settled(*buffer_id, ctx.dispatch());
         Ok(())
     }
 
@@ -503,7 +505,7 @@ impl LspPlugin {
     }
 
     /// Tells a server that has just started about the documents that were already open.
-    fn reannounce(&mut self, attached: &ServerKey, buffers: &BufferStore) {
+    fn reannounce(&mut self, attached: &ServerKey, buffers: &BufferReads) {
         let open: Vec<(BufferId, String, String)> = self
             .tracked
             .iter()
@@ -532,19 +534,19 @@ impl LspPlugin {
     fn on_buffer_edited(
         &mut self,
         edit: &BufferEdit,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         self.note_author(edit);
         self.describe_edit(edit, ctx.buffers())?;
         self.hear_edit_for_command(edit, ctx.dispatch());
-        self.ask_when_settled(edit.buffer_id, ctx);
+        self.ask_when_settled(edit.buffer_id, ctx.dispatch());
         self.maybe_ask_for_signature(edit, ctx);
         self.maybe_ask_for_completion(edit, ctx);
         Ok(())
     }
 
     /// Tells every server what this edit did, in whichever shape each asked for.
-    fn describe_edit(&mut self, edit: &BufferEdit, buffers: &BufferStore) -> PluginResult {
+    fn describe_edit(&mut self, edit: &BufferEdit, buffers: &BufferReads) -> PluginResult {
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else {
             return Ok(());
         };
@@ -599,13 +601,13 @@ impl LspPlugin {
     /// Asks `server` what the call under one window's cursor takes.
     pub(crate) fn ask_signature_help(
         &mut self,
-        window_id: WindowId,
         buffer_id: BufferId,
         typed_in: Option<ModeId>,
         server: ServerKey,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) {
-        let Some(at) = self.selected(window_id, buffer_id, ctx) else { return };
+        let window_id = ctx.window_id();
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else { return };
         let Some(tracked) = self.tracked.get(&buffer_id) else { return };
         if let Some(buffer) = ctx.buffers().get(buffer_id) {
             let version = buffer.read().history.mutation_epoch();
@@ -629,14 +631,16 @@ impl LspPlugin {
                 let dispatch = dispatch.clone();
                 let server = server.clone();
                 Box::new(move |result| {
-                    dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
+                    dispatch.dispatch_in::<SignatureResolved>(
                         window_id,
-                        asked_id,
-                        server,
-                        buffer_id,
-                        signature: signature::from_wire(result),
-                        typed_in,
-                    });
+                        ResolvedSignature {
+                            asked_id,
+                            server,
+                            buffer_id,
+                            signature: signature::from_wire(result),
+                            typed_in,
+                        },
+                    );
                 })
             },
         );
@@ -654,11 +658,7 @@ impl LspPlugin {
     }
 
     /// Tells the servers the file was saved.
-    fn on_buffer_saved(
-        &mut self,
-        buffer_id: &BufferId,
-        _ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+    fn on_buffer_saved(&mut self, buffer_id: &BufferId) -> PluginResult {
         let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
         };
@@ -672,7 +672,7 @@ impl LspPlugin {
     fn on_server_capabilities(
         &mut self,
         learned: &LearnedCapabilities,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let attached = learned.server.clone();
         self.learn_token_offer(&attached, learned.capabilities.semantic_tokens.as_ref());
@@ -838,15 +838,9 @@ impl LspPlugin {
     }
 
     /// Where the primary selection is in `buffer_id`, in each shape a request wants it.
-    fn selected(
-        &self,
-        window_id: WindowId,
-        buffer_id: BufferId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> Option<Selected> {
+    fn selected(&self, buffer_id: BufferId, ctx: Ctx<'_, InWindow>) -> Option<Selected> {
         let buffer_arc = ctx.buffers().get(buffer_id)?;
-        let window = ctx.window(window_id)?;
-        let editor = window.main_ref::<Editor>()?;
+        let editor = ctx.read_main::<Editor>()?;
         let selection = editor.document.selection().clone();
         let buffer = buffer_arc.read();
         let text = buffer.rope.slice(..);
@@ -933,7 +927,7 @@ impl LspPlugin {
     }
 
     /// Lets go of servers that have gone, and starts the loading animation if one needs it.
-    fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn on_status_changed(&mut self, _payload: &(), ctx: &mut CtxMut<'_, Global>) -> PluginResult {
         let gone: Vec<ServerKey> = self
             .capabilities
             .keys()
@@ -974,18 +968,10 @@ impl LspPlugin {
 
     /// Puts this window's loading indicator, signature panel and completion documentation in
     /// place.
-    fn on_window_opened(
-        &mut self,
-        window_id: &WindowId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        let Some(mut window) = ctx.window(*window_id) else {
-            tracing::error!(window_id, "no window to mount the LSP panels into");
-            return Ok(());
-        };
-        window.add_floating_render_only(LoadingWidget::new(), panel::LOADING_Z);
-        let signature = window.add_floating_render_only(SignaturePanel::new(), panel::SIGNATURE_Z);
-        self.signature_panels.insert(*window_id, signature);
+    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginResult {
+        ctx.add_floating_render_only(LoadingWidget::new(), panel::LOADING_Z);
+        let signature = ctx.add_floating_render_only(SignaturePanel::new(), panel::SIGNATURE_Z);
+        self.signature_panels.insert(ctx.window_id(), signature);
         Ok(())
     }
 
@@ -1004,7 +990,7 @@ fn still_starting<'a>(attached: impl IntoIterator<Item = &'a ServerKey>) -> Opti
 }
 
 /// Diagnostic counts for the focused buffer.
-pub fn diagnostic_counts(ctx: &ViewContext<'_>) -> Counts {
+pub fn diagnostic_counts(ctx: Ctx<'_, InWindow>) -> Counts {
     diagnostic::counts_for(ctx)
 }
 
@@ -1108,10 +1094,15 @@ mod tests {
     use gen_lsp_types::TextEdit;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
+    use keydo_core::buffer::events::RetargetedBuffer;
+    use keydo_core::config::EditorConfig;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::event::KeydoEvent;
     use keydo_core::mode::ModeId;
-    use keydo_core::syntax::Loader;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::Recorder;
+    use keydo_core::test::runtime::Stage;
     use keydo_core::transaction::Transaction;
     use ropey::Rope;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -1131,6 +1122,30 @@ mod tests {
 
     pub(super) fn silent() -> DispatchBus {
         DispatchBus::new(Arc::new(Silent))
+    }
+
+    /// A runtime showing only an empty scratch buffer, for handlers that write to the store,
+    /// its dispatches kept by `recorder`.
+    pub(super) fn bare_stage(recorder: &Arc<Recorder>) -> Stage {
+        let scratch = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "scratch".into() },
+            Rope::new(),
+            None,
+        );
+        Stage::new(runtime::env(EditorConfig::default()), scratch, Arc::clone(recorder) as _)
+    }
+
+    /// The `E` payloads among what `recorder` was handed since last asked.
+    pub(super) fn heard<E: KeydoEvent>(recorder: &Recorder) -> Vec<E::Payload> {
+        let events = recorder.take().into_iter();
+        let of_e = events.filter(|event| event.event_type == std::any::TypeId::of::<E>());
+        of_e.filter_map(|event| event.payload.downcast::<E::Payload>().ok()).map(|p| *p).collect()
+    }
+
+    /// What a handler reads of a store holding `buffer`.
+    pub(super) fn reads_holding(buffer: Buffer) -> BufferReads {
+        let stage = Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(Silent));
+        stage.read_only(|ctx| ctx.buffers().clone())
     }
 
     /// The start of `/work/a.py`, where the tests' questions are asked.
@@ -1273,7 +1288,9 @@ mod tests {
         let mut after_both = after_first.clone();
         assert!(second.apply(&mut after_both), "the second applies to what the first left");
 
-        let buffers = Arc::new(BufferStore::new());
+        let recorder = Arc::new(Recorder::default());
+        let stage = bare_stage(&recorder);
+        let buffers = Arc::clone(stage.env().buffers());
         let buffer = Buffer::from_rope_with_source(
             BufferSource::File { path: PathBuf::from("/work/a.rs"), load: FileLoad::Complete },
             after_both.clone(),
@@ -1299,7 +1316,7 @@ mod tests {
                 window: Some(1),
                 typed_in: Some(ModeId::new("test.insert")),
             };
-            plugin.describe_edit(&edit, &buffers).expect("describes");
+            stage.read_only(|ctx| plugin.describe_edit(&edit, ctx.buffers())).expect("describes");
         }
 
         let mut server = start.clone();
@@ -1327,7 +1344,9 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).expect("a symlink");
 
         // Opened through the link, tracked under the canonical path, as the editor does it.
-        let buffers = Arc::new(BufferStore::new());
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = bare_stage(&recorder);
+        let buffers = Arc::clone(stage.env().buffers());
         let buffer = Buffer::from_rope_with_source(
             BufferSource::File { path: link.join("foo.rs"), load: FileLoad::Complete },
             Rope::from_str("fn main() {}\n"),
@@ -1352,8 +1371,7 @@ mod tests {
         let to = real.join("bar.rs");
         let moving = buffers.under(&canonical_from);
         std::fs::rename(&canonical_from, &to).expect("the rename");
-        let dispatch = DispatchBus::new(Arc::new(Silent));
-        plugin.reopen_renamed(&to, &moving, &buffers, &dispatch);
+        stage.handle_windowless(|ctx| plugin.reopen_renamed(&to, &moving, ctx));
 
         let canonical_to = to.canonicalize().expect("it exists now");
         assert_eq!(
@@ -1388,7 +1406,9 @@ mod tests {
         let start = Rope::from_str("let count = 1;\n");
         std::fs::write(&from, start.to_string()).expect("the file");
 
-        let buffers = Arc::new(BufferStore::new());
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = bare_stage(&recorder);
+        let buffers = Arc::clone(stage.env().buffers());
         let buffer = Buffer::from_rope_with_source(
             BufferSource::File { path: from.clone(), load: FileLoad::Complete },
             start.clone(),
@@ -1418,10 +1438,11 @@ mod tests {
             origin: None,
             reply: None,
         };
-        plugin.put_edit(&resolved, &buffers, &silent(), &Loader::default()).expect("made");
-        let edits = buffers.get(buffer_id).expect("open").write().take_pending_edits();
+        stage.handle_windowless(|ctx| plugin.put_edit(&resolved, ctx)).expect("made");
+        let edits = heard::<EditedBuffer>(&recorder);
+        assert!(!edits.is_empty(), "the edit is announced");
         for edit in &edits {
-            plugin.describe_edit(edit, &buffers).expect("describes");
+            stage.read_only(|ctx| plugin.describe_edit(edit, ctx.buffers())).expect("describes");
         }
 
         let (mut server, mut opened_at, mut changed_at) = (None, None, None);
@@ -1445,7 +1466,9 @@ mod tests {
 
     #[test]
     fn a_renamed_file_is_repointed_and_reopened() {
-        let buffers = Arc::new(BufferStore::new());
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = bare_stage(&recorder);
+        let buffers = Arc::clone(stage.env().buffers());
         let buffer = Buffer::from_rope_with_source(
             BufferSource::File { path: PathBuf::from("/work/foo.rs"), load: FileLoad::Complete },
             Rope::from_str("fn main() {}\n"),
@@ -1459,12 +1482,9 @@ mod tests {
         track(&mut plugin, buffer_id, "/work/foo.rs", vec![key("rust-analyzer")]);
 
         let moving = buffers.under(Path::new("/work/foo.rs"));
-        plugin.reopen_renamed(
-            Path::new("/work/bar.rs"),
-            &moving,
-            &buffers,
-            &DispatchBus::new(Arc::new(Silent)),
-        );
+        stage.handle_windowless(|ctx| {
+            plugin.reopen_renamed(Path::new("/work/bar.rs"), &moving, ctx)
+        });
 
         let tracked = plugin.tracked.get(&buffer_id).expect("still tracked");
         assert_eq!(tracked.path, PathBuf::from("/work/bar.rs"));
@@ -1490,7 +1510,9 @@ mod tests {
 
     #[test]
     fn a_renamed_directory_moves_every_buffer_inside_it() {
-        let buffers = Arc::new(BufferStore::new());
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = bare_stage(&recorder);
+        let buffers = Arc::clone(stage.env().buffers());
         let file = |path: &str| {
             buffers.insert(Buffer::from_rope_with_source(
                 BufferSource::File { path: PathBuf::from(path), load: FileLoad::Complete },
@@ -1507,12 +1529,7 @@ mod tests {
         track(&mut plugin, code.id(), "/work/src/main.rs", vec![key("rust-analyzer")]);
 
         let moving = buffers.under(Path::new("/work/src"));
-        plugin.reopen_renamed(
-            Path::new("/work/lib"),
-            &moving,
-            &buffers,
-            &DispatchBus::new(Arc::new(Silent)),
-        );
+        stage.handle_windowless(|ctx| plugin.reopen_renamed(Path::new("/work/lib"), &moving, ctx));
 
         let path_of = |buffer_id| match &buffers.get(buffer_id).expect("open").read().source {
             BufferSource::File { path, .. } => path.clone(),
@@ -1537,7 +1554,7 @@ mod tests {
             ],
             "the tracked file closed and reopened"
         );
-        assert_eq!(buffers.take_retargeted().len(), 2, "both moves are announced");
+        assert_eq!(heard::<RetargetedBuffer>(&recorder).len(), 2, "both moves are announced");
     }
 }
 
@@ -1602,7 +1619,7 @@ mod sync_tests {
         }
 
         fn buffer(env: &RuntimeEnv, path: &Path) -> Buffer {
-            let configured = env.live_config.load();
+            let configured = env.live_config().load();
             Buffer::builder()
                 .with_loader(configured.runtime.syntax_loader())
                 .from_file(path.to_path_buf())
@@ -1634,13 +1651,13 @@ mod sync_tests {
 
         /// Makes `edits` with no window as author, then hands them over at once, as after a batch.
         fn edit(&mut self, edits: &[(usize, usize, &str)]) {
-            let buffer = self.stage.env().buffers.get_from_handle(self.stage.buffer());
+            let buffer = self.stage.env().buffers().get_from_handle(self.stage.buffer());
             for &(from, to, text) in edits {
                 let mut buffer = buffer.write();
                 let change =
                     Transaction::change(&buffer.rope, [(from, to, Some(text.into()))].into_iter());
                 let epoch = buffer.history.mutation_epoch();
-                let configured = self.stage.env().live_config.load();
+                let configured = self.stage.env().live_config().load();
                 let loader = configured.runtime.syntax_loader();
                 buffer.apply(change.changes(), epoch, loader).expect("the edit applies");
             }
@@ -1650,7 +1667,7 @@ mod sync_tests {
         }
 
         fn text(&self) -> String {
-            self.stage.env().buffers.get_from_handle(self.stage.buffer()).read().rope.to_string()
+            self.stage.env().buffers().get_from_handle(self.stage.buffer()).read().rope.to_string()
         }
 
         /// The actions dispatched to the window since last asked.
@@ -1685,7 +1702,7 @@ mod sync_tests {
         let _opened = serving.notices();
 
         let second = Serving::buffer(serving.stage.env(), &serving.path);
-        let second = serving.stage.env().buffers.insert(second).id();
+        let second = serving.stage.env().buffers().insert(second).id();
         serving.deliver::<OpenedBuffer>(second);
 
         assert_eq!(serving.notices(), []);
@@ -1755,7 +1772,7 @@ mod sync_tests {
         serving.edit(&[(0, 0, "// top\n"), (23, 23, "x"), (27, 27, "y")]);
 
         assert!(serving.text().contains("xbady"), "both went in against it");
-        let buffer = serving.stage.env().buffers.get_from_handle(serving.stage.buffer());
+        let buffer = serving.stage.env().buffers().get_from_handle(serving.stage.buffer());
         let buffer = buffer.read();
         let marks = buffer.marks.get::<Diagnostics>().expect("diagnostic marks");
         let [mark] = marks.iter().collect::<Vec<_>>()[..] else { panic!("one diagnostic") };
@@ -2389,14 +2406,10 @@ mod ask_tests {
 
     /// Asks for completions on behalf of window 1 as a keystroke typing `text` would.
     fn ask_completion_after(plugin: &mut LspPlugin, dispatch: &DispatchBus, text: &str) {
-        let question = Question {
-            window_id: 1,
-            anchor: None,
-            asked: Asked { buffer_id: 1, epoch: 0 },
-            cursor: 0,
-        };
+        let question =
+            Question { anchor: None, asked: Asked { buffer_id: 1, epoch: 0 }, cursor: 0 };
         let position = Position { line: 0, character: 0 };
-        plugin.ask_completion_at(dispatch, 1, position, trigger_of(text), question);
+        plugin.ask_completion_at(dispatch, 1, 1, position, trigger_of(text), question);
     }
 
     /// Two connected servers on buffer 1 that complete names; only the second lists `.`.
@@ -2572,7 +2585,6 @@ mod ask_tests {
             language: None,
         };
         ResolvedSignature {
-            window_id: 1,
             asked_id,
             server: server.clone(),
             buffer_id: 1,
@@ -2593,7 +2605,7 @@ mod ask_tests {
         let opening = plugin.signature_server(&typing(1, "("), false).expect("a `(` asks");
         assert_eq!(opening, second, "only the second named `(`");
         let asked_id = ask_signature_of(&mut plugin, &opening);
-        assert!(plugin.hear_signature(&signature_from(&opening, asked_id)));
+        assert!(plugin.hear_signature(1, &signature_from(&opening, asked_id)));
 
         assert_eq!(
             plugin.signature_server(&typing(1, "1"), true),
@@ -2611,7 +2623,7 @@ mod ask_tests {
         signing(&mut plugin, &second, &["("]);
         track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &second);
-        assert!(plugin.hear_signature(&signature_from(&second, asked_id)));
+        assert!(plugin.hear_signature(1, &signature_from(&second, asked_id)));
 
         assert_eq!(
             plugin.signature_server(&typing(1, "("), true),
@@ -2634,7 +2646,7 @@ mod ask_tests {
         signing(&mut plugin, &second, &["(", "<"]);
         track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &second);
-        assert!(plugin.hear_signature(&signature_from(&second, asked_id)));
+        assert!(plugin.hear_signature(1, &signature_from(&second, asked_id)));
 
         // Left behind when the panel closed itself, on Esc say.
         assert_eq!(plugin.signature_server(&typing(1, "("), false), Some(first));
@@ -2651,7 +2663,7 @@ mod ask_tests {
         track(&mut plugin, 1, "/work/a.rs", vec![rust.clone()]);
         track(&mut plugin, 2, "/work/b.ts", vec![typescript.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &rust);
-        assert!(plugin.hear_signature(&signature_from(&rust, asked_id)));
+        assert!(plugin.hear_signature(1, &signature_from(&rust, asked_id)));
 
         // Whatever the panel says, rust-analyzer does not serve this file.
         assert_eq!(plugin.signature_server(&typing(2, "("), true), Some(typescript));
@@ -2678,10 +2690,10 @@ mod ask_tests {
         let superseded = ask_signature_of(&mut plugin, &server);
         let current = ask_signature_of(&mut plugin, &server);
 
-        assert!(!plugin.hear_signature(&signature_from(&server, superseded)));
+        assert!(!plugin.hear_signature(1, &signature_from(&server, superseded)));
         assert!(plugin.showing_signature.is_empty(), "it opened nothing");
-        assert!(plugin.hear_signature(&signature_from(&server, current)));
-        assert!(!plugin.hear_signature(&signature_from(&server, current)), "already answered");
+        assert!(plugin.hear_signature(1, &signature_from(&server, current)));
+        assert!(!plugin.hear_signature(1, &signature_from(&server, current)), "already answered");
     }
 
     #[test]
@@ -2698,8 +2710,8 @@ mod ask_tests {
         let current = ask_signature_of(&mut plugin, &second);
 
         assert_eq!(traffic(&mut to_first).cancelled, [superseded]);
-        assert!(!plugin.hear_signature(&signature_from(&first, superseded)));
-        assert!(plugin.hear_signature(&signature_from(&second, current)));
+        assert!(!plugin.hear_signature(1, &signature_from(&first, superseded)));
+        assert!(plugin.hear_signature(1, &signature_from(&second, current)));
     }
 
     #[test]
@@ -2710,7 +2722,7 @@ mod ask_tests {
         signing(&mut plugin, &server, &["("]);
         track(&mut plugin, 1, "/work/a.rs", vec![server.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &server);
-        assert!(plugin.hear_signature(&signature_from(&server, asked_id)));
+        assert!(plugin.hear_signature(1, &signature_from(&server, asked_id)));
 
         plugin.forget(&server);
 

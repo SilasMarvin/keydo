@@ -1,6 +1,5 @@
 //! A small floating panel that says a language server is still getting ready.
 
-use std::any::Any;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -10,6 +9,8 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use keydo_core::context::Ctx;
+use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -20,11 +21,9 @@ use keydo_core::plugin::deps::ratatui::widgets::BorderType;
 use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
+use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::servers::status::State;
@@ -212,13 +211,9 @@ fn shows(main_is_an_editor: bool, loading: usize) -> bool {
 }
 
 impl Renderable for LoadingWidget {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    type Mount = RenderOnly;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let rows = Self::rows();
         let theme = ctx.runtime().theme();
         let accent = theme.get("ui.notification.info");
@@ -252,14 +247,6 @@ impl Renderable for LoadingWidget {
                 .render(inner, buf);
         }
     }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// Bottom right, sized to however many servers are loading. Zero when none is.
@@ -273,17 +260,12 @@ fn area_for(rows: usize, main: Rect) -> Rect {
 }
 
 impl Floatable for LoadingWidget {
-    fn place(
-        &self,
-        space: FloatSpace<'_>,
-        ctx: &ViewContext,
-        _: CurrentWidgetContext,
-    ) -> Option<Rect> {
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
         let rows = Self::rows();
-        if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
+        if !shows(ctx.read_main::<Editor>().is_some(), rows.len()) {
             return None;
         }
-        Some(area_for(rows.len(), space.main))
+        Some(area_for(rows.len(), ctx.main_area()))
     }
 }
 

@@ -11,7 +11,8 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::config::EditorConfig;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::indent::IndentStyle;
@@ -34,10 +35,10 @@ pub(crate) struct FormattingResolved;
 
 impl KeydoEvent for FormattingResolved {
     type Payload = ResolvedFormatting;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedFormatting {
-    pub(crate) window_id: WindowId,
     pub(crate) origin: Origin,
     pub(crate) edits: Vec<TextEdit>,
 }
@@ -57,11 +58,8 @@ fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: 
     match edits_of(result) {
         Ok(edits) if edits.is_empty() => {}
         Ok(edits) => {
-            dispatch.dispatch_event::<FormattingResolved>(ResolvedFormatting {
-                window_id,
-                origin,
-                edits,
-            });
+            dispatch
+                .dispatch_in::<FormattingResolved>(window_id, ResolvedFormatting { origin, edits });
         }
         Err(unusable) => {
             dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
@@ -98,11 +96,10 @@ impl LspPlugin {
     pub(crate) fn format(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
-        else {
+        let window_id = ctx.window_id();
+        let Some(buffer_id) = ctx.active_buffer_id() else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
@@ -148,7 +145,7 @@ impl LspPlugin {
     pub(crate) fn on_formatting_resolved(
         &mut self,
         resolved: &ResolvedFormatting,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginResult {
         let request = ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
             buffer_id: resolved.origin.buffer_id,
@@ -157,7 +154,7 @@ impl LspPlugin {
             snippet: false,
         })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
         }
         Ok(())
     }

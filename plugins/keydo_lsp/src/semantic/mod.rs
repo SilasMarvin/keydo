@@ -17,8 +17,9 @@ use gen_lsp_types::SemanticTokensRangeRequest;
 use gen_lsp_types::SemanticTokensRequest;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::store::BufferStore;
-use keydo_core::context::ExecutionContext;
+use keydo_core::buffer::store::BufferReads;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
@@ -94,6 +95,7 @@ pub struct TokensStale;
 
 impl KeydoEvent for TokensStale {
     type Payload = StaleTokens;
+    type Scope = Global;
 }
 
 pub struct StaleTokens {
@@ -105,6 +107,7 @@ pub struct TokensResolved;
 
 impl KeydoEvent for TokensResolved {
     type Payload = ResolvedTokens;
+    type Scope = Global;
 }
 
 pub struct ResolvedTokens {
@@ -188,7 +191,7 @@ impl LspPlugin {
     }
 
     /// Asks each stale buffer's server for its tokens.
-    pub(crate) fn pull_due_tokens(&mut self, ctx: &mut dyn ExecutionContext) {
+    pub(crate) fn pull_due_tokens(&mut self, ctx: &mut CtxMut<'_, Global>) {
         let dispatch = ctx.dispatch().clone();
         for buffer_id in std::mem::take(&mut self.tokens.stale) {
             self.pull_tokens(buffer_id, ctx.buffers(), &dispatch);
@@ -197,7 +200,7 @@ impl LspPlugin {
 
     /// Asks the server that colours `buffer_id` for its tokens. A server taking over leaves the
     /// tokens drawn until it answers; with no server left, they are cleared.
-    fn pull_tokens(&mut self, buffer_id: BufferId, buffers: &BufferStore, dispatch: &DispatchBus) {
+    fn pull_tokens(&mut self, buffer_id: BufferId, buffers: &BufferReads, dispatch: &DispatchBus) {
         let Some(buffer_arc) = buffers.get(buffer_id) else {
             return;
         };
@@ -297,7 +300,7 @@ impl LspPlugin {
     pub(crate) fn on_tokens_resolved(
         &mut self,
         resolved: &ResolvedTokens,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         self.take_tokens(resolved, ctx.buffers());
         if self.tokens.any_due() {
@@ -307,7 +310,7 @@ impl LspPlugin {
     }
 
     /// Holds on to an answer and, if it describes the text as it is, draws it.
-    fn take_tokens(&mut self, resolved: &ResolvedTokens, buffers: &BufferStore) {
+    fn take_tokens(&mut self, resolved: &ResolvedTokens, buffers: &BufferReads) {
         let Some(state) = self.tokens.by_buffer.get_mut(&resolved.buffer_id) else {
             return;
         };
@@ -397,7 +400,7 @@ impl LspPlugin {
     pub(crate) fn on_tokens_stale(
         &mut self,
         stale: &StaleTokens,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         self.mark_stale_by(&stale.server);
         self.settling.arm(ctx.dispatch());
@@ -453,7 +456,7 @@ mod tests {
     /// A plugin tracking one buffer against `servers`, all of which offer tokens.
     struct Fixture {
         plugin: LspPlugin,
-        buffers: Arc<BufferStore>,
+        buffers: BufferReads,
         buffer_id: BufferId,
     }
 
@@ -465,11 +468,10 @@ mod tests {
     }
 
     fn fixture(text: &str, servers: &[ServerKey]) -> Fixture {
-        let buffers = Arc::new(BufferStore::new());
         let buffer =
             Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer");
         let buffer_id = buffer.id;
-        buffers.insert(buffer);
+        let buffers = crate::tests::reads_holding(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.lean", servers.to_vec());
         plugin.sent.insert("/work/a.lean".into(), Held { text: Rope::from_str(text), version: 0 });
@@ -662,7 +664,7 @@ mod tests {
         let (first, second) = (key("lean"), key("other"));
         let mut fixture = fixture("foo bar\n", &[first.clone(), second.clone()]);
         fixture.plugin.tokens.offers.remove(&first);
-        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+        let (buffers, dispatch) = (fixture.buffers.clone(), crate::tests::silent());
 
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
         assert_eq!(owner(&fixture), Some(&second));
@@ -687,7 +689,7 @@ mod tests {
     fn a_server_that_stops_hands_its_buffers_on() {
         let (first, second) = (key("lean"), key("other"));
         let mut fixture = fixture("foo bar\n", &[first.clone(), second.clone()]);
-        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+        let (buffers, dispatch) = (fixture.buffers.clone(), crate::tests::silent());
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
         let epoch = fixture.epoch();
         let drawn = fixture.tokens("1", &[(0, 3)]);
@@ -707,7 +709,7 @@ mod tests {
     fn a_server_that_cannot_answer_for_tokens_it_inherited_clears_them() {
         let (first, second) = (key("lean"), key("other"));
         let mut fixture = fixture("foo bar\n", &[first.clone(), second.clone()]);
-        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+        let (buffers, dispatch) = (fixture.buffers.clone(), crate::tests::silent());
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
         let epoch = fixture.epoch();
         let id = fixture.plugin.tokens.by_buffer[&fixture.buffer_id].in_flight.expect("asked");
@@ -726,7 +728,7 @@ mod tests {
     fn tokens_are_not_asked_for_text_the_servers_have_not_been_told_of() {
         let server = key("lean");
         let mut fixture = fixture("foo\n", std::slice::from_ref(&server));
-        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+        let (buffers, dispatch) = (fixture.buffers.clone(), crate::tests::silent());
 
         fixture.type_over(3, 3, "d");
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
@@ -741,7 +743,7 @@ mod tests {
         let mut fixture = fixture("foo\n", std::slice::from_ref(&server));
         let ranged = Offer { request: TokensRequest::Range, ..offer(true) };
         fixture.plugin.tokens.offers.insert(server.clone(), ranged);
-        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+        let (buffers, dispatch) = (fixture.buffers.clone(), crate::tests::silent());
 
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
 
@@ -752,7 +754,7 @@ mod tests {
     fn with_no_server_left_the_tokens_are_cleared() {
         let server = key("lean");
         let mut fixture = fixture("foo bar\n", std::slice::from_ref(&server));
-        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+        let (buffers, dispatch) = (fixture.buffers.clone(), crate::tests::silent());
         let epoch = fixture.epoch();
         let drawn = fixture.tokens("1", &[(0, 3)]);
         fixture.answer(&server, 1, epoch, drawn);

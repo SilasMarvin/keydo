@@ -17,14 +17,17 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::chars;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -37,13 +40,10 @@ use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::popup::PROMPT_Z;
 use keydo_core::tui::popup::PopupFrame;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
+use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use serde::Deserialize;
@@ -95,20 +95,14 @@ impl RenamePrompt {
 
     fn commit(
         &mut self,
-        widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         let new_name = self.input.text();
-        if let Some(mut window) = ctx.current_window() {
-            window.remove_widget(widget_id);
-        }
+        ctx.remove();
         if new_name.is_empty() || new_name == self.current {
             return Ok(WidgetActionOutcome::Done);
         }
-        let Some(window_id) = ctx.current_window_id() else {
-            return Ok(WidgetActionOutcome::Done);
-        };
         let request = ActionRequest::typed_plugin::<RequestRename, _>(RenameArgs {
             buffer_id: self.buffer_id,
             uri: self.uri.clone(),
@@ -117,32 +111,25 @@ impl RenamePrompt {
             new_name,
         })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(window_id, invocation);
+            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
         }
         Ok(WidgetActionOutcome::Done)
     }
 
     fn cancel(
         &mut self,
-        widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
-        if let Some(mut window) = ctx.current_window() {
-            window.remove_widget(widget_id);
-        }
+        ctx.remove();
         Ok(WidgetActionOutcome::Done)
     }
 }
 
 impl Renderable for RenamePrompt {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let theme = ctx.runtime().theme();
         PopupFrame::block(theme).title(" Rename to ").render(area, buf);
         let style = theme.get("ui.text");
@@ -150,34 +137,21 @@ impl Renderable for RenamePrompt {
         let inner = PopupFrame::inner(area);
         self.input.render_with(inner, buf, |_| Line::from(Span::styled(text, style)));
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
 }
 
 impl Focusable for RenamePrompt {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
         self.input.cursor(PopupFrame::inner(area))
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
         self.input.edit(input, &ctx.config().editor);
     }
 }
 
 impl Floatable for RenamePrompt {
-    fn place(
-        &self,
-        space: FloatSpace<'_>,
-        _ctx: &ViewContext,
-        _: CurrentWidgetContext,
-    ) -> Option<Rect> {
-        Some(centered(space.full))
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+        Some(centered(ctx.window_area()))
     }
 }
 
@@ -228,6 +202,7 @@ pub(crate) struct RenameResolved;
 
 impl KeydoEvent for RenameResolved {
     type Payload = ResolvedEdit;
+    type Scope = Global;
 }
 
 /// Opens the prompt. Nothing is sent until a name is typed.
@@ -245,17 +220,15 @@ impl KeydoAction for Rename {
 keydo_core::register_action!(Rename, crate::LspPlugin::rename);
 
 pub(crate) fn open(
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, InWindow>,
     buffer_id: BufferId,
     uri: String,
     position: Position,
     current: String,
-) -> anyhow::Result<()> {
+) {
     let prompt = RenamePrompt::new(buffer_id, uri, position, current);
-    let Some(mut window) = ctx.current_window() else { return Ok(()) };
-    let handle = window.add_floating_focus::<RenameMode>(prompt, PROMPT_Z);
-    window.set_focus(handle);
-    Ok(())
+    let handle = ctx.add_floating_focus::<RenameMode>(prompt, PROMPT_Z);
+    ctx.set_focus(handle);
 }
 
 pub(crate) struct CommitRename;
@@ -291,14 +264,12 @@ impl LspPlugin {
     pub(crate) fn rename(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
-        let Some(buffer_id) = ctx.window(window_id).and_then(|window| window.active_buffer_id())
-        else {
+        let Some(buffer_id) = ctx.active_buffer_id() else {
             return Ok(PluginActionOutcome::Done);
         };
-        let Some(at) = self.selected(window_id, buffer_id, ctx) else {
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
@@ -322,7 +293,7 @@ impl LspPlugin {
             None => String::new(),
         };
 
-        open(ctx, buffer_id, uri, at.position, current)?;
+        open(ctx, buffer_id, uri, at.position, current);
         Ok(PluginActionOutcome::Done)
     }
 
@@ -330,7 +301,7 @@ impl LspPlugin {
     pub(crate) fn request_rename(
         &mut self,
         payload: &ParsedActionParams<RenameArgs>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         let request = &payload.params;
         let Some(buffer_arc) = ctx.buffers().get(request.buffer_id) else {
@@ -403,7 +374,6 @@ mod tests {
     use std::sync::Mutex;
 
     use keydo_core::action::ActionId;
-    use keydo_core::action::ActionRegistryBuilder;
     use keydo_core::buffer::core::Buffer as TextBuffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::dispatch::DispatchBus;
@@ -413,14 +383,12 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::window::Handle;
     use keydo_core::window::WindowId;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
-
-    // Not mounted: the stage window has no widget with this id to remove.
-    const WIDGET: WidgetId = 9_999;
 
     /// Keeps every message a handler put on the bus.
     #[derive(Default)]
@@ -436,15 +404,25 @@ mod tests {
 
     /// A stage whose dispatches `recorder` keeps, with the rename action registered.
     fn stage(recorder: &Arc<Recorder>) -> Stage {
-        let mut env = runtime::env(EditorConfig::default());
-        let mut actions = ActionRegistryBuilder::new();
-        actions.register_plugin_action::<RequestRename>().expect("the rename registers");
-        env.actions = Arc::new(actions.finish().expect("an action registry"));
+        let env = runtime::env(EditorConfig::default());
         let text = TextBuffer::builder()
             .from_rope("rename", Rope::from_str("let compute = 1;\n"))
             .build()
             .expect("buffer");
-        Stage::new(env, text, Arc::clone(recorder) as Arc<dyn DispatchSink>)
+        let mut stage = Stage::new(env, text, Arc::clone(recorder) as Arc<dyn DispatchSink>);
+        stage.register_actions(|actions| {
+            actions.register_plugin_action::<RequestRename>().expect("the rename registers");
+        });
+        stage
+    }
+
+    /// Mounts `prompt` in `stage`'s window, the way the rename action does.
+    fn mounted(stage: &mut Stage, prompt: RenamePrompt) -> Handle<RenamePrompt> {
+        stage.handle(|ctx| ctx.add_floating_focus::<RenameMode>(prompt, PROMPT_Z))
+    }
+
+    fn open_prompts(stage: &Stage) -> usize {
+        stage.read_only(|ctx| ctx.read_all::<RenamePrompt>().count())
     }
 
     /// Every rename asked of `window`, in order.
@@ -511,9 +489,11 @@ mod tests {
         prompt.input.set_text("calculate");
         let recorder = Arc::new(Recorder::default());
         let mut stage = stage(&recorder);
+        let prompt = mounted(&mut stage, prompt);
 
-        stage.handle(|ctx| prompt.commit(WIDGET, &(), ctx)).expect("the prompt closed");
+        stage.act_on(prompt, |prompt, ctx| prompt.commit(&(), ctx)).expect("committed");
 
+        assert_eq!(open_prompts(&stage), 0, "the prompt closed");
         let [asked] = renames(&recorder, stage.window().id).try_into().expect("one rename");
         assert_eq!(asked.new_name, "calculate");
         assert_eq!((asked.buffer_id, asked.uri.as_str()), (7, "file:///w/a.rs"));
@@ -522,12 +502,13 @@ mod tests {
 
     #[test]
     fn the_name_the_symbol_already_has_is_not_a_rename() {
-        let mut prompt = prompt("compute");
         let recorder = Arc::new(Recorder::default());
         let mut stage = stage(&recorder);
+        let prompt = mounted(&mut stage, prompt("compute"));
 
-        stage.handle(|ctx| prompt.commit(WIDGET, &(), ctx)).expect("the prompt closed");
+        stage.act_on(prompt, |prompt, ctx| prompt.commit(&(), ctx)).expect("committed");
 
+        assert_eq!(open_prompts(&stage), 0, "the prompt closed");
         assert!(
             renames(&recorder, stage.window().id).is_empty(),
             "the prompt opens on the current name"
@@ -540,9 +521,11 @@ mod tests {
         prompt.input.set_text("");
         let recorder = Arc::new(Recorder::default());
         let mut stage = stage(&recorder);
+        let prompt = mounted(&mut stage, prompt);
 
-        stage.handle(|ctx| prompt.commit(WIDGET, &(), ctx)).expect("the prompt closed");
+        stage.act_on(prompt, |prompt, ctx| prompt.commit(&(), ctx)).expect("committed");
 
+        assert_eq!(open_prompts(&stage), 0, "the prompt closed");
         assert!(
             renames(&recorder, stage.window().id).is_empty(),
             "nothing typed is nothing to rename to"
@@ -557,10 +540,7 @@ mod tests {
             .expect("buffer");
         let env = runtime::env(EditorConfig::default());
         let mut stage = Stage::new(env, text, Arc::new(NoopDispatchSink));
-        stage.handle(|ctx| {
-            let mut window = ctx.current_window().expect("a window");
-            window.add_floating_focus::<RenameMode>(prompt("compute"), PROMPT_Z);
-        });
+        mounted(&mut stage, prompt("compute"));
 
         let rows = stage.draw();
 

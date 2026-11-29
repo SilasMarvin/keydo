@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 
+use keydo_core::context::Global;
 use keydo_core::event::KeydoEvent;
 
 /// A server changed state: started, finished loading, failed, or ended. Handlers forget servers
@@ -15,6 +16,7 @@ pub struct ServerStatusChanged;
 
 impl KeydoEvent for ServerStatusChanged {
     type Payload = ();
+    type Scope = Global;
 }
 
 /// One `$/progress` stream in flight.
