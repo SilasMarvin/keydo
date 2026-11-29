@@ -14,7 +14,9 @@ use keydo_core::attachment::AttachmentTarget;
 use keydo_core::attachment::Lifetime;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::history::RevisionId;
 use keydo_core::mark::MarkId;
 use keydo_core::mark::MarkNamespace;
@@ -25,7 +27,6 @@ use keydo_core::selection::Selection;
 use keydo_core::transaction::Assoc;
 use keydo_core::transaction::Change;
 use keydo_core::transaction::Transaction;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 use parking_lot::RwLock;
 use ropey::Rope;
@@ -112,7 +113,7 @@ impl SnippetSession {
         &mut self,
         editor: &mut Editor,
         _: &(),
-        _: &mut dyn ExecutionContext,
+        _: &mut CtxMut<'_, Of<Editor>>,
     ) -> AttachmentActionResult {
         Ok(self.go(editor, self.current + 1))
     }
@@ -121,7 +122,7 @@ impl SnippetSession {
         &mut self,
         editor: &mut Editor,
         _: &(),
-        _: &mut dyn ExecutionContext,
+        _: &mut CtxMut<'_, Of<Editor>>,
     ) -> AttachmentActionResult {
         Ok(self.go(editor, self.current.saturating_sub(1)))
     }
@@ -194,7 +195,7 @@ impl Attachment for SnippetSession {
     type Widget = Editor;
 
     /// Ends once the cursor leaves its tabstops, the snippet is undone, or its buffer is not shown.
-    fn settle(&mut self, editor: &mut Editor, _: &mut dyn ExecutionContext) -> AttachmentFlow {
+    fn settle(&mut self, editor: &mut Editor, _: &mut CtxMut<'_, Of<Editor>>) -> AttachmentFlow {
         let buffer_id = self.buffer.read().id;
         let shown = editor.document.buffer.read();
         let cursor = (shown.id == buffer_id)
@@ -207,7 +208,7 @@ impl Attachment for SnippetSession {
     }
 
     /// Takes the session's tabstops out of the buffer.
-    fn detached(self, _: &mut dyn ExecutionContext) {
+    fn detached(self, _: &mut CtxMut<'_, InWindow>) {
         self.buffer.write().marks.get_mut::<Tabstops>().retain(|_, mark| mark.session != self.id);
     }
 }
@@ -215,11 +216,10 @@ impl Attachment for SnippetSession {
 /// Applies sorted `changes` as one edit, the one at `at` inserting `snippet`; false if refused.
 pub fn insert(
     editor: &mut Editor,
-    editor_id: WidgetId,
     mut changes: Vec<Change>,
     at: usize,
     snippet: &Snippet,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> bool {
     let (transaction, expansion, landed) = {
         let buffer = editor.document.buffer.read();
@@ -263,10 +263,8 @@ pub fn insert(
     let order: Vec<u32> = expansion.tabstops.iter().map(|tabstop| tabstop.number).collect();
     let first =
         selection(spans.iter().filter(|(number, _)| *number == order[0]).map(|(_, span)| *span));
-    let anchor = ctx
-        .current_window()
-        .and_then(|window| window.focused_widget().typed::<Editor>())
-        .filter(|anchor| anchor.handle.id().widget_id() == editor_id);
+    let anchor =
+        ctx.focused_widget().typed::<Editor>().filter(|anchor| anchor.handle() == ctx.handle());
     let (Some(anchor), true) = (anchor, order.len() > 1) else {
         // With no session to move between the tabstops, the cursor goes to the last.
         let last = order.last().copied().unwrap_or(0);
@@ -293,9 +291,7 @@ pub fn insert(
         order,
         current: 0,
     };
-    if let Some(mut window) = ctx.current_window() {
-        window.attach(anchor, session, Lifetime::WhileInMode);
-    }
+    ctx.attach(anchor, session, Lifetime::WhileInMode);
     true
 }
 
