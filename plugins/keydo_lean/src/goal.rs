@@ -149,7 +149,11 @@ impl LeanPlugin {
     }
 
     /// Docks the window's panel if it has none, and asks about `at`.
-    fn ask_goals(&mut self, at: At, ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
+    pub(crate) fn ask_goals(
+        &mut self,
+        at: At,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         if !self.panels.contains_key(&window_id) {
             let panel = GoalPanel { markdown: markdown(None, None), ..GoalPanel::default() };
@@ -218,7 +222,7 @@ impl LeanPlugin {
 }
 
 /// The buffer the window's main editor shows, its version, and the primary cursor.
-fn cursor_of(ctx: Ctx<'_, InWindow>) -> Option<At> {
+pub(crate) fn cursor_of(ctx: Ctx<'_, InWindow>) -> Option<At> {
     let editor = ctx.read_main::<Editor>()?;
     let document = editor.document();
     let buffer_id = ctx.active_buffer_id()?;

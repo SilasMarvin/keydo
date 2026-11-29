@@ -1,10 +1,11 @@
-//! Lean beyond what any language server gives: the goals at the cursor, and which lines the
-//! server is still checking.
+//! Lean beyond what any language server gives: the goals at the cursor, which lines the server
+//! is still checking, and restarting a file whose imports changed.
 //!
 //! Both come from the server named `lean` in `languages.toml`, through `keydo_lsp`.
 
 pub mod goal;
 pub mod progress;
+pub mod restart;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -118,10 +119,13 @@ mod tests {
     use keydo_lsp::extension::Answered;
     use keydo_lsp::extension::Ask;
     use keydo_lsp::extension::AskServer;
+    use keydo_lsp::extension::Reopen;
+    use keydo_lsp::extension::ReopenDocuments;
     use serde_json::json;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::restart::Restart;
 
     /// The plugin over one window showing a Lean file holding `text`.
     struct Fixture {
@@ -166,6 +170,11 @@ mod tests {
         /// What the plugin asked `keydo_lsp` since last looked.
         fn asked(&self) -> Vec<Arc<Ask>> {
             self.recorder.take_actions_of::<AskServer>()
+        }
+
+        fn restart(&mut self, restart: Restart) {
+            let plugin = self.plugged.plugin();
+            self.stage.handle(|ctx| plugin.restart_file(&restart, ctx)).expect("restarted");
         }
 
         fn answer(&mut self, channel: &str, at: usize, result: serde_json::Value) {
@@ -222,5 +231,22 @@ mod tests {
         fixture.move_to(25);
 
         assert!(fixture.asked().is_empty());
+    }
+
+    #[test]
+    fn a_restart_reopens_the_file_and_asks_for_its_goals_again() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.move_to(25);
+        let _first = fixture.asked();
+
+        fixture.restart(Restart::Current);
+
+        let reopened = fixture.recorder.take_actions_of::<ReopenDocuments>();
+        let asked = fixture.asked().len();
+        assert_eq!(
+            reopened,
+            [Arc::new(Reopen { server: "lean".into(), buffer_ids: vec![fixture.buffer_id()] })]
+        );
+        assert_eq!(asked, 2, "goals and expected type, asked after the reopen");
     }
 }
