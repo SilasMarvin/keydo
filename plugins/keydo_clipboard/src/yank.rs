@@ -2,11 +2,13 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::Of;
+use keydo_core::context::Windowed;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::register_widget_action_in;
 use keydo_core::server::ServerAction;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::ClipboardCache;
@@ -59,9 +61,8 @@ register_widget_action_in!(YankToSystemPrimary, *, yank_to_system_primary);
 
 fn yank_to_register(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     yank_into_register(editor, ctx);
     Ok(WidgetActionOutcome::Done)
@@ -69,9 +70,8 @@ fn yank_to_register(
 
 fn yank_to_system_clipboard(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     yank_to_system(editor, ctx, ClipboardTarget::System);
     Ok(WidgetActionOutcome::Done)
@@ -79,16 +79,15 @@ fn yank_to_system_clipboard(
 
 fn yank_to_system_primary(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     yank_to_system(editor, ctx, ClipboardTarget::Primary);
     Ok(WidgetActionOutcome::Done)
 }
 
 /// Copy the selection into the yank register, one value per range.
-pub fn yank_into_register(editor: &Editor, ctx: &mut dyn ExecutionContext) {
+pub fn yank_into_register<S: CtxScope>(editor: &Editor, ctx: &mut CtxMut<'_, S>) {
     let values = selection_values(editor);
     if values.iter().all(String::is_empty) {
         return;
@@ -103,7 +102,7 @@ pub fn yank_into_register(editor: &Editor, ctx: &mut dyn ExecutionContext) {
 ///
 /// Fire-and-forget: reaching the clipboard means spawning a process or a round trip to the client,
 /// and the user should not wait on either before their next keystroke is handled.
-fn yank_to_system(editor: &Editor, ctx: &mut dyn ExecutionContext, target: ClipboardTarget) {
+fn yank_to_system<S: Windowed>(editor: &Editor, ctx: &mut CtxMut<'_, S>, target: ClipboardTarget) {
     // Multiple cursors have no faithful representation in a system clipboard, which holds one
     // flat string. Joining with newlines seems sensible. Native, not the buffer's: this text may
     // be leaving keydo for other applications on this machine.
@@ -115,9 +114,9 @@ fn yank_to_system(editor: &Editor, ctx: &mut dyn ExecutionContext, target: Clipb
     write_to_system_clipboard(content, ctx, target);
 }
 
-pub fn write_to_system_clipboard<T: ToString>(
+pub fn write_to_system_clipboard<T: ToString, S: Windowed>(
     content: T,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, S>,
     target: ClipboardTarget,
 ) {
     let content = content.to_string();
@@ -128,7 +127,7 @@ pub fn write_to_system_clipboard<T: ToString>(
         globals.get_or_default::<ClipboardCache>().set(target, content.clone());
     }
 
-    let Some(window_id) = ctx.current_window_id() else { return };
+    let window_id = ctx.window_id();
     let dispatch = ctx.dispatch().clone();
     spawn("keydo.clipboard-write", move || match provider().write(&content, target) {
         Ok(WriteOutcome::Written) => {}

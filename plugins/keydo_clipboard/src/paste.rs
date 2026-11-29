@@ -3,7 +3,9 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::get_line_ending_of_str;
 use keydo_core::line_ending::normalize_line_endings;
@@ -13,7 +15,6 @@ use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::Transaction;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 use ropey::Rope;
 use ropey::RopeSlice;
@@ -61,9 +62,8 @@ macro_rules! paste_action {
         const _: () = {
             fn handler(
                 editor: &mut Editor,
-                _widget_id: WidgetId,
                 _payload: &(),
-                ctx: &mut dyn ExecutionContext,
+                ctx: &mut CtxMut<'_, Of<Editor>>,
             ) -> WidgetActionResult<Editor> {
                 paste_from(editor, ctx, $source, $placement);
                 Ok(WidgetActionOutcome::Done)
@@ -157,7 +157,7 @@ paste_action!(
 
 fn paste_from(
     editor: &mut Editor,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
     source: PasteSource,
     placement: PastePlacement,
 ) {
@@ -167,7 +167,11 @@ fn paste_from(
     }
 }
 
-fn paste_register(editor: &mut Editor, ctx: &mut dyn ExecutionContext, placement: PastePlacement) {
+fn paste_register(
+    editor: &mut Editor,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+    placement: PastePlacement,
+) {
     let Some((values, linewise)) = ctx.read_global_extensions().and_then(|globals| {
         let register = globals.get::<YankRegister>()?;
         Some((register.values().to_vec(), register.is_linewise()))
@@ -185,7 +189,7 @@ fn paste_register(editor: &mut Editor, ctx: &mut dyn ExecutionContext, placement
 /// bounded by `READ_TIMEOUT` so a wedged selection owner cannot hold the loop.
 fn paste_system(
     editor: &mut Editor,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
     target: ClipboardTarget,
     placement: PastePlacement,
 ) {
@@ -200,14 +204,14 @@ fn paste_system(
         Err(ClipboardError::ReadingNotSupported { provider }) => {
             // The normal state of every SSH session, not a failure worth surfacing.
             tracing::debug!(%provider, "Clipboard provider cannot read; using the local cache");
-            cached(ctx, target)
+            cached(ctx.read_only(), target)
         }
         Err(err) => {
             tracing::error!(
                 provider = %provider().name(),
                 "Failed to read the clipboard, using the local cache: {err}"
             );
-            cached(ctx, target)
+            cached(ctx.read_only(), target)
         }
     };
 
@@ -220,7 +224,7 @@ fn paste_system(
 }
 
 /// What keydo last put on `target`, for the providers that cannot read it back.
-fn cached(ctx: &dyn ExecutionContext, target: ClipboardTarget) -> String {
+fn cached(ctx: Ctx<'_, Of<Editor>>, target: ClipboardTarget) -> String {
     ctx.read_global_extensions()
         .and_then(|globals| Some(globals.get::<ClipboardCache>()?.get(target).to_string()))
         .unwrap_or_default()
