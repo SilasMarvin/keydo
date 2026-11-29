@@ -15,7 +15,10 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::keymap::LayerId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -29,9 +32,8 @@ use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::theme;
+use keydo_core::tui::popup;
 use keydo_core::tui::popup::PROMPT_Z;
-use keydo_core::tui::widget::FloatSpace;
-use keydo_core::tui::widget::WidgetId;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
@@ -84,8 +86,13 @@ pub(crate) fn items(names: Vec<String>, current: &str) -> Vec<ThemeItem> {
 }
 
 /// Where the picker goes: the top right of the window, as tall as its matches.
-pub(crate) fn place(space: &FloatSpace<'_>, rows: u16) -> Rect {
-    space.top_right(Size { width: WIDTH, height: rows.min(MAX_HEIGHT) })
+fn place(ctx: Ctx<'_, InWindow>, rows: u16) -> Rect {
+    corner(ctx.main_area(), rows)
+}
+
+/// The top right of `main`, `rows` tall up to [`MAX_HEIGHT`].
+pub(crate) fn corner(main: Rect, rows: u16) -> Rect {
+    popup::top_right(main, Size { width: WIDTH, height: rows.min(MAX_HEIGHT) })
 }
 
 #[derive(Default)]
@@ -100,7 +107,7 @@ impl ThemePickerPlugin {
     }
 
     /// Floats the theme list in the top right of the current window.
-    pub fn open(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         if self.open.swap(true, Ordering::AcqRel) {
             let notice = Notification::info("A theme picker is already open");
             ctx.dispatch().dispatch_event::<UserNotification>(notice);
@@ -127,8 +134,7 @@ impl ThemePickerPlugin {
         widget.select(|item| item.current);
         widget.set_placement(Box::new(place));
 
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        widget.open_floating::<ThemePickerMode>(&mut window, PROMPT_Z)?;
+        widget.open_floating::<ThemePickerMode>(ctx, PROMPT_Z);
         Ok(PluginActionOutcome::Done)
     }
 }
@@ -136,17 +142,14 @@ impl ThemePickerPlugin {
 /// Keeps the session in the selected theme, and closes the picker.
 fn pick(
     picker: &mut ThemePicker,
-    widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<ThemePicker>>,
 ) -> WidgetActionResult<ThemePicker> {
     if let Some(item) = picker.selected_item() {
         picker.state_mut().keep(&item.name);
     }
     picker.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
+    ctx.remove();
     Ok(WidgetActionOutcome::Done)
 }
 

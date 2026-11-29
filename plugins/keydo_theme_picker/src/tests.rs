@@ -8,12 +8,11 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Recorder;
-use keydo_core::tui::widget::FloatSpace;
 use keydo_picker::PickerState;
 
 use crate::ThemeItem;
+use crate::corner;
 use crate::items;
-use crate::place;
 use crate::trial::ThemeTrial;
 
 fn trial(original: &str) -> (ThemeTrial, Arc<Recorder>, Arc<AtomicBool>) {
@@ -30,7 +29,7 @@ fn item(name: &str) -> ThemeItem {
 /// The theme each change the trial asked for draws the session in, in order.
 fn themes_asked(recorder: &Recorder) -> Vec<String> {
     let mut config =
-        GlobalConfig::clone(&runtime::env(EditorConfig::default()).live_config.load().config);
+        GlobalConfig::clone(&runtime::env(EditorConfig::default()).live_config().load().config);
     let changes = recorder.take_configures();
     changes
         .iter()
@@ -98,15 +97,10 @@ fn a_pick_asks_for_the_original_and_then_the_theme_and_stays() {
 
 #[test]
 fn the_picker_sits_in_the_top_right_as_tall_as_its_matches() {
-    let space =
-        FloatSpace { main: Rect::new(0, 1, 100, 38), ..FloatSpace::bare(Rect::new(0, 0, 100, 40)) };
-
-    assert_eq!(place(&space, 7), Rect::new(64, 1, 36, 7));
+    assert_eq!(corner(Rect::new(0, 1, 100, 38), 7), Rect::new(64, 1, 36, 7));
 }
 
 #[test]
 fn a_long_list_scrolls_rather_than_growing_past_its_most_rows() {
-    let space = FloatSpace::bare(Rect::new(0, 0, 100, 40));
-
-    assert_eq!(place(&space, 53).height, 15);
+    assert_eq!(corner(Rect::new(0, 0, 100, 40), 53).height, 15);
 }
