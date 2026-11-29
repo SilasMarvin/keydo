@@ -10,7 +10,8 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::context::open_buffer_from_url_at;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::anyhow::Context as _;
@@ -82,14 +83,14 @@ register_action!(OpenFile, open_file);
 
 fn open_file(
     params: &ParsedActionParams<OpenFileArgs>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, InWindow>,
 ) -> PluginActionResult {
     let url = parse_open_url(&params.params)?;
     let (line, column) = match params.params.position {
         Some(pos) => (Some(pos.line), pos.column),
         None => (None, None),
     };
-    let here = main_location(ctx);
+    let here = Location::main(ctx.read_only());
     let handle = open_buffer_from_url_at(ctx, url, line, column)?;
     if let Some(here) = here
         && (here.buffer != handle.id() || line.is_some())
@@ -126,26 +127,21 @@ register_action!(ShowBuffer, show_buffer);
 
 fn show_buffer(
     params: &ParsedActionParams<ShowBufferArgs>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, InWindow>,
 ) -> PluginActionResult {
     let buffer_id = params.params.buffer_id;
     let handle = ctx
         .buffers()
         .lease(buffer_id)
         .with_context(|| format!("Buffer {buffer_id} is not open"))?;
-    let here = main_location(ctx);
-    let mut window = ctx.current_window().context("No window to show the buffer in")?;
-    window.set_active_buffer(handle);
+    let here = Location::main(ctx.read_only());
+    ctx.set_active_buffer(handle);
     if let Some(here) = here
         && here.buffer != buffer_id
     {
         keydo_jump_list::push(ctx, here);
     }
     Ok(PluginActionOutcome::Done)
-}
-
-fn main_location(ctx: &mut dyn ExecutionContext) -> Option<Location> {
-    ctx.current_window().and_then(|window| Location::main(&window))
 }
 
 #[cfg(test)]
@@ -190,7 +186,7 @@ mod tests {
     #[test]
     fn showing_another_buffer_records_a_jump() {
         let mut stage = stage();
-        let other = stage.env().buffers.insert(memory("other"));
+        let other = stage.env().buffers().insert(memory("other"));
 
         assert_eq!(jumps_after_showing(&mut stage, other.id()), 1);
     }

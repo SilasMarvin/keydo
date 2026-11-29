@@ -5,9 +5,11 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -43,18 +45,14 @@ register_action!(RefreshAll, refresh_all);
 
 fn refresh_buffer(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     document::refresh::refresh_buffer(&editor.document.buffer, ctx.runtime(), ctx.dispatch());
     Ok(WidgetActionOutcome::Done)
 }
 
-fn refresh_all(
-    _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginActionResult {
+fn refresh_all(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
     let dispatch = ctx.dispatch();
     let runtime = ctx.runtime();
     for buffer in ctx.buffers().values() {

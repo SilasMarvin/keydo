@@ -8,7 +8,8 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::config::GlobalConfig;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_action;
 use keydo_core::settings::SettingAction;
@@ -67,7 +68,7 @@ fn replace<T: PartialEq>(field: &mut T, value: T) -> bool {
 }
 
 /// Sends the change `A` makes with `params` to the runner.
-fn set<A: SettingAction>(params: &A::Params, ctx: &mut dyn ExecutionContext) -> PluginActionResult
+fn set<A: SettingAction>(params: &A::Params, ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult
 where
     A::Params: Clone,
 {

@@ -11,7 +11,7 @@ use ropey::Rope;
 use super::*;
 
 fn config() -> GlobalConfig {
-    GlobalConfig::clone(&runtime::env(EditorConfig::default()).live_config.load().config)
+    GlobalConfig::clone(&runtime::env(EditorConfig::default()).live_config().load().config)
 }
 
 fn argv(words: &[&str]) -> Vec<String> {

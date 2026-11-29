@@ -5,9 +5,11 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document::save;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -41,18 +43,14 @@ register_action!(SaveAll, save_all);
 
 fn save_buffer(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     editor.document.save_buffer(ctx.dispatch().clone());
     Ok(WidgetActionOutcome::Done)
 }
 
-fn save_all(
-    _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginActionResult {
+fn save_all(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
     let dispatch = ctx.dispatch().clone();
     let buffers = ctx.buffers().values();
     for buffer in buffers {
