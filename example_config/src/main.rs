@@ -17,7 +17,10 @@ use keydo_core::command::LaunchMode;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
@@ -34,7 +37,6 @@ use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
@@ -173,7 +175,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .func(|ctx| {
             let mut command = Command::new("yazi");
             command.env("KEYDO_YAZI_CONTEXT", "picker");
-            command.run_in_pane(ctx, LaunchMode::Float)?;
+            command.run_in_pane(**ctx, LaunchMode::Float)?;
             Ok(())
         })
         .keys("e");
@@ -190,7 +192,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer
         .bind::<EditorInsert>()
         .func(|ctx| {
-            let window_id = ctx.current_window_id().context("j k runs in a window")?;
+            let window_id = ctx.window_id();
             let requests = [
                 ActionRequest::typed_widget::<ExitInsertMode, _>(())?,
                 ActionRequest::typed_widget::<SaveBuffer, _>(())?,
@@ -224,7 +226,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .func(|ctx| {
             let mut command = Command::new("yazi");
             command.env("KEYDO_YAZI_CONTEXT", "picker");
-            command.run_in_pane(ctx, LaunchMode::Float)?;
+            command.run_in_pane(**ctx, LaunchMode::Float)?;
             Ok(())
         })
         .keys("Leader e");
@@ -242,10 +244,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer
         .bind::<EditorNormal>()
         .func(|ctx| {
-            let buffer_id = ctx
-                .current_window()
-                .and_then(|window| window.active_buffer_id())
-                .context("Getting active buffer id")?;
+            let buffer_id = ctx.active_buffer_id().context("Getting active buffer id")?;
             let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
             let buffer = buffer_arc.read();
             let name = match &buffer.source {
@@ -332,7 +331,7 @@ impl Plugin for SavedToastPlugin {
 }
 
 impl SavedToastPlugin {
-    fn on_saved(&mut self, buffer_id: &BufferId, ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn on_saved(&mut self, buffer_id: &BufferId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
         let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
         let buffer = buffer.read();
         let BufferSource::File { path, .. } = &buffer.source else { return Ok(()) };
@@ -361,7 +360,7 @@ const HINT_ICON: &str = "";
 const POSITION_WIDTH: usize = 6;
 
 /// The mode block's style, resolved from the theme
-fn mode_style(ctx: &ViewContext<'_>) -> Style {
+fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
     let theme = ctx.runtime().theme();
     let scope = format!("ui.statusline.mode.{}", mode_text(ctx).to_lowercase());
     theme
@@ -379,13 +378,13 @@ fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> 
 
 /// The solid background painted across the whole bar: the theme's own status
 /// line style, so the bar follows the theme like every other block.
-fn bar_background(ctx: &ViewContext<'_>) -> Style {
+fn bar_background(ctx: Ctx<'_, InWindow>) -> Style {
     Style { bg: ctx.runtime().theme().get("ui.statusline").bg, ..Style::default() }
 }
 
 /// The accent used by the cursor blocks (as their background) and the branch
 /// (as its text color): the background of `ui.statusline.mode`.
-fn accent_style(ctx: &ViewContext<'_>) -> Style {
+fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
     ctx.runtime().theme().get("ui.statusline.mode")
 }
 
