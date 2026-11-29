@@ -15,6 +15,10 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::BindingInvocation;
@@ -48,11 +52,9 @@ use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::CurrentWidgetContext;
+use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::ActiveWidget;
@@ -240,8 +242,8 @@ fn action_is_available(
                 return false;
             };
             bindings.iter().any(|binding| {
-                binding.widget_type == active.widget_type
-                    && (binding.mode.is_none() || binding.mode == Some(active.mode))
+                binding.widget_type == active.widget_type()
+                    && (binding.mode.is_none() || binding.mode == Some(active.mode()))
             })
         }
         ActionKind::Attachment { attachment_type, .. } => attached.contains(attachment_type),
@@ -251,9 +253,8 @@ fn action_is_available(
 impl CommandPaletteWidget {
     fn accept(
         &mut self,
-        widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
+        ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         let Some(action_id) = self.selected_action_id() else {
             ctx.dispatch()
@@ -263,21 +264,12 @@ impl CommandPaletteWidget {
 
         let command_line = self.command_line_for_action(&action_id);
         let request = ActionRequest::command_line(command_line);
-        let origin = ctx.current_window().map(|window| window.origin().window_id);
         match request.resolve(ctx.action_registry()) {
             Ok(Some(invocation)) => {
-                if let Some(window_id) = origin {
-                    ctx.dispatch().dispatch_action_to(window_id, invocation);
-                }
-                if let Some(mut window) = ctx.current_window() {
-                    window.remove_widget(widget_id);
-                }
+                ctx.dispatch().dispatch_action_to(ctx.origin().window_id, invocation);
+                ctx.remove();
             }
-            Ok(None) => {
-                if let Some(mut window) = ctx.current_window() {
-                    window.remove_widget(widget_id);
-                }
-            }
+            Ok(None) => ctx.remove(),
             Err(err) => {
                 ctx.dispatch()
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
@@ -288,9 +280,8 @@ impl CommandPaletteWidget {
 
     fn select_next(
         &mut self,
-        _widget_id: WidgetId,
         _payload: &(),
-        _ctx: &mut dyn keydo_core::context::ExecutionContext,
+        _ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         let max = self.matches.len();
         if max == 0 {
@@ -302,9 +293,8 @@ impl CommandPaletteWidget {
 
     fn select_prev(
         &mut self,
-        _widget_id: WidgetId,
         _payload: &(),
-        _ctx: &mut dyn keydo_core::context::ExecutionContext,
+        _ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         if self.selected > 0 {
             self.selected -= 1;
@@ -314,9 +304,8 @@ impl CommandPaletteWidget {
 
     fn complete(
         &mut self,
-        _widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
+        ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         if self.apply_tab_completion() {
             self.update_matches(ctx.action_registry());
@@ -393,7 +382,7 @@ impl CommandPaletteWidget {
         if self.action_index.contains_key(first) { first.to_string() } else { trimmed.to_string() }
     }
 
-    fn build_input_line(&self, ctx: &ViewContext) -> Line<'static> {
+    fn build_input_line(&self, ctx: Ctx<'_, Of<Self>>) -> Line<'static> {
         let theme = ctx.runtime().theme();
         let base = theme.get("ui.text.focus");
         Line::from(vec![Span::styled(self.input.text(), base)])
@@ -467,13 +456,9 @@ impl ActionEntry {
 
 // TODO: Update this to use the keydo_picker
 impl Renderable for CommandPaletteWidget {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let outer = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
@@ -666,18 +651,10 @@ impl Renderable for CommandPaletteWidget {
             StatefulWidget::render(table, bindings_area, buf, &mut state);
         }
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
 }
 
 impl Focusable for CommandPaletteWidget {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
@@ -685,11 +662,7 @@ impl Focusable for CommandPaletteWidget {
         self.input.cursor(layout[0])
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
         if self.input.edit(input, &ctx.config().editor) {
             self.update_matches(ctx.action_registry());
             self.selected = 0;
@@ -710,30 +683,21 @@ impl CommandPalettePlugin {
         Self
     }
 
-    fn open(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
+    fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_command_palette.show");
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
         Ok(PluginActionOutcome::Done)
     }
 
-    fn show(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
-        let Some(window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let origin = *window.origin();
-        let origin_active = origin.active_widget.or(Some(window.focused_widget()));
-        let attached: Vec<TypeId> = match (origin_active, ctx.window(origin.window_id)) {
-            (Some(active), Some(window)) => window.live_attachment_types(active.id).collect(),
+    fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+        let origin = *ctx.origin();
+        let origin_active = origin.active_widget.or(Some(ctx.focused_widget()));
+        let attached: Vec<TypeId> = match (origin_active, ctx.window_by_id(origin.window_id)) {
+            (Some(host), Some(window)) => window.live_attachment_types(host.id()).collect(),
             _ => Vec::new(),
         };
         let widget = CommandPaletteWidget::new(
@@ -742,9 +706,8 @@ impl CommandPalettePlugin {
             origin_active,
             &attached,
         );
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let widget_handle = window.set_main_focus::<CommandPaletteMode>(widget);
-        window.set_focus(widget_handle);
+        let widget_handle = ctx.set_main_focus::<CommandPaletteMode>(widget);
+        ctx.set_focus(widget_handle);
         Ok(PluginActionOutcome::Done)
     }
 }
