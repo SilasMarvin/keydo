@@ -13,7 +13,7 @@ editor_action!(
     "Move Character Left",
     "Move the cursor left by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_left(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_char_left(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -22,7 +22,7 @@ editor_action!(
     "Move Character Right",
     "Move the cursor right by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_right(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_char_right(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -31,12 +31,12 @@ editor_action!(
     "Move Line Up",
     "Move the cursor up by one logical line; soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_line_up(
-        count(ctx),
+    |editor, ctx, area, mode| editor.move_line_up(
+        count(**ctx),
         Movement::Move,
         area,
         mode,
-        view
+        ctx.in_window()
     )
 );
 
@@ -46,12 +46,12 @@ editor_action!(
     "Move Line Down",
     "Move the cursor down by one logical line; soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_line_down(
-        count(ctx),
+    |editor, ctx, area, mode| editor.move_line_down(
+        count(**ctx),
         Movement::Move,
         area,
         mode,
-        view
+        ctx.in_window()
     )
 );
 
@@ -61,12 +61,12 @@ editor_action!(
     "Move Visual Line Up",
     "Move the cursor up by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_visual_line_up(
-        count(ctx),
+    |editor, ctx, area, mode| editor.move_visual_line_up(
+        count(**ctx),
         Movement::Move,
         area,
         mode,
-        view
+        ctx.in_window()
     )
 );
 
@@ -76,12 +76,12 @@ editor_action!(
     "Move Visual Line Down",
     "Move the cursor down by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_visual_line_down(
-        count(ctx),
+    |editor, ctx, area, mode| editor.move_visual_line_down(
+        count(**ctx),
         Movement::Move,
         area,
         mode,
-        view
+        ctx.in_window()
     )
 );
 
@@ -91,7 +91,7 @@ editor_action!(
     "Move Next Word Start",
     "Select up to the start of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_start(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_next_word_start(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -100,7 +100,7 @@ editor_action!(
     "Move Previous Word Start",
     "Select back to the start of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_start(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_word_start(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -109,7 +109,7 @@ editor_action!(
     "Move Next Word End",
     "Select up to the end of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_end(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_next_word_end(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -118,7 +118,7 @@ editor_action!(
     "Move Previous Word End",
     "Select back to the end of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_end(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_word_end(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -127,7 +127,7 @@ editor_action!(
     "Move Next Long Word Start",
     "Select up to the start of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_start(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_next_long_word_start(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -136,7 +136,7 @@ editor_action!(
     "Move Previous Long Word Start",
     "Select back to the start of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_start(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_long_word_start(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -145,7 +145,7 @@ editor_action!(
     "Move Next Long Word End",
     "Select up to the end of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_end(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_next_long_word_end(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -154,7 +154,7 @@ editor_action!(
     "Move Previous Long Word End",
     "Select back to the end of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_end(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_long_word_end(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -163,7 +163,7 @@ editor_action!(
     "Move Next Paragraph",
     "Select up to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| editor.move_next_paragraph(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_next_paragraph(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -172,7 +172,7 @@ editor_action!(
     "Move Previous Paragraph",
     "Select back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| editor.move_prev_paragraph(count(ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_paragraph(count(**ctx), Movement::Move)
 );
 
 editor_action!(
@@ -218,8 +218,8 @@ editor_action!(
     "Move the cursor to the beginning of the file, or to line <count>.",
     "Movement",
     |editor, ctx| {
-        let count = ctx.current_window().and_then(|window| window.pending_keys().count);
-        keydo_jump_list::jump(ctx, editor, |editor| match count {
+        let count = ctx.pending_keys().count;
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| match count {
             Some(line) => editor.goto_line(line.get(), Movement::Move),
             None => editor.goto_file_start(Movement::Move),
         })
@@ -233,7 +233,9 @@ editor_action!(
     "Move the cursor to the last line of the file.",
     "Movement",
     |editor, ctx| {
-        keydo_jump_list::jump(ctx, editor, |editor| editor.goto_last_line(Movement::Move))
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
+            editor.goto_last_line(Movement::Move)
+        })
     }
 );
 
@@ -244,8 +246,8 @@ editor_action!(
     "Move the cursor to line <count>, or to the last line without a count.",
     "Movement",
     |editor, ctx| {
-        let count = ctx.current_window().and_then(|window| window.pending_keys().count);
-        keydo_jump_list::jump(ctx, editor, |editor| match count {
+        let count = ctx.pending_keys().count;
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| match count {
             Some(line) => editor.goto_line(line.get(), Movement::Move),
             None => editor.goto_last_line(Movement::Move),
         })
@@ -258,7 +260,7 @@ editor_action!(
     "Go to Column",
     "Move the cursor to column <count> on its line.",
     "Movement",
-    |editor, ctx| editor.goto_column(count(ctx) as usize, Movement::Move)
+    |editor, ctx| editor.goto_column(count(**ctx) as usize, Movement::Move)
 );
 
 editor_action!(
@@ -267,7 +269,7 @@ editor_action!(
     "Move Half Page Up",
     "Move the cursor up by half of the viewport height.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_half_page_up(Movement::Move, area, mode, view)
+    |editor, ctx, area, mode| editor.move_half_page_up(Movement::Move, area, mode, ctx.in_window())
 );
 
 editor_action!(
@@ -276,7 +278,12 @@ editor_action!(
     "Move Half Page Down",
     "Move the cursor down by half of the viewport height.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_half_page_down(Movement::Move, area, mode, view)
+    |editor, ctx, area, mode| editor.move_half_page_down(
+        Movement::Move,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -285,7 +292,7 @@ editor_action!(
     "Move Page Up",
     "Move the cursor up by the viewport height.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_page_up(Movement::Move, area, mode, view)
+    |editor, ctx, area, mode| editor.move_page_up(Movement::Move, area, mode, ctx.in_window())
 );
 
 editor_action!(
@@ -294,7 +301,7 @@ editor_action!(
     "Move Page Down",
     "Move the cursor down by the viewport height.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.move_page_down(Movement::Move, area, mode, view)
+    |editor, ctx, area, mode| editor.move_page_down(Movement::Move, area, mode, ctx.in_window())
 );
 
 editor_action!(
@@ -303,12 +310,12 @@ editor_action!(
     "Go to Window Top",
     "Move the cursor to the top of the viewport.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.goto_window(
+    |editor, ctx, area, mode| editor.goto_window(
         ViewAlign::Top,
         Movement::Move,
         area,
         mode,
-        view
+        ctx.in_window()
     )
 );
 
@@ -318,12 +325,12 @@ editor_action!(
     "Go to Window Center",
     "Move the cursor to the middle of the viewport.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.goto_window(
+    |editor, ctx, area, mode| editor.goto_window(
         ViewAlign::Center,
         Movement::Move,
         area,
         mode,
-        view
+        ctx.in_window()
     )
 );
 
@@ -333,12 +340,12 @@ editor_action!(
     "Go to Window Bottom",
     "Move the cursor to the bottom of the viewport.",
     "Movement",
-    |editor, ctx, area, mode, view| editor.goto_window(
+    |editor, ctx, area, mode| editor.goto_window(
         ViewAlign::Bottom,
         Movement::Move,
         area,
         mode,
-        view
+        ctx.in_window()
     )
 );
 

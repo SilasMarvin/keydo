@@ -23,11 +23,12 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::movement::Movement;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::Flow;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -51,11 +52,10 @@ macro_rules! find_char_action {
         const _: () = {
             fn handler(
                 _editor: &mut Editor,
-                _id: WidgetId,
                 _params: &(),
-                ctx: &mut dyn keydo_core::context::ExecutionContext,
+                ctx: &mut CtxMut<'_, Of<Editor>>,
             ) -> WidgetActionResult<Editor> {
-                let count = count(ctx);
+                let count = count(**ctx);
                 Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
                     if let KeyCode::Char(ch) = chord.code
                         && chord.modifiers.is_empty()

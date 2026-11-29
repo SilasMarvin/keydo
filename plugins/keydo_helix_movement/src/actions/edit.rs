@@ -14,7 +14,7 @@ editor_action!(
     |editor, ctx| {
         yank_into_register(editor, ctx);
         editor.delete_selection(ctx.runtime());
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
 );
 
@@ -26,6 +26,6 @@ editor_action!(
     "Editing",
     |editor, ctx| {
         editor.delete_selection(ctx.runtime());
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
 );

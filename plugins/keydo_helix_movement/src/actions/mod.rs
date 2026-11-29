@@ -4,6 +4,9 @@
 //! modes (the mode-gating happens in the keymap layer), so users can rebind
 //! any of them in whichever mode they like.
 
+use keydo_core::context::Ctx;
+use keydo_core::context::Windowed;
+
 pub mod case;
 pub mod edit;
 pub mod extend;
@@ -35,13 +38,13 @@ pub use view::*;
 /// the body runs, so fallible calls in the body use `?`.
 #[rustfmt::skip] // rustfmt mis-indents the `register_widget_action_in!` statement.
 macro_rules! editor_action {
-    // With three more names the action is handed where the editor is drawn, its mode and its
-    // window's view, and does nothing without the area and the view.
+    // With two more names the action is handed where the editor is drawn and its mode, and does
+    // nothing while the editor is drawn nowhere.
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
-     |$editor:ident, $ctx:ident, $area:ident, $mode:ident, $view:ident| $body:expr) => {
+     |$editor:ident, $ctx:ident, $area:ident, $mode:ident| $body:expr) => {
         $crate::actions::editor_action!($action, $id, $title, $desc, $category, |$editor, $ctx| {
-            let $mode = $ctx.mode();
-            if let (Some($area), Some($view)) = ($ctx.area(), &$ctx.view()) {
+            let $mode = Some($ctx.mode());
+            if let Some($area) = $ctx.area() {
                 $body
             }
         });
@@ -63,9 +66,11 @@ macro_rules! editor_action {
         const _: () = {
             fn handler(
                 $editor: &mut ::keydo_core::tui::widget::editor::Editor,
-                _widget_id: ::keydo_core::tui::widget::WidgetId,
                 _payload: &(),
-                $ctx: &mut dyn ::keydo_core::context::ExecutionContext,
+                $ctx: &mut ::keydo_core::context::CtxMut<
+                    '_,
+                    ::keydo_core::context::Of<::keydo_core::tui::widget::editor::Editor>,
+                >,
             ) -> ::keydo_core::action::WidgetActionResult<::keydo_core::tui::widget::editor::Editor> {
                 $body;
                 Ok(::keydo_core::action::WidgetActionOutcome::Done)
@@ -78,8 +83,6 @@ macro_rules! editor_action {
 pub(crate) use editor_action;
 
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
-pub(crate) fn count(ctx: &dyn keydo_core::context::ExecutionContext) -> u16 {
-    ctx.view()
-        .and_then(|view| view.window().pending_keys().count)
-        .map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
+pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
+    ctx.pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
 }

@@ -7,8 +7,9 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -29,13 +30,12 @@ impl KeydoAction for IndentSelection {
 
 fn indent_handler(
     editor: &mut Editor,
-    _id: WidgetId,
     _params: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
-    let amount = count(ctx);
+    let amount = count(**ctx);
     if editor.indent(amount, &ctx.config().editor, ctx.runtime()) {
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
     Ok(WidgetActionOutcome::Done)
 }
@@ -57,13 +57,12 @@ impl KeydoAction for UnindentSelection {
 
 fn unindent_handler(
     editor: &mut Editor,
-    _id: WidgetId,
     _params: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
-    let amount = count(ctx);
+    let amount = count(**ctx);
     if editor.unindent(amount, &ctx.config().editor, ctx.runtime()) {
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
     Ok(WidgetActionOutcome::Done)
 }

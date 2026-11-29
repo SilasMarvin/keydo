@@ -11,6 +11,8 @@
 //! `Arc::new(HelixMovementFactory)` and adding [`HelixMovementPlugin`] to the
 //! builder.
 
+use keydo_core::context::Ctx;
+use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
@@ -25,7 +27,6 @@ use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::cursor::CursorStyle;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::editor::movement::EditorInputContext;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
@@ -94,11 +95,12 @@ impl EditorMovement for HelixMovement {
         &mut self,
         input: &TerminalInput,
         view: EditorView<'_>,
-        ctx: &EditorInputContext<'_>,
+        mode: ModeId,
+        ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome> {
         // Commands are dispatched through mode-scoped keymap bindings before
         // input reaches this handler; only insert-mode text input is left.
-        if ctx.mode() != EditorInsert::ID.into() {
+        if mode != EditorInsert::ID.into() {
             return None;
         }
 
