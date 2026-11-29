@@ -3,6 +3,10 @@
 use std::sync::Arc;
 
 use keydo_core::buffer::core::BufferSource;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
@@ -12,17 +16,15 @@ use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
-use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::DockPosition;
+use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::CursorLocation;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 
 /// The boxed render function backing a [`Segment`].
-type SegmentFn = Box<dyn Fn(&ViewContext<'_>) -> Option<Line<'static>> + Send + Sync>;
+type SegmentFn = Box<dyn Fn(Ctx<'_, InWindow>) -> Option<Line<'static>> + Send + Sync>;
 
 /// One piece of the status line: a function of the render context producing styled
 /// text, or `None` to render nothing this frame. A `&str`/`String`/`Line` coerces
@@ -32,12 +34,12 @@ pub struct Segment(SegmentFn);
 
 impl Segment {
     pub fn new(
-        f: impl Fn(&ViewContext<'_>) -> Option<Line<'static>> + Send + Sync + 'static,
+        f: impl Fn(Ctx<'_, InWindow>) -> Option<Line<'static>> + Send + Sync + 'static,
     ) -> Self {
         Self(Box::new(f))
     }
 
-    fn render(&self, ctx: &ViewContext<'_>) -> Option<Line<'static>> {
+    fn render(&self, ctx: Ctx<'_, InWindow>) -> Option<Line<'static>> {
         (self.0)(ctx)
     }
 }
@@ -82,9 +84,8 @@ pub struct CursorReadout {
 /// Deliberately the *main* widget rather than the focused one: the status line
 /// describes the window's document, so the readout should hold steady while a
 /// picker or palette has focus.
-pub fn cursor_readout(ctx: &ViewContext<'_>) -> Option<CursorReadout> {
-    let window = ctx.window();
-    let location = window.main_ref::<Editor>()?.document.cursor_location();
+pub fn cursor_readout(ctx: Ctx<'_, InWindow>) -> Option<CursorReadout> {
+    let location = ctx.read_main::<Editor>()?.document.cursor_location();
     let CursorLocation { coords, last_content_line } = location;
 
     Some(CursorReadout {
@@ -104,20 +105,20 @@ fn position_percentage(row: usize, last_content_line: usize) -> usize {
 }
 
 /// The focused widget's mode title (e.g. `Normal`).
-pub fn mode_text(ctx: &ViewContext<'_>) -> &'static str {
-    ctx.window().focused_widget().mode.title()
+pub fn mode_text(ctx: Ctx<'_, InWindow>) -> &'static str {
+    ctx.focused_widget().mode().title()
 }
 
 /// The focused buffer's name: the path relative to the active workspace root
 /// (e.g. `src/main.rs`), or the buffer name for scratch buffers. `None` when
 /// there is no active buffer. The raw datum behind [`file_name`].
-pub fn file_name_text(ctx: &ViewContext<'_>) -> Option<String> {
-    let buffer_id = ctx.window().active_buffer_id()?;
+pub fn file_name_text(ctx: Ctx<'_, InWindow>) -> Option<String> {
+    let buffer_id = ctx.active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
     let name = match &buffer.source {
         BufferSource::File { path, .. } => {
-            let root = ctx.workspace().active_root();
+            let root = ctx.active_root();
             path.strip_prefix(root).unwrap_or(path).display().to_string()
         }
         BufferSource::Memory { name } => name.clone(),
@@ -126,16 +127,15 @@ pub fn file_name_text(ctx: &ViewContext<'_>) -> Option<String> {
 }
 
 /// Whether the focused buffer has unsaved changes. The raw datum behind [`modified`].
-pub fn modified_flag(ctx: &ViewContext<'_>) -> bool {
-    ctx.window()
-        .active_buffer_id()
+pub fn modified_flag(ctx: Ctx<'_, InWindow>) -> bool {
+    ctx.active_buffer_id()
         .and_then(|buffer_id| ctx.buffers().get(buffer_id))
         .is_some_and(|buffer| buffer.read().is_modified())
 }
 
 /// The keys typed so far in a multi-key sequence, empty when idle
-pub fn pending_keys_text(ctx: &ViewContext<'_>) -> String {
-    ctx.window().pending_keys().to_string()
+pub fn pending_keys_text(ctx: Ctx<'_, InWindow>) -> String {
+    ctx.pending_keys().to_string()
 }
 
 /// The builtin mode indicator (e.g. `Normal`), unstyled.
@@ -171,7 +171,7 @@ enum Region {
 /// Resolves the bar's background for a frame. A function of the render context
 /// like [`Segment`], so the background can follow the theme rather than being
 /// frozen at config time.
-type BackgroundFn = Box<dyn Fn(&ViewContext<'_>) -> Style + Send + Sync>;
+type BackgroundFn = Box<dyn Fn(Ctx<'_, InWindow>) -> Style + Send + Sync>;
 
 struct StatusLineLayout {
     left: Vec<Segment>,
@@ -206,7 +206,7 @@ impl StatusLineLayout {
 
 /// Concatenate a region's segments into a single line, dropping the ones that
 /// render nothing this frame.
-fn line_for(segments: &[Segment], ctx: &ViewContext<'_>) -> Line<'static> {
+fn line_for(segments: &[Segment], ctx: Ctx<'_, InWindow>) -> Line<'static> {
     let mut spans = Vec::new();
     for segment in segments {
         if let Some(line) = segment.render(ctx) {
@@ -221,6 +221,8 @@ struct StatusLineWidget {
 }
 
 impl Renderable for StatusLineWidget {
+    type Mount = RenderOnly;
+
     /// Lay out the three regions with a fixed priority so they never overwrite
     /// one another on a narrow terminal: the right region is anchored to the
     /// right edge and kept whole, the left region takes all the space up to it
@@ -228,18 +230,13 @@ impl Renderable for StatusLineWidget {
     /// fits in the gap that's actually left between them — otherwise it's
     /// dropped. Smart truncation of an individual segment (e.g. a long path) is
     /// the segment's job, not the layout's; here we only guarantee no overlap.
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         if area.width == 0 {
             return;
         }
 
         // Paint the bar background first; every region draws on top of it.
+        let ctx = ctx.in_window();
         buf.set_style(area, (self.layout.background)(ctx));
 
         let left = line_for(&self.layout.left, ctx);
@@ -272,14 +269,6 @@ impl Renderable for StatusLineWidget {
                 Paragraph::new(center).render(Rect { x, width: center_width, ..area }, buf);
             }
         }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 
@@ -321,7 +310,7 @@ impl StatusLinePlugin {
     /// default.
     pub fn background(
         mut self,
-        f: impl Fn(&ViewContext<'_>) -> Style + Send + Sync + 'static,
+        f: impl Fn(Ctx<'_, InWindow>) -> Style + Send + Sync + 'static,
     ) -> Self {
         self.layout.background = Box::new(f);
         self
@@ -332,18 +321,12 @@ impl StatusLinePlugin {
         self
     }
 
-    fn on_window_opened(
-        &mut self,
-        window_id: &WindowId,
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginResult {
+    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginResult {
         // Freeze the configured layout into the shared copy on first use, then
         // hand every window a clone of that `Arc`.
         let shared = self.shared.get_or_insert_with(|| Arc::new(std::mem::take(&mut self.layout)));
         let widget = StatusLineWidget { layout: Arc::clone(shared) };
-        if let Some(mut window) = ctx.window(*window_id) {
-            window.add_docked_render_only(widget, DockPosition::Bottom, 1, 100);
-        }
+        ctx.add_docked_render_only(widget, DockPosition::Bottom, 1, 100);
         Ok(())
     }
 }
