@@ -12,6 +12,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::Weak;
 
+use keydo_core::context::Ctx;
+use keydo_core::context::InWindow;
 use keydo_core::extensions::Extensible;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
@@ -21,7 +23,6 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::theme::Theme;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
@@ -50,11 +51,11 @@ impl Session {
     pub(crate) fn begin(
         editor: &mut Editor,
         area: Rect,
-        mode: Option<ModeId>,
-        ctx: &ViewContext,
+        mode: ModeId,
+        ctx: Ctx<'_, InWindow>,
     ) -> Option<Arc<Self>> {
         let session = {
-            let laid = editor.document.laid(area, mode, ctx);
+            let laid = editor.document.laid(area, Some(mode), ctx);
             let text = laid.text();
             let cursor = editor.document.selection().primary().cursor(text);
             let targets = labels::targets(text, &laid.shown(), cursor);

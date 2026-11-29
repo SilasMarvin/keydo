@@ -6,7 +6,8 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::extensions::Extensible;
 use keydo_core::keymap::KeyChord;
 use keydo_core::movement::Movement;
@@ -14,7 +15,6 @@ use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_widget_action_in;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::Flow;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::Labels;
@@ -37,9 +37,8 @@ register_widget_action_in!(JumpToWord, *, jump_to_word);
 
 fn jump_to_word(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _params: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     Ok(label_words(editor, ctx, Movement::Move))
 }
@@ -60,9 +59,8 @@ register_widget_action_in!(ExtendToWord, *, extend_to_word);
 
 fn extend_to_word(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _params: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     Ok(label_words(editor, ctx, Movement::Extend))
 }
@@ -70,12 +68,11 @@ fn extend_to_word(
 /// Draws the labels and claims the keys that pick one; does nothing with no word on screen.
 fn label_words(
     editor: &mut Editor,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
     behaviour: Movement,
 ) -> WidgetActionOutcome<Editor> {
-    let (mode, shown) = (ctx.mode(), ctx.area().zip(ctx.view()));
-    let Some(session) = shown.and_then(|(area, view)| Session::begin(editor, area, mode, &view))
-    else {
+    let Some(area) = ctx.area() else { return WidgetActionOutcome::Done };
+    let Some(session) = Session::begin(editor, area, ctx.mode(), ctx.in_window()) else {
         return WidgetActionOutcome::Done;
     };
     WidgetActionOutcome::claim(move |editor, ctx, chord| {
@@ -89,7 +86,7 @@ impl Session {
     pub(crate) fn key(
         self: &Arc<Self>,
         editor: &mut Editor,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Of<Editor>>,
         chord: &KeyChord,
         behaviour: Movement,
     ) -> Flow {
@@ -103,7 +100,7 @@ impl Session {
     fn read(
         &self,
         editor: &mut Editor,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Of<Editor>>,
         chord: &KeyChord,
         behaviour: Movement,
     ) -> Flow {
@@ -133,7 +130,7 @@ impl Session {
 /// Selects the word, or extends the primary selection to take it in, recording the jump.
 fn go_to(
     editor: &mut Editor,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
     target: &Target,
     behaviour: Movement,
 ) {
@@ -149,5 +146,7 @@ fn go_to(
             }
         }
     };
-    keydo_jump_list::jump(ctx, editor, |editor| editor.set_selection(selection));
+    keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
+        editor.set_selection(selection)
+    });
 }

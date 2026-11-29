@@ -42,16 +42,20 @@ fn stage(text: &str) -> Stage {
 }
 
 fn select(stage: &mut Stage, anchor: usize, head: usize) {
-    stage.act(|editor: &mut Editor, _, _| editor.set_selection(Selection::single(anchor, head)));
+    stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::single(anchor, head)));
     stage.draw();
 }
 
 /// Labels the words, as the action does before it claims the keys.
 fn begin(stage: &mut Stage) -> Arc<Session> {
     stage
-        .act(|editor: &mut Editor, _, ctx| {
-            let view = ctx.view().expect("it runs for the window");
-            Session::begin(editor, ctx.area().expect("the editor is shown"), ctx.mode(), &view)
+        .act(|editor: &mut Editor, ctx| {
+            Session::begin(
+                editor,
+                ctx.area().expect("the editor is shown"),
+                ctx.mode(),
+                ctx.in_window(),
+            )
         })
         .expect("a word on screen")
 }
@@ -61,7 +65,7 @@ fn key(code: KeyCode) -> KeyChord {
 }
 
 fn press(stage: &mut Stage, session: &Arc<Session>, code: KeyCode, behaviour: Movement) -> Flow {
-    stage.act(|editor: &mut Editor, _, ctx| session.key(editor, ctx, &key(code), behaviour))
+    stage.act(|editor: &mut Editor, ctx| session.key(editor, ctx, &key(code), behaviour))
 }
 
 /// Types `label` into a jump over the words on screen.
@@ -73,14 +77,14 @@ fn jump(stage: &mut Stage, label: &str, behaviour: Movement) {
 }
 
 fn selection(stage: &mut Stage) -> (usize, usize) {
-    stage.act(|editor: &mut Editor, _, _| {
+    stage.act(|editor: &mut Editor, _| {
         let primary = editor.document.selection().primary();
         (primary.anchor, primary.head)
     })
 }
 
 fn insert(stage: &Stage, pos: usize, text: &str) {
-    let buffer = stage.env().buffers.get(stage.buffer().id()).expect("the shown buffer");
+    let buffer = stage.env().buffers().get(stage.buffer().id()).expect("the shown buffer");
     let mut guard = buffer.write();
     let changes =
         Transaction::change(&guard.rope, [(pos, pos, Some(Tendril::from(text)))].into_iter())
@@ -88,7 +92,7 @@ fn insert(stage: &Stage, pos: usize, text: &str) {
             .clone();
     let epoch = guard.history.mutation_epoch();
     guard
-        .apply(&changes, epoch, stage.env().live_config.load().runtime.syntax_loader())
+        .apply(&changes, epoch, stage.env().live_config().load().runtime.syntax_loader())
         .expect("the edit fits");
 }
 
@@ -107,7 +111,7 @@ fn the_words_labelled_are_those_of_the_next_frame_and_not_of_the_last() {
     let mut stage = stage(&lines);
 
     // The move scrolls the view, and no frame is drawn before the words are labelled.
-    stage.act(|editor: &mut Editor, _, _| editor.goto_line(151, Movement::Move));
+    stage.act(|editor: &mut Editor, _| editor.goto_line(151, Movement::Move));
     let _session = begin(&mut stage);
 
     let rows = stage.draw();
@@ -169,7 +173,7 @@ fn a_label_key_held_with_a_modifier_ends_the_jump() {
     let chord = KeyChord { code: KeyCode::Char('a'), modifiers: KeyModifiers::CONTROL };
 
     let flow =
-        stage.act(|editor: &mut Editor, _, ctx| session.key(editor, ctx, &chord, Movement::Move));
+        stage.act(|editor: &mut Editor, ctx| session.key(editor, ctx, &chord, Movement::Move));
 
     assert_eq!(flow, Flow::Done);
     assert_eq!(stage.draw()[0], "alpha beta gamma");
@@ -225,9 +229,13 @@ fn an_edit_from_elsewhere_takes_the_labels_down_and_the_next_key_goes_nowhere() 
 fn nothing_is_claimed_with_no_word_on_screen() {
     let mut stage = stage("  ;; ()\n");
 
-    let session = stage.act(|editor: &mut Editor, _, ctx| {
-        let view = ctx.view().expect("it runs for the window");
-        Session::begin(editor, ctx.area().expect("the editor is shown"), ctx.mode(), &view)
+    let session = stage.act(|editor: &mut Editor, ctx| {
+        Session::begin(
+            editor,
+            ctx.area().expect("the editor is shown"),
+            ctx.mode(),
+            ctx.in_window(),
+        )
     });
 
     assert!(session.is_none());
@@ -257,7 +265,7 @@ impl LayoutProvider for Hint {
 #[test]
 fn a_label_is_not_split_around_inline_text() {
     let mut stage = stage("let x = total;\n");
-    stage.env().layouts.register(Box::new(Hint(5, ": u32")));
+    stage.env().layouts().register(Box::new(Hint(5, ": u32")));
     stage.draw();
 
     let _session = begin(&mut stage);
