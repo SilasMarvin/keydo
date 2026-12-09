@@ -24,16 +24,20 @@ impl<T: Send + Sync + 'static> MatcherInjector<T> for VecInjector<T> {
 // ── VecSnapshot ─────────────────────────────────────────────────────────────
 
 pub struct VecSnapshot<T> {
-    items: Vec<T>,
+    items: Arc<Mutex<Vec<T>>>,
+    len: usize,
 }
 
 impl<T: Clone + Send + Sync> PickerSnapshot<T> for VecSnapshot<T> {
     fn matched_item_count(&self) -> usize {
-        self.items.len()
+        self.len
     }
 
     fn get_item(&self, idx: usize) -> Option<T> {
-        self.items.get(idx).cloned()
+        if idx >= self.len {
+            return None;
+        }
+        self.items.lock().get(idx).cloned()
     }
 }
 
@@ -52,7 +56,8 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     }
 
     fn snapshot(&self) -> Box<dyn PickerSnapshot<T>> {
-        Box::new(VecSnapshot { items: self.items.lock().clone() })
+        // Each query's results are append-only, so its current prefix is a stable snapshot.
+        Box::new(VecSnapshot { items: Arc::clone(&self.items), len: self.items.lock().len() })
     }
 
     fn tick(&mut self, _timeout_ms: u64) {
@@ -60,8 +65,8 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     }
 
     fn restart(&mut self) -> Arc<dyn MatcherInjector<T>> {
-        self.items.lock().clear();
-        Arc::new(VecInjector { items: Arc::clone(&self.items) })
+        self.items = Arc::new(Mutex::new(Vec::new()));
+        self.injector()
     }
 
     fn injector(&self) -> Arc<dyn MatcherInjector<T>> {
@@ -74,5 +79,43 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
 
     fn set_query(&mut self, _query: &str) {
         // No-op: no filtering based on query.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::NoOpMatcher;
+    use crate::matcher::PickerMatcher;
+
+    #[test]
+    fn snapshot_shares_items_but_keeps_its_captured_length() {
+        let item = Arc::new(42);
+        let matcher = NoOpMatcher::new(Arc::new(|| {}));
+        let injector = matcher.injector();
+        injector.push(Arc::clone(&item));
+        let snapshot = matcher.snapshot();
+        assert_eq!(Arc::strong_count(&item), 2);
+
+        injector.push(Arc::new(43));
+        assert_eq!(snapshot.matched_item_count(), 1);
+        assert_eq!(snapshot.get_item(0), Some(item));
+        assert_eq!(snapshot.get_item(1), None);
+        assert_eq!(matcher.snapshot().matched_item_count(), 2);
+    }
+
+    #[test]
+    fn stale_injectors_cannot_add_to_the_new_query() {
+        let mut matcher = NoOpMatcher::new(Arc::new(|| {}));
+        let old_injector = matcher.injector();
+        old_injector.push(1);
+        let new_injector = matcher.restart();
+        old_injector.push(2);
+        new_injector.push(3);
+
+        let snapshot = matcher.snapshot();
+        assert_eq!(snapshot.matched_item_count(), 1);
+        assert_eq!(snapshot.get_item(0), Some(3));
     }
 }

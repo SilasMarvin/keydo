@@ -302,17 +302,33 @@ const TMUX_FLOAT: CommandTemplate = CommandTemplate {
 };
 const TMUX_NEW_PANE: CommandTemplate =
     CommandTemplate { program: "tmux", args: &["split-window", "bash -c {script_sh}"] };
+const REX_FLOAT: CommandTemplate = CommandTemplate {
+    program: "bash",
+    args: &[
+        "-c",
+        "exec \"$HOME/.dotfiles/scripts/rex-pane\" float bash -c \"$1\"",
+        "rex-pane",
+        "{script}",
+    ],
+};
+const REX_NEW_PANE: CommandTemplate = CommandTemplate {
+    program: "bash",
+    args: &[
+        "-c",
+        "exec \"$HOME/.dotfiles/scripts/rex-pane\" split bash -c \"$1\"",
+        "rex-pane",
+        "{script}",
+    ],
+};
 
-/// Picks pane templates for the multiplexer the server was started in.
-///
-/// This runs once at server startup, so every client of this server uses the multiplexer of the
-/// `kdc` that started it. Nested multiplexers and no multiplexer both fall back to zellij; outside
-/// a multiplexer, launching panes fails.
+/// Picks pane templates using the environment of the `kdc` that started the server.
 fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
-    let in_zellij = std::env::var_os("ZELLIJ").is_some();
-    let in_tmux = std::env::var_os("TMUX").is_some();
-    if in_tmux && !in_zellij {
+    if std::env::var_os("ZELLIJ").is_some() {
+        MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
+    } else if std::env::var_os("TMUX").is_some() {
         MultiplexerConfig::new(TMUX_FLOAT, TMUX_NEW_PANE)
+    } else if std::env::var_os("REX_BLOCK").is_some() {
+        MultiplexerConfig::new(REX_FLOAT, REX_NEW_PANE)
     } else {
         MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
     }
