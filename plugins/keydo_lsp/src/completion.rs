@@ -48,9 +48,9 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::window::ActiveHandle;
-use keydo_core::window::Handle;
 use keydo_core::window::WindowId;
+use keydo_core::window::handle::ActiveHandle;
+use keydo_core::window::handle::Handle;
 use nucleo::Config;
 use nucleo::Matcher;
 use nucleo::Utf32Str;
@@ -979,9 +979,7 @@ impl LspPlugin {
             edits: serde_json::to_string(&edits)?,
             snippet: false,
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
-        }
+        ctx.dispatch_action_here(request)?;
         Ok(())
     }
 
@@ -2017,8 +2015,8 @@ pub mod panel {
     use keydo_core::tui::widget::RenderOnly;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::editor::Editor;
-    use keydo_core::window::ActiveHandle;
-    use keydo_core::window::Handle;
+    use keydo_core::window::handle::ActiveHandle;
+    use keydo_core::window::handle::Handle;
     use unicode_segmentation::UnicodeSegmentation;
 
     use super::Asked;
@@ -2068,15 +2066,10 @@ pub mod panel {
         columns: (usize, usize),
         /// The documentation drawn beside it.
         docs: Option<Handle<CompletionDocs>>,
-        /// The editor it is attached to, in the mode it was attached in.
-        host: Option<ActiveHandle<Editor>>,
     }
 
     /// The chosen offer's documentation, drawn beside its list.
     pub struct CompletionDocs {
-        list: Handle<CompletionPanel>,
-        /// The editor the list completes in, whose language the signatures are written in.
-        editor: Handle<Editor>,
         scroll: Scroll,
         /// The item the scroll is for; another one starts from the top.
         scrolled: Option<ItemKey>,
@@ -2107,7 +2100,6 @@ pub mod panel {
                 typed: String::new(),
                 columns: (0, 0),
                 docs: None,
-                host: None,
             };
             list.show(bucket, start, typed);
             list
@@ -2297,11 +2289,11 @@ pub mod panel {
         }
 
         /// Where its host drew the start of the name being completed.
-        fn name_cell(&self, ctx: Ctx<'_, InWindow>) -> Option<Position> {
-            let host = self.host?;
+        fn name_cell(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Position> {
+            let host = ctx.host()?.typed::<Editor>()?;
             let editor = ctx.read(host.handle())?;
             let area = ctx.area_of(host.handle().id())?;
-            editor.document.laid(area, Some(host.mode()), ctx).cell_of(self.start)
+            editor.document.laid(area, Some(host.mode()), ctx.in_window()).cell_of(self.start)
         }
 
         /// Under the name's line within `main`, clear of `avoid`, with its labels under the name.
@@ -2339,18 +2331,12 @@ pub mod panel {
     pub(crate) fn mount(
         ctx: &mut CtxMut<'_, InWindow>,
         editor: ActiveHandle<Editor>,
-        mut list: CompletionPanel,
+        list: CompletionPanel,
     ) {
-        list.host = Some(editor);
         let lifetime = Lifetime::WhileFocusedInMode;
         let list =
             ctx.attach_floating_focus::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
-        let docs = CompletionDocs {
-            list: list.handle(),
-            editor: editor.handle(),
-            scroll: Scroll::default(),
-            scrolled: None,
-        };
+        let docs = CompletionDocs { scroll: Scroll::default(), scrolled: None };
         let docs =
             ctx.attach_floating_render_only(list, docs, COMPLETION_Z, Lifetime::UntilDetached);
         ctx.reach(list.handle(), move |list| list.docs = Some(docs));
@@ -2368,13 +2354,15 @@ pub mod panel {
     }
 
     impl CompletionDocs {
-        /// Its list, and the language the list's signatures are written in.
+        /// The list it is attached to, and the language of the editor that list completes in.
         fn list<'a>(
-            &self,
-            ctx: Ctx<'a, InWindow>,
-        ) -> Option<(&'a CompletionPanel, Option<String>)> {
-            let list = ctx.read(self.list)?;
-            Some((list, ctx.read(self.editor).and_then(Editor::language_name)))
+            ctx: Ctx<'a, Of<Self>>,
+        ) -> Option<(Handle<CompletionPanel>, &'a CompletionPanel, Option<String>)> {
+            let handle = ctx.host()?.typed::<CompletionPanel>()?.handle();
+            let list = ctx.read(handle)?;
+            let editor = ctx.host_of(handle).and_then(|editor| editor.typed::<Editor>());
+            let language = editor.and_then(|editor| ctx.read(editor.handle()));
+            Some((handle, list, language.and_then(Editor::language_name)))
         }
     }
 
@@ -2466,7 +2454,7 @@ pub mod panel {
             if !self.is_empty() && still_completing(ctx.in_window(), self.start) {
                 if let Some((key, item)) = self.take_question() {
                     let wanted = WantedDocs { key, item };
-                    ctx.dispatch().dispatch_in::<CompletionDocsWanted>(ctx.window_id(), wanted);
+                    ctx.dispatch_here::<CompletionDocsWanted>(wanted);
                 }
                 return;
             }
@@ -2533,7 +2521,7 @@ pub mod panel {
     impl Floatable for CompletionPanel {
         fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
             let beneath = ctx.placed().filter(|placed| placed.floating).map(|placed| placed.area);
-            let name = self.name_cell(ctx.in_window());
+            let name = self.name_cell(ctx);
             Some(self.list_area(ctx.main_area(), beneath, ctx.cursor(), name))
         }
     }
@@ -2543,7 +2531,7 @@ pub mod panel {
 
         /// Starts another item's documentation from the top, and settles a scroll asked for.
         fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
-            let shown = self.list(ctx.in_window()).map(|(list, language)| {
+            let shown = Self::list(ctx.read_only()).map(|(_, list, language)| {
                 let rows = ctx
                     .area()
                     .and_then(|area| list.with_docs(language.as_deref(), |docs| docs.rows(area)));
@@ -2562,7 +2550,7 @@ pub mod panel {
         }
 
         fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
-            let Some((list, language)) = self.list(ctx.in_window()) else { return };
+            let Some((_, list, language)) = Self::list(ctx) else { return };
             let theme = ctx.runtime().theme();
             let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
             let scroll = Some(&self.scroll);
@@ -2575,8 +2563,8 @@ pub mod panel {
     impl Floatable for CompletionDocs {
         /// Beside its list, when the chosen item has documentation and there is room.
         fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
-            let (list, language) = self.list(ctx.in_window())?;
-            let beside = ctx.area_of(self.list.id())?;
+            let (handle, list, language) = Self::list(ctx)?;
+            let beside = ctx.area_of(handle.id())?;
             list.documentation_beside(ctx.main_area(), ctx.cursor(), beside, language.as_deref())
         }
     }

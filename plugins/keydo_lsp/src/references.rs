@@ -344,9 +344,7 @@ impl LspPlugin {
         let batch = self.references.park(ParkedLocations { title, targets });
         let request =
             ActionRequest::typed_plugin::<OpenReferences, _>(picker::BatchArgs { batch })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
-        }
+        ctx.dispatch_action_here(request)?;
         Ok(())
     }
 

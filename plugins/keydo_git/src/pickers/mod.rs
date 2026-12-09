@@ -51,9 +51,9 @@ pub(crate) fn spawn_float_picker(
     let mut command = std::process::Command::new("kdc");
     command.arg("--action");
     command.arg(format!("{show_action} {base}"));
-    command.add_server_arg(**ctx);
-    command.add_origin_window_arg(**ctx);
-    command.run_in_pane(**ctx, LaunchMode::Float)?;
+    command.add_server_arg(ctx.read_only());
+    command.add_origin_window_arg(ctx.read_only());
+    command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
     Ok(PluginActionOutcome::Done)
 }
 

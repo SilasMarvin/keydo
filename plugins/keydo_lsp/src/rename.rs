@@ -110,9 +110,7 @@ impl RenamePrompt {
             character: self.position.character,
             new_name,
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
-        }
+        ctx.dispatch_action_here(request)?;
         Ok(WidgetActionOutcome::Done)
     }
 
@@ -383,8 +381,8 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
-    use keydo_core::window::Handle;
     use keydo_core::window::WindowId;
+    use keydo_core::window::handle::Handle;
     use ropey::Rope;
     use serde_json::json;
 

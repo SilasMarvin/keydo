@@ -175,7 +175,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .func(|ctx| {
             let mut command = Command::new("yazi");
             command.env("KEYDO_YAZI_CONTEXT", "picker");
-            command.run_in_pane(**ctx, LaunchMode::Float)?;
+            command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
             Ok(())
         })
         .keys("e");
@@ -226,7 +226,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .func(|ctx| {
             let mut command = Command::new("yazi");
             command.env("KEYDO_YAZI_CONTEXT", "picker");
-            command.run_in_pane(**ctx, LaunchMode::Float)?;
+            command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
             Ok(())
         })
         .keys("Leader e");

@@ -33,7 +33,7 @@ pub type Queued = Vec<(WindowId, WindowOp)>;
 
 /// Makes the contexts the runtime hands out. Each runs with the config as it is when the call
 /// starts. Only the runner and the test stage make one, through the `runner` and `test-support`
-/// features.
+/// features; those are enforced when a plugin is checked on its own, not in an assembled build.
 pub struct CtxFactory<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
@@ -51,12 +51,7 @@ impl<'a> CtxFactory<'a> {
     }
 
     fn call(&self) -> Call<'a> {
-        Call {
-            env: self.env,
-            configured: self.env.live_config.load(),
-            dispatch: self.dispatch,
-            lookup: self.lookup,
-        }
+        Call::new(self.env, self.dispatch, self.lookup)
     }
 
     /// Runs `run` for no window. Ops are returned rather than applied, so a caller running

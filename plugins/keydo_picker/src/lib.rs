@@ -38,8 +38,8 @@ use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::Handle;
 use keydo_core::window::WindowId;
+use keydo_core::window::handle::Handle;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 

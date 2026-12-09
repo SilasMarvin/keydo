@@ -655,9 +655,7 @@ impl LspPlugin {
         let batch = self.document_symbols.park(symbols);
         let request =
             ActionRequest::typed_plugin::<OpenDocumentSymbols, _>(picker::BatchArgs { batch })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
-        }
+        ctx.dispatch_action_here(request)?;
         Ok(())
     }
 

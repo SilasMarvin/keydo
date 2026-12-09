@@ -28,8 +28,27 @@ use erased::ErasedFloatFocus;
 use erased::ErasedFocus;
 use erased::Typed;
 
-// TODO: Should this be a Struct wrapper instead of type alias?
-pub type WidgetId = u64;
+/// Names a mounted widget. Only core makes one, as it mounts the widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WidgetId(u64);
+
+impl WidgetId {
+    pub(crate) fn fresh() -> Self {
+        Self(rand::random())
+    }
+
+    /// An id no window has mounted, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unmounted(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+impl std::fmt::Display for WidgetId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// An action's verdict after being handed one claimed key: whether to keep
 /// claiming the keystream or release it. Returned by a [`KeyClaim`].

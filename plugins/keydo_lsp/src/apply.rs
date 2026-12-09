@@ -18,7 +18,6 @@ use keydo_core::buffer::core::EditRejected;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::buffer::store::canonical;
 use keydo_core::context::CtxMut;
-use keydo_core::context::CtxScope;
 use keydo_core::context::Global;
 use keydo_core::context::Of;
 use keydo_core::event::KeydoEvent;
@@ -427,11 +426,7 @@ impl LspPlugin {
     }
 
     /// [`Self::put_edit`], then tells the server whether it was made if the server is waiting.
-    pub(crate) fn answer_edit<S: CtxScope>(
-        &mut self,
-        resolved: &ResolvedEdit,
-        ctx: &mut CtxMut<'_, S>,
-    ) {
+    pub(crate) fn answer_edit(&mut self, resolved: &ResolvedEdit, ctx: &mut CtxMut<'_, Global>) {
         let outcome = self.put_edit(resolved, ctx);
         if let Some(reply) = &resolved.reply {
             reply.answer(outcome.map(drop));
@@ -441,10 +436,10 @@ impl LspPlugin {
     /// Puts a `WorkspaceEdit` into every file it names, and returns the epoch each open buffer it
     /// edited is now at. An error, already reported to the user, says why any part of it could
     /// not be made.
-    pub(crate) fn put_edit<S: CtxScope>(
+    pub(crate) fn put_edit(
         &mut self,
         resolved: &ResolvedEdit,
-        ctx: &mut CtxMut<'_, S>,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> Result<HashMap<BufferId, u64>, String> {
         let (buffers, dispatch) = (ctx.buffers(), ctx.dispatch());
         let loader = ctx.runtime().syntax_loader();
@@ -585,11 +580,11 @@ impl LspPlugin {
 
     /// Removes the buffers `held` that a deleted file or directory leaves behind, and closes the
     /// ones a window still shows with the servers.
-    pub(crate) fn close_deleted<S: CtxScope>(
+    pub(crate) fn close_deleted(
         &mut self,
         path: &Path,
         held: Vec<BufferId>,
-        ctx: &mut CtxMut<'_, S>,
+        ctx: &mut CtxMut<'_, Global>,
     ) {
         let path = canonical(path);
         let mut holding: Vec<BufferId> = self
@@ -614,11 +609,11 @@ impl LspPlugin {
     }
 
     /// Points `moving` at their paths under `to` and reopens each tracked one.
-    pub(crate) fn reopen_renamed<S: CtxScope>(
+    pub(crate) fn reopen_renamed(
         &mut self,
         to: &Path,
         moving: &[(BufferId, PathBuf)],
-        ctx: &mut CtxMut<'_, S>,
+        ctx: &mut CtxMut<'_, Global>,
     ) {
         let to = canonical(to);
         let moves: Vec<(BufferId, PathBuf)> = moving

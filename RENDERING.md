@@ -26,7 +26,9 @@ The rule the rest of this section follows from: **nothing worked out from where 
 is stored on the widget.** Its area, its text area, where a character is on screen, where a popup
 goes: each is worked out when asked for, from the widget's state and its area (0.1), by the same
 code whether a handler or the frame is asking. So a read between two frames says what the next
-frame shows, and there is no first frame to wait for.
+frame shows, and there is no first frame to wait for. The one exception is the widget out of its
+slot for its own handler (0.1): the window is laid out without its cursor, so a float placed
+against that cursor can answer otherwise than the frame.
 
 Some state does depend on where the widget is drawn *and* on its own past: the scroll position
 follows the cursor from where it last was. That state is saved by `settle` and changed by asking:
@@ -54,8 +56,12 @@ plugin actions, inline key bindings, window events, parts) or `Of<W>` (one widge
 Each scope has only its own methods, so asking for what a call does not have fails to compile: a
 draw cannot queue or dispatch, a render-only widget has no mode, a windowless handler has no
 window, a part cannot name the widget that draws it. `ctx.in_window()` and `ctx.in_window_mut()`
-narrow a widget's context to its window, for a part or a helper; the widget then reads itself as
-absent.
+narrow a widget's context to its window, for a part or a helper. In a handler or settle the widget
+is out of its slot, so the narrowed context reads it as absent; in a draw it reads it as it stands.
+
+A floating widget attached to another reads that widget with `ctx.host()`, in the mode it is in
+now. A windowed handler sends an action or a window event to its own window with
+`ctx.dispatch_action_here` and `ctx.dispatch_here`.
 
 | Call | Context |
 | --- | --- |
@@ -72,15 +78,19 @@ Effects come in three classes:
   mounted in a call can be focused in the same call.
 - Buffer-store writes (`insert_buffer`, `remove_buffer`, `retarget_buffers`) and both extension
   bags land at once.
-- Config, the active root, areas and mode are as the call began. A `Ctx` kept across a queued write
-  still reads the window as it stood.
+- Config, the active root and mode are as the call began. Where widgets are drawn is laid out once
+  per call per window, the first time it is asked, and every later read in the call answers from
+  that layout. A `Ctx` kept across a queued write still reads the window as it stood.
 
 An event declares its scope: `type Scope = Global` is dispatched with `dispatch_event` to every
 window's widgets and once to plugins with no window; `type Scope = InWindow` is dispatched with
 `dispatch_in(window, payload)` to that window only, and dropped if it has closed.
 
-Only core makes a context. The runner makes them through `CtxFactory` (feature `runner`), and
-tests through `test::runtime::Stage` (feature `test-support`).
+The runner makes contexts through `CtxFactory` (feature `runner`), and tests through
+`test::runtime::Stage` (feature `test-support`). The features keep a plugin from making a context
+when it is checked on its own, which `mise run //:check` does for every plugin. They do not hold in
+the assembled editor: Cargo turns a feature on for every crate in a build, and `keydo` turns on
+`runner`. A plugin that declares either feature outside its dev-dependencies is a review failure.
 
 ### 0.2) Where a widget is: its area
 

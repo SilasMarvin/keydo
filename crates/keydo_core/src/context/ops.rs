@@ -32,11 +32,11 @@ use crate::tui::widget::RenderOnly;
 use crate::tui::widget::RenderOnlyEntry;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
-use crate::window::ActiveHandle;
 use crate::window::FocusId;
-use crate::window::Handle;
 use crate::window::WindowId;
 use crate::window::WindowOp;
+use crate::window::handle::ActiveHandle;
+use crate::window::handle::Handle;
 use crate::window::listener::EventHandler;
 use crate::window::listener::EventListenerWrapper;
 
@@ -56,12 +56,13 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         self.effects.pending.push((id, op));
     }
 
-    /// The same call, for its window only; a widget narrowed from reads itself as absent.
+    /// The same call, for its window only. The widget it was for is out of its slot, so it reads
+    /// itself as absent.
     pub fn in_window_mut(&mut self) -> CtxMut<'_, InWindow> {
         CtxMut { ctx: self.ctx.in_window(), effects: self.effects }
     }
 
-    /// The same call, for the runtime only.
+    /// The same call, for the runtime only: what a helper shared with windowless handlers takes.
     pub fn global_mut(&mut self) -> CtxMut<'_, Global> {
         CtxMut { ctx: self.ctx.global(), effects: self.effects }
     }
@@ -79,7 +80,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         size: u16,
         priority: u8,
     ) -> Handle<W> {
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let widget = RenderOnlyEntry::new(widget);
         self.queue(WindowOp::AddDockedRenderOnly { widget_id, widget, position, size, priority });
         Handle::new(widget_id)
@@ -92,7 +93,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         size: u16,
         priority: u8,
     ) -> Handle<M::Widget> {
-        let focus_id = FocusId::new(rand::random());
+        let focus_id = FocusId::new(WidgetId::fresh());
         let widget = FocusEntry::new::<M>(widget);
         self.queue(WindowOp::AddDockedFocus { focus_id, widget, position, size, priority });
         Handle::new(focus_id.widget_id())
@@ -103,7 +104,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         widget: W,
         z_index: u8,
     ) -> Handle<W> {
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let widget = FloatingRenderOnlyEntry::new(widget);
         self.queue(WindowOp::AddFloatingRenderOnly { widget_id, widget, z_index });
         Handle::new(widget_id)
@@ -117,7 +118,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
     where
         M::Widget: Floatable,
     {
-        let focus_id = FocusId::new(rand::random());
+        let focus_id = FocusId::new(WidgetId::fresh());
         let widget = FloatingFocusEntry::new::<M>(widget);
         self.queue(WindowOp::AddFloatingFocus { focus_id, widget, z_index });
         Handle::new(focus_id.widget_id())
@@ -125,7 +126,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
 
     /// Replaces the main widget with `widget`, in mode `M`.
     pub fn set_main_focus<M: Mode>(&mut self, widget: M::Widget) -> Handle<M::Widget> {
-        let focus_id = FocusId::new(rand::random());
+        let focus_id = FocusId::new(WidgetId::fresh());
         let widget = FocusEntry::new::<M>(widget);
         self.queue(WindowOp::SetMain { focus_id, widget });
         Handle::new(focus_id.widget_id())
@@ -160,7 +161,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
     where
         M::Widget: Floatable,
     {
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let entry = FloatingFocusEntry::new::<M>(widget);
         let host_id = FocusId::new(host.handle.id());
         let attached = Attached::floating(host_id, host.mode, lifetime, widget_id);
@@ -178,7 +179,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         z_index: u8,
         lifetime: Lifetime,
     ) -> Handle<W> {
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let entry = FloatingRenderOnlyEntry::new(widget);
         let host_id = FocusId::new(host.handle.id());
         let attached = Attached::floating(host_id, host.mode, lifetime, widget_id);

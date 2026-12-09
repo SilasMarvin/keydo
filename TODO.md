@@ -14,8 +14,8 @@
 
 8. Reorganize the window module and make sure things are in appropriate files
 
-9. ~~Decide if we need to remove the ExecutionContext trait~~ Done: the trait is gone; contexts are
-   the `Ctx` and `CtxMut` structs, typed by scope.
+9. Closed: the `ExecutionContext` trait is gone; contexts are the `Ctx` and `CtxMut` structs, typed by
+   scope.
 
 10. Refactor module structure to eliminate module_inception patterns in:
     - `crates/keydo_core/src/tui/widget/editor/` (rename `editor.rs` to avoid `editor::editor` nesting)

@@ -219,7 +219,7 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
-    use keydo_core::window::Handle;
+    use keydo_core::window::handle::Handle;
 
     use super::*;
 

@@ -24,10 +24,10 @@ use keydo_core::buffer::events::ModifiedChange;
 use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::buffer::events::RetargetedBuffer;
 use keydo_core::config::GlobalConfig;
-use keydo_core::context::CtxFactory;
 use keydo_core::context::EventCtx;
 use keydo_core::context::RuntimeEnv;
 use keydo_core::context::WindowLookup;
+use keydo_core::context::factory::CtxFactory;
 use keydo_core::dispatch::Delayed;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
@@ -49,7 +49,6 @@ use keydo_core::term::TerminalInputEvent;
 use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::WidgetId;
-use keydo_core::window::ActiveWidget;
 use keydo_core::window::KeyOutcome;
 use keydo_core::window::PendingKeysSnapshot;
 use keydo_core::window::SETTLE_PASSES;
@@ -60,6 +59,7 @@ use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOp;
 use keydo_core::window::WindowOpened;
+use keydo_core::window::handle::ActiveWidget;
 use keydo_server_common::BufferCellUpdate;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::InitRequest;
@@ -1291,7 +1291,7 @@ impl ServerRunner {
         let Some((flow, ops)) = dispatched else {
             tracing::warn!(
                 window_id,
-                widget_id,
+                %widget_id,
                 "active claim dropped: claiming widget vanished before the next key"
             );
             self.windows.insert(window_id, window_state);
@@ -1859,7 +1859,7 @@ mod tests {
     }
 
     fn remove(widget_id: u64) -> WindowOp {
-        WindowOp::RemoveWidget { widget_id }
+        WindowOp::RemoveWidget { widget_id: WidgetId::unmounted(widget_id) }
     }
 
     #[test]
@@ -1877,8 +1877,12 @@ mod tests {
 
         let first = &grouped[0].1;
         assert_eq!(first.len(), 2);
-        assert!(matches!(first[0], WindowOp::RemoveWidget { widget_id: 10 }));
-        assert!(matches!(first[1], WindowOp::RemoveWidget { widget_id: 11 }));
+        assert!(
+            matches!(first[0], WindowOp::RemoveWidget { widget_id } if widget_id == WidgetId::unmounted(10))
+        );
+        assert!(
+            matches!(first[1], WindowOp::RemoveWidget { widget_id } if widget_id == WidgetId::unmounted(11))
+        );
     }
 
     #[test]
@@ -1901,7 +1905,10 @@ mod tests {
     fn queued_writes_for_a_window_that_has_closed_are_dropped() {
         let (mut runner, _dispatched) = test_runner();
 
-        let applied = runner.apply_queued_ops(vec![(7, WindowOp::RemoveWidget { widget_id: 1 })]);
+        let applied = runner.apply_queued_ops(vec![(
+            7,
+            WindowOp::RemoveWidget { widget_id: WidgetId::unmounted(1) },
+        )]);
 
         assert!(applied.is_ok(), "a window that is gone is not a failure: {applied:?}");
         assert!(runner.written_to.is_empty(), "and nothing is marked for repaint");
@@ -2960,7 +2967,7 @@ mod tests {
         let settles = Arc::new(AtomicUsize::new(0));
         let settler = Settler { settles: Arc::clone(&settles), target, writes };
         runner.windows.get_mut(&window_id).expect("open").window.add_docked_widget_with_id(
-            9090,
+            WidgetId::unmounted(9090),
             DockedEntry::RenderOnly(RenderOnlyEntry::new(settler)),
             DockPosition::Bottom,
             1,
@@ -3130,8 +3137,8 @@ mod tests {
         let (mut runner, _dispatched) = test_runner();
         let first = open_window(&mut runner);
         let second = open_window(&mut runner);
-        let first_settles = dock_settler(&mut runner, first, 4242, 0);
-        let second_settles = dock_settler(&mut runner, second, 4242, 0);
+        let first_settles = dock_settler(&mut runner, first, WidgetId::unmounted(4242), 0);
+        let second_settles = dock_settler(&mut runner, second, WidgetId::unmounted(4242), 0);
 
         runner.configure(&SettingChange::new::<ToggleSoftWrap>(())).expect("configures");
 
@@ -3532,7 +3539,7 @@ mod tests {
     async fn a_window_is_settled_again_after_what_its_settles_queued() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let doomed: WidgetId = 9091;
+        let doomed = WidgetId::unmounted(9091);
         runner.windows.get_mut(&window_id).expect("open").window.add_docked_widget_with_id(
             doomed,
             DockedEntry::RenderOnly(RenderOnlyEntry::new(Poked)),
@@ -3553,7 +3560,7 @@ mod tests {
     async fn a_settle_that_never_stops_writing_is_given_up_on() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let settles = dock_settler(&mut runner, window_id, 4242, usize::MAX);
+        let settles = dock_settler(&mut runner, window_id, WidgetId::unmounted(4242), usize::MAX);
 
         runner.settle_widgets(window_id);
 
@@ -3589,7 +3596,7 @@ mod tests {
         let following = open_window_on(&mut runner, handle.clone());
         let typist = Typist { buffer: runner.env.buffers().get_from_handle(&handle), typed: false };
         runner.windows.get_mut(&typing).expect("open").window.add_docked_widget_with_id(
-            9191,
+            WidgetId::unmounted(9191),
             DockedEntry::RenderOnly(RenderOnlyEntry::new(typist)),
             DockPosition::Bottom,
             1,
@@ -3617,7 +3624,7 @@ mod tests {
     async fn an_addressed_event_nothing_takes_leaves_its_window_alone() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let settles = dock_settler(&mut runner, window_id, WidgetId::unmounted(4242), 0);
 
         let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
 
@@ -3629,7 +3636,7 @@ mod tests {
     async fn a_redraw_repaints_a_window_and_settles_nothing() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let settles = dock_settler(&mut runner, window_id, WidgetId::unmounted(4242), 0);
         let (mut batch, mut repaint) = (VecDeque::new(), HashSet::new());
 
         let redraw = ServerMsg::Dispatch { message: DispatchMessage::Redraw };
@@ -3643,8 +3650,9 @@ mod tests {
     async fn a_window_settled_after_it_was_written_into_is_repainted_and_not_settled_again() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let settles = dock_settler(&mut runner, window_id, 4242, 0);
-        let written = vec![(window_id, WindowOp::RemoveWidget { widget_id: 1 })];
+        let settles = dock_settler(&mut runner, window_id, WidgetId::unmounted(4242), 0);
+        let written =
+            vec![(window_id, WindowOp::RemoveWidget { widget_id: WidgetId::unmounted(1) })];
         runner.apply_queued_ops(written).expect("applied");
 
         runner.settle_widgets(window_id);
@@ -3658,7 +3666,7 @@ mod tests {
     async fn an_inline_key_binding_settles_its_window() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let settles = dock_settler(&mut runner, window_id, WidgetId::unmounted(4242), 0);
         let (bus, ran) = (runner.bus(), Arc::new(AtomicUsize::new(0)));
 
         runner.run_keybind(window_id, counting(&ran), &bus).expect("the binding runs");
@@ -3679,7 +3687,7 @@ mod tests {
         }));
         let bus = runner.bus();
         runner.run_keybind(window_id, listen, &bus).expect("the listener registers");
-        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let settles = dock_settler(&mut runner, window_id, WidgetId::unmounted(4242), 0);
 
         let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
 
@@ -3725,7 +3733,7 @@ mod tests {
         let (mut runner, _dispatched) = test_runner();
         let handle = memory_buffer(&runner, "hello");
         let window_id = open_window_on(&mut runner, handle.clone());
-        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let settles = dock_settler(&mut runner, window_id, WidgetId::unmounted(4242), 0);
         buffer_edit(&runner, &handle, 0, 0, "x");
         runner.follow_edits();
 

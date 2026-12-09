@@ -87,7 +87,7 @@ editor_action!(
     "Delete the selection into the yank register and enter insert mode.",
     "Modes",
     |editor, ctx| {
-        yank_into_register(editor, ctx);
+        yank_into_register(editor, &mut ctx.global_mut());
         editor.delete_selection(ctx.runtime());
         set_editor_mode::<EditorInsert>(ctx);
     }

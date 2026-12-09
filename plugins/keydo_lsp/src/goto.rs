@@ -195,9 +195,7 @@ fn jump(target: &Target, ctx: &mut CtxMut<'_, InWindow>) -> PluginResult {
         path: target.path.clone(),
         position: Some(FilePosition { line: target.line, column: Some(target.column) }),
     })?;
-    if let Some(invocation) = request.resolve(ctx.action_registry())? {
-        ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
-    }
+    ctx.dispatch_action_here(request)?;
     Ok(())
 }
 

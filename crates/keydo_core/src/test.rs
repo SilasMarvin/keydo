@@ -213,7 +213,6 @@ pub mod runtime {
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
     use crate::context::Ctx;
-    use crate::context::CtxFactory;
     use crate::context::CtxMut;
     use crate::context::EventCtx;
     use crate::context::Global;
@@ -222,6 +221,7 @@ pub mod runtime {
     use crate::context::RuntimeEnv;
     use crate::context::RuntimeParts;
     use crate::context::WindowLookup;
+    use crate::context::factory::CtxFactory;
     use crate::dispatch::Delayed;
     use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
@@ -252,11 +252,11 @@ pub mod runtime {
     use crate::tui::widget::editor::movement::EditorView;
     use crate::watch::FileWatcher;
     use crate::window::CursorRenderInfo;
-    use crate::window::Handle;
     use crate::window::SETTLE_PASSES;
     use crate::window::Window;
     use crate::window::WindowId;
     use crate::window::WindowOp;
+    use crate::window::handle::Handle;
 
     /// A runtime with no plugins, on keydo's own languages and theme, built once per process.
     pub fn env(editor: EditorConfig) -> RuntimeEnv {

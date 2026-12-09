@@ -36,7 +36,7 @@ fn increment_handler(
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
-    let amount = count(**ctx) as i64;
+    let amount = count(ctx.read_only()) as i64;
     if editor.increment_number(amount, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
@@ -63,7 +63,7 @@ fn decrement_handler(
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
-    let amount = -(count(**ctx) as i64);
+    let amount = -(count(ctx.read_only()) as i64);
     if editor.increment_number(amount, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }

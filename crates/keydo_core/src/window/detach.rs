@@ -36,9 +36,9 @@ use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::WidgetId;
-use crate::window::ActiveWidget;
 use crate::window::FocusId;
 use crate::window::Window;
+use crate::window::handle::ActiveWidget;
 
 /// What [`Window::detached`] holds while a widget is out.
 ///
@@ -202,26 +202,31 @@ impl Window {
         match &self.detached {
             Some(record) if record.widget_id == restoring => self.detached = None,
             Some(record) => tracing::error!(
-                restoring,
-                recorded = record.widget_id,
+                %restoring,
+                recorded = %record.widget_id,
                 "restore: detach record names a different widget"
             ),
-            None => tracing::error!(restoring, "restore: no detach record"),
+            None => tracing::error!(%restoring, "restore: no detach record"),
         }
         const VANISHED: &str = "restore: slot vanished mid-detach; widget dropped";
         match taken {
             TakenWidget::Docked(id, w) => match self.docked_widgets.get_mut(&id) {
                 Some(slot) => *slot = Some(w),
-                None => tracing::error!(widget_id = id, VANISHED),
+                None => tracing::error!(widget_id = %id, VANISHED),
             },
             TakenWidget::Floating(id, w) => match self.floating_widgets.get_mut(&id) {
                 Some(slot) => *slot = Some(w),
-                None => tracing::error!(widget_id = id, VANISHED),
+                None => tracing::error!(widget_id = %id, VANISHED),
             },
             // The main slot is a field rather than a map entry, so it cannot go
             // missing.
             TakenWidget::Main(_, e) => self.main_widget.1 = Some(e),
         }
+    }
+
+    /// The widget out of its slot for its own call, if one is.
+    pub(crate) fn out_for_call(&self) -> Option<WidgetId> {
+        self.detached.as_ref().map(|out| out.widget_id)
     }
 
     /// The widget `widget_id` names, unless it is out for its own call.

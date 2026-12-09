@@ -63,10 +63,10 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
-use keydo_core::window::Handle;
 use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
+use keydo_core::window::handle::Handle;
 use ropey::Rope;
 use serde_json::Value;
 

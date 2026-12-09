@@ -11,6 +11,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use ropey::Rope;
 
+use crate::attachment::Lifetime;
 use crate::buffer::core::Buffer;
 use crate::buffer::core::BufferSource;
 use crate::config::EditorConfig;
@@ -22,6 +23,7 @@ use crate::context::InWindow;
 use crate::context::Of;
 use crate::context::RuntimeEnv;
 use crate::graphemes::next_grapheme_boundary;
+use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::mode::register_mode;
 use crate::movement::Direction;
@@ -55,8 +57,8 @@ use crate::tui::widget::document::layout::LayoutSink;
 use crate::tui::widget::document::layout::VirtualLine;
 use crate::tui::widget::document::visible::Shown;
 use crate::tui::widget::editor::Editor;
-use crate::window::Handle;
 use crate::window::Window;
+use crate::window::handle::Handle;
 
 const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual");
 
@@ -843,7 +845,7 @@ fn float_with_id(screen: &mut Screen, rect: Rect, z_index: u8) -> (WidgetId, Tol
     let told = Arc::new(Mutex::new(None));
     let placed = Placed { rect, told: Arc::clone(&told) };
     let float = FloatingFocusEntry::new::<PlacedMode>(placed);
-    let id = rand::random();
+    let id = WidgetId::fresh();
     screen.window().add_floating_widget_with_id(id, FloatingEntry::Focus(float), z_index);
     (id, told)
 }
@@ -956,7 +958,7 @@ impl Floatable for Nowhere {
 #[test]
 fn a_floating_widget_placed_nowhere_is_not_blanked_rendered_hit_or_kept_clear_of() {
     let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
-    let id = rand::random();
+    let id = WidgetId::fresh();
     let nowhere = FloatingFocusEntry::new::<NowhereMode>(Nowhere);
     screen.window().add_floating_widget_with_id(id, FloatingEntry::Focus(nowhere), 1);
     let above = float(&mut screen, Rect::new(0, 5, 10, 1), 2);
@@ -1363,7 +1365,7 @@ fn a_floating_widget_settles_in_the_area_the_frame_puts_it() {
     let settled = Arc::new(Mutex::new(None));
     let under = UnderTheCursor { settled: Arc::clone(&settled) };
     let under = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(under));
-    screen.window().add_floating_widget_with_id(rand::random(), under, 1);
+    screen.window().add_floating_widget_with_id(WidgetId::fresh(), under, 1);
 
     // The jump scrolls the view, and no frame has shown it when the widget settles.
     screen.act(|editor, _, _, _| editor.goto_line(60, Movement::Move));
@@ -1405,7 +1407,7 @@ fn a_floating_widget_is_told_where_the_widgets_placed_before_it_went() {
             let told = Arc::new(Mutex::new(None));
             let asks = Asks { of, told: Arc::clone(&told) };
             let asks = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(asks));
-            screen.window().add_floating_widget_with_id(rand::random(), asks, 2);
+            screen.window().add_floating_widget_with_id(WidgetId::fresh(), asks, 2);
             told
         })
         .collect();
@@ -1477,4 +1479,56 @@ fn an_action_is_handed_the_mode_of_the_widget_it_runs_for() {
     let mode = screen.act(|_, _, mode, _| mode);
 
     assert_eq!(mode, Some(editor_mode));
+}
+
+/// Keeps the host it is told it has, and the mode that host is in, each time it is placed.
+struct HostTold(Arc<Mutex<Option<(WidgetId, ModeId)>>>);
+
+impl Renderable for HostTold {
+    type Mount = RenderOnly;
+
+    fn render(&self, _area: Rect, _buf: &mut TuiBuffer, _ctx: Ctx<'_, Of<Self>>) {}
+}
+
+impl Floatable for HostTold {
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+        *self.0.lock() = ctx.host().map(|host| (host.id(), host.mode()));
+        Some(Rect::new(0, 0, 4, 1))
+    }
+}
+
+struct PushedOverEditor;
+register_mode! {
+    PushedOverEditor {
+        const ID: &'static str = "test.pushed_over_editor";
+        const TITLE: &'static str = "Pushed";
+        const DESCRIPTION: &'static str = "Filler.";
+        type Widget = Editor;
+    }
+}
+
+#[test]
+fn an_attached_float_reads_its_host_in_the_mode_it_is_in_now() {
+    let text = Buffer::builder().scratch("hosted").build().expect("buffer");
+    let mut stage =
+        Stage::new(runtime::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink));
+    let (attached, loose) = (Arc::default(), Arc::new(Mutex::new(None)));
+    let told = Arc::clone(&attached);
+    let editor = stage.handle(|ctx| {
+        let editor = ctx.focused_widget().typed::<Editor>().expect("the editor has focus");
+        ctx.attach_floating_render_only(editor, HostTold(told), 1, Lifetime::UntilDetached);
+        ctx.add_floating_render_only(HostTold(Arc::clone(&loose)), 2);
+        editor.handle()
+    });
+
+    stage.draw();
+    let (host, first) = attached.lock().expect("it is attached");
+    assert_eq!(host, editor.id());
+    assert_eq!(*loose.lock(), None, "a float mounted on its own has no host");
+
+    stage.handle(|ctx| ctx.push_mode::<PushedOverEditor>(editor));
+    stage.draw();
+    let (_, now) = attached.lock().expect("it is still attached");
+    assert_ne!(now, first);
+    assert_eq!(now, ModeId::new(PushedOverEditor::ID));
 }

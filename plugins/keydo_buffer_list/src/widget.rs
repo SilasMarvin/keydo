@@ -17,9 +17,10 @@ use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
-use keydo_core::context::CtxScope;
+use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
@@ -159,7 +160,7 @@ pub fn save_selected(
         return Ok(WidgetActionOutcome::Done);
     };
     if matches!(buffer.read().source, BufferSource::Memory { .. }) {
-        notify_error(ctx, format!("{} has no file to save to", item.name));
+        notify_error(ctx.dispatch(), format!("{} has no file to save to", item.name));
         return Ok(WidgetActionOutcome::Done);
     }
     save::save_buffer(buffer, ctx.dispatch().clone());
@@ -172,12 +173,12 @@ pub fn close_selected(
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> WidgetActionResult<BufferListPicker> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::Done) };
-    if let Err(refused) = close(ctx, item.buffer_id, payload.params.force) {
+    if let Err(refused) = close(&mut ctx.global_mut(), item.buffer_id, payload.params.force) {
         let reason = match refused {
             CloseRefused::Unsaved => "has unsaved changes",
             CloseRefused::Shown => "is still shown in a window",
         };
-        notify_error(ctx, format!("{} {reason}", item.name));
+        notify_error(ctx.dispatch(), format!("{} {reason}", item.name));
     }
     Ok(WidgetActionOutcome::Done)
 }
@@ -189,8 +190,8 @@ pub(crate) enum CloseRefused {
 }
 
 /// Removes the buffer unless it has unsaved changes and `force` is off, or something holds it.
-pub(crate) fn close<S: CtxScope>(
-    ctx: &mut CtxMut<'_, S>,
+pub(crate) fn close(
+    ctx: &mut CtxMut<'_, Global>,
     buffer_id: BufferId,
     force: bool,
 ) -> Result<(), CloseRefused> {
@@ -204,8 +205,8 @@ pub(crate) fn close<S: CtxScope>(
     }
 }
 
-fn notify_error<S: CtxScope>(ctx: &CtxMut<'_, S>, message: String) {
-    ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(message));
+fn notify_error(dispatch: &DispatchBus, message: String) {
+    dispatch.dispatch_event::<UserNotification>(Notification::error(message));
 }
 
 #[cfg(test)]

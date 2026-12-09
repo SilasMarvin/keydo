@@ -14,7 +14,7 @@ editor_action!(
     "Extend Character Left",
     "Extend the selection left by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_left(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_char_left(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -23,7 +23,7 @@ editor_action!(
     "Extend Character Right",
     "Extend the selection right by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_right(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_char_right(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -33,7 +33,7 @@ editor_action!(
     "Extend the selection up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_up(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Extend,
         area,
         mode,
@@ -48,7 +48,7 @@ editor_action!(
     "Extend the selection down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_down(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Extend,
         area,
         mode,
@@ -63,7 +63,7 @@ editor_action!(
     "Extend the selection up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_up(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Extend,
         area,
         mode,
@@ -78,7 +78,7 @@ editor_action!(
     "Extend the selection down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_down(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Extend,
         area,
         mode,
@@ -92,7 +92,7 @@ editor_action!(
     "Extend Next Word Start",
     "Extend the selection to the start of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_start(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -101,7 +101,7 @@ editor_action!(
     "Extend Previous Word Start",
     "Extend the selection back to the start of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_start(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -110,7 +110,7 @@ editor_action!(
     "Extend Next Word End",
     "Extend the selection to the end of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_end(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -119,7 +119,7 @@ editor_action!(
     "Extend Previous Word End",
     "Extend the selection back to the end of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_end(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -128,7 +128,7 @@ editor_action!(
     "Extend Next Long Word Start",
     "Extend the selection to the start of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_start(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_long_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -137,7 +137,7 @@ editor_action!(
     "Extend Previous Long Word Start",
     "Extend the selection back to the start of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_start(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_long_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -146,7 +146,7 @@ editor_action!(
     "Extend Next Long Word End",
     "Extend the selection to the end of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_end(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_long_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -155,7 +155,7 @@ editor_action!(
     "Extend Previous Long Word End",
     "Extend the selection back to the end of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_end(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_long_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -164,7 +164,7 @@ editor_action!(
     "Extend Next Paragraph",
     "Extend the selection to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| editor.move_next_paragraph(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_paragraph(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -173,7 +173,7 @@ editor_action!(
     "Extend Previous Paragraph",
     "Extend the selection back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| editor.move_prev_paragraph(count(**ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_paragraph(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -252,7 +252,7 @@ editor_action!(
     "Extend to Column",
     "Extend the selection to column <count> on its line.",
     "Movement",
-    |editor, ctx| editor.goto_column(count(**ctx) as usize, Movement::Extend)
+    |editor, ctx| editor.goto_column(count(ctx.read_only()) as usize, Movement::Extend)
 );
 
 editor_action!(

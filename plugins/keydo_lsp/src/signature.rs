@@ -929,7 +929,7 @@ pub mod panel {
         use keydo_core::test::runtime;
         use keydo_core::test::runtime::NoopDispatchSink;
         use keydo_core::test::runtime::Stage;
-        use keydo_core::window::Handle;
+        use keydo_core::window::handle::Handle;
         use ropey::Rope;
 
         use super::*;

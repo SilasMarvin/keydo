@@ -13,7 +13,7 @@ use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::window::Handle;
+use keydo_core::window::handle::Handle;
 
 use super::*;
 

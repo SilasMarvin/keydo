@@ -13,7 +13,7 @@ editor_action!(
     "Move Character Left",
     "Move the cursor left by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_left(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_char_left(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -22,7 +22,7 @@ editor_action!(
     "Move Character Right",
     "Move the cursor right by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_right(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_char_right(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -32,7 +32,7 @@ editor_action!(
     "Move the cursor up by one logical line; soft-wrap-agnostic.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_up(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Move,
         area,
         mode,
@@ -47,7 +47,7 @@ editor_action!(
     "Move the cursor down by one logical line; soft-wrap-agnostic.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_down(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Move,
         area,
         mode,
@@ -62,7 +62,7 @@ editor_action!(
     "Move the cursor up by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_up(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Move,
         area,
         mode,
@@ -77,7 +77,7 @@ editor_action!(
     "Move the cursor down by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_down(
-        count(**ctx),
+        count(ctx.read_only()),
         Movement::Move,
         area,
         mode,
@@ -91,7 +91,7 @@ editor_action!(
     "Move Next Word Start",
     "Select up to the start of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_start(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_next_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -100,7 +100,7 @@ editor_action!(
     "Move Previous Word Start",
     "Select back to the start of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_start(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -109,7 +109,7 @@ editor_action!(
     "Move Next Word End",
     "Select up to the end of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_end(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_next_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -118,7 +118,7 @@ editor_action!(
     "Move Previous Word End",
     "Select back to the end of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_end(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -127,7 +127,7 @@ editor_action!(
     "Move Next Long Word Start",
     "Select up to the start of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_start(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_next_long_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -136,7 +136,7 @@ editor_action!(
     "Move Previous Long Word Start",
     "Select back to the start of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_start(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_long_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -145,7 +145,7 @@ editor_action!(
     "Move Next Long Word End",
     "Select up to the end of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_end(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_next_long_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -154,7 +154,7 @@ editor_action!(
     "Move Previous Long Word End",
     "Select back to the end of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_end(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_long_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -163,7 +163,7 @@ editor_action!(
     "Move Next Paragraph",
     "Select up to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| editor.move_next_paragraph(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_next_paragraph(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -172,7 +172,7 @@ editor_action!(
     "Move Previous Paragraph",
     "Select back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| editor.move_prev_paragraph(count(**ctx), Movement::Move)
+    |editor, ctx| editor.move_prev_paragraph(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
@@ -260,7 +260,7 @@ editor_action!(
     "Go to Column",
     "Move the cursor to column <count> on its line.",
     "Movement",
-    |editor, ctx| editor.goto_column(count(**ctx) as usize, Movement::Move)
+    |editor, ctx| editor.goto_column(count(ctx.read_only()) as usize, Movement::Move)
 );
 
 editor_action!(

@@ -1,8 +1,8 @@
 mod commands;
 mod cursor;
 mod detach;
-mod handle;
-pub(crate) mod listener;
+pub mod handle;
+pub mod listener;
 mod pending_keys;
 #[allow(clippy::module_inception)]
 mod window;
@@ -14,12 +14,6 @@ pub use commands::ReachFn;
 pub use commands::WindowOp;
 pub use cursor::CursorRenderInfo;
 pub use cursor::PrimaryCursor;
-pub use handle::ActiveHandle;
-pub use handle::ActiveWidget;
-pub use handle::Handle;
-pub use listener::EventHandler;
-pub use listener::EventHandlerWithContext;
-pub use listener::EventHandlerWithoutContext;
 pub use pending_keys::KeyOutcome;
 pub use pending_keys::PendingKeysSnapshot;
 pub use window::FocusId;

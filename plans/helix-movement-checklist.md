@@ -11,7 +11,7 @@ Legend:
 - 🔴 blocked on a subsystem keydo doesn't have yet (LSP, VCS diff)
 
 Known cross-cutting blockers (from v1 deferred scope):
-1. ~~**Count prefixes** (`3w`, `G`, `g|`)~~ — DONE: `PendingKeys` accumulates counts in modes that opt in (`Mode::COUNTS`); the firing snapshot (keys + count) rides `DispatchMessage::Keybind` into `ExecutionContext::pending_keys()`.
+1. ~~**Count prefixes** (`3w`, `G`, `g|`)~~ — DONE: `PendingKeys` accumulates counts in modes that opt in (`Mode::COUNTS`); the firing snapshot (keys + count) rides `DispatchMessage::Keybind` into `Ctx::pending_keys()`.
 2. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the **key-claim** mechanism: an action returns `WidgetActionOutcome::claim(closure)`; the runner routes subsequent keys straight to the closure (bypassing the keymap trie) until it returns `Flow::Done`. `Flow::Continue` keeps the claim alive for multi-key capture. See `WidgetActionOutcome`/`KeyClaim` (`action/mod.rs`, `tui/widget/mod.rs`) and `runner.rs::run_active_claim`. Still pending: `r` (replace) is an edit, not movement.
 3. ~~**Select mode** (`v`)~~ — DONE: `EditorSelect` mode + extend variants of every motion/goto/page/view binding.
 4. ~~**Regex prompt UI**~~ — DONE in `keydo_buffer_search` (`SearchPrompt` widget, `CommitSearch`/`CancelSearch` actions). Bindings for `s`/`S`/`K`/`Alt-K`/`*`/`Alt-*`/`/`/`?`/`n`/`N` live in that plugin's defaults layer.

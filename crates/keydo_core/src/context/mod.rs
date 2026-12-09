@@ -17,15 +17,19 @@
 //! - Window ops are queued, and land in order after the call. A target gone by then is logged and
 //!   skipped.
 //! - Buffer-store writes and both extension bags land at once.
-//! - Config, the active root, areas and mode are frozen as the call starts.
+//! - Config, the active root and mode are as the call began. Where widgets are drawn is laid out
+//!   once per call per window, the first time it is asked, and every later read in the call answers
+//!   from that layout.
 //!
 //! A read of another window can show an edit that window's editors have not followed yet.
 
+use std::cell::RefCell;
 use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::path::Path;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -35,6 +39,8 @@ use ratatui::layout::Position;
 use ratatui::layout::Rect;
 
 use crate::action::ActionRegistry;
+use crate::action::ActionRequest;
+use crate::action::ActionRequestError;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentHandle;
 use crate::buffer::BufferId;
@@ -47,6 +53,7 @@ use crate::buffer::store::BufferStore;
 use crate::buffer::store::RemoveBufferError;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
+use crate::event::KeydoEvent;
 use crate::extensions::Extensions;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
@@ -55,6 +62,7 @@ use crate::live_config::LiveConfig;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
+use crate::tui::widget::Floatable;
 use crate::tui::widget::Focus;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Mount;
@@ -68,27 +76,20 @@ use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::erased::Erased;
 use crate::tui::widget::erased::ErasedFocus;
 use crate::watch::FileWatcher;
-use crate::window::ActiveHandle;
-use crate::window::ActiveWidget;
 use crate::window::FocusId;
-use crate::window::Handle;
 use crate::window::OriginContext;
 use crate::window::PendingKeysSnapshot;
 use crate::window::Window;
 use crate::window::WindowId;
+use crate::window::WindowLayout;
 use crate::window::WindowOp;
+use crate::window::handle::ActiveWidget;
+use crate::window::handle::Handle;
+use crate::workspace::WorkspaceRoots;
 
-mod buffers;
-mod factory;
-mod ops;
-
-pub use buffers::already_open;
-pub use buffers::open_buffer_from_url;
-pub use buffers::open_buffer_from_url_at;
-pub use factory::CtxFactory;
-pub use factory::Queued;
-pub use ops::On;
-pub use ops::OnTarget;
+pub mod buffers;
+pub mod factory;
+pub mod ops;
 
 // ===== scopes =====
 
@@ -191,6 +192,7 @@ pub struct RuntimeEnv {
     pub(crate) server_snapshot: ServerSnapshot,
     pub(crate) watcher: FileWatcher,
     pub(crate) cwd: PathBuf,
+    pub(crate) roots: WorkspaceRoots,
 }
 
 /// What a [`RuntimeEnv`] is made of.
@@ -237,6 +239,7 @@ impl RuntimeEnv {
             server_snapshot,
             watcher,
             cwd,
+            roots: WorkspaceRoots::default(),
         }
     }
 
@@ -306,6 +309,19 @@ pub(crate) struct Call<'a> {
     pub(crate) configured: Arc<ConfigSnapshot>,
     pub(crate) dispatch: &'a DispatchBus,
     pub(crate) lookup: &'a dyn WindowLookup,
+    /// Each window this call has laid out, kept so every read in the call answers the same.
+    laid: RefCell<Vec<(WindowId, Rc<WindowLayout>)>>,
+}
+
+impl<'a> Call<'a> {
+    pub(crate) fn new(
+        env: &'a RuntimeEnv,
+        dispatch: &'a DispatchBus,
+        lookup: &'a dyn WindowLookup,
+    ) -> Self {
+        let configured = env.live_config.load();
+        Self { env, configured, dispatch, lookup, laid: RefCell::default() }
+    }
 }
 
 /// A borrow of the call, which every context reads the runtime through.
@@ -317,6 +333,17 @@ pub(crate) struct Rt<'a> {
 impl<'a> Rt<'a> {
     pub(crate) fn env(self) -> &'a RuntimeEnv {
         self.call.env
+    }
+
+    /// `window` laid out the first time this call asks, and the same layout after.
+    fn laid(self, window: &Window) -> Rc<WindowLayout> {
+        let cached = self.call.laid.borrow().iter().find(|(id, _)| *id == window.id).cloned();
+        if let Some((_, layout)) = cached {
+            return layout;
+        }
+        let layout = Rc::new(window.layout(self));
+        self.call.laid.borrow_mut().push((window.id, Rc::clone(&layout)));
+        layout
     }
 }
 
@@ -505,15 +532,14 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         }
     }
 
-    /// Every widget placed by the time this is asked, and where. In a draw that is the whole
-    /// window; while a floating widget is placed, the docked and main widgets and the floating
-    /// widgets placed before it. In a handler it is the window laid out without the widget out
-    /// for the call, so a float placed against that widget can answer otherwise than the frame.
+    /// Every widget placed and where. In a draw, the whole window; while a floating widget is
+    /// placed, the docked and main widgets and the floats placed before it; in a handler, the
+    /// window as this call first laid it out, with the widget out for the call where it was placed.
     pub fn placed(self) -> impl Iterator<Item = Placed> + 'a {
         let at = self.home();
         match at.pass {
             Some(pass) => PlacedIter::Pass(pass.placed.iter()),
-            None => PlacedIter::Laid(at.window.layout(self.rt).into_placed().into_iter()),
+            None => PlacedIter::Laid(self.rt.laid(at.window), 0),
         }
     }
 
@@ -523,7 +549,10 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         let at = self.home();
         match at.pass {
             Some(pass) => pass.placed.iter().find(|placed| placed.id == id).map(|p| p.area),
-            None => at.window.area_of(self.rt, id),
+            None => match at.window.tiled_area_of(id) {
+                Some(area) => area,
+                None => self.rt.laid(at.window).area_of(id),
+            },
         }
     }
 
@@ -533,20 +562,30 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         let at = self.home();
         match at.pass {
             Some(pass) => (pass.cursor)(),
-            None => at.window.layout(self.rt).cursor().map(|cursor| cursor.position()),
+            None => self.rt.laid(at.window).cursor().map(|cursor| cursor.position()),
         }
     }
 
-    /// The widget `handle` names. `None`: it was removed, or it is the widget out for this call.
+    /// The widget `handle` names. `None`: it was removed. Asking for the widget out for this call
+    /// is a bug, caught in debug builds: the caller holds it already.
     pub fn read<W: Renderable>(self, handle: Handle<W>) -> Option<&'a W> {
+        self.not_out(handle.id());
         self.window().widget_any(handle.id())?.downcast_ref::<W>()
     }
 
-    /// The main widget as a `W`. `None`: the main widget is another type, or it is out for this
-    /// call.
+    /// The main widget as a `W`. `None`: the main widget is another type. Asking while it is out
+    /// for this call is a bug, caught in debug builds.
     pub fn read_main<W: Focusable>(self) -> Option<&'a W> {
         let window = self.window();
+        self.not_out(window.main_widget_id());
         window.widget_any(window.main_widget_id())?.downcast_ref::<W>()
+    }
+
+    fn not_out(self, id: WidgetId) {
+        debug_assert!(
+            self.window().out_for_call() != Some(id),
+            "widget {id} read itself through its own context; it is out of its slot for this call"
+        );
     }
 
     /// Every widget of type `W` but the one out for this call, in no meaningful order.
@@ -556,6 +595,12 @@ impl<'a, S: Windowed> Ctx<'a, S> {
             let widget = window.widget_any(id)?.downcast_ref::<W>()?;
             Some((Handle::new(id), widget))
         })
+    }
+
+    /// The widget `widget` is attached to, in the mode it is in now. `None`: it is not attached.
+    pub fn host_of(self, widget: impl Into<WidgetId>) -> Option<ActiveWidget> {
+        let window = self.window();
+        window.active_widget_optional(window.host_of(widget.into())?)
     }
 
     /// The focused widget, answered even while it is the one out for this call.
@@ -610,7 +655,8 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         self.window().read_extensions()
     }
 
-    /// The same window, for no widget; a widget narrowed from reads itself as absent.
+    /// The same window, for no widget. A widget narrowed in its own handler reads itself as
+    /// absent, since it is out of its slot.
     pub fn in_window(self) -> Ctx<'a, InWindow> {
         Ctx::at(self.rt, self.home(), ())
     }
@@ -628,6 +674,13 @@ impl<W: Renderable> Ctx<'_, Of<W>> {
     }
 }
 
+impl<W: Floatable> Ctx<'_, Of<W>> {
+    /// The widget it is attached to, in the mode it is in now. `None`: it is not attached.
+    pub fn host(self) -> Option<ActiveWidget> {
+        self.host_of(self.own.id)
+    }
+}
+
 impl<W: Focusable> Ctx<'_, Of<W>> {
     /// Its mode as the frame is drawn, or as the call began.
     pub fn mode(self) -> ModeId {
@@ -635,10 +688,10 @@ impl<W: Focusable> Ctx<'_, Of<W>> {
     }
 }
 
-/// [`Ctx::placed`], borrowed from a layout pass or owned from a layout made for the call.
+/// [`Ctx::placed`], borrowed from a layout pass or read from the layout kept for the call.
 enum PlacedIter<'a> {
     Pass(std::slice::Iter<'a, Placed>),
-    Laid(std::vec::IntoIter<Placed>),
+    Laid(Rc<WindowLayout>, usize),
 }
 
 impl Iterator for PlacedIter<'_> {
@@ -647,7 +700,11 @@ impl Iterator for PlacedIter<'_> {
     fn next(&mut self) -> Option<Placed> {
         match self {
             PlacedIter::Pass(placed) => placed.next().copied(),
-            PlacedIter::Laid(placed) => placed.next(),
+            PlacedIter::Laid(layout, next) => {
+                let placed = layout.placed().get(*next).copied();
+                *next += 1;
+                placed
+            }
         }
     }
 }
@@ -718,6 +775,22 @@ impl<'a, S: CtxScope> CtxMut<'a, S> {
     }
 }
 
+impl<S: Windowed> CtxMut<'_, S> {
+    /// Resolves `request` and sends it to run in this window, after this call. A command line
+    /// that names nothing sends nothing.
+    pub fn dispatch_action_here(&self, request: ActionRequest) -> Result<(), ActionRequestError> {
+        if let Some(invocation) = request.resolve(self.action_registry())? {
+            self.dispatch().dispatch_action_to(self.window_id(), invocation);
+        }
+        Ok(())
+    }
+
+    /// Sends a window event to this window, after this call.
+    pub fn dispatch_here<E: KeydoEvent<Scope = InWindow>>(&self, payload: E::Payload) {
+        self.dispatch().dispatch_in::<E>(self.window_id(), payload);
+    }
+}
+
 impl<W: Renderable> CtxMut<'_, Of<W>> {
     /// Where it is drawn as the window stood when this call began; `None`: drawn nowhere.
     pub fn area(&self) -> Option<Rect> {
@@ -728,13 +801,6 @@ impl<W: Renderable> CtxMut<'_, Of<W>> {
     pub fn remove(&mut self) {
         let id = self.ctx.own.id;
         self.remove_widget(id);
-    }
-}
-
-impl<W: Focusable> CtxMut<'_, Of<W>> {
-    /// Its handle with its call-start mode, for the `attach` ops.
-    pub fn active(&self) -> ActiveHandle<W> {
-        ActiveHandle::new(self.ctx.handle(), self.ctx.mode())
     }
 }
 
@@ -771,7 +837,7 @@ impl<'a, K: Mount> Target<'a, K> {
             Slot::Focus(widget) => widget.as_any_mut(),
         };
         let Some(typed) = any.downcast_mut::<W>() else {
-            tracing::error!(widget = own.id, "widget is not a {}", std::any::type_name::<W>());
+            tracing::error!(widget = %own.id, "widget is not a {}", std::any::type_name::<W>());
             return None;
         };
         Some(f(typed, &mut CtxMut::new(Ctx::at(rt, at, own), effects)))
@@ -843,7 +909,7 @@ impl Taken<'_> {
         match <W::Mount as crate::tui::widget::sealed::Sealed>::select(self) {
             Some(target) => target.run::<W, R>(f),
             None => {
-                tracing::error!(widget = id, "widget is not a {}", std::any::type_name::<W>());
+                tracing::error!(widget = %id, "widget is not a {}", std::any::type_name::<W>());
                 None
             }
         }

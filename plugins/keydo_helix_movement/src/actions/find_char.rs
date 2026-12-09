@@ -55,7 +55,7 @@ macro_rules! find_char_action {
                 _params: &(),
                 ctx: &mut CtxMut<'_, Of<Editor>>,
             ) -> WidgetActionResult<Editor> {
-                let count = count(**ctx);
+                let count = count(ctx.read_only());
                 Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
                     if let KeyCode::Char(ch) = chord.code
                         && chord.modifiers.is_empty()

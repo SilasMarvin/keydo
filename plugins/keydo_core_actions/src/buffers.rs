@@ -12,7 +12,7 @@ use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
-use keydo_core::context::open_buffer_from_url_at;
+use keydo_core::context::buffers::open_buffer_from_url_at;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::anyhow::Context as _;
 use keydo_core::register_action;

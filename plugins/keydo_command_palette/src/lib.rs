@@ -57,7 +57,7 @@ use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::ActiveWidget;
+use keydo_core::window::handle::ActiveWidget;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 

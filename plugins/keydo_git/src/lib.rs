@@ -24,7 +24,6 @@ use keydo_core::buffer::events::FocusedBuffer;
 use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::CtxMut;
-use keydo_core::context::CtxScope;
 use keydo_core::context::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::extensions::Extensible;
@@ -237,7 +236,7 @@ impl GitPlugin {
 /// Spawn a diff worker for one buffer, coalescing to one in flight: a request arriving
 /// mid-flight just marks the job dirty, and `on_diff_resolved` re-requests once. Always
 /// diffs against the index (the working surface's fixed base — see below).
-pub(crate) fn request_diff<S: CtxScope>(buffer_id: BufferId, ctx: &CtxMut<'_, S>) {
+pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
         return;
     };
@@ -277,7 +276,7 @@ pub(crate) fn request_diff<S: CtxScope>(buffer_id: BufferId, ctx: &CtxMut<'_, S>
 /// Spawn a blame worker for one buffer, if blame is currently shown. No-op when blame is
 /// toggled off (blame is expensive — never compute it invisibly) or already in flight
 /// (coalesced like [`request_diff`], re-run once when the worker returns).
-pub(crate) fn request_blame<S: CtxScope>(buffer_id: BufferId, ctx: &CtxMut<'_, S>) {
+pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     if !shared().blame_visible.load(Ordering::Relaxed) {
         return;
     }
@@ -313,7 +312,7 @@ pub(crate) fn request_blame<S: CtxScope>(buffer_id: BufferId, ctx: &CtxMut<'_, S
 }
 
 /// Recompute blame for every open buffer — used when blame is toggled on.
-pub(crate) fn recompute_all_blame<S: CtxScope>(ctx: &CtxMut<'_, S>) {
+pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
     let ids: Vec<BufferId> = ctx.buffers().values().iter().map(|buffer| buffer.read().id).collect();
     for id in ids {
         request_blame(id, ctx);

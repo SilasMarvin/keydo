@@ -80,7 +80,7 @@ fn show(ctx: &mut CtxMut<'_, InWindow>, base: DiffBase) {
         Box::new(move |item: &GitStatusItem| {
             Some(DiffTarget { path: item.path.clone(), base: preview_base.clone(), focus: None })
         }),
-        **ctx,
+        ctx.read_only(),
     );
     let config = PickerConfig {
         title: "Changed Files".into(),

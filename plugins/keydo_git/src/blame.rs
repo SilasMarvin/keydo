@@ -140,7 +140,7 @@ fn toggle_blame(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionRe
     let now = !shared.blame_visible.load(Ordering::Relaxed);
     shared.blame_visible.store(now, Ordering::Relaxed);
     if now {
-        recompute_all_blame(ctx);
+        recompute_all_blame(&ctx.global_mut());
     }
     Ok(PluginActionOutcome::Done)
 }

@@ -122,7 +122,7 @@ fn show(ctx: &mut CtxMut<'_, InWindow>, base: DiffBase) {
                 focus: Some(item.line),
             })
         }),
-        **ctx,
+        ctx.read_only(),
     );
     let config = PickerConfig {
         title: "Hunks".into(),

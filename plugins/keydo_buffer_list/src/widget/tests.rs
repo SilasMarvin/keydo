@@ -67,9 +67,12 @@ fn a_modified_buffer_closes_only_when_forced() {
     let buffer_id = memory(&buffers, "scratch").id();
     modify(&buffers, buffer_id);
 
-    assert_eq!(stage.handle(|ctx| close(ctx, buffer_id, false)), Err(CloseRefused::Unsaved));
+    assert_eq!(
+        stage.handle(|ctx| close(&mut ctx.global_mut(), buffer_id, false)),
+        Err(CloseRefused::Unsaved)
+    );
     assert!(buffers.contains(buffer_id));
-    assert_eq!(stage.handle(|ctx| close(ctx, buffer_id, true)), Ok(()));
+    assert_eq!(stage.handle(|ctx| close(&mut ctx.global_mut(), buffer_id, true)), Ok(()));
     assert!(!buffers.contains(buffer_id));
 }
 
@@ -79,7 +82,10 @@ fn a_buffer_something_holds_is_not_closed() {
     let buffers = Arc::clone(stage.env().buffers());
     let shown = memory(&buffers, "scratch");
 
-    assert_eq!(stage.handle(|ctx| close(ctx, shown.id(), false)), Err(CloseRefused::Shown));
+    assert_eq!(
+        stage.handle(|ctx| close(&mut ctx.global_mut(), shown.id(), false)),
+        Err(CloseRefused::Shown)
+    );
     assert!(buffers.contains(shown.id()));
 }
 
@@ -89,7 +95,7 @@ fn a_closed_buffer_leaves_the_list() {
     let buffers = Arc::clone(stage.env().buffers());
     let buffer_id = memory(&buffers, "scratch").id();
 
-    stage.handle(|ctx| close(ctx, buffer_id, false)).expect("closes");
+    stage.handle(|ctx| close(&mut ctx.global_mut(), buffer_id, false)).expect("closes");
 
     let listed = listed(buffers.values(), Path::new("/"));
     assert!(listed.iter().all(|item| item.buffer_id != buffer_id));

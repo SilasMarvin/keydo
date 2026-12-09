@@ -40,7 +40,7 @@ const _: () = {
         _params: &(),
         ctx: &mut CtxMut<'_, Of<Editor>>,
     ) -> WidgetActionResult<Editor> {
-        let count = count(**ctx);
+        let count = count(ctx.read_only());
         Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, ctx, chord| {
             if let KeyCode::Char(ch) = chord.code
                 && chord.modifiers.is_empty()

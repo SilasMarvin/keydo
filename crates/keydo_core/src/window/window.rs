@@ -41,7 +41,6 @@ use crate::buffer::events::BufferEdit;
 use crate::buffer::events::FocusedBuffer;
 use crate::buffer::events::UnfocusedBuffer;
 use crate::buffer::store::BufferHandle;
-use crate::context::CtxFactory;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::context::Own;
@@ -49,6 +48,7 @@ use crate::context::Pass;
 use crate::context::Rt;
 use crate::context::RuntimeEnv;
 use crate::context::WindowAt;
+use crate::context::factory::CtxFactory;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchSink;
 use crate::event::Event;
@@ -75,11 +75,11 @@ use crate::tui::widget::FocusEntryRef;
 use crate::tui::widget::Placed;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::editor::Editor;
-use crate::window::ActiveWidget;
 use crate::window::CursorRenderInfo;
 use crate::window::PrimaryCursor;
 use crate::window::WindowOp;
 use crate::window::detach::DetachedWidget;
+use crate::window::handle::ActiveWidget;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
 
@@ -257,10 +257,6 @@ impl WindowLayout {
         &self.placed
     }
 
-    pub(crate) fn into_placed(self) -> Vec<Placed> {
-        self.placed
-    }
-
     /// The topmost widget drawn in the cell at `x`, `y`.
     pub fn widget_at(&self, x: u16, y: u16) -> Option<WidgetId> {
         let at = Position { x, y };
@@ -279,7 +275,7 @@ impl Window {
         origin_active_widget: Option<ActiveWidget>,
         env: &RuntimeEnv,
     ) -> Self {
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let focus_id = FocusId::new(widget_id);
         let id = rand::random();
         Self {
@@ -323,11 +319,11 @@ impl Window {
         let snapshot = env.live_config.load();
         let movement = snapshot.config.editor_movement.create();
         let editor_mode = snapshot.config.editor_movement.default_mode();
-        let active_root = crate::workspace::root_of(&buffer.read(), &env.cwd);
+        let active_root = env.roots.root_of(&buffer.read(), &env.cwd);
         let editor = Editor::new(buffer, movement, Arc::clone(&env.layouts), id);
         let entry = FocusEntry::in_mode(editor, editor_mode);
 
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let focus_id = FocusId::new(widget_id);
 
         Self {
@@ -452,7 +448,7 @@ impl Window {
             // means the focus stack or a widget rect is stale.
             None => {
                 tracing::error!(
-                    widget_id = target.widget_id(),
+                    widget_id = %target.widget_id(),
                     "input target resolved to no focusable widget"
                 );
                 false
@@ -597,7 +593,7 @@ impl Window {
                     if let Some(any) = self.widget_any_mut(widget_id) {
                         f(any);
                     } else {
-                        tracing::debug!(widget_id, "reach: target widget not found");
+                        tracing::debug!(%widget_id, "reach: target widget not found");
                     }
                 }
                 WindowOp::SetActiveBuffer { handle } => {
@@ -1270,12 +1266,12 @@ impl Window {
         if same_buffer && selection.is_none() {
             return Ok(());
         }
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let snapshot = env.live_config.load();
         let movement = snapshot.config.editor_movement.create();
         let editor_mode = snapshot.config.editor_movement.default_mode();
         let layouts = Arc::clone(&env.layouts);
-        let active_root = crate::workspace::root_of(&buffer.read(), &env.cwd);
+        let active_root = env.roots.root_of(&buffer.read(), &env.cwd);
         let editor = match selection {
             Some(sel) => Editor::with_selection(buffer, movement, sel, layouts, self.id),
             None => Editor::new(buffer, movement, layouts, self.id),
@@ -1319,7 +1315,7 @@ impl Window {
             return;
         }
         if let Some(buffer) = env.buffers.get(retarget.buffer_id) {
-            self.active_root = crate::workspace::root_of(&buffer.read(), &self.cwd);
+            self.active_root = env.roots.root_of(&buffer.read(), &self.cwd);
         }
     }
 
@@ -1462,18 +1458,26 @@ impl Window {
     /// Where `id` goes, as the window stands: the area the widget out for its call was placed
     /// in, or the window laid out. `None` when it is hidden or not here.
     pub(crate) fn area_of(&self, rt: Rt<'_>, id: WidgetId) -> Option<Rect> {
+        match self.tiled_area_of(id) {
+            Some(area) => area,
+            None => {
+                self.floating_widgets.get(&id)?;
+                self.layout_through(rt, Some(id)).area_of(id)
+            }
+        }
+    }
+
+    /// [`Self::area_of`] when it needs no floating widget placed: `id` is out for its call,
+    /// docked or main. `None` when it floats or is not here.
+    pub(crate) fn tiled_area_of(&self, id: WidgetId) -> Option<Option<Rect>> {
         if let Some(detached) = self.detached.as_ref().filter(|out| out.widget_id == id) {
-            return detached.placed;
+            return Some(detached.placed);
         }
         let (docked, main) = self.docked_areas();
         if id == self.main_widget_id() {
-            return Some(main);
+            return Some(Some(main));
         }
-        if let Some((_, area)) = docked.iter().find(|(docked, _)| *docked == id) {
-            return Some(*area);
-        }
-        self.floating_widgets.get(&id)?;
-        self.layout_through(rt, Some(id)).area_of(id)
+        docked.iter().find(|(docked, _)| *docked == id).map(|(_, area)| Some(*area))
     }
 
     /// Draws the widget `id` in its slot into `area`.
@@ -1654,7 +1658,7 @@ impl Window {
     }
 
     /// The widget the floating widget `id` is attached to, if it is.
-    fn host_of(&self, id: WidgetId) -> Option<FocusId> {
+    pub(crate) fn host_of(&self, id: WidgetId) -> Option<FocusId> {
         self.attachments
             .iter()
             .find(|attached| attached.floating_widget() == Some(id))
@@ -1721,7 +1725,7 @@ mod tests {
     use crate::tui::widget::Renderable;
     use crate::tui::widget::cursor::Cursor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
-    use crate::window::Handle;
+    use crate::window::handle::Handle;
     use crate::window::listener::EventListenerError;
 
     const OTHER_WIDGET_MODE_ID: &str = "test.window.other.mode";
@@ -1891,7 +1895,8 @@ mod tests {
     #[test]
     fn a_settle_can_write_to_its_window() {
         let mut window = make_window();
-        let (first, second): (WidgetId, WidgetId) = (4244, 4246);
+        let (first, second): (WidgetId, WidgetId) =
+            (WidgetId::unmounted(4244), WidgetId::unmounted(4246));
         dock_self_closer(&mut window, first, 50);
         dock_self_closer(&mut window, second, 51);
 
@@ -1912,7 +1917,7 @@ mod tests {
     #[test]
     fn settle_reaches_render_only_widgets_every_pass() {
         let mut window = make_window();
-        let docked_id: WidgetId = 4243;
+        let docked_id = WidgetId::unmounted(4243);
         window.add_docked_widget_with_id(
             docked_id,
             DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
@@ -1993,7 +1998,7 @@ mod tests {
         let mut window = make_window();
 
         // A docked render widget is resolvable and downcasts to its concrete type.
-        let docked_id: WidgetId = 4242;
+        let docked_id = WidgetId::unmounted(4242);
         window.add_docked_widget_with_id(
             docked_id,
             DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
@@ -2015,7 +2020,10 @@ mod tests {
         assert!(window.widget_any_mut(main_id).is_some(), "main widget resolves");
 
         // A widget that was never added (or was removed) resolves to None.
-        assert!(window.widget_any_mut(9999).is_none(), "unknown id is a no-op target");
+        assert!(
+            window.widget_any_mut(WidgetId::unmounted(9999)).is_none(),
+            "unknown id is a no-op target"
+        );
     }
 
     /// Runs `f` with the widget `id` out of its slot, reading the window as its own handler does.
@@ -2026,8 +2034,7 @@ mod tests {
     ) -> Option<R> {
         let env = test_env();
         let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let configured = env.live_config.load();
-        let call = Call { env, configured, dispatch: &dispatch, lookup: &NoWindows };
+        let call = Call::new(env, &dispatch, &NoWindows);
         let rt = Rt { call: &call };
         window
             .with_detached(rt, id, |_, window| f(Ctx::at(rt, WindowAt::outside_a_pass(window), ())))
@@ -2048,7 +2055,7 @@ mod tests {
     #[test]
     fn a_window_knows_where_its_widgets_go_while_one_of_them_is_out_of_its_slot() {
         let mut window = make_window();
-        let (main, docked) = (window.main_widget_id(), 4242);
+        let (main, docked) = (window.main_widget_id(), WidgetId::unmounted(4242));
         dock_other_widget(&mut window, docked);
         let full = window.full();
         let below = Rect { y: full.height - 1, height: 1, ..full };
@@ -2067,7 +2074,7 @@ mod tests {
     #[test]
     fn iter_scans_find_widgets_and_exclude_the_detached_one() {
         let mut window = make_window(); // main widget is an `OtherWidget`
-        let docked_id: WidgetId = 7777;
+        let docked_id = WidgetId::unmounted(7777);
         dock_other_widget(&mut window, docked_id);
         let count = |window: &Window| read(window, |ctx| ctx.read_all::<OtherWidget>().count());
 
@@ -2094,7 +2101,7 @@ mod tests {
     #[test]
     fn scan_yields_handles_that_address_the_right_widget() {
         let mut window = make_window();
-        let docked_id: WidgetId = 7778;
+        let docked_id = WidgetId::unmounted(7778);
         dock_other_widget(&mut window, docked_id);
 
         // The handles a scan hands back must be distinct and each must resolve
@@ -2115,16 +2122,8 @@ mod tests {
             assert!(read(&window, |ctx| ctx.read(*handle).is_some()), "handle resolves back");
         }
 
-        // A handle to the in-flight widget reads as absent: you already hold its
-        // `&mut`.
-        let docked_handle = Handle::<OtherWidget>::new(docked_id);
-        lifted(&mut window, docked_id, |ctx| {
-            assert!(ctx.read(docked_handle).is_none(), "detached reads as absent");
-        })
-        .expect("detaches");
-        assert!(read(&window, |ctx| ctx.read(docked_handle).is_some()), "and comes back");
-
         // A removed widget's handle stops resolving.
+        let docked_handle = Handle::<OtherWidget>::new(docked_id);
         window.remove_widget(docked_id);
         assert!(read(&window, |ctx| ctx.read(docked_handle).is_none()), "removed handle is dead");
     }
@@ -2141,17 +2140,29 @@ mod tests {
         );
 
         // A docked `OtherWidget` must not be mistaken for the main one.
-        dock_other_widget(&mut window, 7779);
+        dock_other_widget(&mut window, WidgetId::unmounted(7779));
         assert_eq!(read(&window, |ctx| ctx.read_all::<OtherWidget>().count()), 2);
         assert!(main_is(&window), "still resolves to main, not the dock");
+    }
 
-        // Main out of its slot reads as absent, like any detached widget.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "read itself")]
+    fn a_widget_reading_itself_while_out_of_its_slot_is_caught() {
+        let mut window = make_window();
+        let docked_id = WidgetId::unmounted(7780);
+        dock_other_widget(&mut window, docked_id);
+        let docked = Handle::<OtherWidget>::new(docked_id);
+        lifted(&mut window, docked_id, |ctx| ctx.read(docked).is_some());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "read itself")]
+    fn the_main_widget_reading_itself_while_out_of_its_slot_is_caught() {
+        let mut window = make_window();
         let main = window.main_widget_id();
-        lifted(&mut window, main, |ctx| {
-            assert!(ctx.read_main::<OtherWidget>().is_none(), "main in flight reads as absent");
-        })
-        .expect("detaches");
-        assert!(main_is(&window));
+        lifted(&mut window, main, |ctx| ctx.read_main::<OtherWidget>().is_some());
     }
 
     #[test]
@@ -2180,7 +2191,7 @@ mod tests {
         // instead of erroring — the failure this guards is a wrong answer, not a
         // missing one.
         let mut window = make_window();
-        let docked_id: WidgetId = 4343;
+        let docked_id = WidgetId::unmounted(4343);
         dock_other_widget(&mut window, docked_id);
         let docked_focus = FocusId::new(docked_id);
         window.set_focus_existing(docked_focus).expect("docked widget is focusable");
@@ -2202,7 +2213,7 @@ mod tests {
         // its id — which is what keeps `detached` populated for the decorator
         // widgets (status line, gutters) this mechanism exists to serve.
         let mut window = make_window();
-        let render_id: WidgetId = 4444;
+        let render_id = WidgetId::unmounted(4444);
         window.add_docked_widget_with_id(
             render_id,
             DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
@@ -2228,7 +2239,7 @@ mod tests {
         let mut window = make_window(); // focus is on main
         let expected = window.focused_widget();
 
-        let docked_id: WidgetId = 4242;
+        let docked_id = WidgetId::unmounted(4242);
         dock_other_widget(&mut window, docked_id);
 
         // The detach record names the docked widget, not the focused one, so the
@@ -2242,7 +2253,7 @@ mod tests {
 
     /// Mounts a `Widget2` attached to whatever `window` has focused, while it stays focused.
     fn mount_floating(window: &mut Window) -> FocusId {
-        let floating = FocusId::new(rand::random());
+        let floating = FocusId::new(WidgetId::fresh());
         let host = window.focused_widget();
         let attached = Attached::floating(
             host.id,
@@ -2359,7 +2370,7 @@ mod tests {
             FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(probe))
         };
         let at_the_cursor = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(AtTheCursor));
-        let (below, asks, above) = (5001, 5002, 5003);
+        let [below, asks, above] = [5001, 5002, 5003].map(WidgetId::unmounted);
         window.add_floating_widget_with_id(below, probe(), 1);
         window.add_floating_widget_with_id(asks, at_the_cursor, 2);
         window.add_floating_widget_with_id(above, probe(), 3);
@@ -2370,6 +2381,29 @@ mod tests {
 
         lifted(&mut window, above, |_| ()).expect("it is in the window");
         assert_eq!(asked.load(Ordering::SeqCst), 1, "the widget beneath asked, once");
+    }
+
+    #[test]
+    fn a_call_lays_its_window_out_once_however_often_it_asks() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), "test.cursor".into());
+        let mut window =
+            Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None, test_env());
+        let at_the_cursor = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(AtTheCursor));
+        let float = WidgetId::unmounted(5101);
+        window.add_floating_widget_with_id(float, at_the_cursor, 1);
+
+        let answers = with_factory(|factory| {
+            factory.read(&window, |ctx| {
+                let first: Vec<Placed> = ctx.placed().collect();
+                (first, ctx.placed().collect::<Vec<_>>(), ctx.area_of(float), ctx.cursor())
+            })
+        });
+
+        let (first, second, area, _) = answers;
+        assert_eq!(first, second);
+        assert!(area.is_some());
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "one layout found the cursor once");
     }
 
     fn draw(window: &mut Window) {
@@ -2406,7 +2440,7 @@ mod tests {
         let mut window = window_with_editor_main("text\n");
         let told = Told::default();
         let host = window.focused_widget();
-        let floating = FocusId::new(rand::random());
+        let floating = FocusId::new(WidgetId::fresh());
         let attached = Attached::floating(
             host.id,
             host.mode,
@@ -2425,7 +2459,7 @@ mod tests {
     /// Attaches a render-only [`HostProbe`] to the focused widget, returning its id.
     fn attach_render_only(window: &mut Window, told: &Told) -> WidgetId {
         let host = window.focused_widget();
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let attached = Attached::floating(host.id, host.mode, Lifetime::WhileInMode, widget_id);
         let probe = HostProbe { host: Some(host.id()), told: Arc::clone(told) };
         let entry = FloatingRenderOnlyEntry::new(probe);
@@ -2485,7 +2519,7 @@ mod tests {
         lifetime: Lifetime,
     ) -> (WidgetId, ToldArea, bool) {
         let told = ToldArea::default();
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let attached = Attached::floating(host, WIDGET2_MODE.into(), lifetime, widget_id);
         let probe = HostArea { host: host.widget_id(), told: Arc::clone(&told) };
         let entry = FloatingRenderOnlyEntry::new(probe);
@@ -2521,7 +2555,7 @@ mod tests {
     fn a_float_attached_to_a_float_goes_just_above_it_past_one_in_between() {
         let mut window = window_with_editor_main("text\n");
         let host = mount_floating(&mut window);
-        let between: WidgetId = rand::random();
+        let between = WidgetId::fresh();
         let entry = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
         window.add_floating_widget_with_id(between, entry.into(), 11);
         let (child, _, _) = attach_to_float(&mut window, host, 12, Lifetime::UntilDetached);
@@ -2535,7 +2569,7 @@ mod tests {
     fn a_float_that_takes_keys_cannot_attach_to_an_attached_float() {
         let mut window = window_with_editor_main("text\n");
         let host = mount_floating(&mut window);
-        let widget_id = rand::random();
+        let widget_id = WidgetId::fresh();
         let attached =
             Attached::floating(host, WIDGET2_MODE.into(), Lifetime::UntilDetached, widget_id);
         let entry = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
@@ -2667,7 +2701,7 @@ mod tests {
     #[test]
     fn a_floating_attachment_is_quiet_the_moment_its_host_loses_focus() {
         let mut window = make_window();
-        let docked: WidgetId = 4545;
+        let docked = WidgetId::unmounted(4545);
         dock_other_widget(&mut window, docked);
         mount_floating(&mut window);
 
@@ -2680,7 +2714,7 @@ mod tests {
     #[test]
     fn a_floating_attachment_closes_when_another_widget_takes_focus() {
         let mut window = make_window();
-        let docked: WidgetId = 4545;
+        let docked = WidgetId::unmounted(4545);
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
 
@@ -2695,7 +2729,7 @@ mod tests {
         let host = window.focused_widget();
         window.push_mode_for(host.id, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
 
-        let floating = FocusId::new(rand::random());
+        let floating = FocusId::new(WidgetId::fresh());
         let attached = Attached::floating(
             host.id,
             host.mode,
@@ -2754,7 +2788,7 @@ mod tests {
     #[test]
     fn a_click_that_moves_focus_closes_the_floating_attachment() {
         let mut window = make_window();
-        let docked: WidgetId = 4545;
+        let docked = WidgetId::unmounted(4545);
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
         let area = Rect::new(0, 10, 10, 1);
@@ -2779,7 +2813,7 @@ mod tests {
     #[test]
     fn a_floating_attachment_closes_with_its_host() {
         let mut window = make_window();
-        let docked: WidgetId = 4545;
+        let docked = WidgetId::unmounted(4545);
         dock_other_widget(&mut window, docked);
         window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
         let floating = mount_floating(&mut window);
@@ -2794,7 +2828,7 @@ mod tests {
         let mut window = make_window();
         let floating = mount_floating(&mut window);
 
-        let focus_id = FocusId::new(rand::random());
+        let focus_id = FocusId::new(WidgetId::fresh());
         let widget = FocusEntry::new::<OtherWidgetMode>(OtherWidget);
         apply(&mut window, WindowOp::SetMain { focus_id, widget });
 
@@ -2839,7 +2873,7 @@ mod tests {
     #[test]
     fn a_state_attached_in_a_mode_outlives_focus_and_one_attached_while_focused_does_not() {
         let mut window = make_window();
-        let docked: WidgetId = 4545;
+        let docked = WidgetId::unmounted(4545);
         dock_other_widget(&mut window, docked);
         let in_mode = attach_tally(&mut window, Lifetime::WhileInMode);
         let focused = attach_tally(&mut window, Lifetime::WhileFocusedInMode);
@@ -2856,7 +2890,7 @@ mod tests {
     #[test]
     fn a_state_attached_until_detached_is_live_in_every_mode_until_its_host_goes() {
         let mut window = make_window();
-        let docked: WidgetId = 4545;
+        let docked = WidgetId::unmounted(4545);
         dock_other_widget(&mut window, docked);
         window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
         let host = window.focused_widget();
@@ -3225,7 +3259,7 @@ mod tests {
         let factory = CtxFactory::new(env, &dispatch, &lookup);
         let url = url::Url::from_file_path(path).expect("absolute");
         let (opened, ops) = factory.in_window(window, |ctx| {
-            crate::context::open_buffer_from_url_at(ctx, url, Some(line), None)
+            crate::context::buffers::open_buffer_from_url_at(ctx, url, Some(line), None)
         });
         let ops = ops.into_iter().filter(|(id, _)| *id == window.id).map(|(_, op)| op).collect();
         let quiet = DispatchBus::new(Arc::new(NoopDispatchSink));

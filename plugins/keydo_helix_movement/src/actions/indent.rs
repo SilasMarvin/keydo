@@ -33,7 +33,7 @@ fn indent_handler(
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
-    let amount = count(**ctx);
+    let amount = count(ctx.read_only());
     if editor.indent(amount, &ctx.config().editor, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
@@ -60,7 +60,7 @@ fn unindent_handler(
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
-    let amount = count(**ctx);
+    let amount = count(ctx.read_only());
     if editor.unindent(amount, &ctx.config().editor, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }

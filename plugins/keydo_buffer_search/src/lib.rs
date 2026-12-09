@@ -54,7 +54,7 @@ use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::document::ViewPosition;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::Handle;
+use keydo_core::window::handle::Handle;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::EditorSelect;
 use keydo_jump_list::Location;

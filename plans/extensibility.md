@@ -98,28 +98,26 @@ Tasks:
 ## Workstream 2 — Addressability (handles + reach) 🟢
 
 We already have ~70%: stable `WidgetId`; id-keyed storage (`docked_widgets`,
-`floating_widgets`, `main_widget`); typed `RenderHandle<T>` / `FocusHandle<T>`;
+`floating_widgets`, `main_widget`); typed `Handle<T>`;
 downcast-by-handle lookups (`get_focus_entry_mut`, `DockedEntry::as_any_mut`); and we
 *already* do handle→`&mut T` dispatch — but only through the event door
 (`on::<E>().target_render(handle).call(..)`).
 
-**Constraint that shapes the API:** plugin code runs against `StagedWindowOps`, not
+**Constraint that shapes the API:** plugin code runs against `CtxMut`, not
 `&mut Window`. Reach is therefore *deferred mutation* (queue a closure at an address),
 **not** a synchronous borrow. No `with_*` method can return a value from the widget.
 
 Tasks:
-- [ ] 🟢 Gap 1 — imperative reach: `with_render`/`with_focus` as a deferred
+- [ ] 🟢 Gap 1 — imperative reach: `reach` as a deferred
       `WindowCommand::WithWidget { id, f: Box<dyn FnOnce(&mut dyn Renderable) + Send> }`.
       Reuses the downcast dispatch we already have behind the event door.
 
   ```rust
-  fn with_render<T: Renderable>(&mut self, handle: RenderHandle<T>, f: impl FnOnce(&mut T) + Send + 'static);
-  fn with_focus<T: Focusable>(&mut self, handle: FocusHandle<T>, f: impl FnOnce(&mut T) + Send + 'static);
+  fn reach<T: Renderable>(&mut self, handle: Handle<T>, f: impl FnOnce(&mut T) + Send + 'static);
   ```
 - [ ] 🟡 Gap 2 — discovery (handles to widgets you didn't create):
   ```rust
-  fn find_render<T: Renderable>(&self) -> Option<RenderHandle<T>>;   // scan id maps for type_id match
-  fn find_all_render<T: Renderable>(&self) -> Vec<RenderHandle<T>>;
+  fn read_all<T: Renderable>(self) -> impl Iterator<Item = (Handle<T>, &T)>;   // scan id maps for type_id match
   fn docked(&self) -> impl Iterator<Item = WidgetRef>;              // WidgetRef = { id, type_id }, untyped
   fn focused(&self) -> Option<WidgetRef>;
   ```
@@ -212,8 +210,8 @@ Target end state (decoupled, via a shared `StatusLine` contract crate — not th
 status bar's concrete type):
 
 ```rust
-for r in ctx.window().find_by_capability::<StatusLine>() {
-    ctx.window().with_render_ref(r, |bar| bar.status_pipeline().register(
+for r in ctx.find_by_capability::<StatusLine>() {
+    ctx.reach(r, |bar| bar.status_pipeline().register(
         key!("git.branch"), 50, |cx, mut segs| { segs.push(branch_segment(cx)); segs }
     ));
 }

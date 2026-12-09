@@ -19,7 +19,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::window::ActiveHandle;
+use keydo_core::window::handle::ActiveHandle;
 use serde_json::Value;
 
 use crate::Gathered;
@@ -122,7 +122,6 @@ pub mod panel {
     use keydo_core::buffer::BufferId;
     use keydo_core::context::Ctx;
     use keydo_core::context::CtxMut;
-    use keydo_core::context::InWindow;
     use keydo_core::context::Of;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Position;
@@ -184,13 +183,12 @@ pub mod panel {
             self.scroll.ask(direction);
         }
 
-        /// The buffer and cursor offset now, if this window is showing a document.
-        fn cursor(ctx: Ctx<'_, InWindow>) -> Option<(BufferId, usize)> {
-            let buffer_id = ctx.active_buffer_id()?;
-            let selection = ctx.read_main::<Editor>()?.document.selection();
-            let buffer = ctx.buffers().get(buffer_id)?;
-            let guard = buffer.read();
-            Some((buffer_id, selection.primary().cursor(guard.rope.slice(..))))
+        /// The buffer and cursor offset of the editor it is attached to, now.
+        fn cursor(ctx: Ctx<'_, Of<Self>>) -> Option<(BufferId, usize)> {
+            let host = ctx.host()?.typed::<Editor>()?;
+            let document = &ctx.read(host.handle())?.document;
+            let guard = document.buffer.read();
+            Some((guard.id, document.selection().primary().cursor(guard.rope.slice(..))))
         }
 
         /// Over the cursor's line, clear of the code it describes, its text from the cursor's
@@ -216,7 +214,7 @@ pub mod panel {
 
         /// Closes itself once the cursor has moved off what it describes.
         fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
-            if still_describes(self.asked_at, Self::cursor(ctx.in_window())) {
+            if still_describes(self.asked_at, Self::cursor(ctx.read_only())) {
                 if self.scroll.is_asked() {
                     // Against where the panel now goes; hidden, nowhere.
                     let (shown, total) =

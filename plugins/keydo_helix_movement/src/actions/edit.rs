@@ -12,7 +12,7 @@ editor_action!(
     "Delete the selected text into the yank register.",
     "Editing",
     |editor, ctx| {
-        yank_into_register(editor, ctx);
+        yank_into_register(editor, &mut ctx.global_mut());
         editor.delete_selection(ctx.runtime());
         exit_select_mode_if_active(ctx);
     }

@@ -29,7 +29,6 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
-use keydo_core::context::CtxScope;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
@@ -575,9 +574,7 @@ impl LspPlugin {
         let batch = self.code_actions.park(ParkedActions { origin: resolved.origin, offered });
         let request =
             ActionRequest::typed_plugin::<OpenCodeActions, _>(picker::BatchArgs { batch })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
-        }
+        ctx.dispatch_action_here(request)?;
         Ok(())
     }
 
@@ -625,7 +622,9 @@ impl LspPlugin {
             }
             Step::Perform => {
                 let Offered { server, edit, command, .. } = chosen;
-                if let Err(err) = self.perform(&server, parked.origin, edit, command, ctx) {
+                if let Err(err) =
+                    self.perform(&server, parked.origin, edit, command, &mut ctx.global_mut())
+                {
                     refuse(ctx.dispatch(), err.to_string());
                 }
                 Ok(PluginActionOutcome::Done)
@@ -647,13 +646,13 @@ impl LspPlugin {
     }
 
     /// Does what an action turned out to be: the edit, then the command.
-    fn perform<S: CtxScope>(
+    fn perform(
         &mut self,
         attached: &ServerKey,
         origin: Origin,
         edit: Option<WorkspaceEdit>,
         command: Option<Command>,
-        ctx: &mut CtxMut<'_, S>,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let runs = self.runs(attached, edit.is_some(), command.as_ref())?;
         let to_run = command.filter(|_| runs);

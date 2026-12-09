@@ -3,9 +3,9 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
-use keydo_core::context::CtxScope;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
 use keydo_core::context::Of;
-use keydo_core::context::Windowed;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::register_widget_action_in;
 use keydo_core::server::ServerAction;
@@ -64,7 +64,7 @@ fn yank_to_register(
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
-    yank_into_register(editor, ctx);
+    yank_into_register(editor, &mut ctx.global_mut());
     Ok(WidgetActionOutcome::Done)
 }
 
@@ -87,7 +87,7 @@ fn yank_to_system_primary(
 }
 
 /// Copy the selection into the yank register, one value per range.
-pub fn yank_into_register<S: CtxScope>(editor: &Editor, ctx: &mut CtxMut<'_, S>) {
+pub fn yank_into_register(editor: &Editor, ctx: &mut CtxMut<'_, Global>) {
     let values = selection_values(editor);
     if values.iter().all(String::is_empty) {
         return;
@@ -102,7 +102,7 @@ pub fn yank_into_register<S: CtxScope>(editor: &Editor, ctx: &mut CtxMut<'_, S>)
 ///
 /// Fire-and-forget: reaching the clipboard means spawning a process or a round trip to the client,
 /// and the user should not wait on either before their next keystroke is handled.
-fn yank_to_system<S: Windowed>(editor: &Editor, ctx: &mut CtxMut<'_, S>, target: ClipboardTarget) {
+fn yank_to_system(editor: &Editor, ctx: &mut CtxMut<'_, Of<Editor>>, target: ClipboardTarget) {
     // Multiple cursors have no faithful representation in a system clipboard, which holds one
     // flat string. Joining with newlines seems sensible. Native, not the buffer's: this text may
     // be leaving keydo for other applications on this machine.
@@ -111,12 +111,12 @@ fn yank_to_system<S: Windowed>(editor: &Editor, ctx: &mut CtxMut<'_, S>, target:
         return;
     }
 
-    write_to_system_clipboard(content, ctx, target);
+    write_to_system_clipboard(content, &mut ctx.in_window_mut(), target);
 }
 
-pub fn write_to_system_clipboard<T: ToString, S: Windowed>(
+pub fn write_to_system_clipboard<T: ToString>(
     content: T,
-    ctx: &mut CtxMut<'_, S>,
+    ctx: &mut CtxMut<'_, InWindow>,
     target: ClipboardTarget,
 ) {
     let content = content.to_string();

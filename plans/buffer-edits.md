@@ -373,7 +373,7 @@ passes unchanged in meaning. New tests:
 - runner.rs: `an_edit_is_followed_before_a_window_settles`. Two windows on a `"d"` buffer, both at
   0. `Buffer::apply` inserts `"hello worl"` at 0, then `flush_buffer_events()` runs, leaving both
   at 10. `Buffer::apply` deletes 0..6, then `settle_widgets(b)` runs. B's cursor, read through
-  `WindowView::new(..).main_ref::<Editor>()`, is 4. With following only at the flush it is 0.
+  `ctx.read_main::<Editor>()`, is 4. With following only at the flush it is 0.
 - runner.rs: `every_window_showing_an_edited_buffer_is_marked_and_each_edit_announced_once`.
 - document: `a_selection_past_the_end_after_a_reload_is_clamped_then_followed` (selection at 10,
   rope replaced by `"hi\n"`, then an insert at 0 of `"x"`: `follow` leaves the cursor at 4, not a

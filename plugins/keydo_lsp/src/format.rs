@@ -153,9 +153,7 @@ impl LspPlugin {
             edits: serde_json::to_string(&resolved.edits)?,
             snippet: false,
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(ctx.window_id(), invocation);
-        }
+        ctx.dispatch_action_here(request)?;
         Ok(())
     }
 }
