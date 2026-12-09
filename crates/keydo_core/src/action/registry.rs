@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::any::TypeId;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use crate::action::ActionParams;
 use crate::action::ActionParamsDecoder;
 use crate::action::ActionParamsHelp;
 use crate::action::ActionParamsParser;
+use crate::action::ErasedWidgetActionOutcome;
 use crate::action::KeydoAction;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetTargetOf;
@@ -29,12 +31,13 @@ use crate::action::search::ActionSearchResult;
 use crate::attachment::AttachmentActionHandler;
 use crate::attachment::AttachmentId;
 use crate::attachment::AttachmentTargetOf;
+use crate::context::Target;
 
 type WidgetActionFn = Arc<
     dyn for<'t> Fn(
-            crate::context::Target<'t, crate::tui::widget::Focus>,
-            &(dyn std::any::Any + Send + Sync),
-        ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
+            Target<'t, Focus>,
+            &(dyn Any + Send + Sync),
+        ) -> anyhow::Result<ErasedWidgetActionOutcome>
         + Send
         + Sync,
 >;
@@ -43,6 +46,7 @@ use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::dangerous_chord_reason;
 use crate::mode::ModeId;
+use crate::tui::widget::Focus;
 use crate::window::FocusId;
 
 #[derive(Snafu, Debug)]
@@ -585,6 +589,7 @@ mod tests {
     use crate::action::ActionId;
     use crate::action::ActionKind;
     use crate::action::ActionRegistryBuilder;
+    use crate::action::ErasedWidgetActionOutcome;
     use crate::action::KeydoAction;
     use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
@@ -637,9 +642,7 @@ mod tests {
 
     #[test]
     fn any_mode_binding_allows_keymap_validation() {
-        let handler = WidgetActionHandler(Arc::new(|_, _| {
-            Ok(crate::action::ErasedWidgetActionOutcome::Done)
-        }));
+        let handler = WidgetActionHandler(Arc::new(|_, _| Ok(ErasedWidgetActionOutcome::Done)));
         let mut builder = ActionRegistryBuilder::new();
         builder
             .register_widget_action::<TestAction>(

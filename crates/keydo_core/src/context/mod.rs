@@ -14,15 +14,15 @@
 //!
 //! Effects come in three classes, and each method says which it is:
 //!
-//! - Window ops are queued, and land in order after the call. A target gone by then is logged and
-//!   skipped.
+//! - Window ops are queued, and land in order once the action, event delivery or settle pass the
+//!   call belongs to ends. A target gone by then is logged and skipped.
 //! - Buffer-store writes and both extension bags land at once.
-//! - Config, the active root and mode are as the call began. Where widgets are drawn is laid out
-//!   once per call per window, the first time it is asked, and every later read in the call answers
-//!   from that layout.
+//! - Config, the active root and mode are as the call began. A call lays each window out once, the
+//!   first time it asks where floats or the cursor are, and answers every later such read from it.
 //!
 //! A read of another window can show an edit that window's editors have not followed yet.
 
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -62,6 +62,7 @@ use crate::live_config::LiveConfig;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
+use crate::term::TerminalInput;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::Focus;
 use crate::tui::widget::Focusable;
@@ -75,6 +76,7 @@ use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::erased::Erased;
 use crate::tui::widget::erased::ErasedFocus;
+use crate::tui::widget::sealed::Sealed;
 use crate::watch::FileWatcher;
 use crate::window::FocusId;
 use crate::window::OriginContext;
@@ -90,10 +92,12 @@ use crate::workspace::WorkspaceRoots;
 pub mod buffers;
 pub mod factory;
 pub mod ops;
+#[cfg(test)]
+mod tests;
 
 // ===== scopes =====
 
-mod scope {
+pub(crate) mod scope {
     pub trait Sealed: Sized + 'static {
         /// The widget a context of this scope is for; `()` when it is for none.
         type Own: Copy + 'static;
@@ -127,8 +131,6 @@ pub trait CtxScope: scope::Sealed {}
 pub trait Windowed: CtxScope + scope::WindowedSealed {}
 /// What an event can be scoped to: [`Global`] or [`InWindow`].
 pub trait EventScope: CtxScope + scope::EventSealed {}
-
-pub(crate) use scope::EventSealed;
 
 /// No window: windowless events and startup.
 pub enum Global {}
@@ -452,14 +454,17 @@ impl<'a, S: CtxScope> Ctx<'a, S> {
         &self.rt.env().live_config
     }
 
+    /// Every mode's key bindings.
     pub fn keymaps(self) -> &'a Arc<KeymapRegistry> {
         &self.rt.env().keymaps
     }
 
-    pub fn action_registry(self) -> &'a ActionRegistry {
+    /// Every registered action, to look one up or resolve a request against.
+    pub fn actions(self) -> &'a Arc<ActionRegistry> {
         &self.rt.env().actions
     }
 
+    /// Which server this is and where it logs.
     pub fn server(self) -> &'a ServerSnapshot {
         &self.rt.env().server_snapshot
     }
@@ -469,18 +474,22 @@ impl<'a, S: CtxScope> Ctx<'a, S> {
         &self.rt.env().cwd
     }
 
+    /// The providers that add virtual lines and text to a document's layout.
     pub fn layouts(self) -> &'a Arc<GlobalLayoutRegistry> {
         &self.rt.env().layouts
     }
 
-    pub fn gutters(self) -> &'a GlobalGutterRegistry {
+    /// The gutter renderers a document can show beside its text.
+    pub fn gutters(self) -> &'a Arc<GlobalGutterRegistry> {
         &self.rt.env().gutters
     }
 
-    pub fn decorations(self) -> &'a GlobalDecorationRegistry {
+    /// The providers that style ranges of a document's text.
+    pub fn decorations(self) -> &'a Arc<GlobalDecorationRegistry> {
         &self.rt.env().decorations
     }
 
+    /// The file watcher; a watch it starts lands at once.
     pub fn watcher(self) -> &'a FileWatcher {
         &self.rt.env().watcher
     }
@@ -532,9 +541,10 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         }
     }
 
-    /// Every widget placed and where. In a draw, the whole window; while a floating widget is
-    /// placed, the docked and main widgets and the floats placed before it; in a handler, the
-    /// window as this call first laid it out, with the widget out for the call where it was placed.
+    /// Every widget placed and where. In `render`, the whole window; while a floating widget is
+    /// placed, the docked and main widgets and the floats placed before it; in `Focusable::cursor`,
+    /// the tiled widgets, or every float when focus floats; in a handler, the window as this call
+    /// first laid it out, with the widget out for the call where it was placed.
     pub fn placed(self) -> impl Iterator<Item = Placed> + 'a {
         let at = self.home();
         match at.pass {
@@ -545,7 +555,8 @@ impl<'a, S: Windowed> Ctx<'a, S> {
 
     /// Where `id` is drawn, as [`Ctx::placed`] answers. `None`: drawn nowhere, not in this
     /// window, or not placed yet.
-    pub fn area_of(self, id: WidgetId) -> Option<Rect> {
+    pub fn area_of(self, widget: impl Into<WidgetId>) -> Option<Rect> {
+        let id = widget.into();
         let at = self.home();
         match at.pass {
             Some(pass) => pass.placed.iter().find(|placed| placed.id == id).map(|p| p.area),
@@ -556,8 +567,8 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         }
     }
 
-    /// Where the focused widget shows its cursor, if it is drawn and shows one. In a handler for
-    /// the focused widget, `None`: it is out of its slot.
+    /// Where the focused widget shows its cursor, if it is drawn and shows one. `None` in a call
+    /// that has the focused widget out, in `Focusable::cursor`, and in `place` when focus floats.
     pub fn cursor(self) -> Option<Position> {
         let at = self.home();
         match at.pass {
@@ -581,9 +592,10 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         window.widget_any(window.main_widget_id())?.downcast_ref::<W>()
     }
 
+    /// Skipped in a layout pass: a float placed during a handler may read the widget that is out.
     fn not_out(self, id: WidgetId) {
         debug_assert!(
-            self.window().out_for_call() != Some(id),
+            self.home().pass.is_some() || self.window().out_for_call() != Some(id),
             "widget {id} read itself through its own context; it is out of its slot for this call"
         );
     }
@@ -646,7 +658,7 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     pub fn live_attachment_types(
         self,
         host: impl Into<WidgetId>,
-    ) -> impl Iterator<Item = std::any::TypeId> + 'a {
+    ) -> impl Iterator<Item = TypeId> + 'a {
         self.window().live_attachment_types(FocusId::new(host.into()))
     }
 
@@ -671,6 +683,11 @@ impl<W: Renderable> Ctx<'_, Of<W>> {
     /// The widget this is for; its id is `handle().id()`.
     pub fn handle(self) -> Handle<W> {
         Handle::new(self.own.id)
+    }
+
+    /// Where it is drawn, as [`Ctx::area_of`] answers for it; `None`: drawn nowhere.
+    pub fn area(self) -> Option<Rect> {
+        self.area_of(self.own.id)
     }
 }
 
@@ -779,7 +796,7 @@ impl<S: Windowed> CtxMut<'_, S> {
     /// Resolves `request` and sends it to run in this window, after this call. A command line
     /// that names nothing sends nothing.
     pub fn dispatch_action_here(&self, request: ActionRequest) -> Result<(), ActionRequestError> {
-        if let Some(invocation) = request.resolve(self.action_registry())? {
+        if let Some(invocation) = request.resolve(self.actions())? {
             self.dispatch().dispatch_action_to(self.window_id(), invocation);
         }
         Ok(())
@@ -792,11 +809,6 @@ impl<S: Windowed> CtxMut<'_, S> {
 }
 
 impl<W: Renderable> CtxMut<'_, Of<W>> {
-    /// Where it is drawn as the window stood when this call began; `None`: drawn nowhere.
-    pub fn area(&self) -> Option<Rect> {
-        self.ctx.area_of(self.ctx.own.id)
-    }
-
     /// Queues taking it out of its window.
     pub fn remove(&mut self) {
         let id = self.ctx.own.id;
@@ -879,7 +891,7 @@ impl<'a> Target<'a, Focus> {
         }
     }
 
-    pub(crate) fn handle_input(self, input: &crate::term::TerminalInput) {
+    pub(crate) fn handle_input(self, input: &TerminalInput) {
         if let Slot::Focus(widget) = self.widget {
             widget.handle_input(input, self.rt, self.at, self.own, self.effects);
         }
@@ -906,7 +918,7 @@ impl Taken<'_> {
         f: impl FnOnce(&mut W, &mut CtxMut<'_, Of<W>>) -> R,
     ) -> Option<R> {
         let id = self.id();
-        match <W::Mount as crate::tui::widget::sealed::Sealed>::select(self) {
+        match <W::Mount as Sealed>::select(self) {
             Some(target) => target.run::<W, R>(f),
             None => {
                 tracing::error!(widget = %id, "widget is not a {}", std::any::type_name::<W>());

@@ -198,7 +198,7 @@ fn build_editor() -> Result<Keydo, Error> {
                 ActionRequest::typed_widget::<SaveBuffer, _>(())?,
             ];
             for request in requests {
-                if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                if let Some(invocation) = request.resolve(ctx.actions())? {
                     ctx.dispatch().dispatch_action_to(window_id, invocation);
                 }
             }

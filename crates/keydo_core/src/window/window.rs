@@ -651,7 +651,7 @@ impl Window {
         widget_id
     }
 
-    pub fn add_floating_widget_with_id(
+    pub(crate) fn add_floating_widget_with_id(
         &mut self,
         widget_id: WidgetId,
         widget: FloatingEntry,
@@ -1055,7 +1055,7 @@ impl Window {
         self.focus_entry_mut_by_widget_id(focus_id.widget_id())
     }
 
-    pub fn get_focus_entry<'a>(&'a self, focus_id: FocusId) -> Option<FocusEntryRef<'a>> {
+    pub(crate) fn get_focus_entry<'a>(&'a self, focus_id: FocusId) -> Option<FocusEntryRef<'a>> {
         self.focus_entry_ref_by_widget_id(focus_id.widget_id())
     }
 
@@ -1896,7 +1896,7 @@ mod tests {
     fn a_settle_can_write_to_its_window() {
         let mut window = make_window();
         let (first, second): (WidgetId, WidgetId) =
-            (WidgetId::unmounted(4244), WidgetId::unmounted(4246));
+            (WidgetId::from_raw(4244), WidgetId::from_raw(4246));
         dock_self_closer(&mut window, first, 50);
         dock_self_closer(&mut window, second, 51);
 
@@ -1917,7 +1917,7 @@ mod tests {
     #[test]
     fn settle_reaches_render_only_widgets_every_pass() {
         let mut window = make_window();
-        let docked_id = WidgetId::unmounted(4243);
+        let docked_id = WidgetId::from_raw(4243);
         window.add_docked_widget_with_id(
             docked_id,
             DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
@@ -1998,7 +1998,7 @@ mod tests {
         let mut window = make_window();
 
         // A docked render widget is resolvable and downcasts to its concrete type.
-        let docked_id = WidgetId::unmounted(4242);
+        let docked_id = WidgetId::from_raw(4242);
         window.add_docked_widget_with_id(
             docked_id,
             DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
@@ -2021,7 +2021,7 @@ mod tests {
 
         // A widget that was never added (or was removed) resolves to None.
         assert!(
-            window.widget_any_mut(WidgetId::unmounted(9999)).is_none(),
+            window.widget_any_mut(WidgetId::from_raw(9999)).is_none(),
             "unknown id is a no-op target"
         );
     }
@@ -2055,7 +2055,7 @@ mod tests {
     #[test]
     fn a_window_knows_where_its_widgets_go_while_one_of_them_is_out_of_its_slot() {
         let mut window = make_window();
-        let (main, docked) = (window.main_widget_id(), WidgetId::unmounted(4242));
+        let (main, docked) = (window.main_widget_id(), WidgetId::from_raw(4242));
         dock_other_widget(&mut window, docked);
         let full = window.full();
         let below = Rect { y: full.height - 1, height: 1, ..full };
@@ -2074,7 +2074,7 @@ mod tests {
     #[test]
     fn iter_scans_find_widgets_and_exclude_the_detached_one() {
         let mut window = make_window(); // main widget is an `OtherWidget`
-        let docked_id = WidgetId::unmounted(7777);
+        let docked_id = WidgetId::from_raw(7777);
         dock_other_widget(&mut window, docked_id);
         let count = |window: &Window| read(window, |ctx| ctx.read_all::<OtherWidget>().count());
 
@@ -2101,12 +2101,9 @@ mod tests {
     #[test]
     fn scan_yields_handles_that_address_the_right_widget() {
         let mut window = make_window();
-        let docked_id = WidgetId::unmounted(7778);
+        let docked_id = WidgetId::from_raw(7778);
         dock_other_widget(&mut window, docked_id);
 
-        // The handles a scan hands back must be distinct and each must resolve
-        // back to the widget it came from — that is what lets a scan feed
-        // `read` without a second lookup.
         let handles: Vec<Handle<OtherWidget>> =
             read(&window, |ctx| ctx.read_all::<OtherWidget>().map(|(h, _)| h).collect());
         assert_eq!(handles.len(), 2);
@@ -2140,7 +2137,7 @@ mod tests {
         );
 
         // A docked `OtherWidget` must not be mistaken for the main one.
-        dock_other_widget(&mut window, WidgetId::unmounted(7779));
+        dock_other_widget(&mut window, WidgetId::from_raw(7779));
         assert_eq!(read(&window, |ctx| ctx.read_all::<OtherWidget>().count()), 2);
         assert!(main_is(&window), "still resolves to main, not the dock");
     }
@@ -2150,10 +2147,38 @@ mod tests {
     #[should_panic(expected = "read itself")]
     fn a_widget_reading_itself_while_out_of_its_slot_is_caught() {
         let mut window = make_window();
-        let docked_id = WidgetId::unmounted(7780);
+        let docked_id = WidgetId::from_raw(7780);
         dock_other_widget(&mut window, docked_id);
         let docked = Handle::<OtherWidget>::new(docked_id);
         lifted(&mut window, docked_id, |ctx| ctx.read(docked).is_some());
+    }
+
+    /// A floating widget placed against the main widget, wherever that is.
+    struct BesideMain;
+
+    impl Renderable for BesideMain {
+        type Mount = RenderOnly;
+
+        fn render(&self, _: Rect, _: &mut Buffer, _: Ctx<'_, Of<Self>>) {}
+    }
+
+    impl Floatable for BesideMain {
+        fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+            ctx.read_main::<OtherWidget>().map(|_| Rect::new(0, 0, 4, 1))
+        }
+    }
+
+    #[test]
+    fn a_float_placed_while_the_main_widget_is_out_reads_it_as_absent() {
+        let mut window = make_window();
+        let float = WidgetId::from_raw(7781);
+        let entry = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(BesideMain));
+        window.add_floating_widget_with_id(float, entry, 1);
+        let main = window.main_widget_id();
+
+        let placed = lifted(&mut window, main, |ctx| ctx.area_of(float));
+
+        assert_eq!(placed, Some(None), "it hides rather than tripping the self-read check");
     }
 
     #[test]
@@ -2191,7 +2216,7 @@ mod tests {
         // instead of erroring — the failure this guards is a wrong answer, not a
         // missing one.
         let mut window = make_window();
-        let docked_id = WidgetId::unmounted(4343);
+        let docked_id = WidgetId::from_raw(4343);
         dock_other_widget(&mut window, docked_id);
         let docked_focus = FocusId::new(docked_id);
         window.set_focus_existing(docked_focus).expect("docked widget is focusable");
@@ -2213,7 +2238,7 @@ mod tests {
         // its id — which is what keeps `detached` populated for the decorator
         // widgets (status line, gutters) this mechanism exists to serve.
         let mut window = make_window();
-        let render_id = WidgetId::unmounted(4444);
+        let render_id = WidgetId::from_raw(4444);
         window.add_docked_widget_with_id(
             render_id,
             DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
@@ -2239,7 +2264,7 @@ mod tests {
         let mut window = make_window(); // focus is on main
         let expected = window.focused_widget();
 
-        let docked_id = WidgetId::unmounted(4242);
+        let docked_id = WidgetId::from_raw(4242);
         dock_other_widget(&mut window, docked_id);
 
         // The detach record names the docked widget, not the focused one, so the
@@ -2370,7 +2395,7 @@ mod tests {
             FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(probe))
         };
         let at_the_cursor = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(AtTheCursor));
-        let [below, asks, above] = [5001, 5002, 5003].map(WidgetId::unmounted);
+        let [below, asks, above] = [5001, 5002, 5003].map(WidgetId::from_raw);
         window.add_floating_widget_with_id(below, probe(), 1);
         window.add_floating_widget_with_id(asks, at_the_cursor, 2);
         window.add_floating_widget_with_id(above, probe(), 3);
@@ -2390,7 +2415,7 @@ mod tests {
         let mut window =
             Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None, test_env());
         let at_the_cursor = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(AtTheCursor));
-        let float = WidgetId::unmounted(5101);
+        let float = WidgetId::from_raw(5101);
         window.add_floating_widget_with_id(float, at_the_cursor, 1);
 
         let answers = with_factory(|factory| {
@@ -2701,7 +2726,7 @@ mod tests {
     #[test]
     fn a_floating_attachment_is_quiet_the_moment_its_host_loses_focus() {
         let mut window = make_window();
-        let docked = WidgetId::unmounted(4545);
+        let docked = WidgetId::from_raw(4545);
         dock_other_widget(&mut window, docked);
         mount_floating(&mut window);
 
@@ -2714,7 +2739,7 @@ mod tests {
     #[test]
     fn a_floating_attachment_closes_when_another_widget_takes_focus() {
         let mut window = make_window();
-        let docked = WidgetId::unmounted(4545);
+        let docked = WidgetId::from_raw(4545);
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
 
@@ -2788,7 +2813,7 @@ mod tests {
     #[test]
     fn a_click_that_moves_focus_closes_the_floating_attachment() {
         let mut window = make_window();
-        let docked = WidgetId::unmounted(4545);
+        let docked = WidgetId::from_raw(4545);
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
         let area = Rect::new(0, 10, 10, 1);
@@ -2813,7 +2838,7 @@ mod tests {
     #[test]
     fn a_floating_attachment_closes_with_its_host() {
         let mut window = make_window();
-        let docked = WidgetId::unmounted(4545);
+        let docked = WidgetId::from_raw(4545);
         dock_other_widget(&mut window, docked);
         window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
         let floating = mount_floating(&mut window);
@@ -2873,7 +2898,7 @@ mod tests {
     #[test]
     fn a_state_attached_in_a_mode_outlives_focus_and_one_attached_while_focused_does_not() {
         let mut window = make_window();
-        let docked = WidgetId::unmounted(4545);
+        let docked = WidgetId::from_raw(4545);
         dock_other_widget(&mut window, docked);
         let in_mode = attach_tally(&mut window, Lifetime::WhileInMode);
         let focused = attach_tally(&mut window, Lifetime::WhileFocusedInMode);
@@ -2890,7 +2915,7 @@ mod tests {
     #[test]
     fn a_state_attached_until_detached_is_live_in_every_mode_until_its_host_goes() {
         let mut window = make_window();
-        let docked = WidgetId::unmounted(4545);
+        let docked = WidgetId::from_raw(4545);
         dock_other_widget(&mut window, docked);
         window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
         let host = window.focused_widget();

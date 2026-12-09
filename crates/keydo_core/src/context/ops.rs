@@ -1,5 +1,6 @@
-//! A windowed call's writes to its window. Each is queued and applied in order after the call,
-//! except the extension bag, which is written at once.
+//! A windowed call's writes to its window. Each is queued and applied in order once the action,
+//! event delivery or settle pass the call belongs to ends, except the extension bag, written at
+//! once.
 
 use std::any::TypeId;
 use std::marker::PhantomData;
@@ -33,6 +34,7 @@ use crate::tui::widget::RenderOnlyEntry;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
+use crate::window::ReachFn;
 use crate::window::WindowId;
 use crate::window::WindowOp;
 use crate::window::handle::ActiveHandle;
@@ -41,7 +43,7 @@ use crate::window::listener::EventHandler;
 use crate::window::listener::EventListenerWrapper;
 
 /// Runs a typed reach closure on a widget resolved by id, or logs and drops it on a type mismatch.
-fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> crate::window::ReachFn {
+fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> ReachFn {
     Box::new(move |any| match any.downcast_mut::<W>() {
         Some(widget) => f(widget),
         None => {
@@ -132,9 +134,9 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         Handle::new(focus_id.widget_id())
     }
 
-    /// Attaches `attachment` to `host` for `lifetime`, unless by then `host` is gone or itself
-    /// attached, or a mode-bound `lifetime` has already ended. Its bindings lie over `host`'s and
-    /// any attached before it.
+    /// Attaches `attachment` to `host` for `lifetime`, unless by then `host` is gone, a mode-bound
+    /// `lifetime` has ended, or `host` is itself attached and this takes keys or is mode-bound. Its
+    /// bindings lie over `host`'s and any attached before it.
     pub fn attach<A: Attachment>(
         &mut self,
         host: ActiveHandle<A::Widget>,
@@ -261,6 +263,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
 }
 
 /// A listener being registered for `E`; it borrows the call's queue only.
+#[must_use = "a listener is registered only by `.target(..).call(..)`"]
 pub struct On<'c, E> {
     window: WindowId,
     effects: &'c mut Effects,
@@ -275,6 +278,7 @@ impl<'c, E: KeydoEvent> On<'c, E> {
 }
 
 /// A listener for `E` on a widget of type `W`, waiting for its handler.
+#[must_use = "a listener is registered only by `.call(..)`"]
 pub struct OnTarget<'c, E, W> {
     on: On<'c, E>,
     handle: Handle<W>,

@@ -364,7 +364,7 @@ fn apply_selected(
             batch: item.batch,
             index: item.index,
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+        if let Some(invocation) = request.resolve(ctx.actions())? {
             ctx.dispatch().dispatch_action_to(origin, invocation);
         }
     }

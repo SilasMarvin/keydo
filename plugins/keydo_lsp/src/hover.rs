@@ -434,12 +434,10 @@ impl LspPlugin {
         let Some(anchor) = ctx.focused_widget().typed::<Editor>() else {
             return Ok(PluginActionOutcome::Done);
         };
-        let Some(buffer_id) = ctx.active_buffer_id() else {
+        let Some(editor) = ctx.read(anchor.handle()) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
-            return Ok(PluginActionOutcome::Done);
-        };
+        let (buffer_id, at) = Self::selected_in(editor);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };

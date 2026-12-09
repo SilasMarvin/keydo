@@ -966,12 +966,12 @@ mod tests {
     #[test]
     fn pinning_aims_every_widget_action_at_one_widget() {
         let mut trie = trie_of(&[("j", "a"), ("gg", "b")]);
-        trie.pin_to(WidgetDispatch::Widget(FocusId::new(WidgetId::unmounted(42))));
+        trie.pin_to(WidgetDispatch::Widget(FocusId::new(WidgetId::from_raw(42))));
 
         for (_, invocation) in trie.flatten() {
             let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
             assert!(
-                matches!(invocation.dispatch, Some(WidgetDispatch::Widget(id)) if id == FocusId::new(WidgetId::unmounted(42))),
+                matches!(invocation.dispatch, Some(WidgetDispatch::Widget(id)) if id == FocusId::new(WidgetId::from_raw(42))),
                 "{:?} still targets {:?}",
                 invocation.action,
                 invocation.dispatch

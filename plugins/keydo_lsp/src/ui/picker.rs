@@ -129,7 +129,7 @@ where
             path: item.path().to_path_buf(),
             position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+        if let Some(invocation) = request.resolve(ctx.actions())? {
             ctx.dispatch().dispatch_action_to(origin, invocation);
         }
     }

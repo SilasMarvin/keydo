@@ -255,10 +255,13 @@ impl Editor {
         }
         let (buffer_id, selection) = now.clone();
         self.settled = Some(now);
-        ctx.dispatch().dispatch_in::<SelectionChanged>(
-            self.window,
-            SelectionChange { window: self.window, buffer_id, selection, version },
-        );
+        let window = ctx.window_id();
+        ctx.dispatch_here::<SelectionChanged>(SelectionChange {
+            window,
+            buffer_id,
+            selection,
+            version,
+        });
     }
 }
 

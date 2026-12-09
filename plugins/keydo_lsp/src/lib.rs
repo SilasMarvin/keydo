@@ -839,21 +839,27 @@ impl LspPlugin {
 
     /// Where the primary selection is in `buffer_id`, in each shape a request wants it.
     fn selected(&self, buffer_id: BufferId, ctx: Ctx<'_, InWindow>) -> Option<Selected> {
-        let buffer_arc = ctx.buffers().get(buffer_id)?;
         let editor = ctx.read_main::<Editor>()?;
-        let selection = editor.document.selection().clone();
-        let buffer = buffer_arc.read();
+        let (shown, selected) = Self::selected_in(editor);
+        (shown == buffer_id).then_some(selected)
+    }
+
+    /// The buffer `editor` shows, and where its primary selection is in it.
+    fn selected_in(editor: &Editor) -> (BufferId, Selected) {
+        let selection = editor.document.selection();
+        let buffer = editor.document.buffer.read();
         let text = buffer.rope.slice(..);
         let primary = selection.primary();
         let offset = primary.cursor(text);
-        Some(Selected {
+        let selected = Selected {
             offset,
             position: position::char_to_position(text, offset),
             range: Range {
                 start: position::char_to_position(text, primary.from()),
                 end: position::char_to_position(text, primary.to()),
             },
-        })
+        };
+        (buffer.id, selected)
     }
 
     /// Tells the user a request failed, in the words the failure deserves.

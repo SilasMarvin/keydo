@@ -16,7 +16,8 @@ use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
 
-/// A mounted widget of type `W`.
+/// A widget of type `W`, from when its mount is queued; `None` to read until the mount lands, and
+/// for good if it is refused or the widget is removed.
 pub struct Handle<W> {
     id: WidgetId,
     _widget: PhantomData<fn() -> W>,

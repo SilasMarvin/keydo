@@ -225,7 +225,7 @@ fn pick(
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         let request = ActionRequest::typed_plugin::<GoToJump, _>(GoToJumpArgs { jump: item.id })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+        if let Some(invocation) = request.resolve(ctx.actions())? {
             ctx.dispatch().dispatch_action_to(origin, invocation);
         }
     }

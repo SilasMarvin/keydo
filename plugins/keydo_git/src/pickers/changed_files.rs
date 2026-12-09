@@ -120,7 +120,7 @@ fn open_selected(
             path: item.path,
             position: None,
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+        if let Some(invocation) = request.resolve(ctx.actions())? {
             ctx.dispatch().dispatch_action_to(origin, invocation);
         }
     }

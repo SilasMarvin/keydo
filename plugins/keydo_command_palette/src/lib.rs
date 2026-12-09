@@ -264,7 +264,7 @@ impl CommandPaletteWidget {
 
         let command_line = self.command_line_for_action(&action_id);
         let request = ActionRequest::command_line(command_line);
-        match request.resolve(ctx.action_registry()) {
+        match request.resolve(ctx.actions()) {
             Ok(Some(invocation)) => {
                 ctx.dispatch().dispatch_action_to(ctx.origin().window_id, invocation);
                 ctx.remove();
@@ -308,7 +308,7 @@ impl CommandPaletteWidget {
         ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         if self.apply_tab_completion() {
-            self.update_matches(ctx.action_registry());
+            self.update_matches(ctx.actions());
             self.selected = 0;
         }
         Ok(WidgetActionOutcome::Done)
@@ -664,7 +664,7 @@ impl Focusable for CommandPaletteWidget {
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
         if self.input.edit(input, &ctx.config().editor) {
-            self.update_matches(ctx.action_registry());
+            self.update_matches(ctx.actions());
             self.selected = 0;
         }
     }
@@ -700,12 +700,8 @@ impl CommandPalettePlugin {
             (Some(host), Some(window)) => window.live_attachment_types(host.id()).collect(),
             _ => Vec::new(),
         };
-        let widget = CommandPaletteWidget::new(
-            ctx.action_registry(),
-            ctx.keymaps(),
-            origin_active,
-            &attached,
-        );
+        let widget =
+            CommandPaletteWidget::new(ctx.actions(), ctx.keymaps(), origin_active, &attached);
         let widget_handle = ctx.set_main_focus::<CommandPaletteMode>(widget);
         ctx.set_focus(widget_handle);
         Ok(PluginActionOutcome::Done)

@@ -99,23 +99,21 @@ Tasks:
 
 We already have ~70%: stable `WidgetId`; id-keyed storage (`docked_widgets`,
 `floating_widgets`, `main_widget`); typed `Handle<T>`;
-downcast-by-handle lookups (`get_focus_entry_mut`, `DockedEntry::as_any_mut`); and we
-*already* do handle→`&mut T` dispatch — but only through the event door
-(`on::<E>().target_render(handle).call(..)`).
+downcast-by-handle lookups; and handle→`&mut T` dispatch through the event door
+(`on::<E>().target(handle).call(..)`).
 
 **Constraint that shapes the API:** plugin code runs against `CtxMut`, not
 `&mut Window`. Reach is therefore *deferred mutation* (queue a closure at an address),
 **not** a synchronous borrow. No `with_*` method can return a value from the widget.
 
 Tasks:
-- [ ] 🟢 Gap 1 — imperative reach: `reach` as a deferred
-      `WindowCommand::WithWidget { id, f: Box<dyn FnOnce(&mut dyn Renderable) + Send> }`.
-      Reuses the downcast dispatch we already have behind the event door.
+- [x] 🟢 Gap 1 — imperative reach: `CtxMut::reach`, a queued window op.
+      Reuses the downcast dispatch behind the event door.
 
   ```rust
   fn reach<T: Renderable>(&mut self, handle: Handle<T>, f: impl FnOnce(&mut T) + Send + 'static);
   ```
-- [ ] 🟡 Gap 2 — discovery (handles to widgets you didn't create):
+- [ ] 🟡 Gap 2 — discovery (handles to widgets you didn't create); `read_all` shipped:
   ```rust
   fn read_all<T: Renderable>(self) -> impl Iterator<Item = (Handle<T>, &T)>;   // scan id maps for type_id match
   fn docked(&self) -> impl Iterator<Item = WidgetRef>;              // WidgetRef = { id, type_id }, untyped

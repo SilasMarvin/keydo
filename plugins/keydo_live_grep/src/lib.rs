@@ -427,7 +427,7 @@ pub fn open_in_current(
                 column: Some(item.col_num as usize),
             }),
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+        if let Some(invocation) = request.resolve(ctx.actions())? {
             ctx.dispatch().dispatch_action_to(ctx.origin().window_id, invocation);
         }
     }

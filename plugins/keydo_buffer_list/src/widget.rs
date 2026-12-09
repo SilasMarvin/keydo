@@ -131,7 +131,7 @@ pub fn open_selected(
                 let request = ActionRequest::typed_plugin::<ShowBuffer, _>(ShowBufferArgs {
                     buffer_id: item.buffer_id,
                 })?;
-                if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                if let Some(invocation) = request.resolve(ctx.actions())? {
                     ctx.dispatch().dispatch_action_to(origin_window_id, invocation);
                 }
             }

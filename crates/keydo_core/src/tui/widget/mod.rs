@@ -28,7 +28,7 @@ use erased::ErasedFloatFocus;
 use erased::ErasedFocus;
 use erased::Typed;
 
-/// Names a mounted widget. Only core makes one, as it mounts the widget.
+/// Names a widget in a window. Only core makes one, when the widget's mount is queued.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WidgetId(u64);
 
@@ -37,9 +37,9 @@ impl WidgetId {
         Self(rand::random())
     }
 
-    /// An id no window has mounted, for tests.
+    /// An id a test picks.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn unmounted(raw: u64) -> Self {
+    pub fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
 }
@@ -182,7 +182,7 @@ pub enum DockPosition {
     Right,
 }
 
-pub struct DockedWidget {
+pub(crate) struct DockedWidget {
     pub widget: DockedEntry,
     pub position: DockPosition,
     pub size: u16,    // Determines width / height following DockerPosition
@@ -190,12 +190,17 @@ pub struct DockedWidget {
 }
 
 impl DockedWidget {
-    pub fn new(widget: DockedEntry, position: DockPosition, size: u16, priority: u8) -> Self {
+    pub(crate) fn new(
+        widget: DockedEntry,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> Self {
         Self { widget, position, size, priority }
     }
 }
 
-pub struct FloatingWidget {
+pub(crate) struct FloatingWidget {
     pub widget: FloatingEntry,
     pub z_index: u8,
 }
@@ -228,15 +233,11 @@ impl FocusEntry {
         Self { widget: Box::new(Typed(widget)), modes: ModeStack::new(mode) }
     }
 
-    pub fn widget_type(&self) -> TypeId {
-        self.widget.widget_type()
-    }
-
-    pub fn as_any(&self) -> &dyn Any {
+    pub(crate) fn as_any(&self) -> &dyn Any {
         self.widget.as_any()
     }
 
-    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+    pub(crate) fn as_any_mut(&mut self) -> &mut dyn Any {
         self.widget.as_any_mut()
     }
 }
@@ -246,7 +247,7 @@ pub struct FloatingRenderOnlyEntry {
 }
 
 impl FloatingRenderOnlyEntry {
-    pub fn new<W: Floatable<Mount = RenderOnly>>(widget: W) -> Self {
+    pub(crate) fn new<W: Floatable<Mount = RenderOnly>>(widget: W) -> Self {
         Self { widget: Box::new(Typed(widget)) }
     }
 }
@@ -258,7 +259,7 @@ pub struct FloatingFocusEntry {
 
 impl FloatingFocusEntry {
     /// `widget`, in mode `M`.
-    pub fn new<M: Mode>(widget: M::Widget) -> Self
+    pub(crate) fn new<M: Mode>(widget: M::Widget) -> Self
     where
         M::Widget: Floatable,
     {
@@ -266,17 +267,17 @@ impl FloatingFocusEntry {
     }
 }
 
-pub enum FocusEntryRef<'a> {
+pub(crate) enum FocusEntryRef<'a> {
     Standard(&'a FocusEntry),
     Floating(&'a FloatingFocusEntry),
 }
 
 impl<'a> FocusEntryRef<'a> {
-    pub fn widget_type(&self) -> TypeId {
+    pub(crate) fn widget_type(&self) -> TypeId {
         self.widget().widget_type()
     }
 
-    pub fn modes(&self) -> &'a ModeStack {
+    pub(crate) fn modes(&self) -> &'a ModeStack {
         match *self {
             FocusEntryRef::Standard(entry) => &entry.modes,
             FocusEntryRef::Floating(entry) => &entry.modes,
@@ -291,19 +292,12 @@ impl<'a> FocusEntryRef<'a> {
     }
 }
 
-pub enum FocusEntryMut<'a> {
+pub(crate) enum FocusEntryMut<'a> {
     Standard(&'a mut FocusEntry),
     Floating(&'a mut FloatingFocusEntry),
 }
 
 impl FocusEntryMut<'_> {
-    pub fn widget_type(&self) -> TypeId {
-        match self {
-            FocusEntryMut::Standard(entry) => entry.widget.widget_type(),
-            FocusEntryMut::Floating(entry) => entry.widget.widget_type(),
-        }
-    }
-
     pub(crate) fn modes_mut(&mut self) -> &mut ModeStack {
         match self {
             FocusEntryMut::Standard(entry) => &mut entry.modes,
@@ -354,35 +348,28 @@ impl From<FloatingFocusEntry> for FloatingEntry {
 }
 
 impl DockedEntry {
-    pub fn widget_type_id(&self) -> TypeId {
-        match self {
-            DockedEntry::RenderOnly(entry) => entry.widget.widget_type(),
-            DockedEntry::Focus(entry) => entry.widget.widget_type(),
-        }
-    }
-
-    pub fn as_any(&self) -> &dyn Any {
+    pub(crate) fn as_any(&self) -> &dyn Any {
         match self {
             DockedEntry::RenderOnly(entry) => entry.widget.as_any(),
             DockedEntry::Focus(entry) => entry.widget.as_any(),
         }
     }
 
-    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+    pub(crate) fn as_any_mut(&mut self) -> &mut dyn Any {
         match self {
             DockedEntry::RenderOnly(entry) => entry.widget.as_any_mut(),
             DockedEntry::Focus(entry) => entry.widget.as_any_mut(),
         }
     }
 
-    pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
+    pub(crate) fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
         match self {
             DockedEntry::Focus(entry) => Some(FocusEntryMut::Standard(entry)),
             DockedEntry::RenderOnly(_) => None,
         }
     }
 
-    pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
+    pub(crate) fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
         match self {
             DockedEntry::Focus(entry) => Some(FocusEntryRef::Standard(entry)),
             DockedEntry::RenderOnly(_) => None,
@@ -391,35 +378,28 @@ impl DockedEntry {
 }
 
 impl FloatingEntry {
-    pub fn widget_type_id(&self) -> TypeId {
-        match self {
-            FloatingEntry::RenderOnly(entry) => entry.widget.widget_type(),
-            FloatingEntry::Focus(entry) => entry.widget.widget_type(),
-        }
-    }
-
-    pub fn as_any(&self) -> &dyn Any {
+    pub(crate) fn as_any(&self) -> &dyn Any {
         match self {
             FloatingEntry::RenderOnly(entry) => entry.widget.as_any(),
             FloatingEntry::Focus(entry) => entry.widget.as_any(),
         }
     }
 
-    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+    pub(crate) fn as_any_mut(&mut self) -> &mut dyn Any {
         match self {
             FloatingEntry::RenderOnly(entry) => entry.widget.as_any_mut(),
             FloatingEntry::Focus(entry) => entry.widget.as_any_mut(),
         }
     }
 
-    pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
+    pub(crate) fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
         match self {
             FloatingEntry::Focus(entry) => Some(FocusEntryMut::Floating(entry)),
             FloatingEntry::RenderOnly(_) => None,
         }
     }
 
-    pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
+    pub(crate) fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
         match self {
             FloatingEntry::Focus(entry) => Some(FocusEntryRef::Floating(entry)),
             FloatingEntry::RenderOnly(_) => None,

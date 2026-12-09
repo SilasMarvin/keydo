@@ -73,7 +73,7 @@ Known cross-cutting blockers (from v1 deferred scope):
 - [ ] `gi` — goto_implementation — 🔴 LSP
 - [ ] `ga` — goto_last_accessed_file — 🟠 blocker 5 (file-access history)
 - [ ] `gm` — goto_last_modified_file — 🟠 blocker 5
-- [ ] `gn` — goto_next_buffer — 🟡 depends on window/buffer-list ops; check `WindowOps` surface
+- [ ] `gn` — goto_next_buffer — 🟡 depends on window/buffer-list ops; check the `CtxMut` window ops
 - [ ] `gp` — goto_previous_buffer — 🟡 same
 - [ ] `g.` — goto_last_modification — 🟠 needs history recording (TODO.md #6, undo wiring) first
 - [x] `gw` — goto_word (label overlay) — `keydo_flash`, drawn with `DecorationSink::overlay`

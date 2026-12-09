@@ -26,14 +26,14 @@ Actions are the connective tissue between keymaps, widgets, and plugins.
 
 Widgets are either render‑only or focusable:
 
-- **Render‑only widgets** draw but never receive input.
+- **Render‑only widgets** draw and hear events, but never receive keys, pastes or the mouse.
 - **Focusable widgets** receive input and always have an active mode.
 
 The window maintains a focus stack of widget ids. This makes “most recently focused” explicit
 and enables dispatch strategies beyond “currently focused.”
 
 Only focus changes allow input routing: user keybindings resolve against the focused widget’s
-mode and therefore can never target an unfocused widget.
+mode, and those of the widgets attached to it, which lie over it without taking focus.
 
 ## Modes
 
@@ -82,9 +82,9 @@ Dispatch is explicit so we can always answer: “Which widget did this action ru
 
 ### User keybindings vs programmatic dispatch
 
-User keybindings always resolve against the **focused** widget. The keymap trie is selected by
-the focused widget’s type + active mode, so a key binding can only yield actions that are valid
-for that widget/mode pair.
+User keybindings resolve against the **focused** widget and the floats attached to it. Each
+keymap trie is selected by its widget’s type + active mode, so a key binding can only yield actions
+that are valid for that widget/mode pair.
 
 Because keymaps are built per widget type + mode, it is impossible for a user keybinding to
 resolve to an action that cannot handle the focused widget.

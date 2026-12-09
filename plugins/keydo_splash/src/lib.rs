@@ -75,7 +75,7 @@ impl Renderable for SplashWidget {
         for (chords, binding) in keybindings {
             let maybe_registered_action = match binding {
                 BindingInvocation::Action(action_invocation) => {
-                    ctx.action_registry().get(&action_invocation.action)
+                    ctx.actions().get(&action_invocation.action)
                 }
                 BindingInvocation::Inline(_) => None,
             };

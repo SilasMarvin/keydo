@@ -1019,9 +1019,7 @@ impl LspPlugin {
             edits: serde_json::to_string(&edits)?,
             snippet: item.snippet,
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(window_id, invocation);
-        }
+        ctx.dispatch_action_here(request)?;
         Ok(name_start)
     }
 
@@ -2292,7 +2290,7 @@ pub mod panel {
         fn name_cell(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Position> {
             let host = ctx.host()?.typed::<Editor>()?;
             let editor = ctx.read(host.handle())?;
-            let area = ctx.area_of(host.handle().id())?;
+            let area = ctx.area_of(host.handle())?;
             editor.document.laid(area, Some(host.mode()), ctx.in_window()).cell_of(self.start)
         }
 
@@ -2564,7 +2562,7 @@ pub mod panel {
         /// Beside its list, when the chosen item has documentation and there is room.
         fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
             let (handle, list, language) = Self::list(ctx)?;
-            let beside = ctx.area_of(handle.id())?;
+            let beside = ctx.area_of(handle)?;
             list.documentation_beside(ctx.main_area(), ctx.cursor(), beside, language.as_deref())
         }
     }
