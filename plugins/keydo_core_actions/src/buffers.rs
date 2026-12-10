@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use clap::Args;
 use clap::Parser;
 use keydo_core::action::Action;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
@@ -72,7 +72,7 @@ impl Action for OpenFile {
     const TITLE: &'static str = "Open File";
     const DESCRIPTION: &'static str = "Open a file path or file:// URL in the current window.";
     const CATEGORY: &'static str = "Core";
-    type Params = ParsedActionParams<OpenFileArgs>;
+    type Params = ClapParams<OpenFileArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
@@ -80,11 +80,11 @@ register_action!(OpenFile, open_file);
 
 fn open_file(
     _: &mut CoreActionsPlugin,
-    params: &ParsedActionParams<OpenFileArgs>,
+    params: &ClapParams<OpenFileArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let url = parse_open_url(&params.params)?;
-    let (line, column) = match params.params.position {
+    let url = parse_open_url(params)?;
+    let (line, column) = match params.position {
         Some(pos) => (Some(pos.line), pos.column),
         None => (None, None),
     };
@@ -117,7 +117,7 @@ impl Action for ShowBuffer {
     const DESCRIPTION: &'static str = "Show an open buffer in the current window.";
     const CATEGORY: &'static str = "Core";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<ShowBufferArgs>;
+    type Params = ClapParams<ShowBufferArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
@@ -125,10 +125,10 @@ register_action!(ShowBuffer, show_buffer);
 
 fn show_buffer(
     _: &mut CoreActionsPlugin,
-    params: &ParsedActionParams<ShowBufferArgs>,
+    params: &ClapParams<ShowBufferArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let buffer_id = params.params.buffer_id;
+    let buffer_id = params.buffer_id;
     let handle = ctx
         .buffers()
         .lease(buffer_id)
@@ -168,7 +168,7 @@ mod tests {
 
     /// Shows `buffer_id` in a stage, returning how many jumps that made.
     fn jumps_after_showing(stage: &mut Stage, buffer_id: BufferId) -> usize {
-        let params = ParsedActionParams::new(ShowBufferArgs { buffer_id });
+        let params = ClapParams::new(ShowBufferArgs { buffer_id });
         stage
             .handle(|ctx| show_buffer(&mut CoreActionsPlugin, &params, ctx))
             .expect("the buffer shows");

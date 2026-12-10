@@ -85,13 +85,13 @@ impl Plugin for FileSearchPlugin {
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_file_search.defaults"), 10);
         layer
             .bind::<FileSearchPickerMode>()
-            .action_with_payload::<OpenFileSearchSelection, _>(OpenFileSearchSelectionArgs {
+            .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {
                 target: crate::widget::FileSearchOpenTarget::Current,
             })
             .keys("Enter");
         layer
             .bind::<FileSearchPickerMode>()
-            .action_with_payload::<OpenFileSearchSelection, _>(OpenFileSearchSelectionArgs {
+            .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {
                 target: crate::widget::FileSearchOpenTarget::NewPane,
             })
             .keys("Ctrl+v");

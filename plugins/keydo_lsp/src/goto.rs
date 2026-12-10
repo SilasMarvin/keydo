@@ -188,7 +188,7 @@ fn jump(target: &Target, ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         )));
         return Ok(());
     }
-    let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+    let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
         path: target.path.clone(),
         position: Some(FilePosition { line: target.line, column: Some(target.column) }),
     })?;

@@ -7,7 +7,7 @@ use anyhow::Context as _;
 use clap::Parser;
 use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
@@ -180,14 +180,14 @@ impl JumpListPlugin {
 
     pub fn go_to_jump(
         &mut self,
-        payload: &ParsedActionParams<GoToJumpArgs>,
+        payload: &ClapParams<GoToJumpArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let Some(here) = Location::main(ctx.read_only()) else {
             return Ok(());
         };
         let shown = here.buffer;
-        let Some(to) = crate::go_to(ctx, here, payload.params.jump) else {
+        let Some(to) = crate::go_to(ctx, here, payload.jump) else {
             return Ok(());
         };
         let other = if to.buffer == shown {
@@ -220,10 +220,8 @@ fn pick(
 ) -> anyhow::Result<WidgetActionOutcome<JumpListPicker>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed_plugin::<GoToJump, _>(GoToJumpArgs { jump: item.id })?;
-        if let Some(invocation) = request.resolve(ctx.actions())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        let request = ActionRequest::typed::<GoToJump>(GoToJumpArgs { jump: item.id })?;
+        ctx.dispatch_action_in(origin, request)?;
     }
     picker.close();
     ctx.remove();
@@ -265,7 +263,7 @@ impl Action for GoToJump {
     const DESCRIPTION: &'static str = "Go to a jump in the window's jump list.";
     const CATEGORY: &'static str = "Jump List";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<GoToJumpArgs>;
+    type Params = ClapParams<GoToJumpArgs>;
     type Target = PluginTarget<JumpListPlugin>;
 }
 

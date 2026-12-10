@@ -393,14 +393,14 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
             let BindingInvocation::Action(invocation) = &binding.invocation else {
                 continue;
             };
-            if &invocation.action != action_id {
+            if &invocation.action() != action_id {
                 continue;
             }
             out.push(BindingInfo {
                 sequence: binding.sequence.to_string(),
                 mode: binding.scope.title().to_string(),
                 layer: layer.id.as_str().to_string(),
-                params_kind: params_kind(&invocation.params),
+                params_kind: params_kind(invocation.params()),
             });
         }
     }
@@ -411,7 +411,6 @@ fn params_kind(params: &ParamsSource) -> &'static str {
     match params {
         ParamsSource::Unit => "unit",
         ParamsSource::Static(_) => "static",
-        ParamsSource::Dynamic(_) => "dynamic",
     }
 }
 

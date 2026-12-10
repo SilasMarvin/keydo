@@ -22,10 +22,9 @@ use gen_lsp_types::WorkspaceSymbolLocation;
 use gen_lsp_types::WorkspaceSymbolParams;
 use gen_lsp_types::WorkspaceSymbolRequest;
 use keydo_core::action::Action;
-use keydo_core::action::ActionId;
-use keydo_core::action::ActionInvocation;
+use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::Ctx;
@@ -33,7 +32,6 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
-use keydo_core::keymap::ParamsSource;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -398,7 +396,8 @@ pub(crate) fn mount_workspace(ctx: &mut CtxMut<'_, InWindow>, batch: u64, result
     };
 
     let dispatch = ctx.dispatch().clone();
-    let on_query_change = search_as_typed(dispatch.clone(), window_id, batch, results);
+    let actions = Arc::clone(ctx.actions());
+    let on_query_change = search_as_typed(dispatch.clone(), actions, window_id, batch, results);
     let (widget, _injector): (SymbolsWidget, _) =
         PickerWidget::new(config, None, Some(on_query_change), dispatch);
     widget.open::<SymbolsMode>(ctx);
@@ -407,6 +406,7 @@ pub(crate) fn mount_workspace(ctx: &mut CtxMut<'_, InWindow>, batch: u64, result
 /// Asks the plugin, in `window_id`, to search for each query typed into `batch`'s picker.
 fn search_as_typed(
     dispatch: DispatchBus,
+    actions: Arc<ActionRegistry>,
     window_id: WindowId,
     batch: u64,
     results: Results,
@@ -424,15 +424,14 @@ fn search_as_typed(
         if query.trim().is_empty() {
             return;
         }
-        let asked: <SearchWorkspaceSymbols as Action>::Params =
-            Query { batch, generation, text: query.to_string() }.into();
-        // Built here, not resolved: the picker hands its callback no registry.
-        let invocation = ActionInvocation {
-            action: ActionId::new(SearchWorkspaceSymbols::ID),
-            params: ParamsSource::static_value(asked),
-            dispatch: None,
-        };
-        dispatch.dispatch_action_to(window_id, invocation);
+        let asked = Query { batch, generation, text: query.to_string() };
+        let invocation = ActionRequest::typed::<SearchWorkspaceSymbols>(asked)
+            .and_then(|request| request.resolve(&actions));
+        match invocation {
+            Ok(Some(invocation)) => dispatch.dispatch_action_to(window_id, invocation),
+            Ok(None) => {}
+            Err(err) => tracing::error!(%err, "the symbol search did not resolve"),
+        }
     })
 }
 
@@ -459,7 +458,7 @@ impl Action for OpenDocumentSymbols {
     const DESCRIPTION: &'static str = "Open the document symbols picker in a floating client.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -473,7 +472,7 @@ impl Action for ShowDocumentSymbols {
     const DESCRIPTION: &'static str = "Mount the document symbols picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -500,7 +499,7 @@ impl Action for ShowWorkspaceSymbols {
     const DESCRIPTION: &'static str = "Mount the workspace symbols picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -515,7 +514,7 @@ impl Action for SearchWorkspaceSymbols {
     const DESCRIPTION: &'static str = "Ask the language servers for an open search's query.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<Query>;
+    type Params = ClapParams<Query>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -649,8 +648,7 @@ impl LspPlugin {
             return Ok(());
         }
         let batch = self.document_symbols.park(symbols);
-        let request =
-            ActionRequest::typed_plugin::<OpenDocumentSymbols, _>(picker::BatchArgs { batch })?;
+        let request = ActionRequest::typed::<OpenDocumentSymbols>(picker::BatchArgs { batch })?;
         ctx.dispatch_action_here(request)?;
         Ok(())
     }
@@ -658,19 +656,19 @@ impl LspPlugin {
     /// Launches the floating client that will hold the picker.
     pub(crate) fn open_document_symbols(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
+        payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        spawn_document_float(ctx.read_only(), payload.params.batch)
+        spawn_document_float(ctx.read_only(), payload.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_document_symbols(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
+        payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let Some(symbols) = self.document_symbols.claim(payload.params.batch) else {
+        let Some(symbols) = self.document_symbols.claim(payload.batch) else {
             return Ok(());
         };
         mount_document(ctx, symbols);
@@ -693,20 +691,20 @@ impl LspPlugin {
     /// Mounts the empty project search, in the floating client.
     pub(crate) fn show_workspace_symbols(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
+        payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        mount_workspace(ctx, payload.params.batch, Arc::clone(&self.workspace_symbol_results));
+        mount_workspace(ctx, payload.batch, Arc::clone(&self.workspace_symbol_results));
         Ok(())
     }
 
     /// One project search, sent as the query changes.
     pub(crate) fn search_workspace_symbols(
         &mut self,
-        payload: &ParsedActionParams<Query>,
+        payload: &ClapParams<Query>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let query = &payload.params;
+        let query = &**payload;
         let root = ctx.active_root().to_path_buf();
         let servers: Vec<ServerKey> = self
             .capabilities
@@ -761,6 +759,9 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::action::ActionId;
+    use keydo_core::action::ActionRegistryBuilder;
+    use keydo_core::keymap::ParamsSource;
     use keydo_core::test::runtime::Recorder;
     use ropey::Rope;
     use serde_json::json;
@@ -773,12 +774,11 @@ mod tests {
             .take_actions()
             .into_iter()
             .map(|invocation| {
-                assert_eq!(invocation.action, ActionId::new(SearchWorkspaceSymbols::ID));
-                let ParamsSource::Static(params) = invocation.params else {
+                assert_eq!(invocation.action(), ActionId::new(SearchWorkspaceSymbols::ID));
+                let ParamsSource::Static(params) = invocation.params() else {
                     panic!("a search carries its query");
                 };
-                let query = params.downcast_ref::<ParsedActionParams<Query>>().expect("a query");
-                let query = &query.params;
+                let query = params.downcast_ref::<ClapParams<Query>>().expect("a query");
                 (query.batch, query.generation, query.text.clone())
             })
             .collect()
@@ -799,7 +799,10 @@ mod tests {
         };
         let (_widget, injector): (SymbolsWidget, _) =
             PickerWidget::new(config, None, None, dispatch.clone());
-        let typed = search_as_typed(dispatch, 3, 7, Arc::clone(&results));
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_plugin_action::<SearchWorkspaceSymbols>().expect("registers");
+        let actions = Arc::new(actions.finish().expect("builds"));
+        let typed = search_as_typed(dispatch, actions, 3, 7, Arc::clone(&results));
 
         typed("par", &injector);
         typed("  ", &injector);

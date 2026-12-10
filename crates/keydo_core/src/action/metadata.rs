@@ -6,6 +6,7 @@ use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::Tendril;
+use crate::action::ActionParams;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ActionId(pub &'static str);
@@ -66,11 +67,11 @@ pub fn parse_params_for_action<A: crate::action::Action>(
     argv: &[String],
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {
-        let _ = A::parse_args(argv).context(ParseSnafu)?;
+        let _ = <A::Params as ActionParams>::parse(argv).context(ParseSnafu)?;
         return Ok(crate::keymap::ParamsSource::Unit);
     }
 
-    let params = A::parse_args(argv).context(ParseSnafu)?;
+    let params = <A::Params as ActionParams>::parse(argv).context(ParseSnafu)?;
     Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
 }
 

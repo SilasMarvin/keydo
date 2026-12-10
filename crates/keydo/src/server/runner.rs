@@ -832,7 +832,7 @@ impl ServerRunner {
         if !self.windows.contains_key(&window_id) {
             tracing::debug!(
                 window_id,
-                action = invocation.action.as_str(),
+                action = invocation.action().as_str(),
                 "action dropped: window gone"
             );
             return Ok(());
@@ -1108,18 +1108,17 @@ impl ServerRunner {
         let registered = self
             .env
             .actions()
-            .get(&invocation.action)
-            .context(UnknownActionSnafu { action: invocation.action })?;
+            .get(&invocation.action())
+            .context(UnknownActionSnafu { action: invocation.action() })?;
 
         let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
 
-        // Param evaluation reads the full window (nothing detached).
-        let payload = factory.read(&window_state.window, |ctx| invocation.params.evaluate(ctx));
+        let payload = invocation.params().evaluate();
 
         ensure!(
             payload.as_ref().type_id() == registered.params_type,
             PayloadTypeMismatchSnafu {
-                action: invocation.action,
+                action: invocation.action(),
                 expected: registered.params_type,
                 actual: payload.as_ref().type_id(),
             }
@@ -1130,9 +1129,9 @@ impl ServerRunner {
                 // Resolved before the context opens: nothing has been queued yet,
                 // so failing here has nothing to apply.
                 let plugin =
-                    self.plugins.plugin_mut_for_action(invocation.action).ok_or_else(|| {
+                    self.plugins.plugin_mut_for_action(invocation.action()).ok_or_else(|| {
                         RunnerError::PluginAction {
-                            action: invocation.action,
+                            action: invocation.action(),
                             source: anyhow::anyhow!("No plugin registered for action"),
                             location: location!(),
                         }
@@ -1140,11 +1139,11 @@ impl ServerRunner {
 
                 // Plugin action handlers run against the full window.
                 let (handle_result, ops) = factory.in_window(&window_state.window, |ctx| {
-                    plugin.handle_action(&invocation.action, payload.as_ref(), ctx).map_err(|err| {
-                        match err {
+                    plugin.handle_action(&invocation.action(), payload.as_ref(), ctx).map_err(
+                        |err| match err {
                             PluginDispatchError::ActionHandlerFailed { source, .. } => {
                                 RunnerError::PluginAction {
-                                    action: invocation.action,
+                                    action: invocation.action(),
                                     source,
                                     location: location!(),
                                 }
@@ -1156,8 +1155,8 @@ impl ServerRunner {
                                     location: location!(),
                                 }
                             }
-                        }
-                    })
+                        },
+                    )
                 });
                 queued.extend(ops);
                 handle_result?;
@@ -1166,17 +1165,17 @@ impl ServerRunner {
             }
             keydo_core::action::ActionKind::Widget(handlers) => {
                 let widget_dispatch = invocation
-                    .dispatch
-                    .context(MissingDispatchSnafu { action: invocation.action })?;
+                    .dispatch()
+                    .context(MissingDispatchSnafu { action: invocation.action() })?;
                 let target = Self::resolve_dispatch_target(
                     &window_state.window,
                     widget_dispatch,
-                    invocation.action,
+                    invocation.action(),
                 )?;
 
                 let handler = handlers.handler(target.widget_type(), target.mode()).context(
                     WidgetActionWrongContextSnafu {
-                        action: invocation.action,
+                        action: invocation.action(),
                         mode: target.mode(),
                         widget_type: target.widget_type(),
                     },
@@ -1188,14 +1187,14 @@ impl ServerRunner {
                     });
                 let Some((result, ops)) = dispatched else {
                     return MissingWidgetForActionSnafu {
-                        action: invocation.action,
+                        action: invocation.action(),
                         widget_id: target.id(),
                     }
                     .fail();
                 };
 
                 queued.extend(ops);
-                let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
+                let outcome = result.context(WidgetActionSnafu { action: invocation.action() })?;
 
                 Self::apply_action_outcome(window_state, target.id(), outcome);
 
@@ -1203,21 +1202,21 @@ impl ServerRunner {
             }
             keydo_core::action::ActionKind::Attachment { handler, attachment_type } => {
                 let widget_dispatch = invocation
-                    .dispatch
-                    .context(MissingDispatchSnafu { action: invocation.action })?;
+                    .dispatch()
+                    .context(MissingDispatchSnafu { action: invocation.action() })?;
                 let id = match widget_dispatch {
                     WidgetDispatch::Attachment(id) => id,
                     other => {
                         let host = Self::resolve_dispatch_target(
                             &window_state.window,
                             other,
-                            invocation.action,
+                            invocation.action(),
                         )?;
                         window_state
                             .window
                             .newest_live_attachment(host.id(), *attachment_type)
                             .context(MissingAttachmentForActionSnafu {
-                                action: invocation.action,
+                                action: invocation.action(),
                             })?
                     }
                 };
@@ -1230,12 +1229,12 @@ impl ServerRunner {
                 );
                 let Some((result, ops)) = dispatched else {
                     // A key bound to an attachment that an earlier action of the same key took off.
-                    tracing::debug!(action = invocation.action.as_str(), "attachment gone");
+                    tracing::debug!(action = invocation.action().as_str(), "attachment gone");
                     return Ok(());
                 };
 
                 queued.extend(ops);
-                result.context(WidgetActionSnafu { action: invocation.action })?;
+                result.context(WidgetActionSnafu { action: invocation.action() })?;
 
                 Ok(())
             }
@@ -1877,11 +1876,8 @@ mod tests {
     #[test]
     fn an_action_for_a_window_that_has_closed_is_dropped_quietly() {
         let (mut runner, mut dispatched) = test_runner();
-        let invocation = ActionInvocation {
-            action: ActionId::new("test.absent"),
-            params: ParamsSource::Unit,
-            dispatch: None,
-        };
+        let invocation =
+            ActionInvocation::new(ActionId::new("test.absent"), ParamsSource::Unit, None);
         let bus = runner.bus();
 
         let outcome = runner.run_action_invocation(7, &invocation, &bus);
@@ -2178,11 +2174,11 @@ mod tests {
     }
 
     fn note(name: &str) -> ActionInvocation {
-        ActionInvocation {
-            action: ActionId::new(Note::ID),
-            params: ParamsSource::static_value(name.to_string()),
-            dispatch: Some(WidgetDispatch::Focused),
-        }
+        ActionInvocation::new(
+            ActionId::new(Note::ID),
+            ParamsSource::static_value(name.to_string()),
+            Some(WidgetDispatch::Focused),
+        )
     }
 
     /// Noted by name in the window it names, as a [`Note`] is.
@@ -2776,11 +2772,11 @@ mod tests {
         let older = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
         let newer = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
 
-        let count = ActionInvocation {
-            action: ActionId::new(Count::ID),
-            params: ParamsSource::Unit,
-            dispatch: Some(WidgetDispatch::Focused),
-        };
+        let count = ActionInvocation::new(
+            ActionId::new(Count::ID),
+            ParamsSource::Unit,
+            Some(WidgetDispatch::Focused),
+        );
         let bus = runner.bus();
         runner.run_action_invocation(window_id, &count, &bus).expect("it runs");
 
@@ -2795,11 +2791,11 @@ mod tests {
         let push = WindowOp::PushMode { focus_id, mode: ModeId::new(ELSEWHERE_MODE) };
         apply_modes(&mut runner, window_id, vec![push]);
 
-        let count = ActionInvocation {
-            action: ActionId::new(Count::ID),
-            params: ParamsSource::Unit,
-            dispatch: Some(WidgetDispatch::Focused),
-        };
+        let count = ActionInvocation::new(
+            ActionId::new(Count::ID),
+            ParamsSource::Unit,
+            Some(WidgetDispatch::Focused),
+        );
         let bus = runner.bus();
         let ran = runner.run_action_invocation(window_id, &count, &bus);
 
@@ -2816,11 +2812,11 @@ mod tests {
             ctx.detach(handle);
         });
 
-        let count = ActionInvocation {
-            action: ActionId::new(Count::ID),
-            params: ParamsSource::Unit,
-            dispatch: Some(WidgetDispatch::Attachment(handle.id())),
-        };
+        let count = ActionInvocation::new(
+            ActionId::new(Count::ID),
+            ParamsSource::Unit,
+            Some(WidgetDispatch::Attachment(handle.id())),
+        );
         let bus = runner.bus();
         runner.run_action_invocation(window_id, &count, &bus).expect("no error to show");
 
@@ -2866,11 +2862,11 @@ mod tests {
     async fn an_attachment_action_with_nothing_attached_fails() {
         let (mut runner, window_id) = attachment_runner(&[]);
 
-        let count = ActionInvocation {
-            action: ActionId::new(Count::ID),
-            params: ParamsSource::Unit,
-            dispatch: Some(WidgetDispatch::Focused),
-        };
+        let count = ActionInvocation::new(
+            ActionId::new(Count::ID),
+            ParamsSource::Unit,
+            Some(WidgetDispatch::Focused),
+        );
         let bus = runner.bus();
         let ran = runner.run_action_invocation(window_id, &count, &bus);
 

@@ -122,13 +122,11 @@ where
             ctx.remove();
             return Ok(WidgetActionOutcome::done());
         }
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+        let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
             path: item.path().to_path_buf(),
             position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),
         })?;
-        if let Some(invocation) = request.resolve(ctx.actions())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        ctx.dispatch_action_in(origin, request)?;
     }
     picker.close();
     ctx.remove();

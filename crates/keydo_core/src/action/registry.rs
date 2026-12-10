@@ -260,12 +260,7 @@ pub struct RegisteredAction {
     pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
     pub searchable: bool,
-    // TODO: Move this / think through this? -- Should this be an optional argument in the register
-    // wedget action path?
-    //
-    // For widget actions, dispatch is the method by which the widget that should handle the action
-    // is found. When dispatching actions, we allow for optionally specifying the dispatch method
-    // defaulting to this default
+    /// How a widget action finds its widget when its invocation does not say.
     pub dispatch: Option<WidgetDispatch>,
 }
 
@@ -445,9 +440,6 @@ impl ActionRegistry {
         query: &str,
         limit: usize,
     ) -> Result<Vec<ActionSearchResult<'a>>, ActionRegistryError> {
-        // TODO: add search options for dispatch relevance (focused-first, main-first,
-        // focus-stack-most-recent) so discovery can surface the most likely-targetable
-        // actions without hiding others.
         Ok(self.search.search_actions(&self.actions, query, limit)?)
     }
 
@@ -480,11 +472,7 @@ impl ActionRegistry {
         };
 
         let params = (registered.parse_params)(argv).context(ParseParamsSnafu)?;
-        Ok(Some(crate::action::ActionInvocation {
-            action: action_id,
-            params,
-            dispatch: registered.dispatch,
-        }))
+        Ok(Some(crate::action::ActionInvocation::new(action_id, params, registered.dispatch)))
     }
 
     pub fn args_help(&self, id: &ActionId) -> Option<&ActionParamsHelp> {
@@ -507,7 +495,7 @@ impl ActionRegistry {
                             crate::keymap::BindingInvocation::Action(invocation) => {
                                 warn!(
                                     layer = ?layer.id,
-                                    action = ?invocation.action,
+                                    action = ?invocation.action(),
                                     chord = ?chord,
                                     "{reason}"
                                 );
@@ -525,7 +513,7 @@ impl ActionRegistry {
                 }
 
                 if let crate::keymap::BindingInvocation::Action(invocation) = &binding.invocation {
-                    let action_id = &invocation.action;
+                    let action_id = &invocation.action();
                     if !self.actions.contains_key(action_id) {
                         return UnknownActionIdSnafu { action_id: *action_id }.fail();
                     }
@@ -564,7 +552,6 @@ impl ActionRegistry {
 // them effectively unbindable (or indistinguishable from another key). Keep this list small and
 // warn early so users are not surprised when a binding never fires.
 
-// TODO: Add a few more sanity tests here
 #[cfg(test)]
 mod tests {
     use std::any::TypeId;

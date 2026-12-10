@@ -13,7 +13,7 @@ use gen_lsp_types::ReferencesRequest;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::Ctx;
@@ -189,7 +189,7 @@ impl Action for OpenReferences {
     const DESCRIPTION: &'static str = "Open the references picker in a floating client.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -203,7 +203,7 @@ impl Action for ShowReferences {
     const DESCRIPTION: &'static str = "Mount the references picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -338,8 +338,7 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let batch = self.references.park(ParkedLocations { title, targets });
-        let request =
-            ActionRequest::typed_plugin::<OpenReferences, _>(picker::BatchArgs { batch })?;
+        let request = ActionRequest::typed::<OpenReferences>(picker::BatchArgs { batch })?;
         ctx.dispatch_action_here(request)?;
         Ok(())
     }
@@ -347,19 +346,19 @@ impl LspPlugin {
     /// Launches the floating client that will hold the picker.
     pub(crate) fn open_references(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
+        payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        spawn_float(ctx.read_only(), payload.params.batch)
+        spawn_float(ctx.read_only(), payload.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_references(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
+        payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let Some(parked) = self.references.claim(payload.params.batch) else {
+        let Some(parked) = self.references.claim(payload.batch) else {
             return Ok(());
         };
         mount(ctx, &parked.title, parked.targets);

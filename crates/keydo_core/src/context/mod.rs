@@ -812,14 +812,26 @@ impl<'a, S: CtxScope> CtxMut<'a, S> {
     }
 }
 
+impl<S: CtxScope> CtxMut<'_, S> {
+    /// Resolves `request` and sends it to run in `window`, after this call. A command line that
+    /// names nothing sends nothing.
+    pub fn dispatch_action_in(
+        &self,
+        window: WindowId,
+        request: ActionRequest,
+    ) -> Result<(), ActionRequestError> {
+        if let Some(invocation) = request.resolve(self.actions())? {
+            self.dispatch().dispatch_action_to(window, invocation);
+        }
+        Ok(())
+    }
+}
+
 impl<S: Windowed> CtxMut<'_, S> {
     /// Resolves `request` and sends it to run in this window, after this call. A command line
     /// that names nothing sends nothing.
     pub fn dispatch_action_here(&self, request: ActionRequest) -> Result<(), ActionRequestError> {
-        if let Some(invocation) = request.resolve(self.actions())? {
-            self.dispatch().dispatch_action_to(self.window_id(), invocation);
-        }
-        Ok(())
+        self.dispatch_action_in(self.window_id(), request)
     }
 
     /// Sends a window event to this window, after this call.

@@ -165,10 +165,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<Splash>().action::<keydo_file_search::OpenFileSearch>().keys("f");
     layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("/");
     layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
-    layer
-        .bind::<Splash>()
-        .action_with_payload::<OpenChangedFiles, _>(BaseArgs::default())
-        .keys("s");
+    layer.bind::<Splash>().action_with::<OpenChangedFiles>(BaseArgs::default()).keys("s");
     layer
         .bind::<Splash>()
         .func(|ctx| {
@@ -180,9 +177,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .keys("e");
     layer
         .bind::<Splash>()
-        .action_with_payload::<keydo_core_actions::CloseWindow, CloseWindowArgs>(CloseWindowArgs {
-            window_id: None,
-        })
+        .action_with::<keydo_core_actions::CloseWindow>(CloseWindowArgs { window_id: None })
         .keys("q");
 
     //////////////////////////////////////////////////////////
@@ -191,16 +186,8 @@ fn build_editor() -> Result<Keydo, Error> {
     layer
         .bind::<EditorInsert>()
         .func(|ctx| {
-            let window_id = ctx.window_id();
-            let requests = [
-                ActionRequest::typed_widget::<ExitInsertMode, _>(())?,
-                ActionRequest::typed_widget::<SaveBuffer, _>(())?,
-            ];
-            for request in requests {
-                if let Some(invocation) = request.resolve(ctx.actions())? {
-                    ctx.dispatch().dispatch_action_to(window_id, invocation);
-                }
-            }
+            ctx.dispatch_action_here(ActionRequest::typed::<ExitInsertMode>(())?)?;
+            ctx.dispatch_action_here(ActionRequest::typed::<SaveBuffer>(())?)?;
             Ok(())
         })
         .keys("j k");
@@ -212,9 +199,7 @@ fn build_editor() -> Result<Keydo, Error> {
     // TODO: Allow .action when the payload implements Default
     layer
         .bind::<EditorNormal>()
-        .action_with_payload::<keydo_core_actions::CloseWindow, CloseWindowArgs>(CloseWindowArgs {
-            window_id: None,
-        })
+        .action_with::<keydo_core_actions::CloseWindow>(CloseWindowArgs { window_id: None })
         .keys("Ctrl+q");
 
     //////////////////////////////////////////////////////////
@@ -233,10 +218,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_buffer_list::OpenBufferList>().keys("Leader b");
     layer.bind::<EditorNormal>().action::<keydo_theme_picker::OpenThemePicker>().keys("Leader t");
-    layer
-        .bind::<EditorNormal>()
-        .action_with_payload::<SetSoftWrap, _>(Switch::Toggle)
-        .keys("Leader w");
+    layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle).keys("Leader w");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
@@ -266,13 +248,11 @@ fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     layer
         .bind::<EditorNormal>()
-        .action_with_payload::<OpenChangedFiles, BaseArgs>(BaseArgs {
-            base: "branch:main".to_string(),
-        })
+        .action_with::<OpenChangedFiles>(BaseArgs { base: "branch:main".to_string() })
         .keys("Leader g m s");
     layer
         .bind::<EditorNormal>()
-        .action_with_payload::<OpenHunks, BaseArgs>(BaseArgs { base: "branch:main".to_string() })
+        .action_with::<OpenHunks>(BaseArgs { base: "branch:main".to_string() })
         .keys("Leader g m h");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the

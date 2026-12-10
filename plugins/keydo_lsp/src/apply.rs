@@ -8,7 +8,7 @@ use gen_lsp_types::Position;
 use gen_lsp_types::TextEdit;
 use keydo_core::Tendril;
 use keydo_core::action::Action;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
@@ -193,7 +193,7 @@ impl Action for ApplyEdits {
         "Apply a language server's edits to the editor showing a file.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<ApplyEditsArgs>;
+    type Params = ClapParams<ApplyEditsArgs>;
     type Target = WidgetTarget<Editor>;
 }
 
@@ -313,7 +313,7 @@ fn whole_document_cursor(
 
 fn apply_edits(
     editor: &mut Editor,
-    payload: &ParsedActionParams<ApplyEditsArgs>,
+    payload: &ClapParams<ApplyEditsArgs>,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     // Planned under a read lock and applied after it drops: `apply_change` takes a write lock.
@@ -331,7 +331,7 @@ fn apply_edits(
             line_ending: guard.line_ending,
             cursor: editor.document.selection().primary().cursor(guard.rope.slice(..)),
         };
-        plan(target, &payload.params)
+        plan(target, payload)
     };
     match planned {
         Planned::Apply(txn) => {
@@ -1035,7 +1035,7 @@ mod tests {
         let edits = serde_json::to_string(edits).expect("json");
         let args = ApplyEditsArgs { buffer_id, base_epoch, edits, snippet };
         stage.act_on(stage.main::<Editor>(), |editor, ctx| {
-            let applied = apply_edits(editor, &ParsedActionParams::new(args), ctx);
+            let applied = apply_edits(editor, &ClapParams::new(args), ctx);
             assert!(applied.is_ok());
             let primary = editor.document.selection().primary();
             (primary.anchor, primary.head)

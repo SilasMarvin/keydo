@@ -87,24 +87,20 @@ impl Plugin for BufferListPlugin {
         let open = |target| OpenBufferListSelectionArgs { target };
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<OpenBufferListSelection, _>(open(BufferListOpenTarget::Current))
+            .action_with::<OpenBufferListSelection>(open(BufferListOpenTarget::Current))
             .keys("Enter");
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<OpenBufferListSelection, _>(open(BufferListOpenTarget::NewPane))
+            .action_with::<OpenBufferListSelection>(open(BufferListOpenTarget::NewPane))
             .keys("Ctrl+v");
         layer.bind::<BufferListMode>().action::<SaveBufferListSelection>().keys("Ctrl+s");
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<CloseBufferListSelection, _>(CloseBufferListSelectionArgs {
-                force: false,
-            })
+            .action_with::<CloseBufferListSelection>(CloseBufferListSelectionArgs { force: false })
             .keys("Ctrl+d");
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<CloseBufferListSelection, _>(CloseBufferListSelectionArgs {
-                force: true,
-            })
+            .action_with::<CloseBufferListSelection>(CloseBufferListSelectionArgs { force: true })
             .keys("Alt+d");
         layer.bind::<BufferListMode>().action::<NextBufferListMatch>().keys("Down");
         layer.bind::<BufferListMode>().action::<PrevBufferListMatch>().keys("Up");

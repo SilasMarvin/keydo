@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
@@ -112,13 +112,9 @@ fn open_selected(
 ) -> anyhow::Result<WidgetActionOutcome<ChangedFilesWidget>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
-            path: item.path,
-            position: None,
-        })?;
-        if let Some(invocation) = request.resolve(ctx.actions())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        let request =
+            ActionRequest::typed::<OpenFile>(OpenFileArgs { path: item.path, position: None })?;
+        ctx.dispatch_action_in(origin, request)?;
     }
     picker.close();
     ctx.remove();
@@ -135,7 +131,7 @@ impl Action for OpenChangedFiles {
     const DESCRIPTION: &'static str =
         "Open the git changed-files picker in a floating client, comparing against the given base.";
     const CATEGORY: &'static str = "Git";
-    type Params = ParsedActionParams<BaseArgs>;
+    type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
@@ -143,10 +139,10 @@ register_action!(OpenChangedFiles, open_changed_files);
 
 fn open_changed_files(
     _: &mut GitPlugin,
-    params: &ParsedActionParams<BaseArgs>,
+    params: &ClapParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    spawn_float_picker(ctx, "keydo_git.show_changed_files", &params.params.base)
+    spawn_float_picker(ctx, "keydo_git.show_changed_files", &params.base)
 }
 
 pub struct ShowChangedFiles;
@@ -157,7 +153,7 @@ impl Action for ShowChangedFiles {
     const DESCRIPTION: &'static str = "Mount the changed-files picker in the current window.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<BaseArgs>;
+    type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
@@ -165,10 +161,10 @@ register_action!(ShowChangedFiles, show_changed_files);
 
 fn show_changed_files(
     _: &mut GitPlugin,
-    params: &ParsedActionParams<BaseArgs>,
+    params: &ClapParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    show(ctx, DiffBase::parse(&params.params.base));
+    show(ctx, DiffBase::parse(&params.base));
     Ok(())
 }
 

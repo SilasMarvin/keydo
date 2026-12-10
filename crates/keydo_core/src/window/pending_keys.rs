@@ -259,11 +259,11 @@ mod test {
     }
 
     fn invocation(action: &'static str) -> BindingInvocation {
-        BindingInvocation::Action(ActionInvocation {
-            action: ActionId::new(action),
-            params: ParamsSource::static_value(()),
-            dispatch: None,
-        })
+        BindingInvocation::Action(ActionInvocation::new(
+            ActionId::new(action),
+            ParamsSource::static_value(()),
+            None,
+        ))
     }
 
     fn trie(bindings: &[(&str, &'static str)]) -> KeymapTrie {
@@ -306,7 +306,7 @@ mod test {
                 KeyOutcome::Invoke { invocation, pending_keys } => {
                     let name = match invocation {
                         BindingInvocation::Action(invocation) => {
-                            invocation.action.as_str().to_string()
+                            invocation.action().as_str().to_string()
                         }
                         BindingInvocation::Inline(_) => "inline".into(),
                     };

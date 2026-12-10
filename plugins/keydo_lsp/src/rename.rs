@@ -8,7 +8,7 @@ use gen_lsp_types::Uri;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
@@ -99,7 +99,7 @@ impl RenamePrompt {
         if new_name.is_empty() || new_name == self.current {
             return Ok(WidgetActionOutcome::done());
         }
-        let request = ActionRequest::typed_plugin::<RequestRename, _>(RenameArgs {
+        let request = ActionRequest::typed::<RequestRename>(RenameArgs {
             buffer_id: self.buffer_id,
             uri: self.uri.clone(),
             line: self.position.line,
@@ -185,7 +185,7 @@ impl Action for RequestRename {
     const DESCRIPTION: &'static str = "Ask the language server to rename a symbol to a given name.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<RenameArgs>;
+    type Params = ClapParams<RenameArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -294,10 +294,10 @@ impl LspPlugin {
     /// Asks one server to work out the rename.
     pub(crate) fn request_rename(
         &mut self,
-        payload: &ParsedActionParams<RenameArgs>,
+        payload: &ClapParams<RenameArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let request = &payload.params;
+        let request = &**payload;
         let Some(buffer_arc) = ctx.buffers().get(request.buffer_id) else {
             return Ok(());
         };
@@ -429,14 +429,14 @@ mod tests {
             .filter_map(|message| match message {
                 DispatchMessage::Action { window_id, invocation }
                     if *window_id == window
-                        && invocation.action == ActionId::new(RequestRename::ID) =>
+                        && invocation.action() == ActionId::new(RequestRename::ID) =>
                 {
-                    let ParamsSource::Static(params) = &invocation.params else { return None };
-                    params.downcast_ref::<ParsedActionParams<RenameArgs>>()
+                    let ParamsSource::Static(params) = &invocation.params() else { return None };
+                    params.downcast_ref::<ClapParams<RenameArgs>>()
                 }
                 _ => None,
             })
-            .map(|asked| asked.params.clone())
+            .map(|asked| (**asked).clone())
             .collect()
     }
 

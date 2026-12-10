@@ -444,7 +444,7 @@ pub async fn run(
     let mut starting_action_requests = Vec::new();
     for file_args in files.into_iter().flatten() {
         starting_action_requests.push(
-            ActionRequest::typed_plugin::<OpenFile, _>(file_args)
+            ActionRequest::typed::<OpenFile>(file_args)
                 .whatever_context("Failed to construct open file action request")?,
         );
     }

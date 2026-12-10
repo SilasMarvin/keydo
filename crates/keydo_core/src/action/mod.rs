@@ -146,34 +146,45 @@ impl ActionParams for String {
     }
 }
 
-/// Parsed, strongly-typed parameters for an action (typically from clap).
+/// Params parsed by clap from an action's command line. Derefs to `T`.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
 #[serde(bound(serialize = "T: Serialize", deserialize = "T: DeserializeOwned"))]
-pub struct ParsedActionParams<T: Parser + Send + Sync + 'static> {
-    pub params: T,
-}
+pub struct ClapParams<T: Parser + Send + Sync + 'static>(T);
 
-impl<T: Parser + Send + Sync + 'static> ParsedActionParams<T> {
+impl<T: Parser + Send + Sync + 'static> ClapParams<T> {
     pub fn new(params: T) -> Self {
-        Self { params }
+        Self(params)
+    }
+
+    pub fn into_inner(self) -> T {
+        self.0
     }
 }
 
-impl<T: Parser + Send + Sync + 'static> From<T> for ParsedActionParams<T> {
+impl<T: Parser + Send + Sync + 'static> std::ops::Deref for ClapParams<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Parser + Send + Sync + 'static> From<T> for ClapParams<T> {
     fn from(params: T) -> Self {
-        Self { params }
+        Self(params)
     }
 }
 
-impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
+impl<T: Parser + Send + Sync + 'static> ActionParams for ClapParams<T> {
     fn parse(argv: &[String]) -> anyhow::Result<Self> {
         let with_bin = std::iter::once("action".to_string()).chain(argv.iter().cloned());
         match T::try_parse_from(with_bin) {
-            Ok(parsed) => Ok(ParsedActionParams::new(parsed)),
+            Ok(parsed) => Ok(ClapParams(parsed)),
             Err(first_err) => {
                 // Allow params structs using `#[command(no_binary_name = true)]`.
                 match T::try_parse_from(argv.iter().cloned()) {
-                    Ok(parsed) => Ok(ParsedActionParams::new(parsed)),
+                    Ok(parsed) => Ok(ClapParams(parsed)),
                     Err(_) => Err(anyhow::anyhow!(first_err.to_string())),
                 }
             }
@@ -209,10 +220,6 @@ pub trait Action: Send + Sync + 'static {
     const SEARCHABLE: bool = true;
     type Params: ActionParams + Serialize + DeserializeOwned + Send + Sync + 'static;
     type Target: Send + Sync + 'static;
-
-    fn parse_args(argv: &[String]) -> anyhow::Result<Self::Params> {
-        Self::Params::parse(argv)
-    }
 }
 
 /// An action run by plugin `P`.

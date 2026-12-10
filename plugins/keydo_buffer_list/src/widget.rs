@@ -5,7 +5,7 @@ use clap::Parser;
 use clap::ValueEnum;
 use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
@@ -118,20 +118,18 @@ pub struct CloseBufferListSelectionArgs {
 
 pub fn open_selected(
     picker: &mut BufferListPicker,
-    payload: &ParsedActionParams<OpenBufferListSelectionArgs>,
+    payload: &ClapParams<OpenBufferListSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker.selected_item() {
-        match payload.params.target {
+        match payload.target {
             BufferListOpenTarget::Current => {
-                let request = ActionRequest::typed_plugin::<ShowBuffer, _>(ShowBufferArgs {
+                let request = ActionRequest::typed::<ShowBuffer>(ShowBufferArgs {
                     buffer_id: item.buffer_id,
                 })?;
-                if let Some(invocation) = request.resolve(ctx.actions())? {
-                    ctx.dispatch().dispatch_action_to(origin_window_id, invocation);
-                }
+                ctx.dispatch_action_in(origin_window_id, request)?;
             }
             BufferListOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
@@ -167,11 +165,11 @@ pub fn save_selected(
 
 pub fn close_selected(
     picker: &mut BufferListPicker,
-    payload: &ParsedActionParams<CloseBufferListSelectionArgs>,
+    payload: &ClapParams<CloseBufferListSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::done()) };
-    if let Err(refused) = close(&mut ctx.global_mut(), item.buffer_id, payload.params.force) {
+    if let Err(refused) = close(&mut ctx.global_mut(), item.buffer_id, payload.force) {
         let reason = match refused {
             CloseRefused::Unsaved => "has unsaved changes",
             CloseRefused::Shown => "is still shown in a window",

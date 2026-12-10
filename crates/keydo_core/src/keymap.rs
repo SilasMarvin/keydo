@@ -18,16 +18,12 @@ use crate::action::WidgetActionIn;
 use crate::action::WidgetDispatch;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentTarget;
-use crate::context::Ctx;
 use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::tui::widget::Renderable;
 
-/// Works out an action's params from the window it runs in. Reads only.
-type DynamicActionHandler =
-    Arc<dyn for<'a> Fn(Ctx<'a, InWindow>) -> Arc<dyn std::any::Any + Send + Sync> + Send + Sync>;
 type InlineActionHandler =
     Arc<dyn for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync>;
 
@@ -443,7 +439,6 @@ pub struct Binding {
 pub enum ParamsSource {
     Unit,
     Static(Arc<dyn std::any::Any + Send + Sync>),
-    Dynamic(DynamicActionHandler),
 }
 
 impl ParamsSource {
@@ -474,17 +469,15 @@ impl std::fmt::Debug for ParamsSource {
         match self {
             Self::Unit => f.write_str("ParamsSource::Unit"),
             Self::Static(_) => f.write_str("ParamsSource::Static(..)"),
-            Self::Dynamic(_) => f.write_str("ParamsSource::Dynamic(..)"),
         }
     }
 }
 
 impl ParamsSource {
-    pub fn evaluate(&self, ctx: Ctx<'_, InWindow>) -> Arc<dyn std::any::Any + Send + Sync> {
+    pub fn evaluate(&self) -> Arc<dyn std::any::Any + Send + Sync> {
         match self {
             Self::Unit => Arc::new(()),
-            Self::Static(payload) => Arc::clone(payload),
-            Self::Dynamic(f) => f(ctx),
+            Self::Static(params) => Arc::clone(params),
         }
     }
 }
@@ -592,41 +585,18 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
         KeyBindingActionBuilder { layer: self.layer, _marker: std::marker::PhantomData }
     }
 
-    pub fn action_with_payload<A, P>(
+    pub fn action_with<A>(
         self,
-        payload: P,
-    ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
+        params: impl Into<A::Params>,
+    ) -> KeyBindingActionBuilderWithParams<'a, M, A>
     where
         A: crate::action::Action,
         A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
-        P: Into<A::Params>,
     {
-        KeyBindingActionBuilderWithPayload {
+        KeyBindingActionBuilderWithParams {
             layer: self.layer,
-            payload: ParamsSource::Static(Arc::new(payload.into())),
-            _marker: std::marker::PhantomData,
-        }
-    }
-
-    pub fn action_with_dynamic_payload<A, F, P>(
-        self,
-        f: F,
-    ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
-    where
-        A: crate::action::Action,
-        A::Params: Send + Sync + 'static,
-        A::Target: PushBindingWithPayload<M, A>,
-        F: for<'ctx> Fn(Ctx<'ctx, InWindow>) -> P + Send + Sync + 'static,
-        P: Into<A::Params>,
-    {
-        let payload = ParamsSource::Dynamic(Arc::new(move |ctx| {
-            Arc::new(f(ctx).into()) as Arc<dyn std::any::Any + Send + Sync>
-        }));
-
-        KeyBindingActionBuilderWithPayload {
-            layer: self.layer,
-            payload,
+            params: ParamsSource::Static(Arc::new(params.into())),
             _marker: std::marker::PhantomData,
         }
     }
@@ -660,9 +630,9 @@ where
     }
 }
 
-pub struct KeyBindingActionBuilderWithPayload<'a, M: BindingScope, A: crate::action::Action> {
+pub struct KeyBindingActionBuilderWithParams<'a, M: BindingScope, A: crate::action::Action> {
     layer: &'a mut KeymapLayer,
-    payload: ParamsSource,
+    params: ParamsSource,
     _marker: std::marker::PhantomData<(M, A)>,
 }
 
@@ -683,7 +653,7 @@ impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
     }
 }
 
-impl<'a, M, A> KeyBindingActionBuilderWithPayload<'a, M, A>
+impl<'a, M, A> KeyBindingActionBuilderWithParams<'a, M, A>
 where
     M: BindingScope,
     A: crate::action::Action,
@@ -691,11 +661,7 @@ where
     A::Target: PushBindingWithPayload<M, A>,
 {
     pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
-        <A::Target as PushBindingWithPayload<M, A>>::push(
-            self.layer,
-            sequence.into(),
-            self.payload,
-        );
+        <A::Target as PushBindingWithPayload<M, A>>::push(self.layer, sequence.into(), self.params);
         self.layer
     }
 }
@@ -729,12 +695,11 @@ where
         layer.bindings.push(Binding {
             scope: M::key_scope(),
             sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
+            invocation: BindingInvocation::Action(ActionInvocation::new(
+                ActionId::new(A::ID),
                 params,
-                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
-                                                          * target focus */
-            }),
+                Some(WidgetDispatch::Focused),
+            )),
         });
     }
 }
@@ -759,12 +724,11 @@ where
         layer.bindings.push(Binding {
             scope: M::key_scope(),
             sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
+            invocation: BindingInvocation::Action(ActionInvocation::new(
+                ActionId::new(A::ID),
                 params,
-                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
-                                                          * target focus */
-            }),
+                Some(WidgetDispatch::Focused),
+            )),
         });
     }
 }
@@ -788,11 +752,11 @@ where
         layer.bindings.push(Binding {
             scope: T::key_scope(),
             sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
+            invocation: BindingInvocation::Action(ActionInvocation::new(
+                ActionId::new(A::ID),
                 params,
-                dispatch: Some(WidgetDispatch::Focused),
-            }),
+                Some(WidgetDispatch::Focused),
+            )),
         });
     }
 }
@@ -852,9 +816,9 @@ impl KeymapTrie {
         let mut stack = vec![&mut self.root];
         while let Some(node) = stack.pop() {
             if let Some(BindingInvocation::Action(invocation)) = &mut node.invocation
-                && matches!(invocation.dispatch, Some(WidgetDispatch::Focused))
+                && matches!(invocation.dispatch(), Some(WidgetDispatch::Focused))
             {
-                invocation.dispatch = Some(target);
+                invocation.set_dispatch(Some(target));
             }
             stack.extend(node.children.values_mut());
         }
@@ -908,11 +872,11 @@ mod tests {
     }
 
     fn action(id: &'static str) -> BindingInvocation {
-        BindingInvocation::Action(ActionInvocation {
-            action: ActionId::new(id),
-            params: ParamsSource::Unit,
-            dispatch: Some(WidgetDispatch::Focused),
-        })
+        BindingInvocation::Action(ActionInvocation::new(
+            ActionId::new(id),
+            ParamsSource::Unit,
+            Some(WidgetDispatch::Focused),
+        ))
     }
 
     fn trie_of(bindings: &[(&str, &'static str)]) -> KeymapTrie {
@@ -931,7 +895,7 @@ mod tests {
             _ => return None,
         };
         let BindingInvocation::Action(invocation) = invocation else { return None };
-        Some((invocation.action.as_str(), waits))
+        Some((invocation.action().as_str(), waits))
     }
 
     #[test]
@@ -969,10 +933,10 @@ mod tests {
         for (_, invocation) in trie.flatten() {
             let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
             assert!(
-                matches!(invocation.dispatch, Some(WidgetDispatch::Widget(id)) if id == FocusId::new(WidgetId::from_raw(42))),
+                matches!(invocation.dispatch(), Some(WidgetDispatch::Widget(id)) if id == FocusId::new(WidgetId::from_raw(42))),
                 "{:?} still targets {:?}",
-                invocation.action,
-                invocation.dispatch
+                invocation.action(),
+                invocation.dispatch()
             );
         }
     }

@@ -1,5 +1,5 @@
 use keydo_core::action::Action;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::register_mode;
 
@@ -55,7 +55,7 @@ impl Action for OpenFileSearchSelection {
     const DESCRIPTION: &'static str =
         "Open the selected file search entry in the current window or a new pane.";
     const CATEGORY: &'static str = "File Search";
-    type Params = ParsedActionParams<OpenFileSearchSelectionArgs>;
+    type Params = ClapParams<OpenFileSearchSelectionArgs>;
     type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
 }
 

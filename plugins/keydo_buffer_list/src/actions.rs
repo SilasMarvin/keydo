@@ -1,5 +1,5 @@
 use keydo_core::action::Action;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::register_action;
@@ -58,7 +58,7 @@ impl Action for OpenBufferListSelection {
     const DESCRIPTION: &'static str =
         "Show the selected buffer in the current window or a new pane.";
     const CATEGORY: &'static str = "Buffer List";
-    type Params = ParsedActionParams<OpenBufferListSelectionArgs>;
+    type Params = ClapParams<OpenBufferListSelectionArgs>;
     type Target = WidgetTarget<BufferListPicker>;
 }
 
@@ -85,7 +85,7 @@ impl Action for CloseBufferListSelection {
     const DESCRIPTION: &'static str =
         "Close the selected buffer, refusing unsaved changes unless forced.";
     const CATEGORY: &'static str = "Buffer List";
-    type Params = ParsedActionParams<CloseBufferListSelectionArgs>;
+    type Params = ClapParams<CloseBufferListSelectionArgs>;
     type Target = WidgetTarget<BufferListPicker>;
 }
 

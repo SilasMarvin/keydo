@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
@@ -169,13 +169,11 @@ fn open_selected(
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         let position = FilePosition { line: item.line + 1, column: None };
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+        let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
             path: item.path,
             position: Some(position),
         })?;
-        if let Some(invocation) = request.resolve(ctx.actions())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        ctx.dispatch_action_in(origin, request)?;
     }
     picker.close();
     ctx.remove();
@@ -192,7 +190,7 @@ impl Action for OpenHunks {
     const DESCRIPTION: &'static str =
         "Open the git hunks picker in a floating client, comparing against the given base.";
     const CATEGORY: &'static str = "Git";
-    type Params = ParsedActionParams<BaseArgs>;
+    type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
@@ -200,10 +198,10 @@ register_action!(OpenHunks, open_hunks);
 
 fn open_hunks(
     _: &mut GitPlugin,
-    params: &ParsedActionParams<BaseArgs>,
+    params: &ClapParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    spawn_float_picker(ctx, "keydo_git.show_hunks", &params.params.base)
+    spawn_float_picker(ctx, "keydo_git.show_hunks", &params.base)
 }
 
 pub struct ShowHunks;
@@ -214,7 +212,7 @@ impl Action for ShowHunks {
     const DESCRIPTION: &'static str = "Mount the hunks picker in the current window.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<BaseArgs>;
+    type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
@@ -222,10 +220,10 @@ register_action!(ShowHunks, show_hunks);
 
 fn show_hunks(
     _: &mut GitPlugin,
-    params: &ParsedActionParams<BaseArgs>,
+    params: &ClapParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    show(ctx, DiffBase::parse(&params.params.base));
+    show(ctx, DiffBase::parse(&params.base));
     Ok(())
 }
 

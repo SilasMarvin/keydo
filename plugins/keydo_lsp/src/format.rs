@@ -144,7 +144,7 @@ impl LspPlugin {
         resolved: &ResolvedFormatting,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let request = ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
+        let request = ActionRequest::typed::<ApplyEdits>(ApplyEditsArgs {
             buffer_id: resolved.origin.buffer_id,
             base_epoch: resolved.origin.epoch,
             edits: serde_json::to_string(&resolved.edits)?,

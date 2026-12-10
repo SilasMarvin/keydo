@@ -963,7 +963,7 @@ impl LspPlugin {
         if edits.is_empty() {
             return Ok(());
         }
-        let request = ActionRequest::typed_widget::<apply::ApplyEdits, _>(apply::ApplyEditsArgs {
+        let request = ActionRequest::typed::<apply::ApplyEdits>(apply::ApplyEditsArgs {
             buffer_id: now.buffer_id,
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
@@ -1003,7 +1003,7 @@ impl LspPlugin {
         let edits = edits_for(item, name, now == asked);
         let name_start = edits.last().map(|edit| edit.range.start);
         // One transaction through the editor, so it is undone as one.
-        let request = ActionRequest::typed_widget::<apply::ApplyEdits, _>(apply::ApplyEditsArgs {
+        let request = ActionRequest::typed::<apply::ApplyEdits>(apply::ApplyEditsArgs {
             buffer_id: now.buffer_id,
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
@@ -1058,7 +1058,7 @@ fn open_list(ctx: Ctx<'_, InWindow>) -> Option<Handle<panel::CompletionPanel>> {
 
 #[cfg(test)]
 mod tests {
-    use keydo_core::action::ParsedActionParams;
+    use keydo_core::action::ClapParams;
     use keydo_core::buffer::events::BufferEdit;
     use keydo_core::buffer::events::OpenedBuffer;
     use keydo_core::keymap::ParamsSource;
@@ -1785,10 +1785,10 @@ mod tests {
         let snippets: Vec<bool> = serving
             .actions()
             .iter()
-            .filter_map(|invocation| match &invocation.params {
+            .filter_map(|invocation| match &invocation.params() {
                 ParamsSource::Static(params) => params
-                    .downcast_ref::<ParsedActionParams<apply::ApplyEditsArgs>>()
-                    .map(|args| args.params.snippet),
+                    .downcast_ref::<ClapParams<apply::ApplyEditsArgs>>()
+                    .map(|args| args.snippet),
                 _ => None,
             })
             .collect();

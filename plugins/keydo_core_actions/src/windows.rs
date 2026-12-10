@@ -1,6 +1,6 @@
 use clap::Parser;
 use keydo_core::action::Action;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -24,7 +24,7 @@ impl Action for CloseWindow {
     const TITLE: &'static str = "Close Window";
     const DESCRIPTION: &'static str = "Close a window. Defaults to the current";
     const CATEGORY: &'static str = "Core";
-    type Params = ParsedActionParams<CloseWindowArgs>;
+    type Params = ClapParams<CloseWindowArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
@@ -32,10 +32,10 @@ register_action!(CloseWindow, close_window);
 
 fn close_window(
     _: &mut CoreActionsPlugin,
-    params: &ParsedActionParams<CloseWindowArgs>,
+    params: &ClapParams<CloseWindowArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let window_id = params.params.window_id.unwrap_or(ctx.window_id());
+    let window_id = params.window_id.unwrap_or(ctx.window_id());
     ctx.dispatch()
         .dispatch_server_action_to(window_id, ServerAction::CloseWindow { id: window_id });
     Ok(())

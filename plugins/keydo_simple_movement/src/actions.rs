@@ -1,6 +1,6 @@
 use clap::Parser;
 use keydo_core::action::Action;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
@@ -32,7 +32,7 @@ impl Action for MoveLineDown {
     const TITLE: &'static str = "Move Line Down";
     const DESCRIPTION: &'static str = "Move the cursor down by the given line count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveLineDownPayload>;
+    type Params = ClapParams<MoveLineDownPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
@@ -40,12 +40,12 @@ register_action!(MoveLineDown, in EditorNormal, move_line_down);
 
 pub fn move_line_down(
     editor: &mut Editor,
-    payload: &ParsedActionParams<MoveLineDownPayload>,
+    payload: &ClapParams<MoveLineDownPayload>,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     if let Some(area) = ctx.area() {
         let mode = Some(ctx.mode());
-        editor.move_line_down(payload.params.count, Movement::Move, area, mode, ctx.in_window());
+        editor.move_line_down(payload.count, Movement::Move, area, mode, ctx.in_window());
     }
     Ok(WidgetActionOutcome::done())
 }
@@ -69,7 +69,7 @@ impl Action for MoveLineUp {
     const TITLE: &'static str = "Move Line Up";
     const DESCRIPTION: &'static str = "Move the cursor up by the given line count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveLineUpPayload>;
+    type Params = ClapParams<MoveLineUpPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
@@ -77,12 +77,12 @@ register_action!(MoveLineUp, in EditorNormal, move_line_up);
 
 pub fn move_line_up(
     editor: &mut Editor,
-    payload: &ParsedActionParams<MoveLineUpPayload>,
+    payload: &ClapParams<MoveLineUpPayload>,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     if let Some(area) = ctx.area() {
         let mode = Some(ctx.mode());
-        editor.move_line_up(payload.params.count, Movement::Move, area, mode, ctx.in_window());
+        editor.move_line_up(payload.count, Movement::Move, area, mode, ctx.in_window());
     }
     Ok(WidgetActionOutcome::done())
 }
@@ -106,7 +106,7 @@ impl Action for MoveCharLeft {
     const TITLE: &'static str = "Move Character Left";
     const DESCRIPTION: &'static str = "Move the cursor left by the given character count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveCharPayload>;
+    type Params = ClapParams<MoveCharPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
@@ -114,10 +114,10 @@ register_action!(MoveCharLeft, in EditorNormal, move_char_left);
 
 pub fn move_char_left(
     editor: &mut Editor,
-    payload: &ParsedActionParams<MoveCharPayload>,
+    payload: &ClapParams<MoveCharPayload>,
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    editor.move_char_left(payload.params.count, Movement::Move);
+    editor.move_char_left(payload.count, Movement::Move);
     Ok(WidgetActionOutcome::done())
 }
 
@@ -128,7 +128,7 @@ impl Action for MoveCharRight {
     const TITLE: &'static str = "Move Character Right";
     const DESCRIPTION: &'static str = "Move the cursor right by the given character count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveCharPayload>;
+    type Params = ClapParams<MoveCharPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
@@ -136,9 +136,9 @@ register_action!(MoveCharRight, in EditorNormal, move_char_right);
 
 pub fn move_char_right(
     editor: &mut Editor,
-    payload: &ParsedActionParams<MoveCharPayload>,
+    payload: &ClapParams<MoveCharPayload>,
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    editor.move_char_right(payload.params.count, Movement::Move);
+    editor.move_char_right(payload.count, Movement::Move);
     Ok(WidgetActionOutcome::done())
 }

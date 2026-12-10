@@ -18,7 +18,7 @@ use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
@@ -354,13 +354,11 @@ fn apply_selected(
 ) -> anyhow::Result<WidgetActionOutcome<CodeActionsWidget>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed_plugin::<ApplyCodeAction, _>(ChoiceArgs {
+        let request = ActionRequest::typed::<ApplyCodeAction>(ChoiceArgs {
             batch: item.batch,
             index: item.index,
         })?;
-        if let Some(invocation) = request.resolve(ctx.actions())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        ctx.dispatch_action_in(origin, request)?;
     }
     picker.close();
     ctx.remove();
@@ -390,7 +388,7 @@ impl Action for OpenCodeActions {
     const DESCRIPTION: &'static str = "Open the code actions picker in a floating client.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -404,7 +402,7 @@ impl Action for ShowCodeActions {
     const DESCRIPTION: &'static str = "Mount the code actions picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -424,7 +422,7 @@ impl Action for ApplyCodeAction {
     const DESCRIPTION: &'static str = "Apply the chosen code action's edits.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<ChoiceArgs>;
+    type Params = ClapParams<ChoiceArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -566,8 +564,7 @@ impl LspPlugin {
             return Ok(());
         }
         let batch = self.code_actions.park(ParkedActions { origin: resolved.origin, offered });
-        let request =
-            ActionRequest::typed_plugin::<OpenCodeActions, _>(picker::BatchArgs { batch })?;
+        let request = ActionRequest::typed::<OpenCodeActions>(picker::BatchArgs { batch })?;
         ctx.dispatch_action_here(request)?;
         Ok(())
     }
@@ -575,38 +572,38 @@ impl LspPlugin {
     /// Launches the floating client that will hold the picker.
     pub(crate) fn open_code_actions(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
+        payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        spawn_float(ctx.read_only(), payload.params.batch)
+        spawn_float(ctx.read_only(), payload.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_code_actions(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
+        payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let Some(parked) = self.code_actions.peek(payload.params.batch) else {
+        let Some(parked) = self.code_actions.peek(payload.batch) else {
             return Ok(());
         };
-        mount(ctx, choices(payload.params.batch, &parked.offered));
+        mount(ctx, choices(payload.batch, &parked.offered));
         Ok(())
     }
 
     /// Performs the action the picker settled on.
     pub(crate) fn apply_code_action(
         &mut self,
-        payload: &ParsedActionParams<ChoiceArgs>,
+        payload: &ClapParams<ChoiceArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let Some(mut parked) = self.code_actions.claim(payload.params.batch) else {
+        let Some(mut parked) = self.code_actions.claim(payload.batch) else {
             return Ok(());
         };
-        if payload.params.index >= parked.offered.len() {
+        if payload.index >= parked.offered.len() {
             return Ok(());
         }
-        let chosen = parked.offered.swap_remove(payload.params.index);
+        let chosen = parked.offered.swap_remove(payload.index);
         tracing::info!(server = %chosen.server.name, "applying code action: {}", chosen.title);
         match next_step(&chosen, self.resolves(&chosen.server)) {
             Step::Resolve => self.resolve_code_action(parked.origin, chosen, ctx.dispatch()),

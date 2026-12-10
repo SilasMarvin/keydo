@@ -406,16 +406,14 @@ pub fn open_in_current(
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
             std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+        let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
             path: absolute,
             position: Some(FilePosition {
                 line: item.line_num as usize,
                 column: Some(item.col_num as usize),
             }),
         })?;
-        if let Some(invocation) = request.resolve(ctx.actions())? {
-            ctx.dispatch().dispatch_action_to(ctx.origin().window_id, invocation);
-        }
+        ctx.dispatch_action_in(ctx.origin().window_id, request)?;
     }
 
     picker_widget.close();

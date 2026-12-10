@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use clap::ValueEnum;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerItem;
@@ -66,21 +66,19 @@ pub struct OpenFileSearchSelectionArgs {
 
 pub fn open_selected(
     picker_widget: &mut FileSearchPickerWidget,
-    payload: &ParsedActionParams<OpenFileSearchSelectionArgs>,
+    payload: &ClapParams<OpenFileSearchSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<FileSearchPickerWidget>>,
 ) -> anyhow::Result<WidgetActionOutcome<FileSearchPickerWidget>> {
     let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {
-        match payload.params.target {
+        match payload.target {
             FileSearchOpenTarget::Current => {
-                let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+                let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
                     path: item.path().clone(),
                     position: None,
                 })?;
-                if let Some(invocation) = request.resolve(ctx.actions())? {
-                    ctx.dispatch().dispatch_action_to(origin_window_id, invocation);
-                }
+                ctx.dispatch_action_in(origin_window_id, request)?;
             }
             FileSearchOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");

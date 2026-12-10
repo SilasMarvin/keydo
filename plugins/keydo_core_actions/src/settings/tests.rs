@@ -71,14 +71,14 @@ fn a_switch_reads_on_off_and_toggle() {
 
 #[test]
 fn a_number_reads_only_one_whole_number_that_fits() {
-    assert_eq!(SetScrolloff::parse_args(&argv(&["5"])).expect("5"), 5);
-    assert!(SetScrolloff::parse_args(&argv(&["-1"])).is_err());
-    assert!(SetScrolloff::parse_args(&argv(&["70000"])).is_err());
-    assert!(SetScrolloff::parse_args(&argv(&["5", "6"])).is_err());
+    assert_eq!(<SetScrolloff as Action>::Params::parse(&argv(&["5"])).expect("5"), 5);
+    assert!(<SetScrolloff as Action>::Params::parse(&argv(&["-1"])).is_err());
+    assert!(<SetScrolloff as Action>::Params::parse(&argv(&["70000"])).is_err());
+    assert!(<SetScrolloff as Action>::Params::parse(&argv(&["5", "6"])).is_err());
 }
 
 #[test]
 fn text_takes_one_argument_as_typed() {
-    assert_eq!(SetSoftWrapIndicator::parse_args(&argv(&["->"])).expect("->"), "->");
-    assert!(SetSoftWrapIndicator::parse_args(&argv(&[])).is_err());
+    assert_eq!(<SetSoftWrapIndicator as Action>::Params::parse(&argv(&["->"])).expect("->"), "->");
+    assert!(<SetSoftWrapIndicator as Action>::Params::parse(&argv(&[])).is_err());
 }

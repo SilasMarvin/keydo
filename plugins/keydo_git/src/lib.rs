@@ -353,11 +353,11 @@ impl Plugin for GitPlugin {
         // different `BaseArgs` (e.g. `branch:main`) to compare against a branch instead.
         layer
             .bind::<EditorNormal>()
-            .action_with_payload::<OpenChangedFiles, _>(BaseArgs::default())
+            .action_with::<OpenChangedFiles>(BaseArgs::default())
             .keys("Leader g s");
         layer
             .bind::<EditorNormal>()
-            .action_with_payload::<OpenHunks, _>(BaseArgs::default())
+            .action_with::<OpenHunks>(BaseArgs::default())
             .keys("Leader g h");
 
         // Changed-files picker bindings.
