@@ -213,9 +213,9 @@ impl<T: Parser + Send + Sync + 'static> ActionParams for ClapParams<T> {
     }
 }
 
-pub type ActionParamsParser =
+pub(crate) type ActionParamsParser =
     fn(&[String]) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
-pub type ActionParamsDecoder =
+pub(crate) type ActionParamsDecoder =
     fn(serde_json::Value) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.

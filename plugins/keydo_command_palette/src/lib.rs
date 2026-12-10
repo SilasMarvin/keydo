@@ -109,6 +109,20 @@ impl Action for AcceptCommandPalette {
 
 register_action!(AcceptCommandPalette, in CommandPaletteMode, CommandPaletteWidget::accept);
 
+struct CancelCommandPalette;
+
+impl Action for CancelCommandPalette {
+    const ID: &'static str = "keydo_command_palette.cancel";
+    const TITLE: &'static str = "Cancel Command Palette";
+    const DESCRIPTION: &'static str = "Close the command palette without running a command.";
+    const CATEGORY: &'static str = "Command Palette";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<CommandPaletteWidget>;
+}
+
+register_action!(CancelCommandPalette, in CommandPaletteMode, CommandPaletteWidget::cancel);
+
 struct CompleteCommandPalette;
 
 impl Action for CompleteCommandPalette {
@@ -249,6 +263,15 @@ impl CommandPaletteWidget {
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
             }
         }
+        Ok(WidgetActionOutcome::done())
+    }
+
+    fn cancel(
+        &mut self,
+        _payload: &(),
+        ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
+        ctx.remove();
         Ok(WidgetActionOutcome::done())
     }
 
@@ -686,6 +709,7 @@ impl Plugin for CommandPalettePlugin {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);
         layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");
+        layer.bind::<CommandPaletteMode>().action::<CancelCommandPalette>().keys("Esc");
         layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Tab");
         layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Shift+Tab");
         layer.bind::<CommandPaletteMode>().action::<NextCommandPaletteMatch>().keys("Down");

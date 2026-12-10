@@ -24,6 +24,7 @@ impl ActionInvocation {
         &self.params
     }
 
+    #[doc(hidden)]
     pub fn dispatch(&self) -> Option<WidgetDispatch> {
         self.dispatch
     }

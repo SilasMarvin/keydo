@@ -48,7 +48,7 @@ pub enum ActionParamsError {
     },
 }
 
-pub fn parse_params_for_action<A: crate::action::Action>(
+pub(crate) fn parse_params_for_action<A: crate::action::Action>(
     argv: &[String],
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {
@@ -60,7 +60,7 @@ pub fn parse_params_for_action<A: crate::action::Action>(
     Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
 }
 
-pub fn decode_params_for_action<A: crate::action::Action>(
+pub(crate) fn decode_params_for_action<A: crate::action::Action>(
     value: serde_json::Value,
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {

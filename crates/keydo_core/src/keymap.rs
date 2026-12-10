@@ -744,7 +744,7 @@ impl KeymapTrie {
 
     /// Retargets every focused-widget action bound here at `target`. Inline bindings are
     /// left alone.
-    pub fn pin_to(&mut self, target: WidgetDispatch) {
+    pub(crate) fn pin_to(&mut self, target: WidgetDispatch) {
         let mut stack = vec![&mut self.root];
         while let Some(node) = stack.pop() {
             if let Some(BindingInvocation::Action(invocation)) = &mut node.invocation

@@ -220,8 +220,8 @@ Guaranteed, and by what:
 - **Where a view ends up does not depend on which frames were drawn**, only on the handlers that
   ran, since only `settle` saves it and `settle` runs after each of them.
 - **A timer's event is handled once it is due, or never.** `dispatch_event_after` and
-  `dispatch_event_in_after` return a `Timer`; one cancelled or dropped before the runner comes to handle
-  its event never delivers. Tests fire timers with `Stage::fire_timers`.
+  `dispatch_event_in_after` return a `Timer`; one cancelled or dropped before the runner comes to
+  handle its event never delivers. Tests fire timers with `Stage::fire_timers`.
 
 Not enforced by a type, so held by convention:
 
