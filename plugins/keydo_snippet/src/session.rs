@@ -300,11 +300,11 @@ fn selection(spans: impl Iterator<Item = keydo_stdx::range::Range>) -> Selection
 
 /// `snippet` expanded for the line `start` is on in `buffer`, with `selected` selected.
 fn expand_at(snippet: &Snippet, buffer: &Buffer, start: usize, selected: &str) -> Expansion {
-    let rope = &buffer.rope();
+    let rope = buffer.rope();
     let line = rope.char_to_line(start);
     let indent: String =
         rope.line(line).chars().take_while(|char| *char == ' ' || *char == '\t').collect();
-    let path = match &buffer.source() {
+    let path = match buffer.source() {
         BufferSource::File { path, .. } => Some(path.as_path()),
         BufferSource::Memory { .. } => None,
     };

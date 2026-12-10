@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use crate::action::sealed::TargetSealed;
 use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::context::Of;
@@ -167,7 +168,7 @@ impl<A: Attachment> std::fmt::Debug for AttachmentHandle<A> {
 pub struct AttachmentTarget<A: Attachment>(PhantomData<A>);
 
 #[doc(hidden)]
-pub trait AttachmentTargetOf: crate::action::sealed::TargetSealed {
+pub trait AttachmentTargetOf: TargetSealed {
     type Attachment: Attachment;
 }
 

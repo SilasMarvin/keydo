@@ -138,13 +138,16 @@ impl ModeRegistry {
 /// Every mode id two linked modes share.
 #[doc(hidden)]
 pub fn duplicate_modes() -> Vec<ModeId> {
+    duplicates(inventory::iter::<ModeRegistration>.into_iter().map(|r| r.metadata.id))
+}
+
+/// Each id `ids` holds more than once, once, in id order.
+fn duplicates(ids: impl Iterator<Item = ModeId>) -> Vec<ModeId> {
     let mut seen = HashSet::new();
-    let duplicates: HashSet<ModeId> = inventory::iter::<ModeRegistration>
-        .into_iter()
-        .map(|registration| registration.metadata.id)
-        .filter(|id| !seen.insert(*id))
-        .collect();
-    duplicates.into_iter().collect()
+    let mut duplicates: Vec<ModeId> = ids.filter(|id| !seen.insert(*id)).collect();
+    duplicates.sort_by_key(|id| id.as_str());
+    duplicates.dedup();
+    duplicates
 }
 
 static MODE_REGISTRY: OnceLock<ModeRegistry> = OnceLock::new();
@@ -220,5 +223,17 @@ impl ModeStack {
         let old = self.inner.head;
         self.inner.head = prev;
         Some(old)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_shared_mode_id_is_reported_once() {
+        let [a, b, c] = [ModeId::new("a"), ModeId::new("b"), ModeId::new("c")];
+
+        assert_eq!(duplicates([b, a, b, c, a, b].into_iter()), [a, b]);
     }
 }

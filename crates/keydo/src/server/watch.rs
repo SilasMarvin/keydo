@@ -121,7 +121,7 @@ impl BufferWatcher {
         for buffer in buffers.values() {
             let (id, path) = {
                 let buffer = buffer.read();
-                match &buffer.source() {
+                match buffer.source() {
                     BufferSource::File { path, load: FileLoad::Complete } => {
                         (buffer.id(), path.clone())
                     }

@@ -11,6 +11,7 @@ use keydo_stdx::rope::RopeRegex;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
 use smallvec::smallvec;
+use tree_house::tree_sitter::Node;
 
 use crate::graphemes::ensure_grapheme_boundary_next;
 use crate::graphemes::ensure_grapheme_boundary_prev;
@@ -19,7 +20,6 @@ use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending::get_line_ending;
 use crate::movement::Direction;
 use crate::position::Position;
-use crate::syntax::Node;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 

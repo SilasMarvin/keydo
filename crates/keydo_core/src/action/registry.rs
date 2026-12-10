@@ -724,21 +724,28 @@ mod tests {
 
     #[test]
     fn an_action_cannot_run_in_any_mode_and_in_one_mode_too() {
-        let mut builder = ActionRegistryBuilder::new();
-        builder.register_widget_action::<TestAction>(None, done).unwrap();
+        let one_mode = Some(ModeId::of::<TestMode>());
+        let mut any_first = ActionRegistryBuilder::new();
+        any_first.register_widget_action::<TestAction>(None, done).unwrap();
+        let mut one_first = ActionRegistryBuilder::new();
+        one_first.register_widget_action::<TestAction>(one_mode, done).unwrap();
 
-        let again =
-            builder.register_widget_action::<TestAction>(Some(ModeId::of::<TestMode>()), done);
+        let refusals = [
+            any_first.register_widget_action::<TestAction>(one_mode, done),
+            one_first.register_widget_action::<TestAction>(None, done),
+        ];
 
-        assert!(
-            matches!(
-                again,
-                Err(ActionRegistryError::Register {
-                    source: RegisterActionError::DuplicateWidgetBinding { .. },
-                })
-            ),
-            "got {again:?}"
-        );
+        for refused in refusals {
+            assert!(
+                matches!(
+                    refused,
+                    Err(ActionRegistryError::Register {
+                        source: RegisterActionError::DuplicateWidgetBinding { .. },
+                    })
+                ),
+                "got {refused:?}"
+            );
+        }
     }
 
     struct PluginA;

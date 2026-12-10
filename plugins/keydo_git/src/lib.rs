@@ -135,7 +135,7 @@ impl GitPlugin {
         };
         let path = {
             let buffer = buffer_arc.read();
-            match &buffer.source() {
+            match buffer.source() {
                 BufferSource::File { path, .. } => path.clone(),
                 BufferSource::Memory { .. } => return Ok(()),
             }
@@ -249,7 +249,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     };
     let (path, rope) = {
         let mut buffer = buffer_arc.write();
-        let path = match &buffer.source() {
+        let path = match buffer.source() {
             BufferSource::File { path, .. } => path.clone(),
             BufferSource::Memory { .. } => return,
         };
@@ -292,7 +292,7 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     };
     let path = {
         let mut buffer = buffer_arc.write();
-        let path = match &buffer.source() {
+        let path = match buffer.source() {
             BufferSource::File { path, .. } => path.clone(),
             BufferSource::Memory { .. } => return,
         };

@@ -355,7 +355,7 @@ impl LspPlugin {
         };
         let (path, language_id, version, rope) = {
             let buffer = buffer_arc.read();
-            let BufferSource::File { path, load } = &buffer.source() else {
+            let BufferSource::File { path, load } = buffer.source() else {
                 // A scratch buffer has no URI to name.
                 return Ok(());
             };
@@ -1394,7 +1394,7 @@ mod tests {
         );
         let buffer = buffers.get_from_handle(&handle);
         assert!(
-            matches!(&buffer.read().source(), BufferSource::File { path, .. } if *path == canonical_to),
+            matches!(buffer.read().source(), BufferSource::File { path, .. } if *path == canonical_to),
             "and so did the buffer, which is what stops it saving to the old name"
         );
         assert_eq!(
@@ -1497,7 +1497,7 @@ mod tests {
         assert_eq!(tracked.uri, uri::from_path(Path::new("/work/bar.rs")));
         let buffer = buffers.get_from_handle(&handle);
         assert!(matches!(
-            &buffer.read().source(),
+            buffer.read().source(),
             BufferSource::File { path, .. } if path == Path::new("/work/bar.rs")
         ));
         assert_eq!(

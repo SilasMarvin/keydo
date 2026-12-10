@@ -115,7 +115,7 @@ pub fn file_name_text(ctx: Ctx<'_, InWindow>) -> Option<String> {
     let buffer_id = ctx.active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
-    let name = match &buffer.source() {
+    let name = match buffer.source() {
         BufferSource::File { path, .. } => {
             let root = ctx.active_root();
             path.strip_prefix(root).unwrap_or(path).display().to_string()

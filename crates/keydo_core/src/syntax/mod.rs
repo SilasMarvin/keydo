@@ -21,6 +21,7 @@ use tree_house::LanguageLoader;
 use tree_house::Syntax as TreeHouseSyntax;
 use tree_house::highlighter;
 use tree_house::tree_sitter::InputEdit;
+use tree_house::tree_sitter::Node;
 use tree_house::tree_sitter::Point;
 
 pub mod config;
@@ -28,7 +29,6 @@ pub mod scope;
 
 pub(crate) use tree_house::highlighter::Highlight;
 pub(crate) use tree_house::highlighter::HighlightEvent;
-pub(crate) use tree_house::tree_sitter::Node;
 
 use crate::syntax::config::Configuration;
 use crate::syntax::config::FileType;
@@ -96,7 +96,7 @@ pub struct Language(tree_house::Language);
 
 impl Language {
     fn at(idx: usize) -> Self {
-        Self(tree_house::Language::new(idx as u32))
+        Self(tree_house::Language::new(u32::try_from(idx).expect("fewer than 2^32 languages")))
     }
 
     fn idx(self) -> usize {

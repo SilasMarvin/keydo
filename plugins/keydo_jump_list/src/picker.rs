@@ -117,7 +117,7 @@ pub(crate) fn items(
 
 /// A file's path relative to `root` when it is inside it, or a memory buffer's name.
 fn name(buffer: &Buffer, root: &Path) -> String {
-    match &buffer.source() {
+    match buffer.source() {
         BufferSource::File { path, .. } => {
             path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned()
         }

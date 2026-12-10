@@ -4,11 +4,14 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::Tendril;
+use crate::attachment::Attachment;
+use crate::attachment::AttachmentTarget;
 use crate::context::CtxMut;
 use crate::context::Of;
 use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
+use crate::plugin::Plugin;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
@@ -237,12 +240,9 @@ pub(crate) mod sealed {
     pub trait TargetSealed {}
 }
 
-impl<P: crate::plugin::Plugin> sealed::TargetSealed for PluginTarget<P> {}
-impl<W: crate::tui::widget::Focusable> sealed::TargetSealed for WidgetTarget<W> {}
-impl<A: crate::attachment::Attachment> sealed::TargetSealed
-    for crate::attachment::AttachmentTarget<A>
-{
-}
+impl<P: Plugin> sealed::TargetSealed for PluginTarget<P> {}
+impl<W: Focusable> sealed::TargetSealed for WidgetTarget<W> {}
+impl<A: Attachment> sealed::TargetSealed for AttachmentTarget<A> {}
 
 #[doc(hidden)]
 pub trait PluginTargetOf: sealed::TargetSealed {

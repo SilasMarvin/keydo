@@ -425,7 +425,7 @@ pub enum ParamsSource {
 impl ParamsSource {
     /// `Unit` for `()`, so every unit-params binding reads the same.
     pub fn static_value<T: Send + Sync + 'static>(value: T) -> Self {
-        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<()>() {
+        if TypeId::of::<T>() == TypeId::of::<()>() {
             return Self::Unit;
         }
         Self::Static(Arc::new(value))
@@ -828,6 +828,12 @@ mod tests {
 
         assert_eq!(fires(&trie, "g"), Some(("below.g", true)));
         assert_eq!(fires(&trie, "gg"), Some(("top.gg", false)));
+    }
+
+    #[test]
+    fn unit_params_bind_as_unit() {
+        assert!(matches!(ParamsSource::static_value(()), ParamsSource::Unit));
+        assert!(matches!(ParamsSource::static_value(3u16), ParamsSource::Static(_)));
     }
 
     #[test]

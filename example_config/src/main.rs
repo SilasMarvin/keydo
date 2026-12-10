@@ -209,7 +209,7 @@ fn build_editor() -> Result<Keydo, Error> {
             let buffer_id = ctx.active_buffer_id().context("Getting active buffer id")?;
             let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
             let buffer = buffer_arc.read();
-            let name = match &buffer.source() {
+            let name = match buffer.source() {
                 BufferSource::File { path, .. } => {
                     path.to_str().context("Invalid path")?.to_string()
                 }
@@ -298,7 +298,7 @@ impl SavedToastPlugin {
     ) -> anyhow::Result<()> {
         let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
         let buffer = buffer.read();
-        let BufferSource::File { path, .. } = &buffer.source() else { return Ok(()) };
+        let BufferSource::File { path, .. } = buffer.source() else { return Ok(()) };
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let notice = Notification::info(format!("Saved {name}"));
         ctx.dispatch().dispatch_event::<UserNotification>(notice);

@@ -318,7 +318,7 @@ fn apply_edits(
     // Planned under a read lock and applied after it drops: `apply_change` takes a write lock.
     let planned = {
         let guard = editor.document.buffer.read();
-        let path = match &guard.source() {
+        let path = match guard.source() {
             BufferSource::File { path, .. } => Some(path.as_path()),
             BufferSource::Memory { .. } => None,
         };
