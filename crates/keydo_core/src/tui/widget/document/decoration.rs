@@ -17,61 +17,56 @@ use std::ops::Range;
 
 use parking_lot::RwLock;
 use ratatui::style::Style;
-use ropey::RopeSlice;
 use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Tendril;
-use crate::buffer::BufferId;
-use crate::config::EditorConfig;
-use crate::extensions::Extensions;
+use crate::context::Ctx;
+use crate::context::Global;
 use crate::graphemes::grapheme_width;
-use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
-use crate::selection::Selection;
-use crate::syntax::Language;
-use crate::syntax::Syntax;
 use crate::syntax::scope::ScopeId;
 use crate::theme::Theme;
+use crate::tui::widget::document::provider::DocumentView;
 
-/// A plugin-registered painter over the text render.
+/// A plugin-registered painter over the text render. See [`provider`](super::provider) for what
+/// it must not do.
 pub trait DecorationProvider: Send + Sync {
     /// Cheap early-out; skip [`decorate`](Self::decorate) entirely when it returns false.
-    fn enabled(&self, _cx: &DecorationContext) -> bool {
+    fn enabled(&self, _ctx: Ctx<'_, Global>, _doc: DocumentView<'_>) -> bool {
         true
     }
 
-    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink);
+    fn decorate(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    );
 }
 
-/// Read-only editor state borrowed for one frame. Scoped to the one (buffer, view) being
-/// rendered. Styles a provider paints are resolved by the provider; scopes it names, by the draw.
-pub struct DecorationContext<'a> {
-    pub buffer_id: BufferId,
-    pub text: RopeSlice<'a>,
-    /// The buffer's mutation epoch, which every change to the text advances.
-    pub epoch: u64,
-    /// Resolved language, if any — the cheap gate ("only decorate Rust").
-    pub language: Option<&'a Language>,
-    /// Parsed syntax tree, if available, for syntax-aware decorations. `None` when the
-    /// language has no parser or parsing failed. Its node queries are in **byte** offsets
-    /// (tree-sitter native); convert from char coords via the rope.
-    pub syntax: Option<&'a Syntax>,
-    /// Full selection — every cursor/range (`iter()`, `primary_index()`).
-    pub selection: &'a Selection,
-    /// Document lines in the viewport, `first..last` (half-open). A scoping hint for cheap
-    /// per-line work; the draw clips off-screen output, so it need not be exact.
-    pub visible_doc_lines: Range<usize>,
+/// Where the document is in view, for one frame.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Visible {
+    /// Document lines in the viewport, `first..last`. A hint for cheap per-line work; the draw
+    /// clips what is off screen, so it need not be exact.
+    pub lines: Range<usize>,
     /// The mode of the widget the document is drawn in; `None` for one that takes no keys.
     pub mode: Option<ModeId>,
-    /// Per-view (Document) bag — e.g. a per-view toggle.
-    pub view_ext: &'a Extensions,
-    /// Per-buffer (Buffer) bag — e.g. cached diff hunks.
-    pub buffer_ext: &'a Extensions,
-    /// Marks for this buffer. A provider reads its own namespace and joins its own payloads.
-    pub marks: &'a MarkStore,
-    pub theme: &'a Theme,
-    pub config: &'a EditorConfig,
+}
+
+impl Visible {
+    pub(crate) fn new(lines: Range<usize>, mode: Option<ModeId>) -> Self {
+        Visible { lines, mode }
+    }
+
+    /// Lines `lines` in view of a widget in `mode`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(lines: Range<usize>, mode: Option<ModeId>) -> Self {
+        Self::new(lines, mode)
+    }
 }
 
 /// A full-width background highlight over one document line.
@@ -191,10 +186,16 @@ impl GlobalDecorationRegistry {
     }
 
     /// Run every enabled provider into `sink`.
-    pub fn collect(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
+    pub fn collect(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    ) {
         for provider in self.providers.read().iter() {
-            if provider.enabled(cx) {
-                provider.decorate(cx, sink);
+            if provider.enabled(ctx, doc) {
+                provider.decorate(ctx, doc, visible, sink);
             }
         }
     }
@@ -227,9 +228,14 @@ pub struct LoweredDecorations {
 
 impl LoweredDecorations {
     /// Run providers into a sink and lower the result.
-    pub fn collect(registry: &GlobalDecorationRegistry, cx: &DecorationContext) -> Self {
+    pub fn collect(
+        registry: &GlobalDecorationRegistry,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+    ) -> Self {
         let mut sink = DecorationSink::default();
-        registry.collect(cx, &mut sink);
+        registry.collect(ctx, doc, visible, &mut sink);
         Self::lower(sink)
     }
 

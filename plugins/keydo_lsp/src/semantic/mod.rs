@@ -18,6 +18,7 @@ use gen_lsp_types::SemanticTokensRequest;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferReads;
+use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
@@ -25,9 +26,10 @@ use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
 use keydo_core::transaction::Assoc;
-use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
+use keydo_core::tui::widget::document::decoration::Visible;
+use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
 
 use crate::LspPlugin;
@@ -411,19 +413,25 @@ impl LspPlugin {
 pub struct TokenDecoration;
 
 impl DecorationProvider for TokenDecoration {
-    fn enabled(&self, cx: &DecorationContext) -> bool {
-        cx.marks.get::<Tokens>().is_some_and(|tree| !tree.is_empty())
+    fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
+        doc.marks.get::<Tokens>().is_some_and(|tree| !tree.is_empty())
     }
 
-    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
-        let Some(tree) = cx.marks.get::<Tokens>() else {
+    fn decorate(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    ) {
+        let Some(tree) = doc.marks.get::<Tokens>() else {
             return;
         };
-        let last_line = cx.text.len_lines().saturating_sub(1);
-        let start = cx.text.line_to_char(cx.visible_doc_lines.start.min(last_line));
-        let end = match cx.visible_doc_lines.end {
-            line if line < cx.text.len_lines() => cx.text.line_to_char(line),
-            _ => cx.text.len_chars(),
+        let last_line = doc.text.len_lines().saturating_sub(1);
+        let start = doc.text.line_to_char(visible.lines.start.min(last_line));
+        let end = match visible.lines.end {
+            line if line < doc.text.len_lines() => doc.text.line_to_char(line),
+            _ => doc.text.len_chars(),
         };
         for (mark, scope) in tree.overlapping_with(Range { start, end }) {
             if mark.is_valid() {

@@ -33,6 +33,7 @@ pub type Queued = Vec<(WindowId, WindowOp)>;
 /// Makes the contexts the runtime hands out. Each runs with the config as it is when the call
 /// starts. Only the runner and the test stage make one, through the `runner` and `test-support`
 /// features; those are enforced when a plugin is checked on its own, not in an assembled build.
+#[doc(hidden)]
 pub struct CtxFactory<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,

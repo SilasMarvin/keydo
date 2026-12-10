@@ -12,6 +12,17 @@
 //! type `W`). Each scope has only its own methods, so asking for what a call does not have fails
 //! to compile.
 //!
+//! | Call | Context |
+//! |---|---|
+//! | widget action, key claim, widget listener, settle | `CtxMut<Of<W>>` |
+//! | plugin action, attachment's detached work | `CtxMut<InWindow>` |
+//! | plugin event handler | `CtxMut<E::Scope>` |
+//! | draw call, part | `Ctx<InWindow>` |
+//! | layout, decoration and gutter providers | `Ctx<Global>`, with no window |
+//!
+//! [`Ctx::in_window`] and [`Ctx::global`] narrow a context. A method takes a [`Handle<W>`] where
+//! what it returns or does depends on the widget's type, and `impl Into<WidgetId>` where not.
+//!
 //! Effects come in three classes, and each method says which it is:
 //!
 //! - Window ops are queued, and land in order once the action, event delivery or settle pass the
@@ -110,6 +121,7 @@ pub(crate) mod scope {
 }
 
 /// The context an event's plugin handlers run with, for whichever scope the event has.
+#[doc(hidden)]
 pub enum EventCtx<'c, 'a> {
     Global(&'c mut CtxMut<'a, Global>),
     InWindow(&'c mut CtxMut<'a, InWindow>),
@@ -177,11 +189,13 @@ impl EventScope for InWindow {}
 // ===== the runtime =====
 
 /// Every window the runtime is holding, looked up by id.
+#[doc(hidden)]
 pub trait WindowLookup {
     fn window(&self, window_id: WindowId) -> Option<&Window>;
 }
 
 /// The runtime's long-lived handles. Plugins never hold one; the runner and the test stage do.
+#[doc(hidden)]
 pub struct RuntimeEnv {
     pub(crate) buffers: BufferReads,
     pub(crate) live_config: LiveConfig,
@@ -198,6 +212,7 @@ pub struct RuntimeEnv {
 }
 
 /// What a [`RuntimeEnv`] is made of.
+#[doc(hidden)]
 pub struct RuntimeParts {
     pub buffers: Arc<BufferStore>,
     pub live_config: LiveConfig,
@@ -492,6 +507,11 @@ impl<'a, S: CtxScope> Ctx<'a, S> {
     /// The file watcher; a watch it starts lands at once.
     pub fn watcher(self) -> &'a FileWatcher {
         &self.rt.env().watcher
+    }
+
+    /// This context with no window of its own, as the document providers get it.
+    pub(crate) fn without_window(self) -> Ctx<'a, Global> {
+        Ctx::windowless(self.rt)
     }
 
     /// Any open window, read as it stands; `None` once it has closed. A call reaches its own
@@ -825,6 +845,7 @@ enum Slot<'a> {
 }
 
 /// A widget of mount kind `K` taken out for a call, with what the call runs with.
+#[doc(hidden)]
 pub struct Target<'a, K: Mount> {
     widget: Slot<'a>,
     rt: Rt<'a>,
@@ -899,6 +920,7 @@ impl<'a> Target<'a, Focus> {
 }
 
 /// A widget of either kind taken out for a call.
+#[doc(hidden)]
 pub enum Taken<'a> {
     RenderOnly(Target<'a, RenderOnly>),
     Focus(Target<'a, Focus>),

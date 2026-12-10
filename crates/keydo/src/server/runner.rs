@@ -2338,7 +2338,10 @@ mod tests {
                 },
             );
             ctx.on::<EditedBuffer>().target(editor).call(
-                move |_: &mut Editor, _: &BufferEdit| -> anyhow::Result<()> {
+                move |_: &mut Editor,
+                      _: &BufferEdit,
+                      _: &mut CtxMut<'_, Of<Editor>>|
+                      -> anyhow::Result<()> {
                     edited.log.lock().expect("log").push("edited".to_string());
                     Ok(())
                 },
@@ -3678,9 +3681,11 @@ mod tests {
         let window_id = open_window(&mut runner);
         let listen = BindingInvocation::Inline(Arc::new(move |ctx| {
             let editor = ctx.main_widget().typed::<Editor>().expect("an editor").handle();
-            ctx.on::<Knock>()
-                .target(editor)
-                .call(|_: &mut Editor, _: &()| -> anyhow::Result<()> { Ok(()) });
+            ctx.on::<Knock>().target(editor).call(
+                |_: &mut Editor, _: &(), _: &mut CtxMut<'_, Of<Editor>>| -> anyhow::Result<()> {
+                    Ok(())
+                },
+            );
             Ok(())
         }));
         let bus = runner.bus();
@@ -3705,7 +3710,10 @@ mod tests {
             let saw = Arc::clone(&saw);
             let editor = ctx.main_widget().typed::<Editor>().expect("an editor").handle();
             ctx.on::<Knock>().target(editor).call(
-                move |editor: &mut Editor, _: &()| -> anyhow::Result<()> {
+                move |editor: &mut Editor,
+                      _: &(),
+                      _: &mut CtxMut<'_, Of<Editor>>|
+                      -> anyhow::Result<()> {
                     let text = editor.document.buffer.read().rope.clone();
                     let cursor = editor.document.selection().primary().cursor(text.slice(..));
                     saw.store(cursor, Ordering::SeqCst);

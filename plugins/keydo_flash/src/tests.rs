@@ -5,6 +5,8 @@ use keydo_core::action::ClaimFlow;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
+use keydo_core::context::Ctx;
+use keydo_core::context::Global;
 use keydo_core::keymap::KeyChord;
 use keydo_core::movement::Movement;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
@@ -16,9 +18,10 @@ use keydo_core::test::runtime::Plugged;
 use keydo_core::test::runtime::Stage;
 use keydo_core::theme::ThemedStyle;
 use keydo_core::transaction::Transaction;
-use keydo_core::tui::widget::document::layout::LayoutContext;
+use keydo_core::tui::widget::document::formatter::TextFormat;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
+use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_jump_list::Location;
 use ropey::Rope;
@@ -262,7 +265,13 @@ fn a_jump_can_be_gone_back_from() {
 struct Hint(usize, &'static str);
 
 impl LayoutProvider for Hint {
-    fn layout(&self, _cx: &LayoutContext, sink: &mut LayoutSink) {
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
         sink.inline_text(self.0, self.1, ThemedStyle::new("ui.virtual"));
     }
 }

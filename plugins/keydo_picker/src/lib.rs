@@ -435,8 +435,10 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     }
 
     fn listen(ctx: &mut CtxMut<'_, InWindow>, handle: Handle<Self>) -> Handle<Self> {
-        ctx.on::<PickerRefresh>().target(handle).call(Self::on_refresh);
-        ctx.on::<PickerQueryDue>().target(handle).call(Self::on_query_due);
+        ctx.on::<PickerRefresh>()
+            .target(handle)
+            .call(|picker, refresh, _| picker.on_refresh(refresh));
+        ctx.on::<PickerQueryDue>().target(handle).call(|picker, due, _| picker.on_query_due(due));
         ctx.set_focus(handle);
         handle
     }

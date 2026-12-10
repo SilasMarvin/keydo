@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use std::sync::Weak;
 
 use keydo_core::context::Ctx;
+use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::extensions::Extensible;
 use keydo_core::mode::ModeId;
@@ -22,9 +23,10 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::theme::Theme;
-use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
+use keydo_core::tui::widget::document::decoration::Visible;
+use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::labels::Target;
@@ -81,20 +83,26 @@ struct Labels(Weak<Session>);
 struct LabelProvider;
 
 impl DecorationProvider for LabelProvider {
-    fn enabled(&self, cx: &DecorationContext) -> bool {
-        cx.view_ext.contains::<Labels>()
+    fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
+        doc.view_ext.contains::<Labels>()
     }
 
-    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
-        let Some(session) = cx.view_ext.get::<Labels>().and_then(|labels| labels.0.upgrade())
+    fn decorate(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &Visible,
+        sink: &mut DecorationSink,
+    ) {
+        let Some(session) = doc.view_ext.get::<Labels>().and_then(|labels| labels.0.upgrade())
         else {
             return;
         };
         // An edit from elsewhere moved the words out from under the labels.
-        if session.epoch != cx.epoch {
+        if session.epoch != doc.epoch {
             return;
         }
-        let style = label_style(cx.theme);
+        let style = label_style(ctx.runtime().theme());
         for target in session.live() {
             for (char_idx, key) in target.cells() {
                 sink.overlay(char_idx, key.encode_utf8(&mut [0; 4]), style, LABEL_PRIORITY);

@@ -1005,12 +1005,12 @@ impl Plugin for LspPlugin {
         self.config = Config::load()?;
 
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
-        registrar.on::<WindowClosed>().call(Self::on_window_closed);
+        registrar.on::<WindowClosed>().call(|lsp, window, _| lsp.on_window_closed(window));
 
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
-        registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
+        registrar.on::<ClosedBuffer>().call(|lsp, buffer, _| lsp.on_buffer_closed(buffer));
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
-        registrar.on::<SavedBuffer>().call(Self::on_buffer_saved);
+        registrar.on::<SavedBuffer>().call(|lsp, buffer, _| lsp.on_buffer_saved(buffer));
 
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<CapabilitiesLearned>().call(Self::on_server_capabilities);

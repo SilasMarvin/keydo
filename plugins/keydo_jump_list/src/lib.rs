@@ -232,7 +232,11 @@ fn release(buffers: &BufferReads, jumps: Vec<Jump>) {
 }
 
 /// Removes the marks a closed window's list still held, since dropping the list leaves them.
-fn forget_window(window: &WindowId, ctx: &mut CtxMut<'_, Global>) -> anyhow::Result<()> {
+fn forget_window(
+    _: &mut JumpListPlugin,
+    window: &WindowId,
+    ctx: &mut CtxMut<'_, Global>,
+) -> anyhow::Result<()> {
     for buffer in ctx.buffers().values() {
         let mut guard = buffer.write();
         if guard.marks.get::<Jumps>().is_some() {

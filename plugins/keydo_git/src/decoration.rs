@@ -4,16 +4,19 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use keydo_core::context::Ctx;
+use keydo_core::context::Global;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::theme::ThemedStyle;
-use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
-use keydo_core::tui::widget::document::layout::LayoutContext;
+use keydo_core::tui::widget::document::decoration::Visible;
+use keydo_core::tui::widget::document::formatter::TextFormat;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
 use keydo_core::tui::widget::document::layout::VirtualLine;
+use keydo_core::tui::widget::document::provider::DocumentView;
 
 use crate::diff::HunkKind;
 use crate::state::GitShared;
@@ -50,15 +53,21 @@ impl DiffDecorationProvider {
 }
 
 impl DecorationProvider for DiffDecorationProvider {
-    fn enabled(&self, _cx: &DecorationContext) -> bool {
+    fn enabled(&self, _: Ctx<'_, Global>, _: DocumentView<'_>) -> bool {
         self.shared.inline_visible.load(Ordering::Relaxed)
     }
 
-    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
-        let Some(state) = cx.buffer_ext.get::<GitState>() else {
+    fn decorate(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &Visible,
+        sink: &mut DecorationSink,
+    ) {
+        let Some(state) = doc.buffer_ext.get::<GitState>() else {
             return;
         };
-        let theme = |key| cx.theme.try_get(key);
+        let theme = |key| ctx.runtime().theme().try_get(key);
         let plus =
             line_highlight_style(theme("diff.plus"), Style::new().bg(Color::Rgb(20, 48, 28)));
         let delta =
@@ -89,12 +98,18 @@ impl RemovedLinesLayout {
 }
 
 impl LayoutProvider for RemovedLinesLayout {
-    fn enabled(&self, _cx: &LayoutContext) -> bool {
+    fn enabled(&self, _: Ctx<'_, Global>, _: DocumentView<'_>) -> bool {
         self.shared.inline_visible.load(Ordering::Relaxed)
     }
 
-    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
-        let Some(state) = cx.buffer_ext.get::<GitState>() else {
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
+        let Some(state) = doc.buffer_ext.get::<GitState>() else {
             return;
         };
         for hunk in state.hunks.iter().filter(|hunk| !hunk.removed.is_empty()) {

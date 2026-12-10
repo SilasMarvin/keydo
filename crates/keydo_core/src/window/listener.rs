@@ -12,9 +12,6 @@ use crate::context::Taken;
 use crate::event::Event;
 use crate::tui::widget::Renderable;
 
-pub struct EventHandlerWithContext;
-pub struct EventHandlerWithoutContext;
-
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
 pub enum EventListenerError {
@@ -41,46 +38,12 @@ pub enum EventListenerError {
     },
 }
 
-/// A widget's handler for `E`, with or without its context.
-pub trait EventHandler<E: Event, W: Renderable, M>: Send + Sync + 'static {
-    fn call(
-        &self,
-        widget: &mut W,
-        payload: &E::Payload,
-        ctx: &mut CtxMut<'_, Of<W>>,
-    ) -> anyhow::Result<()>;
-}
-
-impl<E: Event, W: Renderable, F> EventHandler<E, W, EventHandlerWithoutContext> for F
-where
-    F: Fn(&mut W, &E::Payload) -> anyhow::Result<()> + Send + Sync + 'static,
-{
-    fn call(
-        &self,
-        widget: &mut W,
-        payload: &E::Payload,
-        _ctx: &mut CtxMut<'_, Of<W>>,
-    ) -> anyhow::Result<()> {
-        (self)(widget, payload)
-    }
-}
-
-impl<E: Event, W: Renderable, F> EventHandler<E, W, EventHandlerWithContext> for F
-where
-    F: Fn(&mut W, &E::Payload, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<()>
+/// A widget's handler for `E`.
+pub(crate) type EventHandler<E, W> = Box<
+    dyn Fn(&mut W, &<E as Event>::Payload, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<()>
         + Send
-        + Sync
-        + 'static,
-{
-    fn call(
-        &self,
-        widget: &mut W,
-        payload: &E::Payload,
-        ctx: &mut CtxMut<'_, Of<W>>,
-    ) -> anyhow::Result<()> {
-        (self)(widget, payload, ctx)
-    }
-}
+        + Sync,
+>;
 
 /// A widget's listener with its types erased.
 pub trait RunnableEventListener: Send + Sync + 'static {
@@ -92,14 +55,12 @@ pub trait RunnableEventListener: Send + Sync + 'static {
     ) -> Result<(), EventListenerError>;
 }
 
-pub(crate) struct EventListenerWrapper<E: Event, W: Renderable, M> {
+pub(crate) struct EventListenerWrapper<E: Event, W: Renderable> {
     pub(crate) _types: PhantomData<fn() -> (E, W)>,
-    pub(crate) listener: Box<dyn EventHandler<E, W, M>>,
+    pub(crate) listener: EventHandler<E, W>,
 }
 
-impl<E: Event, W: Renderable, M: Send + Sync + 'static> RunnableEventListener
-    for EventListenerWrapper<E, W, M>
-{
+impl<E: Event, W: Renderable> RunnableEventListener for EventListenerWrapper<E, W> {
     fn handle_event(
         &self,
         widget: Taken<'_>,
@@ -113,7 +74,7 @@ impl<E: Event, W: Renderable, M: Send + Sync + 'static> RunnableEventListener
                 location: location!(),
             });
         };
-        match widget.run::<W, _>(|widget, ctx| self.listener.call(widget, payload, ctx)) {
+        match widget.run::<W, _>(|widget, ctx| (self.listener)(widget, payload, ctx)) {
             Some(result) => result.map_err(|source| EventListenerError::HandlerFailed {
                 event_type,
                 source,

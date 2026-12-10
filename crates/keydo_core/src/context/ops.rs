@@ -11,6 +11,7 @@ use super::CtxMut;
 use super::Effects;
 use super::Global;
 use super::InWindow;
+use super::Of;
 use super::Windowed;
 use crate::attachment::Attached;
 use crate::attachment::Attachment;
@@ -39,7 +40,6 @@ use crate::window::WindowId;
 use crate::window::WindowOp;
 use crate::window::handle::ActiveHandle;
 use crate::window::handle::Handle;
-use crate::window::listener::EventHandler;
 use crate::window::listener::EventListenerWrapper;
 
 /// Runs a typed reach closure on a widget resolved by id, or logs and drops it on a type mismatch.
@@ -286,13 +286,15 @@ pub struct OnTarget<'c, E, W> {
 
 impl<E: Event, W: Renderable> OnTarget<'_, E, W> {
     /// Registers `handler`. A widget's listener runs with its widget's scope, whatever `E`'s.
-    pub fn call<H, M>(self, handler: H)
-    where
-        M: Send + Sync + 'static,
-        H: EventHandler<E, W, M>,
-    {
+    pub fn call(
+        self,
+        handler: impl Fn(&mut W, &E::Payload, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) {
         let listener =
-            EventListenerWrapper::<E, W, M> { _types: PhantomData, listener: Box::new(handler) };
+            EventListenerWrapper::<E, W> { _types: PhantomData, listener: Box::new(handler) };
         let op = WindowOp::RegisterListener {
             event_type: TypeId::of::<E>(),
             widget_id: self.handle.id(),

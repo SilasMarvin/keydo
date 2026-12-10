@@ -430,8 +430,11 @@ cheap and to answer the same way for the same state.
 - Registry: `GlobalLayoutRegistry`, held as an `Arc` by every `Document` (handed over through
   `DocumentBuilder`) and by `RuntimeEnv`. Plugins register with `PluginRegistrar::register_layout`.
 
-A provider reads a `LayoutContext` — rope, primary cursor, marks, resolved language and syntax
-tree, and the per-view and per-buffer `Extensions` bags — and pushes into a `LayoutSink`:
+All three provider kinds are handed a `Ctx<'_, Global>` with no window of its own (config,
+theme, global state) and a `DocumentView` (buffer id, rope, mutation epoch, primary cursor,
+marks, and the per-view and per-buffer `Extensions` bags). The caller holds the buffer's read
+lock, so a provider never locks its own buffer. A layout provider also gets the `TextFormat` the
+host lays the text out with, and pushes into a `LayoutSink`:
 
 - `inline_text(char_idx, text, style)` — text drawn before a character, pushing the rest of the
   line along.
@@ -472,9 +475,9 @@ synchronously every frame — the same pull-registry shape as gutters (section 6
   context via `Ctx::decorations()`. Plugins register with
   `PluginRegistrar::register_decoration`.
 
-A provider reads `DecorationContext` — rope and its mutation epoch, selection, the mode it is drawn in, resolved
-language and syntax tree, the visible doc-line range, theme, editor config, and the per-view and
-per-buffer `Extensions` bags — and pushes declarative items into a `DecorationSink`:
+A provider gets the `Ctx<'_, Global>` and `DocumentView` every provider gets, and `Visible`
+(the doc lines in view and the mode the document is drawn in), and pushes declarative items into
+a `DecorationSink`:
 
 - `line_highlight(doc_line, style, priority)` — a full-width background over one
   document line.
@@ -522,9 +525,10 @@ Key points:
   (`GlobalGutterRegistry::active`) and takes that off the text area.
 - For each visual line (including virtual lines inserted by annotations), the paint calls each
   active renderer’s `on_line`.
-- `enabled` and `width` receive a `GutterContext` (rope slice, marks, extension bags, the
-  document's area, line count, the mode it is drawn in). `on_line` receives it too, with a `Ctx<'_, InWindow>` and
-  `GutterLineContext` (doc/visual line, virtual/soft-wrap flags, selection/cursor info).
+- `enabled`, `width` and `on_line` receive the `Ctx<'_, Global>` and `DocumentView` every
+  provider gets, and `GutterLines` (the document's area, line count, line-number offset, the mode
+  it is drawn in). `on_line` also gets a `GutterLine` (doc/visual line, virtual/soft-wrap flags,
+  selection/cursor info).
 - Renderers push `GutterItem` values (ordered `Span<'static>`), which are sorted and
   rendered left-to-right into the gutter area.
 

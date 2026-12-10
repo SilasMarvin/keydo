@@ -8,8 +8,8 @@ use ratatui::style::Style;
 use ropey::RopeSlice;
 
 use crate::buffer::core::Buffer;
-use crate::config::EditorConfig;
 use crate::context::Ctx;
+use crate::context::Global;
 use crate::context::InWindow;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
@@ -30,20 +30,20 @@ use crate::theme::ThemedStyle;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::tui::widget::cursor::CursorStyle;
-use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::LoweredDecorations;
+use crate::tui::widget::document::decoration::Visible;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::gutter::ActiveGutters;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
-use crate::tui::widget::document::gutter::GutterContext;
 use crate::tui::widget::document::gutter::GutterItem;
-use crate::tui::widget::document::gutter::GutterLineContext;
+use crate::tui::widget::document::gutter::GutterLine;
+use crate::tui::widget::document::gutter::GutterLines;
 use crate::tui::widget::document::gutter::split_gutter_area;
 use crate::tui::widget::document::highlight::SyntaxHighlighter;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
-use crate::tui::widget::document::layout::LayoutContext;
 use crate::tui::widget::document::layout::ViewLayout;
+use crate::tui::widget::document::provider::DocumentView;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::document::text_renderer::GraphemeStyle;
 use crate::tui::widget::document::text_renderer::TextRenderer;
@@ -58,6 +58,7 @@ pub mod formatter;
 pub mod gutter;
 pub mod highlight;
 pub mod layout;
+pub mod provider;
 pub mod refresh;
 pub mod save;
 pub mod text_annotation;
@@ -195,8 +196,9 @@ impl Laid<'_> {
         .filter_map(move |grapheme| shown_at(&grapheme, &viewport))
     }
 
-    fn gutter_context(&self) -> GutterContext<'_> {
-        self.document.gutter_context(&self.buffer, self.area, self.mode)
+    /// The document as its providers see it.
+    fn view_of(&self) -> DocumentView<'_> {
+        DocumentView::new(&self.buffer, self.document.extensions(), self.cursor)
     }
 
     /// Draws the document. Reads only.
@@ -225,7 +227,9 @@ impl Laid<'_> {
             text_area,
         );
         let gutter = GutterPaint {
-            ctx: self.gutter_context(),
+            ctx: self.ctx.without_window(),
+            doc: self.view_of(),
+            lines: GutterLines::new(&self.buffer, self.area, self.mode),
             registry: self.ctx.gutters(),
             active: &self.active_gutters,
             area: self.gutter_area,
@@ -239,7 +243,6 @@ impl Laid<'_> {
             &decorations,
             theme,
             syntax_highlighter,
-            render_ctx,
             &gutter,
             view,
             cursor_style,
@@ -247,30 +250,22 @@ impl Laid<'_> {
     }
 
     fn decorations(&self, render_ctx: Ctx<'_, InWindow>) -> LoweredDecorations {
-        let doc = self.text();
-        let language = self.buffer.language.as_ref();
-        let cx = DecorationContext {
-            buffer_id: self.buffer.id,
-            text: doc,
-            epoch: self.buffer.history.mutation_epoch(),
-            language: language.map(|state| &state.language),
-            syntax: language.and_then(|state| state.syntax.as_ref()),
-            selection: &self.document.selection,
-            marks: &self.buffer.marks,
-            visible_doc_lines: visible_doc_lines(doc, self.view, self.text_area.height),
-            mode: self.mode,
-            view_ext: self.document.extensions(),
-            buffer_ext: self.buffer.extensions(),
-            theme: render_ctx.runtime().theme(),
-            config: &self.ctx.config().editor,
-        };
-        LoweredDecorations::collect(render_ctx.decorations(), &cx)
+        let lines = visible_doc_lines(self.text(), self.view, self.text_area.height);
+        let visible = Visible::new(lines, self.mode);
+        LoweredDecorations::collect(
+            render_ctx.decorations(),
+            render_ctx.without_window(),
+            self.view_of(),
+            &visible,
+        )
     }
 }
 
 /// The gutter beside the rows a paint draws.
 struct GutterPaint<'a> {
-    ctx: GutterContext<'a>,
+    ctx: Ctx<'a, Global>,
+    doc: DocumentView<'a>,
+    lines: GutterLines,
     registry: &'a GlobalGutterRegistry,
     active: &'a ActiveGutters,
     area: Rect,
@@ -320,12 +315,14 @@ impl Document {
         // a queued writer.
         let buffer = self.buffer.read_recursive();
         let doc = buffer.rope.slice(..);
-        let gutter_ctx = self.gutter_context(&buffer, area, mode);
-        let active_gutters = ctx.gutters().active(&gutter_ctx);
+        let cursor = self.cursor_char(doc);
+        let view = DocumentView::new(&buffer, self.extensions(), cursor);
+        let lines = GutterLines::new(&buffer, area, mode);
+        let active_gutters = ctx.gutters().active(ctx.without_window(), view, &lines);
         let (gutter_area, text_area) = split_gutter_area(area, active_gutters.total_width());
         let editor = &ctx.config().editor;
-        let layout = self.layout_at(&buffer, editor, text_area.width);
-        let cursor = self.cursor_char(doc);
+        let format = TextFormat::for_buffer(&buffer, editor, text_area.width);
+        let layout = ViewLayout::collect(&self.layouts, ctx.without_window(), view, format);
         let scrolloff = editor.scrolloff as usize;
         let view = resolved_view(self.view, self.align, cursor, doc, text_area, &layout, scrolloff);
         Laid {
@@ -372,26 +369,6 @@ impl Document {
     #[cfg(test)]
     pub(crate) fn saved_view(&self) -> ViewPosition {
         self.view
-    }
-
-    fn gutter_context<'a>(
-        &'a self,
-        buffer: &'a Buffer,
-        area: Rect,
-        mode: Option<ModeId>,
-    ) -> GutterContext<'a> {
-        let doc = buffer.rope.slice(..);
-        GutterContext {
-            buffer_id: buffer.id,
-            rope: doc,
-            marks: &buffer.marks,
-            buffer_ext: buffer.extensions(),
-            view_ext: self.extensions(),
-            area,
-            doc_line_count: doc.len_lines(),
-            line_number_offset: buffer.line_number_offset(),
-            mode,
-        }
     }
 
     pub fn selection(&self) -> &Selection {
@@ -443,24 +420,6 @@ impl Document {
         }
     }
 
-    fn layout_at(&self, buffer: &Buffer, config: &EditorConfig, width: u16) -> ViewLayout {
-        let language = buffer.language.as_ref();
-        let format = TextFormat::for_buffer(buffer, config, width);
-        let cx = LayoutContext {
-            buffer_id: buffer.id,
-            text: buffer.rope.slice(..),
-            language: language.map(|state| &state.language),
-            syntax: language.and_then(|state| state.syntax.as_ref()),
-            marks: &buffer.marks,
-            buffer_ext: buffer.extensions(),
-            view_ext: self.extensions(),
-            cursor: self.cursor_char(buffer.rope.slice(..)),
-            format: &format,
-            config,
-        };
-        ViewLayout::collect(&self.layouts, &cx, format.clone())
-    }
-
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
         self.selection.primary().cursor(doc)
     }
@@ -475,7 +434,6 @@ impl Document {
         decorations: &LoweredDecorations,
         theme: &Theme,
         syntax_highlighter: Option<Highlighter<'_>>,
-        render_ctx: Ctx<'_, InWindow>,
         gutter: &GutterPaint<'_>,
         view: ViewPosition,
         cursor_style: Option<CursorStyle>,
@@ -527,7 +485,6 @@ impl Document {
                 if last_line_pos.doc_line != usize::MAX {
                     render_gutter_line(
                         &mut text_renderer,
-                        render_ctx,
                         gutter,
                         &mut selection_cursor,
                         pending_has_cursor,
@@ -551,7 +508,6 @@ impl Document {
                 if last_line_pos.doc_line != usize::MAX {
                     render_virtual_gutter_rows(
                         &mut text_renderer,
-                        render_ctx,
                         gutter,
                         &mut selection_cursor,
                         last_line_pos.doc_line,
@@ -667,7 +623,6 @@ impl Document {
         if last_line_pos.doc_line != usize::MAX {
             render_gutter_line(
                 &mut text_renderer,
-                render_ctx,
                 gutter,
                 &mut selection_cursor,
                 pending_has_cursor,
@@ -684,7 +639,6 @@ impl Document {
             });
             render_virtual_gutter_rows(
                 &mut text_renderer,
-                render_ctx,
                 gutter,
                 &mut selection_cursor,
                 last_line_pos.doc_line,
@@ -700,7 +654,6 @@ impl Document {
 #[allow(clippy::too_many_arguments)]
 fn render_gutter_line(
     text_renderer: &mut TextRenderer<'_>,
-    render_ctx: Ctx<'_, InWindow>,
     gutter: &GutterPaint<'_>,
     selection_cursor: &mut SelectionCursor,
     has_cursor: bool,
@@ -723,7 +676,7 @@ fn render_gutter_line(
     }
     let is_selected = selection_cursor.is_selected(doc_line);
     let is_soft_wrapped = !is_virtual && !is_first_visual_line;
-    let line_ctx = GutterLineContext {
+    let line = GutterLine {
         doc_line,
         visual_line: row_in_view as u16,
         is_virtual,
@@ -736,7 +689,7 @@ fn render_gutter_line(
 
     let mut items: Vec<GutterItem> = Vec::new();
     gutter.registry.for_each(gutter.active, |renderer| {
-        renderer.on_line(render_ctx, &gutter.ctx, &line_ctx, &mut items);
+        renderer.on_line(gutter.ctx, gutter.doc, &gutter.lines, &line, &mut items);
     });
     if items.is_empty() {
         return;
@@ -744,7 +697,7 @@ fn render_gutter_line(
     items.sort_by_key(|item| item.order);
 
     let mut x = gutter_area.x;
-    let y = gutter_area.y + line_ctx.visual_line;
+    let y = gutter_area.y + line.visual_line;
     let mut remaining = gutter_area.width;
     for item in items {
         if remaining == 0 {
@@ -763,7 +716,6 @@ fn render_gutter_line(
 #[allow(clippy::too_many_arguments)]
 fn render_virtual_gutter_rows(
     text_renderer: &mut TextRenderer<'_>,
-    render_ctx: Ctx<'_, InWindow>,
     gutter: &GutterPaint<'_>,
     selection_cursor: &mut SelectionCursor,
     doc_line: usize,
@@ -775,7 +727,6 @@ fn render_virtual_gutter_rows(
     for row in rows.start.max(first_in_view)..rows.end.min(end_in_view) {
         render_gutter_line(
             text_renderer,
-            render_ctx,
             gutter,
             selection_cursor,
             false,
@@ -1004,6 +955,7 @@ mod test {
 
     use super::*;
     use crate::buffer::core::Buffer;
+    use crate::config::EditorConfig;
     use crate::tui::widget::document::text_annotation::InlineAnnotation;
 
     /// Anchor + vertical offset for a height-10 viewport, scrolloff 2,

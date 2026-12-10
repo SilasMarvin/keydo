@@ -13,6 +13,7 @@ use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::Tendril;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferReads;
+use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
@@ -21,9 +22,10 @@ use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
 use keydo_core::theme::ThemedStyle;
 use keydo_core::transaction::Assoc;
-use keydo_core::tui::widget::document::layout::LayoutContext;
+use keydo_core::tui::widget::document::formatter::TextFormat;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
+use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
 use serde_json::Value;
 
@@ -267,16 +269,22 @@ impl LspPlugin {
 pub struct InlayLayout;
 
 impl LayoutProvider for InlayLayout {
-    fn enabled(&self, cx: &LayoutContext) -> bool {
-        cx.marks.get::<Hints>().is_some_and(|tree| !tree.is_empty())
+    fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
+        doc.marks.get::<Hints>().is_some_and(|tree| !tree.is_empty())
     }
 
-    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
-        let Some(tree) = cx.marks.get::<Hints>() else {
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
+        let Some(tree) = doc.marks.get::<Hints>() else {
             return;
         };
         let style = ThemedStyle::new("ui.virtual.inlay-hint");
-        let everywhere = Range { start: 0, end: cx.text.len_chars() + 1 };
+        let everywhere = Range { start: 0, end: doc.text.len_chars() + 1 };
         for (mark, hint) in tree.overlapping_with(everywhere) {
             sink.inline_text(mark.range.start, hint.text.clone(), style);
         }
@@ -290,6 +298,7 @@ mod tests {
     use keydo_core::config::EditorConfig;
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
+    use keydo_core::test::runtime::providing;
     use keydo_core::tui::widget::document::formatter::TextFormat;
     use ropey::Rope;
     use serde_json::json;
@@ -313,22 +322,12 @@ mod tests {
             let anchored = Anchored { text: (*hint).into(), server: server.clone() };
             tree.insert(Range { start: *at, end: *at }, anchored);
         }
-        let (buffer_ext, view_ext) = (Extensions::default(), Extensions::default());
-        let (format, config) = (TextFormat::default(), EditorConfig::default());
-        let cx = LayoutContext {
-            buffer_id: 1,
-            text: rope.slice(..),
-            language: None,
-            syntax: None,
-            marks: &marks,
-            buffer_ext: &buffer_ext,
-            view_ext: &view_ext,
-            cursor: 0,
-            format: &format,
-            config: &config,
-        };
+        let extensions = Extensions::default();
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0);
         let mut sink = LayoutSink::default();
-        InlayLayout.layout(&cx, &mut sink);
+        providing(EditorConfig::default(), |ctx| {
+            InlayLayout.layout(ctx, doc, &TextFormat::default(), &mut sink);
+        });
         sink.emitted_inline_text().map(|(at, text)| (at, text.to_string())).collect()
     }
 

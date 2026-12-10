@@ -289,6 +289,12 @@ pub mod runtime {
         Stage::new(env(editor), buffer, Arc::new(NoopDispatchSink)).read_only(read)
     }
 
+    /// Runs `read` with the context a document provider gets, on a runtime configured with
+    /// `editor`.
+    pub fn providing<R>(editor: EditorConfig, read: impl FnOnce(Ctx<'_, Global>) -> R) -> R {
+        viewing(editor, |ctx| read(ctx.without_window()))
+    }
+
     /// [`env`], and the writer that changes its config, as the runner holds it.
     pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
         static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();

@@ -133,10 +133,6 @@ pub trait Renderable: Sized + Send + Sync + 'static {
 }
 
 pub trait Focusable: Renderable<Mount = Focus> {
-    fn on_focus(&mut self) {}
-
-    fn on_blur(&mut self) {}
-
     /// Where it shows its cursor when drawn in `area`, if it shows one. Asked only of the
     /// focused widget.
     fn cursor(&self, _area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
@@ -293,13 +289,6 @@ impl FocusEntryMut<'_> {
         match self {
             FocusEntryMut::Standard(entry) => &mut entry.modes,
             FocusEntryMut::Floating(entry) => &mut entry.modes,
-        }
-    }
-
-    pub(crate) fn widget_mut(&mut self) -> &mut dyn ErasedFocus {
-        match self {
-            FocusEntryMut::Standard(entry) => &mut *entry.widget,
-            FocusEntryMut::Floating(entry) => &mut *entry.widget,
         }
     }
 }

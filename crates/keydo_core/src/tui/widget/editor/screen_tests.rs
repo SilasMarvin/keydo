@@ -19,6 +19,7 @@ use crate::config::GlobalConfig;
 use crate::config::SoftWrapConfig;
 use crate::context::Ctx;
 use crate::context::CtxMut;
+use crate::context::Global;
 use crate::context::InWindow;
 use crate::context::Of;
 use crate::context::RuntimeEnv;
@@ -44,17 +45,18 @@ use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::ViewPosition;
-use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::DecorationSink;
-use crate::tui::widget::document::gutter::GutterContext;
+use crate::tui::widget::document::decoration::Visible;
+use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::gutter::GutterItem;
-use crate::tui::widget::document::gutter::GutterLineContext;
+use crate::tui::widget::document::gutter::GutterLine;
+use crate::tui::widget::document::gutter::GutterLines;
 use crate::tui::widget::document::gutter::GutterRenderer;
-use crate::tui::widget::document::layout::LayoutContext;
 use crate::tui::widget::document::layout::LayoutProvider;
 use crate::tui::widget::document::layout::LayoutSink;
 use crate::tui::widget::document::layout::VirtualLine;
+use crate::tui::widget::document::provider::DocumentView;
 use crate::tui::widget::document::visible::Shown;
 use crate::tui::widget::editor::Editor;
 use crate::window::Window;
@@ -73,7 +75,13 @@ struct Fixed {
 }
 
 impl LayoutProvider for Fixed {
-    fn layout(&self, _cx: &LayoutContext, sink: &mut LayoutSink) {
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
         for &(line, rows) in &self.rows_after {
             let lines = (0..rows).map(|_| VirtualLine::text_aligned(vec![("~".into(), VIRTUAL)]));
             sink.virtual_lines(line, lines.collect(), 0);
@@ -102,8 +110,14 @@ impl LayoutProvider for Fixed {
 struct UnderCursor;
 
 impl LayoutProvider for UnderCursor {
-    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
-        let line = cx.text.char_to_line(cx.cursor);
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
+        let line = doc.text.char_to_line(doc.cursor);
         sink.virtual_lines(line, vec![VirtualLine::text_aligned(vec![("^".into(), VIRTUAL)])], 0);
     }
 }
@@ -112,15 +126,16 @@ impl LayoutProvider for UnderCursor {
 struct LineCountWide;
 
 impl GutterRenderer for LineCountWide {
-    fn width(&self, ctx: &GutterContext<'_>) -> u16 {
-        ctx.doc_line_count.to_string().len() as u16
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, lines: &GutterLines) -> u16 {
+        lines.line_count.to_string().len() as u16
     }
 
     fn on_line(
         &self,
-        _: Ctx<'_, InWindow>,
-        _: &GutterContext<'_>,
-        _: &GutterLineContext,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &GutterLines,
+        _: &GutterLine,
         _: &mut Vec<GutterItem>,
     ) {
     }
@@ -130,18 +145,19 @@ impl GutterRenderer for LineCountWide {
 struct MarkVirtualRows;
 
 impl GutterRenderer for MarkVirtualRows {
-    fn width(&self, _ctx: &GutterContext<'_>) -> u16 {
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
         1
     }
 
     fn on_line(
         &self,
-        _render_ctx: Ctx<'_, InWindow>,
-        _gutter_ctx: &GutterContext<'_>,
-        line_ctx: &GutterLineContext,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &GutterLines,
+        line: &GutterLine,
         items: &mut Vec<GutterItem>,
     ) {
-        let mark = if line_ctx.is_virtual { "v" } else { "|" };
+        let mark = if line.is_virtual { "v" } else { "|" };
         items.push(GutterItem { order: 0, span: Span::raw(mark) });
     }
 }
@@ -152,8 +168,14 @@ const PAINTED: Color = Color::Rgb(1, 2, 3);
 struct PaintVisible;
 
 impl DecorationProvider for PaintVisible {
-    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
-        for line in cx.visible_doc_lines.clone() {
+    fn decorate(
+        &self,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    ) {
+        for line in visible.lines.clone() {
             sink.line_highlight(line, Style::new().bg(PAINTED), 0);
         }
     }
@@ -163,7 +185,13 @@ impl DecorationProvider for PaintVisible {
 struct Overlaid(Vec<(usize, &'static str)>);
 
 impl DecorationProvider for Overlaid {
-    fn decorate(&self, _cx: &DecorationContext, sink: &mut DecorationSink) {
+    fn decorate(
+        &self,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &Visible,
+        sink: &mut DecorationSink,
+    ) {
         for &(char_idx, grapheme) in &self.0 {
             sink.overlay(char_idx, grapheme, Style::new().bg(PAINTED), 0);
         }
@@ -1435,16 +1463,17 @@ fn a_floating_widget_has_its_area_in_its_own_handler() {
 struct ModeSeen(Arc<Mutex<Vec<Option<ModeId>>>>);
 
 impl GutterRenderer for ModeSeen {
-    fn width(&self, ctx: &GutterContext<'_>) -> u16 {
-        self.0.lock().push(ctx.mode);
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, lines: &GutterLines) -> u16 {
+        self.0.lock().push(lines.mode);
         0
     }
 
     fn on_line(
         &self,
-        _: Ctx<'_, InWindow>,
-        _: &GutterContext<'_>,
-        _: &GutterLineContext,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &GutterLines,
+        _: &GutterLine,
         _: &mut Vec<GutterItem>,
     ) {
     }

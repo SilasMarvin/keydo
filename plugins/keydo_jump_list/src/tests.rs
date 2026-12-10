@@ -245,7 +245,9 @@ fn a_closed_window_leaves_no_marks_behind() {
     let window = stage.window().id;
 
     stage
-        .handle_windowless(|ctx: &mut CtxMut<'_, Global>| forget_window(&window, ctx))
+        .handle_windowless(|ctx: &mut CtxMut<'_, Global>| {
+            forget_window(&mut JumpListPlugin, &window, ctx)
+        })
         .expect("forgotten");
 
     assert_eq!(jump_marks(&stage, shown), 0);

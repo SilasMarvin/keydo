@@ -10,15 +10,17 @@ use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::register_action;
-use keydo_core::tui::widget::document::gutter::GutterContext;
 use keydo_core::tui::widget::document::gutter::GutterItem;
-use keydo_core::tui::widget::document::gutter::GutterLineContext;
+use keydo_core::tui::widget::document::gutter::GutterLine;
+use keydo_core::tui::widget::document::gutter::GutterLines;
 use keydo_core::tui::widget::document::gutter::GutterRenderer;
+use keydo_core::tui::widget::document::provider::DocumentView;
 
 use crate::GitPlugin;
 use crate::recompute_all_blame;
@@ -81,29 +83,30 @@ impl BlameGutter {
 }
 
 impl GutterRenderer for BlameGutter {
-    fn enabled(&self, _ctx: &GutterContext<'_>) -> bool {
+    fn enabled(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> bool {
         shared().blame_visible.load(Ordering::Relaxed)
     }
 
-    fn width(&self, _ctx: &GutterContext<'_>) -> u16 {
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
         BLAME_WIDTH
     }
 
     fn on_line(
         &self,
-        render_ctx: Ctx<'_, InWindow>,
-        gutter_ctx: &GutterContext<'_>,
-        line_ctx: &GutterLineContext,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &GutterLines,
+        line: &GutterLine,
         items: &mut Vec<GutterItem>,
     ) {
         // Blame info shows only on the first line of a commit run; blanks elsewhere. The
         // body + separator always sum to the reserved width so the column stays fixed and
         // the `│` runs unbroken down the whole gutter.
-        let info = (!line_ctx.is_virtual && !line_ctx.is_soft_wrapped)
-            .then(|| gutter_ctx.buffer_ext.get::<GitState>()?.blame.get(line_ctx.doc_line)?.clone())
+        let info = (!line.is_virtual && !line.is_soft_wrapped)
+            .then(|| doc.buffer_ext.get::<GitState>()?.blame.get(line.doc_line)?.clone())
             .flatten();
 
-        let theme = render_ctx.runtime().theme();
+        let theme = ctx.runtime().theme();
         let text_fg = theme.try_get("ui.text.muted").and_then(|s| s.fg).unwrap_or(Color::DarkGray);
         let sep_fg = theme.try_get("ui.linenr").and_then(|s| s.fg).unwrap_or(Color::DarkGray);
 

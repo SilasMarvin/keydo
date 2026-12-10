@@ -29,7 +29,6 @@ use crate::plugin::Plugin;
 use crate::plugin::PluginActionRegistration;
 use crate::plugin::PluginDispatchError;
 use crate::plugin::handler::ActionHandler;
-use crate::plugin::handler::EventHandler;
 use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
@@ -44,19 +43,15 @@ pub struct EventBinder<'r, 's, P, E> {
 }
 
 impl<'r, 's, P: Plugin, E: Event> EventBinder<'r, 's, P, E> {
-    /// Registers the specific handler for this event.
-    ///
-    /// The handler can be a closure or function with one of four signatures:
-    /// 1. `fn(payload: &E::Payload)`
-    /// 2. `fn(plugin: &mut P, payload: &E::Payload)`
-    /// 3. `fn(payload: &E::Payload, ctx: &mut CtxMut<'_, E::Scope>)`
-    /// 4. `fn(plugin: &mut P, payload: &E::Payload, ctx: &mut CtxMut<'_, E::Scope>)`
-    pub fn call<H, M>(self, handler: H)
-    where
-        H: EventHandler<P, E, M> + 'static,
-        E::Payload: Send + Sync + 'static,
-    {
-        self.registrar.register_handler::<E, H, M>(handler);
+    /// Registers `handler` for this event.
+    pub fn call(
+        self,
+        handler: impl Fn(&mut P, &E::Payload, &mut CtxMut<'_, E::Scope>) -> anyhow::Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.registrar.register_handler::<E>(handler);
     }
 }
 
@@ -155,12 +150,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     }
 
     /// Internal helper to register the actual handler logic.
-    fn register_handler<E, H, M>(&mut self, handler: H)
-    where
-        E: Event,
-        E::Payload: Send + Sync + 'static,
-        H: EventHandler<P, E, M> + 'static,
-    {
+    fn register_handler<E: Event>(
+        &mut self,
+        handler: impl Fn(&mut P, &E::Payload, &mut CtxMut<'_, E::Scope>) -> anyhow::Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) {
         let event_type = TypeId::of::<E>();
         let trampoline: EventListenerFn<P> = Box::new(
             move |plugin: &mut P, any_payload: &(dyn Any + Send + Sync), ctx: EventCtx<'_, '_>| {
@@ -172,7 +168,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
                     tracing::error!("event {:?} delivered with the wrong scope", event_type);
                     return Ok(());
                 };
-                handler.call(plugin, payload, ctx).map_err(|source| {
+                handler(plugin, payload, ctx).map_err(|source| {
                     PluginDispatchError::EventHandlerFailed {
                         event_type,
                         source,

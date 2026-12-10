@@ -943,10 +943,6 @@ impl Window {
             self.focus_entry_ref_by_widget_id(widget_id).map(|_| FocusId::new(widget_id));
         if was_focused {
             tracing::debug!("focus: removing focused widget {widget_id:?}");
-            if let Some(mut entry) = self.get_focus_entry_mut(focused_id) {
-                tracing::debug!("focus: blurring focused widget {widget_id:?}");
-                entry.widget_mut().on_blur();
-            }
         }
 
         // If we remove the main widget we close the window
@@ -965,11 +961,10 @@ impl Window {
                 }
                 if was_focused {
                     let new_focus = self.focus_current();
-                    if let Some(mut entry) = self.get_focus_entry_mut(new_focus) {
+                    if self.get_focus_entry(new_focus).is_some() {
                         tracing::debug!(
                             "focus: restoring to {new_focus:?} after removing {widget_id:?}"
                         );
-                        entry.widget_mut().on_focus();
                     } else {
                         tracing::error!(
                             "focus: failed to restore focus after removing {widget_id:?}"
@@ -1337,17 +1332,10 @@ impl Window {
             AttachedFocusSnafu { widget_id: focus_id.widget_id() }
         );
 
-        let prev_id = self.focus_current();
-        if let Some(mut prev_entry) = self.get_focus_entry_mut(prev_id) {
-            tracing::debug!("focus: blurring {prev_id:?}");
-            prev_entry.widget_mut().on_blur();
-        }
-
-        let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
+        if self.get_focus_entry(focus_id).is_none() {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
-        };
+        }
         tracing::debug!("focus: focusing {focus_id:?}");
-        entry.widget_mut().on_focus();
 
         self.focus_promote(focus_id);
         Ok(())

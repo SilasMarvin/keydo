@@ -61,8 +61,6 @@ impl<W: Renderable> Erased<W::Mount> for Typed<W> {
 }
 
 pub(crate) trait ErasedFocus: Erased<Focus> {
-    fn on_focus(&mut self);
-    fn on_blur(&mut self);
     fn cursor(&self, area: Rect, rt: Rt<'_>, at: WindowAt<'_>, own: Own<Focus>) -> Option<Cursor>;
     fn handle_input(
         &mut self,
@@ -75,14 +73,6 @@ pub(crate) trait ErasedFocus: Erased<Focus> {
 }
 
 impl<W: Focusable> ErasedFocus for Typed<W> {
-    fn on_focus(&mut self) {
-        self.0.on_focus();
-    }
-
-    fn on_blur(&mut self) {
-        self.0.on_blur();
-    }
-
     fn cursor(&self, area: Rect, rt: Rt<'_>, at: WindowAt<'_>, own: Own<Focus>) -> Option<Cursor> {
         self.0.cursor(area, Ctx::at(rt, at, own))
     }

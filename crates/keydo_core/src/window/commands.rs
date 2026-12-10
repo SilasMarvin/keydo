@@ -20,6 +20,7 @@ pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;
 
 /// Runtime-private queued mutation. Drained by
 /// [`Window::apply_window_ops`](crate::window::Window::apply_window_ops).
+#[doc(hidden)]
 pub enum WindowOp {
     AddDockedRenderOnly {
         widget_id: WidgetId,
