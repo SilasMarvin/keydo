@@ -27,7 +27,6 @@ use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 // `clap::Parser` derives expand to `clap::` paths, so the crate has to be nameable here.
-use keydo_core::plugin::deps::clap;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;

@@ -43,7 +43,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::TableState;
-use keydo_core::plugin::deps::tracing;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;

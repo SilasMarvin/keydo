@@ -61,6 +61,7 @@ use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::server::ServerAction;
+use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::term::TerminalInputEvent;
@@ -434,7 +435,7 @@ impl Window {
         };
         debug_assert_eq!(event.window(), Some(self.id), "input routed to the wrong window");
         let term_event = &input_event.input;
-        let Some(input) = map_terminal_input(term_event) else { return false };
+        let Some(input) = TerminalInput::from_crossterm(term_event) else { return false };
         let Some(target) = self.input_target(&input) else { return false };
 
         let dispatched = factory
@@ -1162,6 +1163,7 @@ impl Window {
     }
 
     /// Feeds one chord to this window's keymap; `counts` is whether the mode takes count prefixes.
+    #[doc(hidden)]
     pub fn on_key(
         &mut self,
         chord: KeyChord,
@@ -1381,7 +1383,7 @@ impl Window {
             TerminalInput::Key(_) | TerminalInput::Paste(_) => Some(self.focus_current()),
             TerminalInput::Mouse(mouse) => {
                 let active = self.widget_at(mouse.column, mouse.row)?;
-                if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_))
+                if matches!(mouse.kind, MouseEventKind::Down(_))
                     && !self.is_attached_widget(active.id)
                 {
                     let _ = self.set_focus_existing(active.id);
@@ -1658,15 +1660,6 @@ impl Window {
     }
 }
 
-fn map_terminal_input(event: &crossterm::event::Event) -> Option<TerminalInput> {
-    match event {
-        crossterm::event::Event::Key(k) => Some(TerminalInput::Key(*k)),
-        crossterm::event::Event::Mouse(m) => Some(TerminalInput::Mouse(*m)),
-        crossterm::event::Event::Paste(data) => Some(TerminalInput::Paste(data.clone())),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::any::Any;
@@ -1677,12 +1670,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
-    use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
-    use crossterm::event::KeyModifiers;
-    use crossterm::event::MouseButton;
-    use crossterm::event::MouseEvent;
-    use crossterm::event::MouseEventKind;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -1700,6 +1688,9 @@ mod tests {
     use crate::live_config::LiveConfig;
     use crate::register_mode;
     use crate::runtime::GlobalRuntime;
+    use crate::term::KeyModifiers;
+    use crate::term::MouseButton;
+    use crate::term::MouseEvent;
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
     use crate::theme::NOCTIS_BORDO;
@@ -2666,12 +2657,12 @@ mod tests {
     }
 
     fn click_at(column: u16, row: u16) -> TerminalInput {
-        TerminalInput::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
+        TerminalInput::Mouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
             column,
             row,
-            modifiers: KeyModifiers::empty(),
-        })
+            KeyModifiers::empty(),
+        ))
     }
 
     fn is_mounted(window: &Window, floating: FocusId) -> bool {
@@ -3089,8 +3080,8 @@ mod tests {
             TerminalInputEvent {
                 window_id,
                 input: crossterm::event::Event::Key(KeyEvent::new(
-                    KeyCode::Char('a'),
-                    KeyModifiers::NONE,
+                    crossterm::event::KeyCode::Char('a'),
+                    crossterm::event::KeyModifiers::NONE,
                 )),
             },
         )

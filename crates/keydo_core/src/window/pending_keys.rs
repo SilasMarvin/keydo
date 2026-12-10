@@ -26,13 +26,13 @@
 use std::num::NonZeroUsize;
 
 use crossterm::event::Event as CrosstermEvent;
-use crossterm::event::KeyCode;
 
 use crate::keymap::BindingInvocation;
 use crate::keymap::KeyChord;
 use crate::keymap::KeymapMatch;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
+use crate::term::KeyCode;
 
 /// A copy of the pending-key state at the moment it was taken.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -63,6 +63,7 @@ impl std::fmt::Display for PendingKeysSnapshot {
 }
 
 /// What the runner should do with a resolved key, in order.
+#[doc(hidden)]
 #[derive(Debug)]
 pub enum KeyOutcome {
     /// The key is not part of any binding: dispatch the original terminal
@@ -247,12 +248,12 @@ impl PendingKeys {
 #[cfg(test)]
 mod test {
     use crossterm::event::KeyEvent;
-    use crossterm::event::KeyModifiers;
 
     use super::*;
     use crate::action::ActionId;
     use crate::action::invocation::ActionInvocation;
     use crate::keymap::ParamsSource;
+    use crate::term::KeyModifiers;
 
     fn chord(c: char) -> KeyChord {
         KeyChord { code: KeyCode::Char(c), modifiers: KeyModifiers::empty() }
@@ -293,13 +294,13 @@ mod test {
         mode: ModeId,
         counts: bool,
     ) -> Vec<String> {
-        let event = CrosstermEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty()));
+        let event = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Char(c)));
         pending
             .on_key(chord(c), event, trie, mode, counts)
             .into_iter()
             .map(|outcome| match outcome {
                 KeyOutcome::Replay(CrosstermEvent::Key(key)) => match key.code {
-                    KeyCode::Char(c) => format!("replay:{c}"),
+                    crossterm::event::KeyCode::Char(c) => format!("replay:{c}"),
                     code => format!("replay:{code:?}"),
                 },
                 KeyOutcome::Replay(event) => format!("replay:{event:?}"),
@@ -337,7 +338,7 @@ mod test {
         let mut pending = PendingKeys::default();
 
         assert_eq!(press_counted(&mut pending, &trie, '3', true), Vec::<String>::new());
-        let event = CrosstermEvent::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()));
+        let event = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Char('d')));
         let outcomes = pending.on_key(chord('d'), event, &trie, MODE, true);
         let [KeyOutcome::Invoke { pending_keys, .. }] = outcomes.as_slice() else {
             panic!("the binding fired");
@@ -535,7 +536,7 @@ mod test {
         let trie = trie(&[("gg", "file_start")]);
         let mut pending = PendingKeys::default();
         press_counted(&mut pending, &trie, 'g', true);
-        let event = CrosstermEvent::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::empty()));
+        let event = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Char('g')));
         let outcomes = pending.on_key(chord('g'), event, &trie, MODE, true);
         let [KeyOutcome::Invoke { pending_keys, .. }] = outcomes.as_slice() else {
             panic!("expected a single invoke");

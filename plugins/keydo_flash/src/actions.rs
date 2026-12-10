@@ -11,9 +11,9 @@ use keydo_core::context::Of;
 use keydo_core::extensions::Extensible;
 use keydo_core::keymap::KeyChord;
 use keydo_core::movement::Movement;
-use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_action;
 use keydo_core::selection::Selection;
+use keydo_core::term::KeyCode;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::Labels;

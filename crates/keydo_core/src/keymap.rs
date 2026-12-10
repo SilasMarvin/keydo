@@ -3,10 +3,6 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use ahash::AHashMap;
-use crossterm::event::KeyCode;
-use crossterm::event::KeyEvent;
-use crossterm::event::KeyEventKind;
-use crossterm::event::KeyModifiers;
 use snafu::Snafu;
 use tracing::warn;
 
@@ -23,6 +19,8 @@ use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::mode::Mode;
 use crate::mode::ModeId;
+use crate::term::KeyCode;
+use crate::term::KeyModifiers;
 use crate::tui::widget::Renderable;
 
 type InlineActionHandler =
@@ -86,7 +84,6 @@ impl std::fmt::Display for KeyChord {
             KeyCode::Right => write!(f, "Right"),
             KeyCode::Up => write!(f, "Up"),
             KeyCode::Down => write!(f, "Down"),
-            code => write!(f, "{code:?}"),
         }
     }
 }
@@ -95,34 +92,6 @@ impl std::fmt::Display for KeyChord {
 pub enum KeySequenceToken {
     Chord(KeyChord),
     Leader,
-}
-
-impl KeyChord {
-    pub fn from_key_event(event: KeyEvent) -> Option<Self> {
-        match event.kind {
-            KeyEventKind::Press | KeyEventKind::Repeat => Some(Self::from(event)),
-            KeyEventKind::Release => None,
-        }
-    }
-}
-
-impl From<KeyEvent> for KeyChord {
-    fn from(event: KeyEvent) -> Self {
-        // Terminals report shifted characters both pre-shifted (e.g. 'W') and
-        // with the SHIFT modifier set. The char already encodes the shift, so
-        // drop the modifier to match parsed bindings ("W" parses with no
-        // modifiers; `parse_key_chord` rejects Shift+<char> outright).
-        let modifiers = match event.code {
-            KeyCode::Char(_) => event.modifiers - KeyModifiers::SHIFT,
-            _ => event.modifiers,
-        };
-        // Shift+Tab arrives as its own key, `BackTab`, which a binding cannot name; it is written
-        // "Shift+Tab" and parses as Tab with SHIFT, so it is matched as that.
-        if event.code == KeyCode::BackTab {
-            return Self { code: KeyCode::Tab, modifiers: modifiers | KeyModifiers::SHIFT };
-        }
-        Self { code: event.code, modifiers }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,7 +368,6 @@ fn format_key_code(code: &KeyCode) -> String {
         KeyCode::F(n) => format!("F{n}"),
         KeyCode::Char(' ') => "Space".to_string(),
         KeyCode::Char(ch) => ch.to_string(),
-        other => format!("{other:?}"),
     }
 }
 /// Which bindings are live together: a widget type's in one of its modes, or an attachment type's.
@@ -891,8 +859,12 @@ mod tests {
     #[test]
     fn shift_tab_from_the_terminal_matches_a_shift_tab_binding() {
         // Terminals send BackTab, some with SHIFT set and some without.
-        for modifiers in [KeyModifiers::SHIFT, KeyModifiers::NONE] {
-            let pressed = KeyChord::from(KeyEvent::new(KeyCode::BackTab, modifiers));
+        for modifiers in
+            [crossterm::event::KeyModifiers::SHIFT, crossterm::event::KeyModifiers::NONE]
+        {
+            let event =
+                crossterm::event::KeyEvent::new(crossterm::event::KeyCode::BackTab, modifiers);
+            let pressed = KeyChord::from_crossterm(&event).expect("a press");
             assert_eq!(pressed, parse_key_chord("Shift+Tab").expect("chord parses"));
         }
     }

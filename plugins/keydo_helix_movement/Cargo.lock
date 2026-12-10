@@ -1613,6 +1613,7 @@ dependencies = [
  "keydo_snippet",
  "ropey",
  "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -1649,6 +1650,7 @@ name = "keydo_lsp"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "clap",
  "gen-lsp-types",
  "globset",
  "keydo_core",

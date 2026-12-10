@@ -2,14 +2,9 @@ pub mod dispatcher;
 pub mod registrar;
 pub mod wrapper;
 
-/// Re-exports of dependencies that must stay in sync
+/// Dependencies whose types appear in keydo's API, so a plugin uses keydo's copy.
 pub mod deps {
-    pub use anyhow;
-    pub use clap;
-    pub use crossterm;
     pub use ratatui;
-    pub use serde;
-    pub use tracing;
 }
 
 use std::any::Any;

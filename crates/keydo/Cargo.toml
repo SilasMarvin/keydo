@@ -22,7 +22,7 @@ tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio-serde.workspace = true
 futures.workspace = true
 rand.workspace = true
-ratatui = { workspace = true, features = ["unstable-widget-ref"] }
+ratatui.workspace = true
 crossterm.workspace = true
 anyhow.workspace = true
 

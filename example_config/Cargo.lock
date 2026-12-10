@@ -2670,6 +2670,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "keydo_core",
+ "tracing",
  "unicode-segmentation",
  "unicode-width 0.1.14",
 ]
@@ -2798,6 +2799,7 @@ dependencies = [
  "keydo_snippet",
  "ropey",
  "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -2858,6 +2860,7 @@ name = "keydo_lsp"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "clap",
  "gen-lsp-types",
  "globset",
  "keydo_core",
@@ -2968,7 +2971,6 @@ name = "keydo_user_instance"
 version = "0.0.1"
 dependencies = [
  "anyhow",
- "crossterm 0.29.0",
  "keydo",
  "keydo_buffer_list",
  "keydo_buffer_search",

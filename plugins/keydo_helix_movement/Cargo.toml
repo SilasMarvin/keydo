@@ -16,6 +16,7 @@ keydo_snippet = { path = "../keydo_snippet" }
 
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 serde = { version = "1.0.228", features = ["derive"] }
+tracing = "0.1"
 
 [dev-dependencies]
 keydo = { path = "../../crates/keydo" }

@@ -30,4 +30,3 @@ keydo_theme_picker = { path = "../plugins/keydo_theme_picker" }
 # TODO: We should probably re-export from keydo?
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros"] }
 tracing = "0.1.43"
-crossterm = "0.29.0"

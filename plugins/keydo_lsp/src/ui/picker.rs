@@ -14,7 +14,6 @@ use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::deps::clap;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;

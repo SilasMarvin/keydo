@@ -19,7 +19,6 @@ use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::deps::tracing;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_mode;
 use keydo_core::selection::Selection;

@@ -872,7 +872,7 @@ impl ServerRunner {
         }
 
         let chord = match term_event {
-            CrosstermEvent::Key(k) => KeyChord::from_key_event(k),
+            CrosstermEvent::Key(k) => KeyChord::from_crossterm(&k),
             _ => None,
         };
 
@@ -1738,9 +1738,7 @@ mod tests {
     use std::time::Duration;
     use std::time::SystemTime;
 
-    use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
-    use crossterm::event::KeyModifiers;
     use keydo_core::action::Action;
     use keydo_core::action::WidgetActionIn;
     use keydo_core::action::WidgetActionOutcome;
@@ -1784,6 +1782,8 @@ mod tests {
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::settings::SettingAction;
     use keydo_core::syntax::Loader;
+    use keydo_core::term::KeyCode;
+    use keydo_core::term::KeyModifiers;
     use keydo_core::term::TerminalInput;
     use keydo_core::test::runtime;
     use keydo_core::theme::NOCTIS_BORDO;
@@ -1936,11 +1936,11 @@ mod tests {
     async fn an_action_arriving_mid_count_reads_what_is_pending() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let key = KeyEvent::new(KeyCode::Char('3'), KeyModifiers::empty());
+        let key = KeyEvent::from(crossterm::event::KeyCode::Char('3'));
         let window = &mut runner.windows.get_mut(&window_id).expect("open").window;
 
         let outcomes = window.on_key(
-            KeyChord::from_key_event(key).expect("a chord"),
+            KeyChord::from_crossterm(&key).expect("a chord"),
             CrosstermEvent::Key(key),
             &KeymapTrie::default(),
             ModeId::new("test.normal"),
@@ -2056,7 +2056,7 @@ mod tests {
     }
 
     fn press(runner: &mut ServerRunner, window_id: WindowId, c: char) {
-        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty());
+        let key = KeyEvent::from(crossterm::event::KeyCode::Char(c));
         runner.handle_term(window_id, CrosstermEvent::Key(key)).expect("routed");
     }
 
@@ -2328,7 +2328,7 @@ mod tests {
     fn keys(window_id: WindowId, keys: &str) -> VecDeque<ServerMsg> {
         keys.chars()
             .map(|c| {
-                let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty());
+                let key = KeyEvent::from(crossterm::event::KeyCode::Char(c));
                 ServerMsg::ClientEvent {
                     window_id,
                     event: ClientEvent::Term(CrosstermEvent::Key(key)),
