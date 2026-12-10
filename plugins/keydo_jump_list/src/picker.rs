@@ -11,7 +11,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::action::request::ActionRequest;
-use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -104,7 +103,7 @@ pub(crate) fn items(
         Some(JumpListItem {
             id: jump.id(),
             current: index == current,
-            name: name(&guard, root),
+            name: guard.source().display_name(root).into_owned(),
             line: line + 1,
             column: cursor - text.line_to_char(line) + 1,
             text: text.line(line).to_string().trim().to_string(),
@@ -112,14 +111,6 @@ pub(crate) fn items(
         })
     };
     jumps.iter().enumerate().rev().filter_map(item).collect()
-}
-
-/// A file's path relative to `root` when it is inside it, or a memory buffer's name.
-fn name(buffer: &Buffer, root: &Path) -> String {
-    match buffer.source().path() {
-        Some(path) => path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned(),
-        None => buffer.source().display_name().into_owned(),
-    }
 }
 
 #[derive(Debug, Parser, Serialize, Deserialize)]

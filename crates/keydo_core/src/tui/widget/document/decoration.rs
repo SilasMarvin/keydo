@@ -124,13 +124,18 @@ pub struct GraphemeOverlay {
 /// Declarative, owned items emitted by a provider. One Vec per kind; the host lowers.
 #[derive(Default)]
 pub struct DecorationSink {
-    pub line_highlights: Vec<LineHighlight>,
-    pub range_highlights: Vec<RangeHighlight>,
-    pub scope_highlights: Vec<ScopeHighlight>,
-    pub overlays: Vec<GraphemeOverlay>,
+    pub(crate) line_highlights: Vec<LineHighlight>,
+    pub(crate) range_highlights: Vec<RangeHighlight>,
+    pub(crate) scope_highlights: Vec<ScopeHighlight>,
+    pub(crate) overlays: Vec<GraphemeOverlay>,
 }
 
 impl DecorationSink {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn range_highlights(&self) -> &[RangeHighlight] {
+        &self.range_highlights
+    }
+
     /// A full-width background highlight over `doc_line`.
     pub fn line_highlight(&mut self, doc_line: usize, style: Style, priority: i32) {
         self.line_highlights.push(LineHighlight { doc_line, style, priority });

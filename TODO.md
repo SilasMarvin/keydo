@@ -45,7 +45,7 @@
     - `ColumnSpec::header` is never rendered. Every picker passes column headers and no picker shows them
 
 16. Closed: an event declares `type Scope = Global | InWindow`, so whether it reaches one window or
-    every window is in its type, and `dispatch_in` names the window.
+    every window is in its type, and `dispatch_event_in` names the window.
 
 17. Closed: `keydo_core::test::runtime`, behind the `test-support` feature, gives plugins a runtime on keydo's own languages and theme rather than the user's (`GlobalRuntime::built_in`) and a `Stage`: one window over one buffer whose handlers, settles and draws run the way the runner runs them. `HoverPanel::settle` is the first call site driven through it
 
@@ -63,7 +63,7 @@
 
 24. Closed: the end-of-message settle loop (`ServerRunner::settle_written`) flushes buffer events after each pass, so an edit a settle makes is announced before the runner waits for the next message, and windows following it settle in the same loop
 
-25. A buffer stays open until `BufferStore::remove` removes it, and `Buffer::is_modified` says whether its text differs from what was last loaded or saved. `keydo_buffer_list` lists the open buffers, marks the modified ones, and opens, saves and closes them, refusing to close one with unsaved changes unless forced. The status line marks it with `[+]`, and `ModifiedChanged` fires when it gains or loses unsaved changes. What is left: nothing stops the server from exiting with unsaved changes
+25. A buffer stays open until `BufferStore::remove` removes it, and `Buffer::is_modified` says whether its text differs from what was last loaded or saved. `keydo_buffer_list` lists the open buffers, marks the modified ones, and opens, saves and closes them, refusing to close one with unsaved changes unless forced. The status line marks it with `[+]`, and `BufferModifiedChanged` fires when it gains or loses unsaved changes. What is left: nothing stops the server from exiting with unsaved changes
 
 26. Closed: each revision in a buffer's history keeps the selection of the window that made it, from before and after the edit, and undo and redo hand it back. The editor restores it when it is in that window and maps its own selection through the change otherwise, so a jump that builds a new editor no longer loses where undo puts the cursor
 

@@ -994,7 +994,7 @@ impl Window {
         // If we remove the main widget we close the window
         if widget_id == self.main_widget_id() {
             DispatchBus::new(self.dispatch_sink.clone())
-                .dispatch_server_action_to(self.id, ServerAction::CloseWindow { id: self.id });
+                .dispatch_server_action_in(self.id, ServerAction::CloseWindow { id: self.id });
             true
         } else {
             let removed = self.docked_widgets.shift_remove(&widget_id).is_some()

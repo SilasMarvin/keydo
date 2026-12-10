@@ -76,7 +76,7 @@ fn a_window_event_sent_here_goes_to_the_calls_window() {
     let mut stage = stage(&sent);
 
     let here = stage.handle(|ctx| {
-        ctx.dispatch_here::<Poked>(());
+        ctx.dispatch_event_here::<Poked>(());
         ctx.window_id()
     });
 

@@ -428,7 +428,7 @@ fn search_as_typed(
         let invocation = ActionRequest::typed::<SearchWorkspaceSymbols>(asked)
             .and_then(|request| request.resolve(&actions));
         match invocation {
-            Ok(Some(invocation)) => dispatch.dispatch_action_to(window_id, invocation),
+            Ok(Some(invocation)) => dispatch.dispatch_action_in(window_id, invocation),
             Ok(None) => {}
             Err(err) => tracing::error!(%err, "the symbol search did not resolve"),
         }
@@ -619,7 +619,7 @@ impl LspPlugin {
                 Some(in_document(result, &path, buffer.rope().slice(..)))
             },
             move |gathered| {
-                dispatch.dispatch_in::<DocumentSymbolsResolved>(
+                dispatch.dispatch_event_in::<DocumentSymbolsResolved>(
                     window_id,
                     ResolvedSymbols { gathered },
                 );

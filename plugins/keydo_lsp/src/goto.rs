@@ -146,8 +146,10 @@ impl LspPlugin {
             params,
             |_, result| all_targets(result),
             move |gathered| {
-                dispatch
-                    .dispatch_in::<DefinitionResolved>(window_id, ResolvedDefinition { gathered });
+                dispatch.dispatch_event_in::<DefinitionResolved>(
+                    window_id,
+                    ResolvedDefinition { gathered },
+                );
             },
         )
     }

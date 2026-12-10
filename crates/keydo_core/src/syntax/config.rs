@@ -13,6 +13,7 @@ where
 }
 
 #[derive(Debug, Deserialize)]
+#[non_exhaustive]
 pub struct Configuration {
     #[serde(default)]
     pub language: Vec<LanguageConfiguration>,

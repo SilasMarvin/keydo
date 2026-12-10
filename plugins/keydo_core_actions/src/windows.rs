@@ -37,6 +37,6 @@ fn close_window(
 ) -> anyhow::Result<()> {
     let window_id = params.window_id.unwrap_or(ctx.window_id());
     ctx.dispatch()
-        .dispatch_server_action_to(window_id, ServerAction::CloseWindow { id: window_id });
+        .dispatch_server_action_in(window_id, ServerAction::CloseWindow { id: window_id });
     Ok(())
 }

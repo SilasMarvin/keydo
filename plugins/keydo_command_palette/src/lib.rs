@@ -240,7 +240,7 @@ impl CommandPaletteWidget {
         let request = ActionRequest::command_line(command_line);
         match request.resolve(ctx.actions()) {
             Ok(Some(invocation)) => {
-                ctx.dispatch().dispatch_action_to(ctx.origin().window_id, invocation);
+                ctx.dispatch().dispatch_action_in(ctx.origin().window_id, invocation);
                 ctx.remove();
             }
             Ok(None) => ctx.remove(),

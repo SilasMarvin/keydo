@@ -77,7 +77,7 @@ impl Event for BufferRefreshed {
     type Scope = Global;
 }
 
-/// A buffer gained or lost unsaved changes, carried by [`ModifiedChanged`].
+/// A buffer gained or lost unsaved changes, carried by [`BufferModifiedChanged`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ModifiedChange {
@@ -94,9 +94,9 @@ impl ModifiedChange {
 }
 
 /// Fired when an edit, undo, save or reload changes whether a buffer is modified.
-pub struct ModifiedChanged;
+pub struct BufferModifiedChanged;
 
-impl Event for ModifiedChanged {
+impl Event for BufferModifiedChanged {
     type Payload = ModifiedChange;
     type Scope = Global;
 }

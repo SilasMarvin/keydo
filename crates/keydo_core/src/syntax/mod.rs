@@ -42,6 +42,7 @@ use crate::transaction::Operation;
 /// Fields mirror [`crate::config::EditorConfig`]; use `None` to inherit the global value.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct EditorConfigOverride {
     /// Override `EditorConfig::indent_with_tabs`.
     pub indent_with_tabs: Option<bool>,
@@ -56,6 +57,7 @@ pub struct EditorConfigOverride {
 /// Optional overrides for [`crate::config::SoftWrapConfig`].
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SoftWrapConfigOverride {
     /// Override `SoftWrapConfig::enable`.
     pub enable: Option<bool>,
@@ -221,8 +223,8 @@ impl LanguageData {
     }
 }
 
-#[derive(Debug, Default)]
 /// The configured languages, as tree-house loads them.
+#[derive(Debug, Default)]
 pub(crate) struct Languages {
     languages: Vec<LanguageData>,
     languages_by_extension: HashMap<String, Language>,

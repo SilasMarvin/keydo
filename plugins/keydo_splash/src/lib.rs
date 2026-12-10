@@ -78,7 +78,7 @@ impl Renderable for SplashWidget {
                 BindingInvocation::Action(action_invocation) => {
                     ctx.actions().get(&action_invocation.action())
                 }
-                BindingInvocation::Inline(_) => None,
+                _ => None,
             };
 
             let keybinding =

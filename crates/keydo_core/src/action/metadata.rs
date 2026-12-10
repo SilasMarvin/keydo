@@ -9,6 +9,7 @@ use crate::Tendril;
 use crate::action::ActionParams;
 
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ActionMetadata {
     pub title: Tendril,
     pub description: Tendril,

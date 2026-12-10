@@ -205,9 +205,9 @@ pub mod runtime {
     use crate::buffer::events::BufferClosed;
     use crate::buffer::events::BufferEdit;
     use crate::buffer::events::BufferEdited;
+    use crate::buffer::events::BufferModifiedChanged;
     use crate::buffer::events::BufferRetargeted;
     use crate::buffer::events::ModifiedChange;
-    use crate::buffer::events::ModifiedChanged;
     use crate::buffer::store::BufferHandle;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
@@ -801,7 +801,7 @@ pub mod runtime {
                 let mut buffer = buffer.write();
                 if let Some(modified) = buffer.take_modified_change() {
                     let change = ModifiedChange { buffer_id: buffer.id, modified };
-                    self.dispatch.dispatch_event::<ModifiedChanged>(change);
+                    self.dispatch.dispatch_event::<BufferModifiedChanged>(change);
                 }
             }
             for retarget in self.env.buffers().take_retargeted() {

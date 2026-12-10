@@ -96,7 +96,7 @@ impl ToastWidget {
         let soonest = self.notifications.iter().map(|entry| entry.expires_at).min();
         self.expiry = soonest.map(|due| {
             let delay = due.saturating_duration_since(Instant::now());
-            ctx.dispatch().dispatch_in_after::<ToastExpired>(ctx.window_id(), delay, ())
+            ctx.dispatch().dispatch_event_in_after::<ToastExpired>(ctx.window_id(), delay, ())
         });
     }
 }

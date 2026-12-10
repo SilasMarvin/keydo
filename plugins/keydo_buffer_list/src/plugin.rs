@@ -1,8 +1,8 @@
 use keydo_core::action::Action;
 use keydo_core::buffer::events::BufferClosed;
+use keydo_core::buffer::events::BufferModifiedChanged;
 use keydo_core::buffer::events::BufferOpened;
 use keydo_core::buffer::events::BufferRetargeted;
-use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
@@ -74,7 +74,7 @@ impl BufferListPlugin {
         let handle = widget.open::<BufferListMode>(ctx);
         ctx.on::<BufferOpened>().target(handle).call(relist);
         ctx.on::<BufferClosed>().target(handle).call(relist);
-        ctx.on::<ModifiedChanged>().target(handle).call(relist);
+        ctx.on::<BufferModifiedChanged>().target(handle).call(relist);
         ctx.on::<BufferRetargeted>().target(handle).call(relist);
         Ok(())
     }

@@ -267,23 +267,30 @@ pub enum WidgetDispatch {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RegisteredAction {
     action_type: TypeId,
     pub id: ActionId,
     pub metadata: ActionMetadata,
-    pub params_type: TypeId,
-    pub parse_params: ActionParamsParser,
-    pub decode_params: ActionParamsDecoder,
+    pub(crate) params_type: TypeId,
+    pub(crate) parse_params: ActionParamsParser,
+    pub(crate) decode_params: ActionParamsDecoder,
     pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
-    pub searchable: bool,
+    pub(crate) searchable: bool,
     /// How a widget action finds its widget when its invocation does not say.
-    pub dispatch: Option<WidgetDispatch>,
+    pub(crate) dispatch: Option<WidgetDispatch>,
+}
+
+impl RegisteredAction {
+    #[doc(hidden)]
+    pub fn params_type(&self) -> TypeId {
+        self.params_type
+    }
 }
 
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
-    pub default_widget_dispatch: WidgetDispatch,
 }
 
 impl Default for ActionRegistryBuilder {
@@ -294,7 +301,7 @@ impl Default for ActionRegistryBuilder {
 
 impl ActionRegistryBuilder {
     pub fn new() -> Self {
-        Self { actions: AHashMap::new(), default_widget_dispatch: WidgetDispatch::Focused }
+        Self { actions: AHashMap::new() }
     }
 
     /// `A` registered as `kind`.
@@ -310,7 +317,7 @@ impl ActionRegistryBuilder {
             args_help: <A::Params as ActionParams>::help(),
             kind,
             searchable: A::SEARCHABLE,
-            dispatch: widget.then_some(self.default_widget_dispatch),
+            dispatch: widget.then_some(WidgetDispatch::Focused),
         }
     }
 

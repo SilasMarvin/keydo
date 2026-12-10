@@ -136,7 +136,8 @@ pub struct Buffer {
     saving: Arc<tokio::sync::Mutex<u64>>,
     /// The ticket of the newest save asked for.
     save_ticket: u64,
-    /// What the last [`ModifiedChanged`](super::events::ModifiedChanged) said about this buffer.
+    /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
+    /// this buffer.
     announced_modified: bool,
 }
 
@@ -183,10 +184,10 @@ impl BufferSource {
         }
     }
 
-    /// Its file's path, or a memory buffer's name.
-    pub fn display_name(&self) -> Cow<'_, str> {
+    /// Its file's path, relative to `root` when inside it, or a memory buffer's name.
+    pub fn display_name(&self, root: &Path) -> Cow<'_, str> {
         match self {
-            Self::File { path, .. } => path.to_string_lossy(),
+            Self::File { path, .. } => path.strip_prefix(root).unwrap_or(path).to_string_lossy(),
             Self::Memory { name } => Cow::Borrowed(name),
         }
     }

@@ -49,9 +49,7 @@ impl PendingKeysSnapshot {
     pub fn new(keys: Vec<KeyChord>, count: Option<NonZeroUsize>) -> Self {
         Self { keys, count }
     }
-}
 
-impl PendingKeysSnapshot {
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty() && self.count.is_none()
     }
@@ -208,7 +206,7 @@ impl PendingKeys {
             let chords: Vec<KeyChord> =
                 self.buffer.iter().map_while(|key| key.chord.clone()).collect();
             let found = if chords.len() == self.buffer.len() {
-                trie.r#match(&chords)
+                trie.match_keys(&chords)
             } else {
                 KeymapMatch::NoMatch
             };
@@ -232,7 +230,7 @@ impl PendingKeys {
                     // been typed fresh.
                     let held =
                         (1..=chords.len().min(self.buffer.len() - 1)).rev().find_map(|len| {
-                            match trie.r#match(&chords[..len]) {
+                            match trie.match_keys(&chords[..len]) {
                                 KeymapMatch::ExactAndPrefix { invocation }
                                 | KeymapMatch::Exact { invocation } => {
                                     Some((len, invocation.clone()))

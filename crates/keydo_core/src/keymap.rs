@@ -441,6 +441,7 @@ impl ParamsSource {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum BindingInvocation {
     Action(ActionInvocation),
     Inline(InlineActionHandler),
@@ -771,7 +772,7 @@ impl KeymapTrie {
         flat
     }
 
-    pub fn r#match<'a>(&'a self, prefix: &[KeyChord]) -> KeymapMatch<'a> {
+    pub fn match_keys<'a>(&'a self, prefix: &[KeyChord]) -> KeymapMatch<'a> {
         let mut node = &self.root;
         for chord in prefix {
             let Some(next) = node.children.get(chord) else {
@@ -820,7 +821,7 @@ mod tests {
 
     /// The action `keys` fires in `trie`, and whether it waits to see if a longer one follows.
     fn fires(trie: &KeymapTrie, keys: &str) -> Option<(&'static str, bool)> {
-        let (invocation, waits) = match trie.r#match(&chords(keys)) {
+        let (invocation, waits) = match trie.match_keys(&chords(keys)) {
             KeymapMatch::Exact { invocation } => (invocation, false),
             KeymapMatch::ExactAndPrefix { invocation } => (invocation, true),
             _ => return None,

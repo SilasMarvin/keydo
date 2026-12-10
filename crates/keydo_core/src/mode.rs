@@ -1,4 +1,3 @@
-use std::any::TypeId;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -80,17 +79,18 @@ pub trait Mode: Send + Sync + 'static {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ModeMetadata {
-    pub id: ModeId,
-    pub title: &'static str,
-    pub description: &'static str,
-    pub counts: bool,
-    pub widget_type: TypeId,
+pub(crate) struct ModeMetadata {
+    pub(crate) id: ModeId,
+    pub(crate) title: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) counts: bool,
 }
 
+/// What `register_mode!` submits.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct ModeRegistration {
-    pub metadata: ModeMetadata,
+    metadata: ModeMetadata,
 }
 
 impl ModeRegistration {
@@ -101,7 +101,6 @@ impl ModeRegistration {
                 title: M::TITLE,
                 description: M::DESCRIPTION,
                 counts: M::COUNTS,
-                widget_type: TypeId::of::<M::Widget>(),
             },
         }
     }
@@ -109,7 +108,7 @@ impl ModeRegistration {
 
 inventory::collect!(ModeRegistration);
 
-pub struct ModeRegistry {
+pub(crate) struct ModeRegistry {
     modes: AHashMap<ModeId, ModeMetadata>,
 }
 
@@ -129,10 +128,6 @@ impl ModeRegistry {
     pub fn get(&self, id: ModeId) -> Option<&ModeMetadata> {
         self.modes.get(&id)
     }
-
-    pub fn iter(&self) -> impl Iterator<Item = &ModeMetadata> {
-        self.modes.values()
-    }
 }
 
 /// Every mode id two linked modes share.
@@ -141,10 +136,10 @@ pub fn duplicate_modes() -> Vec<ModeId> {
     duplicates(inventory::iter::<ModeRegistration>.into_iter().map(|r| r.metadata.id))
 }
 
-/// Each id `ids` holds more than once, once, in id order.
-fn duplicates(ids: impl Iterator<Item = ModeId>) -> Vec<ModeId> {
+/// Every id repeated in `ids`, once each, in id order.
+fn duplicates(ids: impl IntoIterator<Item = ModeId>) -> Vec<ModeId> {
     let mut seen = HashSet::new();
-    let mut duplicates: Vec<ModeId> = ids.filter(|id| !seen.insert(*id)).collect();
+    let mut duplicates: Vec<ModeId> = ids.into_iter().filter(|id| !seen.insert(*id)).collect();
     duplicates.sort_by_key(|id| id.as_str());
     duplicates.dedup();
     duplicates
@@ -152,7 +147,7 @@ fn duplicates(ids: impl Iterator<Item = ModeId>) -> Vec<ModeId> {
 
 static MODE_REGISTRY: OnceLock<ModeRegistry> = OnceLock::new();
 
-pub fn mode_registry() -> &'static ModeRegistry {
+pub(crate) fn mode_registry() -> &'static ModeRegistry {
     MODE_REGISTRY.get_or_init(ModeRegistry::from_inventory)
 }
 
@@ -234,6 +229,6 @@ mod tests {
     fn each_shared_mode_id_is_reported_once() {
         let [a, b, c] = [ModeId::new("a"), ModeId::new("b"), ModeId::new("c")];
 
-        assert_eq!(duplicates([b, a, b, c, a, b].into_iter()), [a, b]);
+        assert_eq!(duplicates([b, a, b, c, a, b]), [a, b]);
     }
 }

@@ -97,21 +97,25 @@ impl PickerRefresher {
     /// since showing it refreshes it, and nor does it once the picker has closed.
     pub fn refresh(&self) {
         if let Some(window) = self.window() {
-            self.dispatch.dispatch_in::<PickerRefresh>(window, ());
+            self.dispatch.dispatch_event_in::<PickerRefresh>(window, ());
         }
     }
 
     /// [`Self::refresh`] once `delay` has passed, unless the timer is dropped first.
     fn refresh_after(&self, delay: Duration) -> Option<Timer> {
         let window = self.window()?;
-        Some(self.dispatch.dispatch_in_after::<PickerRefresh>(window, delay, ()))
+        Some(self.dispatch.dispatch_event_in_after::<PickerRefresh>(window, delay, ()))
     }
 
     /// Tells the picker its query is due once `delay` has passed, unless the timer is dropped
     /// first.
     fn query_due_after(&self, delay: Duration) -> Option<Timer> {
         let (window, widget) = (self.window()?, *self.widget.get()?);
-        Some(self.dispatch.dispatch_in_after::<PickerQueryDue>(window, delay, QueryDue { widget }))
+        Some(self.dispatch.dispatch_event_in_after::<PickerQueryDue>(
+            window,
+            delay,
+            QueryDue { widget },
+        ))
     }
 
     /// The window the picker is shown in, while it is open.

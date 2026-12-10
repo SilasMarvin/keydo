@@ -110,7 +110,11 @@ impl DispatchBus {
     }
 
     /// Dispatches an event to `window` only; dropped if it has closed by delivery.
-    pub fn dispatch_in<E: Event<Scope = InWindow>>(&self, window: WindowId, payload: E::Payload) {
+    pub fn dispatch_event_in<E: Event<Scope = InWindow>>(
+        &self,
+        window: WindowId,
+        payload: E::Payload,
+    ) {
         self.sink.dispatch(DispatchMessage::Event(AnyEvent::new_in::<E>(window, payload)));
     }
 
@@ -126,8 +130,9 @@ impl DispatchBus {
         self.later(delay, AnyEvent::new::<E>(payload))
     }
 
-    /// [`Self::dispatch_in`] once `delay` has passed, unless the returned timer is dropped first.
-    pub fn dispatch_in_after<E: Event<Scope = InWindow>>(
+    /// [`Self::dispatch_event_in`] once `delay` has passed, unless the returned timer is dropped
+    /// first.
+    pub fn dispatch_event_in_after<E: Event<Scope = InWindow>>(
         &self,
         window: WindowId,
         delay: Duration,
@@ -146,12 +151,12 @@ impl DispatchBus {
     }
 
     /// Runs an action in a named window, dropping it if that window has closed.
-    pub fn dispatch_action_to(&self, window_id: WindowId, invocation: ActionInvocation) {
+    pub fn dispatch_action_in(&self, window_id: WindowId, invocation: ActionInvocation) {
         self.sink.dispatch(DispatchMessage::Action { window_id, invocation });
     }
 
     /// Acts on a named window, dropping it if that window has closed.
-    pub fn dispatch_server_action_to(&self, window_id: WindowId, action: ServerAction) {
+    pub fn dispatch_server_action_in(&self, window_id: WindowId, action: ServerAction) {
         self.sink.dispatch(DispatchMessage::ServerAction { window_id, action });
     }
 

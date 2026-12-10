@@ -139,6 +139,7 @@ impl WatchSpec {
 
 /// What happened at a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ChangeKind {
     Created,
     /// Written to, or its metadata changed.

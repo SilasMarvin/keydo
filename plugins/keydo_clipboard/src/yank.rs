@@ -132,7 +132,7 @@ pub fn write_to_system_clipboard<T: ToString>(
         Ok(WriteOutcome::Written) => {}
         Ok(WriteOutcome::DelegateToTerminal) => {
             let sequence = osc52_sequence(&content, target);
-            dispatch.dispatch_server_action_to(
+            dispatch.dispatch_server_action_in(
                 window_id,
                 ServerAction::WriteTerminal(sequence.into_bytes()),
             );

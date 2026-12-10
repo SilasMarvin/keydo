@@ -29,16 +29,12 @@ use crate::action::registry::RegisteredAction;
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ActionSearchError {
-    #[snafu(display("The action search index failed"))]
+    #[snafu(display("The action search index failed: {source}"))]
     #[non_exhaustive]
     Index {
-        #[snafu(source(from(tantivy::TantivyError, boxed)))]
+        #[snafu(source(from(tantivy::TantivyError, Into::into)))]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-}
-
-fn boxed(error: tantivy::TantivyError) -> Box<dyn std::error::Error + Send + Sync> {
-    Box::new(error)
 }
 
 const ID_LEN_FIELD_NAME: &str = "id_len";

@@ -304,8 +304,10 @@ impl LspPlugin {
             params,
             |_, result| goto::all_targets(result),
             move |gathered| {
-                dispatch
-                    .dispatch_in::<ReferencesResolved>(window_id, ResolvedReferences { gathered });
+                dispatch.dispatch_event_in::<ReferencesResolved>(
+                    window_id,
+                    ResolvedReferences { gathered },
+                );
             },
         )
     }

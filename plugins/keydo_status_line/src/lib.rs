@@ -114,11 +114,7 @@ pub fn file_name_text(ctx: Ctx<'_, InWindow>) -> Option<String> {
     let buffer_id = ctx.active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
-    let name = match buffer.source().path() {
-        Some(path) => path.strip_prefix(ctx.active_root()).unwrap_or(path).display().to_string(),
-        None => buffer.source().display_name().into_owned(),
-    };
-    Some(name)
+    Some(buffer.source().display_name(ctx.active_root()).into_owned())
 }
 
 /// Whether the focused buffer has unsaved changes. The raw datum behind [`modified`].

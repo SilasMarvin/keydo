@@ -25,12 +25,12 @@ pub struct RegexOptions {
 }
 
 impl RegexOptions {
-    pub fn case_insensitive(mut self, case_insensitive: bool) -> Self {
+    pub fn with_case_insensitive(mut self, case_insensitive: bool) -> Self {
         self.case_insensitive = case_insensitive;
         self
     }
 
-    pub fn multi_line(mut self, multi_line: bool) -> Self {
+    pub fn with_multi_line(mut self, multi_line: bool) -> Self {
         self.multi_line = multi_line;
         self
     }
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn multi_line_anchors_match_at_each_line() {
         let text = ropey::Rope::from_str("a\nb\n");
-        let options = RegexOptions::default().multi_line(true);
+        let options = RegexOptions::default().with_multi_line(true);
         let start = RopeRegex::with_options("^", options).unwrap();
 
         let found: Vec<_> = start.find_iter(text.slice(..), 0..text.len_bytes()).collect();
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn case_insensitive_matches_either_case() {
         let text = ropey::Rope::from_str("Hello");
-        let options = RegexOptions::default().case_insensitive(true);
+        let options = RegexOptions::default().with_case_insensitive(true);
 
         assert!(RopeRegex::with_options("hello", options).unwrap().is_match(text.slice(..), 0..5));
         assert!(!RopeRegex::new("hello").unwrap().is_match(text.slice(..), 0..5));

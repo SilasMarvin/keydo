@@ -7,9 +7,7 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferLifetime;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::buffer::store::RemoveBufferError;
 use keydo_core::command::CommandExt;
@@ -63,7 +61,7 @@ pub(crate) fn listed(buffers: Vec<SharedBuffer>, root: &Path) -> Vec<BufferListI
             let buffer = buffer.read();
             (buffer.lifetime() == BufferLifetime::UntilRemoved).then(|| BufferListItem {
                 buffer_id: buffer.id(),
-                name: name(&buffer, root),
+                name: buffer.source().display_name(root).into_owned(),
                 modified: buffer.is_modified(),
             })
         })
@@ -74,14 +72,6 @@ pub(crate) fn listed(buffers: Vec<SharedBuffer>, root: &Path) -> Vec<BufferListI
 
 pub(crate) fn open_buffers(ctx: Ctx<'_, InWindow>) -> Vec<BufferListItem> {
     listed(ctx.buffers().values(), ctx.active_root())
-}
-
-/// A file's path relative to `root` when it is inside it, or a memory buffer's name.
-fn name(buffer: &Buffer, root: &Path) -> String {
-    match buffer.source().path() {
-        Some(path) => path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned(),
-        None => buffer.source().display_name().into_owned(),
-    }
 }
 
 /// Lists the open buffers again.
@@ -152,7 +142,7 @@ pub fn save_selected(
     let Some(buffer) = ctx.buffers().get(item.buffer_id) else {
         return Ok(WidgetActionOutcome::done());
     };
-    if matches!(buffer.read().source(), BufferSource::Memory { .. }) {
+    if buffer.read().source().path().is_none() {
         notify_error(ctx.dispatch(), format!("{} has no file to save to", item.name));
         return Ok(WidgetActionOutcome::done());
     }

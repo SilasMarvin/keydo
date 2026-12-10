@@ -24,9 +24,9 @@ use keydo_core::buffer::disk::DiskCheck;
 use keydo_core::buffer::events::BufferClosed;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::BufferEdited;
+use keydo_core::buffer::events::BufferModifiedChanged;
 use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::ModifiedChange;
-use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::EventCtx;
 use keydo_core::context::RuntimeEnv;
@@ -118,6 +118,12 @@ enum RunnerError {
     #[snafu(display("Action {action:?} is of a kind this runner cannot run"))]
     UnsupportedActionKind {
         action: ActionId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("A keybinding is of a kind this runner cannot run"))]
+    UnsupportedBinding {
         #[snafu(implicit)]
         location: Location,
     },
@@ -996,6 +1002,7 @@ impl ServerRunner {
                 self.settle_widgets(window_id);
                 result
             }
+            _ => UnsupportedBindingSnafu.fail(),
         }
     }
 
@@ -1135,10 +1142,10 @@ impl ServerRunner {
         let payload = invocation.params().evaluate();
 
         ensure!(
-            payload.as_ref().type_id() == registered.params_type,
+            payload.as_ref().type_id() == registered.params_type(),
             PayloadTypeMismatchSnafu {
                 action: invocation.action(),
-                expected: registered.params_type,
+                expected: registered.params_type(),
                 actual: payload.as_ref().type_id(),
             }
         );
@@ -1486,7 +1493,10 @@ impl ServerRunner {
         for buffer in self.env.buffers().values() {
             let mut buffer = buffer.write();
             if let Some(modified) = buffer.take_modified_change() {
-                bus.dispatch_event::<ModifiedChanged>(ModifiedChange::new(buffer.id(), modified));
+                bus.dispatch_event::<BufferModifiedChanged>(ModifiedChange::new(
+                    buffer.id(),
+                    modified,
+                ));
             }
         }
         for retarget in self.env.buffers().take_retargeted() {
@@ -2240,19 +2250,19 @@ mod tests {
             self.log.lock().expect("log").push(name.to_string());
             for then in self.then.get(name).into_iter().flatten() {
                 match *then {
-                    Then::Act(name) => ctx.dispatch().dispatch_action_to(window_id, note(name)),
+                    Then::Act(name) => ctx.dispatch().dispatch_action_in(window_id, note(name)),
                     Then::Tell(name) => {
-                        ctx.dispatch().dispatch_in::<Heard>(window_id, name.to_string());
+                        ctx.dispatch().dispatch_event_in::<Heard>(window_id, name.to_string());
                     }
                     Then::After(name) => {
                         let heard = name.to_string();
                         ctx.dispatch()
-                            .dispatch_in_after::<Heard>(window_id, Duration::ZERO, heard)
+                            .dispatch_event_in_after::<Heard>(window_id, Duration::ZERO, heard)
                             .detach();
                     }
                     Then::Arm(name, armed) => {
                         let heard = name.to_string();
-                        let timer = ctx.dispatch().dispatch_in_after::<Heard>(
+                        let timer = ctx.dispatch().dispatch_event_in_after::<Heard>(
                             window_id,
                             Duration::ZERO,
                             heard,
@@ -2451,7 +2461,7 @@ mod tests {
         let bus = runner.bus();
 
         let spawned = async move {
-            tokio::spawn(async move { bus.dispatch_action_to(window_id, note("a")) }).await
+            tokio::spawn(async move { bus.dispatch_action_in(window_id, note("a")) }).await
         };
         ON_LOOP.scope(runner.dispatch_sink.loop_id, spawned).await.expect("the task dispatches");
 
@@ -2467,7 +2477,7 @@ mod tests {
         let (runner, window_id, _log, mut dispatched) = noting_runner(&[("a", &[])]);
         let bus = runner.bus();
 
-        ON_LOOP.scope(LoopId::next(), async { bus.dispatch_action_to(window_id, note("a")) }).await;
+        ON_LOOP.scope(LoopId::next(), async { bus.dispatch_action_in(window_id, note("a")) }).await;
 
         assert!(!runner.dispatch_sink.has_unhandled());
         assert!(dispatched.try_recv().is_ok());
@@ -3456,7 +3466,7 @@ mod tests {
         runner.flush_buffer_events();
 
         assert_eq!(
-            announced::<ModifiedChanged>(&mut dispatched),
+            announced::<BufferModifiedChanged>(&mut dispatched),
             [ModifiedChange::new(handle.id(), true)]
         );
     }

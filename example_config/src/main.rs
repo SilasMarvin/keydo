@@ -11,7 +11,6 @@ use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -294,7 +293,7 @@ impl SavedToastPlugin {
     ) -> anyhow::Result<()> {
         let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
         let buffer = buffer.read();
-        let BufferSource::File { path, .. } = buffer.source() else { return Ok(()) };
+        let Some(path) = buffer.source().path() else { return Ok(()) };
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let notice = Notification::info(format!("Saved {name}"));
         ctx.dispatch().dispatch_event::<UserNotification>(notice);

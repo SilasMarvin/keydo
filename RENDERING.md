@@ -64,7 +64,7 @@ it as it stands.
 
 A floating widget attached to another reads that widget with `ctx.host()`, in the mode it is in
 now. A windowed handler sends an action or a window event to its own window with
-`ctx.dispatch_action_here` and `ctx.dispatch_here`.
+`ctx.dispatch_action_here` and `ctx.dispatch_event_here`.
 
 | Call | Context |
 | --- | --- |
@@ -89,7 +89,7 @@ Effects come in three classes:
 
 An event declares its scope: `type Scope = Global` is dispatched with `dispatch_event` to every
 window's widgets and once to plugins with no window; `type Scope = InWindow` is dispatched with
-`dispatch_in(window, payload)` to that window only, and dropped if it has closed.
+`dispatch_event_in(window, payload)` to that window only, and dropped if it has closed.
 
 The runner makes contexts through `CtxFactory` (feature `runner`), and tests through
 `test::runtime::Stage` (feature `test-support`). The features keep a plugin from making a context
@@ -220,7 +220,7 @@ Guaranteed, and by what:
 - **Where a view ends up does not depend on which frames were drawn**, only on the handlers that
   ran, since only `settle` saves it and `settle` runs after each of them.
 - **A timer's event is handled once it is due, or never.** `dispatch_event_after` and
-  `dispatch_in_after` return a `Timer`; one cancelled or dropped before the runner comes to handle
+  `dispatch_event_in_after` return a `Timer`; one cancelled or dropped before the runner comes to handle
   its event never delivers. Tests fire timers with `Stage::fire_timers`.
 
 Not enforced by a type, so held by convention:

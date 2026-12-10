@@ -537,7 +537,7 @@ impl LspPlugin {
             params,
             offered_from,
             move |gathered| {
-                dispatch.dispatch_in::<CodeActionsResolved>(
+                dispatch.dispatch_event_in::<CodeActionsResolved>(
                     window_id,
                     ResolvedCodeActions { origin, gathered },
                 );

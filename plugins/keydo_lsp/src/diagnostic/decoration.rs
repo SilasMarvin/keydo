@@ -539,7 +539,7 @@ mod layout_tests {
         });
 
         let priority_of = |range: std::ops::Range<usize>| {
-            sink.range_highlights
+            sink.range_highlights()
                 .iter()
                 .find(|highlight| highlight.range == range)
                 .unwrap_or_else(|| panic!("{range:?} is drawn"))

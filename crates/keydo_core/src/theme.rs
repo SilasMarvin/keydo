@@ -62,7 +62,7 @@ pub enum ThemeError {
     #[snafu(display("Failed to parse theme file {}", path.display()))]
     #[non_exhaustive]
     Toml {
-        #[snafu(source(from(toml::de::Error, boxed)))]
+        #[snafu(source(from(toml::de::Error, Into::into)))]
         source: Box<dyn std::error::Error + Send + Sync>,
         path: PathBuf,
     },
@@ -75,10 +75,6 @@ pub enum ThemeError {
     #[snafu(display("{message}"))]
     #[non_exhaustive]
     InvalidTheme { message: String },
-}
-
-fn boxed(error: toml::de::Error) -> Box<dyn std::error::Error + Send + Sync> {
-    Box::new(error)
 }
 
 #[derive(Debug, Snafu)]
@@ -358,17 +354,6 @@ impl ThemeManager {
     }
 }
 
-impl Theme {
-    /// [`Theme::from_toml`], logging its warnings.
-    fn from_toml_logged(value: Value) -> Self {
-        let (theme, warnings) = Theme::from_toml(value);
-        for warning in warnings {
-            tracing::warn!("{}", warning);
-        }
-        theme
-    }
-}
-
 impl<'de> Deserialize<'de> for Theme {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -413,6 +398,15 @@ fn build_theme_values(mut values: Map<String, Value>) -> (HashMap<String, Style>
 }
 
 impl Theme {
+    /// [`Theme::from_toml`], logging its warnings.
+    fn from_toml_logged(value: Value) -> Self {
+        let (theme, warnings) = Theme::from_toml(value);
+        for warning in warnings {
+            tracing::warn!("{}", warning);
+        }
+        theme
+    }
+
     /// The style of `highlight`, or none for a scope this theme does not style.
     #[inline]
     pub(crate) fn highlight(&self, highlight: Highlight) -> Style {

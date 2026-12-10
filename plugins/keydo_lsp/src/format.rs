@@ -55,8 +55,10 @@ fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: 
     match edits_of(result) {
         Ok(edits) if edits.is_empty() => {}
         Ok(edits) => {
-            dispatch
-                .dispatch_in::<FormattingResolved>(window_id, ResolvedFormatting { origin, edits });
+            dispatch.dispatch_event_in::<FormattingResolved>(
+                window_id,
+                ResolvedFormatting { origin, edits },
+            );
         }
         Err(unusable) => {
             dispatch.dispatch_event::<UserNotification>(Notification::error(format!(

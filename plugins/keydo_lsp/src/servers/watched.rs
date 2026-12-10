@@ -50,8 +50,8 @@ const EVERY_KIND: u32 = 0b111;
 fn watch_kind(kind: ChangeKind) -> u32 {
     u32::from(match kind {
         ChangeKind::Created => WatchKind::Create,
-        ChangeKind::Changed => WatchKind::Change,
         ChangeKind::Deleted => WatchKind::Delete,
+        _ => WatchKind::Change,
     })
 }
 
@@ -59,8 +59,8 @@ fn watch_kind(kind: ChangeKind) -> u32 {
 fn file_change_type(kind: ChangeKind) -> FileChangeType {
     match kind {
         ChangeKind::Created => FileChangeType::Created,
-        ChangeKind::Changed => FileChangeType::Changed,
         ChangeKind::Deleted => FileChangeType::Deleted,
+        _ => FileChangeType::Changed,
     }
 }
 
@@ -320,9 +320,7 @@ impl Teller {
             for (change, stamp) in &changes {
                 match change.kind {
                     ChangeKind::Deleted => known.remove(&change.path),
-                    ChangeKind::Created | ChangeKind::Changed => {
-                        known.insert(change.path.clone(), *stamp)
-                    }
+                    _ => known.insert(change.path.clone(), *stamp),
                 };
             }
         }

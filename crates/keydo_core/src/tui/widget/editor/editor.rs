@@ -88,14 +88,6 @@ impl Editor {
         &mut self.document
     }
 
-    pub fn movement(&self) -> &dyn EditorMovement {
-        self.movement.as_ref()
-    }
-
-    pub fn movement_mut(&mut self) -> &mut dyn EditorMovement {
-        self.movement.as_mut()
-    }
-
     /// The name of the language its buffer is written in, as languages are configured.
     pub fn language_name(&self) -> Option<String> {
         let buffer = self.document.buffer.read();
@@ -272,7 +264,7 @@ impl Editor {
         let (buffer_id, selection) = now.clone();
         self.settled = Some(now);
         let window = ctx.window_id();
-        ctx.dispatch_here::<SelectionChanged>(SelectionChange {
+        ctx.dispatch_event_here::<SelectionChanged>(SelectionChange {
             window,
             buffer_id,
             selection,

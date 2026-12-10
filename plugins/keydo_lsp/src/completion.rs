@@ -756,7 +756,7 @@ impl LspPlugin {
                         }
                     };
                     tracing::debug!(server = %server.name, "{} completions offered", items.len());
-                    dispatch.dispatch_in::<CompletionResolved>(
+                    dispatch.dispatch_event_in::<CompletionResolved>(
                         window_id,
                         ResolvedCompletion { server, asked_id, question, items },
                     );
@@ -875,7 +875,7 @@ impl LspPlugin {
                     }
                 };
                 let resolved = ResolvedDocs { asked_id: id, key, documentation };
-                dispatch.dispatch_in::<CompletionDocsResolved>(window_id, resolved);
+                dispatch.dispatch_event_in::<CompletionDocsResolved>(window_id, resolved);
             }),
         );
         Ok(())
@@ -936,7 +936,7 @@ impl LspPlugin {
                 match extra_edits_of(result) {
                     Ok(edits) if edits.is_empty() => {}
                     Ok(edits) => {
-                        dispatch.dispatch_in::<CompletionImportsResolved>(window_id, ResolvedImports {
+                        dispatch.dispatch_event_in::<CompletionImportsResolved>(window_id, ResolvedImports {
                             accepted,
                             name_start,
                             edits,
@@ -2443,7 +2443,7 @@ pub mod panel {
             if !self.is_empty() && still_completing(ctx.in_window(), self.start) {
                 if let Some((key, item)) = self.take_question() {
                     let wanted = WantedDocs { key, item };
-                    ctx.dispatch_here::<CompletionDocsWanted>(wanted);
+                    ctx.dispatch_event_here::<CompletionDocsWanted>(wanted);
                 }
                 return;
             }

@@ -820,7 +820,7 @@ impl<S: CtxScope> CtxMut<'_, S> {
         request: ActionRequest,
     ) -> Result<(), ActionRequestError> {
         if let Some(invocation) = request.resolve(self.actions())? {
-            self.dispatch().dispatch_action_to(window, invocation);
+            self.dispatch().dispatch_action_in(window, invocation);
         }
         Ok(())
     }
@@ -834,8 +834,8 @@ impl<S: Windowed> CtxMut<'_, S> {
     }
 
     /// Sends a window event to this window, after this call.
-    pub fn dispatch_here<E: Event<Scope = InWindow>>(&self, payload: E::Payload) {
-        self.dispatch().dispatch_in::<E>(self.window_id(), payload);
+    pub fn dispatch_event_here<E: Event<Scope = InWindow>>(&self, payload: E::Payload) {
+        self.dispatch().dispatch_event_in::<E>(self.window_id(), payload);
     }
 }
 

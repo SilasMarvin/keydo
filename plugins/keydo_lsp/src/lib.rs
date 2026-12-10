@@ -627,7 +627,7 @@ impl LspPlugin {
                 let dispatch = dispatch.clone();
                 let server = server.clone();
                 Box::new(move |result| {
-                    dispatch.dispatch_in::<SignatureResolved>(
+                    dispatch.dispatch_event_in::<SignatureResolved>(
                         window_id,
                         ResolvedSignature {
                             asked_id,
