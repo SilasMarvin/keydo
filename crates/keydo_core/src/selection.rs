@@ -82,7 +82,7 @@ impl Range {
         Self::new(head, head)
     }
 
-    pub fn from_node(node: Node, text: RopeSlice, direction: Direction) -> Self {
+    pub(crate) fn from_node(node: Node, text: RopeSlice, direction: Direction) -> Self {
         let from = text.byte_to_char(node.start_byte() as usize);
         let to = text.byte_to_char(node.end_byte() as usize);
         Range::new(from, to).with_direction(direction)
