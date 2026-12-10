@@ -2,14 +2,14 @@ use std::path::PathBuf;
 
 use super::BufferId;
 use crate::context::Global;
-use crate::event::KeydoEvent;
+use crate::event::Event;
 use crate::mode::ModeId;
 use crate::transaction::ChangeSet;
 use crate::window::WindowId;
 
 pub struct OpenedBuffer;
 
-impl KeydoEvent for OpenedBuffer {
+impl Event for OpenedBuffer {
     type Payload = BufferId;
     type Scope = Global;
 }
@@ -17,7 +17,7 @@ impl KeydoEvent for OpenedBuffer {
 /// A buffer left the store: removed, or a while-held buffer's last handle dropped.
 pub struct ClosedBuffer;
 
-impl KeydoEvent for ClosedBuffer {
+impl Event for ClosedBuffer {
     type Payload = BufferId;
     type Scope = Global;
 }
@@ -35,35 +35,35 @@ pub struct Retarget {
 /// A buffer now holds a different path: its file, or a directory above it, was renamed.
 pub struct RetargetedBuffer;
 
-impl KeydoEvent for RetargetedBuffer {
+impl Event for RetargetedBuffer {
     type Payload = Retarget;
     type Scope = Global;
 }
 
 pub struct FocusedBuffer;
 
-impl KeydoEvent for FocusedBuffer {
+impl Event for FocusedBuffer {
     type Payload = BufferId;
     type Scope = Global;
 }
 
 pub struct UnfocusedBuffer;
 
-impl KeydoEvent for UnfocusedBuffer {
+impl Event for UnfocusedBuffer {
     type Payload = BufferId;
     type Scope = Global;
 }
 
 pub struct SavedBuffer;
 
-impl KeydoEvent for SavedBuffer {
+impl Event for SavedBuffer {
     type Payload = BufferId;
     type Scope = Global;
 }
 
 pub struct RefreshedBuffer;
 
-impl KeydoEvent for RefreshedBuffer {
+impl Event for RefreshedBuffer {
     type Payload = BufferId;
     type Scope = Global;
 }
@@ -78,7 +78,7 @@ pub struct ModifiedChange {
 /// Fired when an edit, undo, save or reload changes whether a buffer is modified.
 pub struct ModifiedChanged;
 
-impl KeydoEvent for ModifiedChanged {
+impl Event for ModifiedChanged {
     type Payload = ModifiedChange;
     type Scope = Global;
 }
@@ -102,7 +102,7 @@ pub struct BufferEdit {
 /// Fired once per applied transaction, including undo/redo.
 pub struct EditedBuffer;
 
-impl KeydoEvent for EditedBuffer {
+impl Event for EditedBuffer {
     type Payload = BufferEdit;
     type Scope = Global;
 }

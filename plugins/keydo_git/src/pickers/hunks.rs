@@ -8,14 +8,11 @@
 use std::any::Any;
 use std::path::PathBuf;
 
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -169,7 +166,7 @@ fn open_selected(
     picker: &mut HunksWidget,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<HunksWidget>>,
-) -> WidgetActionResult<HunksWidget> {
+) -> anyhow::Result<WidgetActionOutcome<HunksWidget>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         let position = FilePosition { line: item.line + 1, column: None };
@@ -190,7 +187,7 @@ fn open_selected(
 
 pub struct OpenHunks;
 
-impl KeydoAction for OpenHunks {
+impl Action for OpenHunks {
     const ID: &'static str = "keydo_git.hunks";
     const TITLE: &'static str = "Hunks";
     const DESCRIPTION: &'static str =
@@ -205,13 +202,13 @@ register_action!(OpenHunks, open_hunks);
 fn open_hunks(
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
-) -> PluginActionResult {
+) -> anyhow::Result<()> {
     spawn_float_picker(ctx, "keydo_git.show_hunks", &params.params.base)
 }
 
 pub struct ShowHunks;
 
-impl KeydoAction for ShowHunks {
+impl Action for ShowHunks {
     const ID: &'static str = "keydo_git.show_hunks";
     const TITLE: &'static str = "Show Hunks";
     const DESCRIPTION: &'static str = "Mount the hunks picker in the current window.";
@@ -226,14 +223,14 @@ register_action!(ShowHunks, show_hunks);
 fn show_hunks(
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
-) -> PluginActionResult {
+) -> anyhow::Result<()> {
     show(ctx, DiffBase::parse(&params.params.base));
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 pub struct OpenHunkSelection;
 
-impl KeydoAction for OpenHunkSelection {
+impl Action for OpenHunkSelection {
     const ID: &'static str = "keydo_git.open_hunk";
     const TITLE: &'static str = "Open Hunk";
     const DESCRIPTION: &'static str = "Open the selected hunk's file at its line.";
@@ -247,7 +244,7 @@ register_widget_action_in!(OpenHunkSelection, HunksMode, open_selected);
 
 pub struct NextHunkItem;
 
-impl KeydoAction for NextHunkItem {
+impl Action for NextHunkItem {
     const ID: &'static str = "keydo_git.hunks.next";
     const TITLE: &'static str = "Next Hunk (picker)";
     const DESCRIPTION: &'static str = "Move selection down.";
@@ -261,7 +258,7 @@ register_widget_action_in!(NextHunkItem, HunksMode, HunksWidget::select_next);
 
 pub struct PrevHunkItem;
 
-impl KeydoAction for PrevHunkItem {
+impl Action for PrevHunkItem {
     const ID: &'static str = "keydo_git.hunks.prev";
     const TITLE: &'static str = "Previous Hunk (picker)";
     const DESCRIPTION: &'static str = "Move selection up.";
@@ -275,7 +272,7 @@ register_widget_action_in!(PrevHunkItem, HunksMode, HunksWidget::select_prev);
 
 pub struct CancelHunks;
 
-impl KeydoAction for CancelHunks {
+impl Action for CancelHunks {
     const ID: &'static str = "keydo_git.hunks.cancel";
     const TITLE: &'static str = "Cancel Hunks";
     const DESCRIPTION: &'static str = "Close the picker.";

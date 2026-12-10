@@ -30,7 +30,7 @@ without breaking each other.
 |-----------|-----------------|-----------|--------|
 | **Bag** (`Extensions`) | typed state at a scope (instance / buffer / window / global) | push (extender reaches in) | `[x]` instance/buffer/window shipped (WS3); global deferred |
 | **Pipeline** (generalized registry) | a host-owned value, by transform | pull (host folds during its own work) | 🟠 not started |
-| **Events** (`KeydoEvent`) | reactions | push (emitter) / subscribe | `[x]` shipped |
+| **Events** (`Event`) | reactions | push (emitter) / subscribe | `[x]` shipped |
 | **Handles + reach** | act on an addressed instance | push (extender acts) | 🟢 partial |
 | **Capability / name lookup** | find a widget without a type dep | — | 🟠 not started, defer |
 | **Commands / actions** (`ActionRegistry`) | behavior via sanctioned verbs | push | `[x]` shipped |

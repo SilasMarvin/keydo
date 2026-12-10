@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 
 use ignore::WalkBuilder;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
@@ -10,7 +8,6 @@ use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
@@ -40,17 +37,17 @@ impl FileSearchPlugin {
         Self
     }
 
-    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_file_search.show");
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
-    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let dispatch = ctx.dispatch().clone();
         let root = ctx.active_root().to_path_buf();
 
@@ -78,12 +75,12 @@ impl FileSearchPlugin {
         spawn_file_walker(root, injector);
 
         widget.open::<FileSearchPickerMode>(ctx);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
 impl Plugin for FileSearchPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_file_search.defaults"), 10);
         layer

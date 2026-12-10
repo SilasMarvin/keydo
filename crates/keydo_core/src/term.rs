@@ -1,5 +1,5 @@
 use crate::context::InWindow;
-use crate::event::KeydoEvent;
+use crate::event::Event;
 use crate::window::WindowId;
 
 /// Input from a terminal, delivered only to the window it happened in.
@@ -11,7 +11,7 @@ pub struct TerminalInputEvent {
     pub input: crossterm::event::Event,
 }
 
-impl KeydoEvent for TerminalEvent {
+impl Event for TerminalEvent {
     type Payload = TerminalInputEvent;
     type Scope = InWindow;
 }

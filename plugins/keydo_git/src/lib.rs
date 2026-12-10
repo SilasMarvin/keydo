@@ -25,12 +25,11 @@ use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::extensions::Extensible;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_helix_movement::EditorNormal;
 
 // ── Public surface (used by editor configs and later phases) ────────────────
@@ -91,7 +90,7 @@ struct ResolvedBlame {
 /// Fired (from a worker thread) once a buffer's branch has been resolved.
 struct BranchResolved;
 
-impl KeydoEvent for BranchResolved {
+impl Event for BranchResolved {
     type Payload = ResolvedBranch;
     type Scope = Global;
 }
@@ -99,7 +98,7 @@ impl KeydoEvent for BranchResolved {
 /// Fired (from a worker thread) once a buffer's base-vs-buffer diff has been computed.
 struct DiffResolved;
 
-impl KeydoEvent for DiffResolved {
+impl Event for DiffResolved {
     type Payload = ResolvedDiff;
     type Scope = Global;
 }
@@ -107,7 +106,7 @@ impl KeydoEvent for DiffResolved {
 /// Fired (from a worker thread) once a buffer's blame has been computed.
 struct BlameResolved;
 
-impl KeydoEvent for BlameResolved {
+impl Event for BlameResolved {
     type Payload = ResolvedBlame;
     type Scope = Global;
 }
@@ -126,7 +125,11 @@ impl GitPlugin {
     }
 
     /// Refresh the branch name and request a diff.
-    fn refresh(&mut self, buffer_id: &BufferId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
+    fn refresh(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -163,13 +166,17 @@ impl GitPlugin {
         &mut self,
         edit: &BufferEdit,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         request_diff(edit.buffer_id, ctx);
         Ok(())
     }
 
     /// Re-derive the diff after a disk reload.
-    fn on_refreshed(&mut self, buffer_id: &BufferId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
+    fn on_refreshed(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         request_diff(*buffer_id, ctx);
         Ok(())
     }
@@ -178,7 +185,7 @@ impl GitPlugin {
         &mut self,
         resolved: &ResolvedBranch,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         if let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) {
             // Read-modify-write: `hunks` may already be cached, so mutate only these fields.
             let mut buffer = buffer_arc.write();
@@ -193,7 +200,7 @@ impl GitPlugin {
         &mut self,
         resolved: &ResolvedDiff,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) else {
             return Ok(());
         };
@@ -215,7 +222,7 @@ impl GitPlugin {
         &mut self,
         resolved: &ResolvedBlame,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) else {
             return Ok(());
         };
@@ -320,7 +327,7 @@ pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
 }
 
 impl Plugin for GitPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<FocusedBuffer>().call(Self::refresh);
         registrar.on::<SavedBuffer>().call(Self::refresh);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);

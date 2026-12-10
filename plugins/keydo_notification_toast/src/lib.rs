@@ -7,13 +7,12 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::dispatch::Timer;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::notification::Notification;
 use keydo_core::notification::NotificationLevel;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -43,7 +42,7 @@ struct ToastEntry {
 /// A toast's time is up: the widgets drop the ones that are due.
 struct ToastExpired;
 
-impl KeydoEvent for ToastExpired {
+impl Event for ToastExpired {
     type Payload = ();
     type Scope = InWindow;
 }
@@ -66,7 +65,7 @@ impl ToastWidget {
         &mut self,
         notification: &Notification,
         ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         self.prune_expired();
         let entry = ToastEntry {
             level: notification.level,
@@ -81,7 +80,7 @@ impl ToastWidget {
         Ok(())
     }
 
-    fn on_expired(&mut self, _: &(), ctx: &mut CtxMut<'_, Of<Self>>) -> PluginResult {
+    fn on_expired(&mut self, _: &(), ctx: &mut CtxMut<'_, Of<Self>>) -> anyhow::Result<()> {
         self.prune_expired();
         self.arm_expiry(ctx);
         Ok(())
@@ -192,14 +191,14 @@ impl Default for NotificationToastPlugin {
 }
 
 impl Plugin for NotificationToastPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
     }
 }
 
 impl NotificationToastPlugin {
-    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginResult {
+    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);
         let handle = ctx.add_floating_render_only(widget, NOTIFICATION_Z);

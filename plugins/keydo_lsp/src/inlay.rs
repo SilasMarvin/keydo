@@ -16,10 +16,9 @@ use keydo_core::buffer::store::BufferReads;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::plugin::PluginResult;
 use keydo_core::theme::ThemedStyle;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::document::layout::LayoutContext;
@@ -37,7 +36,7 @@ use crate::wire::position;
 /// A server said the hints it gave may be out of date, as after an edit to another file.
 pub struct HintsStale;
 
-impl KeydoEvent for HintsStale {
+impl Event for HintsStale {
     type Payload = StaleHints;
     type Scope = Global;
 }
@@ -49,7 +48,7 @@ pub struct StaleHints {
 /// A server answered an inlay hint request.
 pub struct HintsResolved;
 
-impl KeydoEvent for HintsResolved {
+impl Event for HintsResolved {
     type Payload = ResolvedHints;
     type Scope = Global;
 }
@@ -188,12 +187,16 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedHints,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         self.anchor_hints(resolved, ctx.buffers())
     }
 
     /// Anchors a server's hints in the buffer, replacing whatever it said last time.
-    fn anchor_hints(&mut self, resolved: &ResolvedHints, buffers: &BufferReads) -> PluginResult {
+    fn anchor_hints(
+        &mut self,
+        resolved: &ResolvedHints,
+        buffers: &BufferReads,
+    ) -> anyhow::Result<()> {
         let asking = (resolved.server.clone(), resolved.buffer_id);
         if self.in_flight_hints.get(&asking) != Some(&resolved.id) {
             return Ok(());
@@ -247,7 +250,7 @@ impl LspPlugin {
         &mut self,
         stale: &StaleHints,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let attached = &stale.server;
         let holding = self
             .tracked

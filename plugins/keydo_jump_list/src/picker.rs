@@ -3,15 +3,13 @@
 use std::any::Any;
 use std::path::Path;
 
+use anyhow::Context as _;
 use clap::Parser;
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
@@ -21,7 +19,6 @@ use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
-use keydo_core::plugin::deps::anyhow::Context as _;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -135,18 +132,18 @@ pub struct GoToJumpArgs {
 }
 
 impl JumpListPlugin {
-    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg(ShowJumpList::ID);
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     /// Lists the jumps of the window this one was opened from.
-    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let origin = ctx.origin().window_id;
         let (jumps, current) = ctx
             .window_by_id(origin)
@@ -179,20 +176,20 @@ impl JumpListPlugin {
             item.id
         });
         widget.open::<JumpListMode>(ctx);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     pub fn go_to_jump(
         &mut self,
         payload: &ParsedActionParams<GoToJumpArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let Some(here) = Location::main(ctx.read_only()) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let shown = here.buffer;
         let Some(to) = crate::go_to(ctx, here, payload.params.jump) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let other = if to.buffer == shown {
             None
@@ -204,7 +201,7 @@ impl JumpListPlugin {
             Some(handle) => ctx.set_active_buffer_with_selection(handle, to.selection),
             None => {
                 let Some(editor) = ctx.main_widget().typed::<Editor>() else {
-                    return Ok(PluginActionOutcome::Done);
+                    return Ok(());
                 };
                 ctx.reach(editor.handle(), move |editor| {
                     editor.set_selection(to.selection);
@@ -212,7 +209,7 @@ impl JumpListPlugin {
                 });
             }
         }
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
@@ -221,7 +218,7 @@ fn pick(
     picker: &mut JumpListPicker,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<JumpListPicker>>,
-) -> WidgetActionResult<JumpListPicker> {
+) -> anyhow::Result<WidgetActionOutcome<JumpListPicker>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         let request = ActionRequest::typed_plugin::<GoToJump, _>(GoToJumpArgs { jump: item.id })?;
@@ -236,7 +233,7 @@ fn pick(
 
 pub struct OpenJumpList;
 
-impl KeydoAction for OpenJumpList {
+impl Action for OpenJumpList {
     const ID: &'static str = "keydo_jump_list.open";
     const TITLE: &'static str = "Open Jump List";
     const DESCRIPTION: &'static str = "Open the window's jump list in a floating client.";
@@ -249,7 +246,7 @@ register_action!(OpenJumpList, JumpListPlugin::open);
 
 pub struct ShowJumpList;
 
-impl KeydoAction for ShowJumpList {
+impl Action for ShowJumpList {
     const ID: &'static str = "keydo_jump_list.show";
     const TITLE: &'static str = "Show Jump List";
     const DESCRIPTION: &'static str = "Show the jump list of the window this one was opened from.";
@@ -263,7 +260,7 @@ register_action!(ShowJumpList, JumpListPlugin::show);
 
 pub struct GoToJump;
 
-impl KeydoAction for GoToJump {
+impl Action for GoToJump {
     const ID: &'static str = "keydo_jump_list.go_to";
     const TITLE: &'static str = "Go to Jump";
     const DESCRIPTION: &'static str = "Go to a jump in the window's jump list.";
@@ -277,7 +274,7 @@ register_action!(GoToJump, JumpListPlugin::go_to_jump);
 
 pub struct PickJump;
 
-impl KeydoAction for PickJump {
+impl Action for PickJump {
     const ID: &'static str = "keydo_jump_list.pick";
     const TITLE: &'static str = "Pick Jump";
     const DESCRIPTION: &'static str = "Go to the selected jump.";
@@ -290,7 +287,7 @@ register_widget_action_in!(PickJump, JumpListMode, pick);
 
 pub struct NextJumpListMatch;
 
-impl KeydoAction for NextJumpListMatch {
+impl Action for NextJumpListMatch {
     const ID: &'static str = "keydo_jump_list.next_match";
     const TITLE: &'static str = "Next Jump List Match";
     const DESCRIPTION: &'static str = "Move selection to the next jump.";
@@ -303,7 +300,7 @@ register_widget_action_in!(NextJumpListMatch, JumpListMode, JumpListPicker::sele
 
 pub struct PrevJumpListMatch;
 
-impl KeydoAction for PrevJumpListMatch {
+impl Action for PrevJumpListMatch {
     const ID: &'static str = "keydo_jump_list.prev_match";
     const TITLE: &'static str = "Previous Jump List Match";
     const DESCRIPTION: &'static str = "Move selection to the previous jump.";
@@ -316,7 +313,7 @@ register_widget_action_in!(PrevJumpListMatch, JumpListMode, JumpListPicker::sele
 
 pub struct CancelJumpList;
 
-impl KeydoAction for CancelJumpList {
+impl Action for CancelJumpList {
     const ID: &'static str = "keydo_jump_list.cancel";
     const TITLE: &'static str = "Cancel Jump List";
     const DESCRIPTION: &'static str = "Close the jump list.";

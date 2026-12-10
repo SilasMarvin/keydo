@@ -7,7 +7,7 @@ use crate::context::InWindow;
 use crate::window::WindowId;
 
 /// Something that happened, which plugins can listen for.
-pub trait KeydoEvent: Send + Sync + 'static {
+pub trait Event: Send + Sync + 'static {
     type Payload: Send + Sync + 'static;
 
     /// [`Global`], delivered to every window and once with no window; or [`InWindow`], delivered
@@ -15,9 +15,10 @@ pub trait KeydoEvent: Send + Sync + 'static {
     type Scope: EventScope;
 }
 
-/// Represents a single, type-erased event instance.
+/// An event with its type erased, as the runner carries it.
+#[doc(hidden)]
 #[derive(Debug)]
-pub struct Event {
+pub struct AnyEvent {
     pub event_type: TypeId,
     pub event_name: &'static str,
     pub payload: Box<dyn Any + Send + Sync>,
@@ -25,19 +26,19 @@ pub struct Event {
     window: Option<WindowId>,
 }
 
-impl Event {
+impl AnyEvent {
     /// An event for every window.
-    pub fn new<E: KeydoEvent<Scope = Global>>(payload: E::Payload) -> Self {
+    pub fn new<E: Event<Scope = Global>>(payload: E::Payload) -> Self {
         Self::erased::<E>(None, payload)
     }
 
     /// An event for `window` only.
-    pub fn new_in<E: KeydoEvent<Scope = InWindow>>(window: WindowId, payload: E::Payload) -> Self {
+    pub fn new_in<E: Event<Scope = InWindow>>(window: WindowId, payload: E::Payload) -> Self {
         Self::erased::<E>(Some(window), payload)
     }
 
     /// An event for `window`, or every window; the caller has checked that agrees with `E`.
-    pub(crate) fn erased<E: KeydoEvent>(window: Option<WindowId>, payload: E::Payload) -> Self {
+    pub(crate) fn erased<E: Event>(window: Option<WindowId>, payload: E::Payload) -> Self {
         Self {
             event_type: TypeId::of::<E>(),
             event_name: std::any::type_name::<E>(),
@@ -61,19 +62,19 @@ mod tests {
 
     struct AboutNothing;
 
-    impl KeydoEvent for AboutNothing {
+    impl Event for AboutNothing {
         type Payload = ();
         type Scope = Global;
     }
 
     #[test]
     fn a_global_event_is_for_no_one_window() {
-        assert_eq!(Event::new::<AboutNothing>(()).window(), None);
+        assert_eq!(AnyEvent::new::<AboutNothing>(()).window(), None);
     }
 
     #[test]
     fn a_closed_window_carries_its_id_and_is_for_no_one_window() {
-        assert_eq!(Event::new::<WindowClosed>(7).window(), None);
+        assert_eq!(AnyEvent::new::<WindowClosed>(7).window(), None);
     }
 
     #[test]
@@ -81,6 +82,6 @@ mod tests {
         let input =
             TerminalInputEvent { window_id: 3, input: crossterm::event::Event::FocusGained };
 
-        assert_eq!(Event::new_in::<TerminalEvent>(3, input).window(), Some(3));
+        assert_eq!(AnyEvent::new_in::<TerminalEvent>(3, input).window(), Some(3));
     }
 }

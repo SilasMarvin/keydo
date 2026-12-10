@@ -7,8 +7,6 @@ pub mod preview;
 use std::path::PathBuf;
 
 use clap::Parser;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
@@ -47,14 +45,14 @@ pub(crate) fn spawn_float_picker(
     ctx: &mut CtxMut<'_, InWindow>,
     show_action: &str,
     base: &str,
-) -> PluginActionResult {
+) -> anyhow::Result<()> {
     let mut command = std::process::Command::new("kdc");
     command.arg("--action");
     command.arg(format!("{show_action} {base}"));
     command.add_server_arg(ctx.read_only());
     command.add_origin_window_arg(ctx.read_only());
     command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 /// Build a nucleo picker from `config`, stream items into it via `walker` (which spawns its

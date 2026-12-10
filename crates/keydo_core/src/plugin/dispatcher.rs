@@ -107,11 +107,10 @@ pub(crate) mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
+    use crate::action::Action;
     use crate::action::ActionId;
     use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
-    use crate::action::KeydoAction;
-    use crate::action::PluginActionOutcome;
     use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
@@ -152,8 +151,8 @@ pub(crate) mod tests {
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
             _ctx: &mut CtxMut<'_, InWindow>,
-        ) -> Result<PluginActionOutcome, PluginDispatchError> {
-            Ok(PluginActionOutcome::Done)
+        ) -> Result<(), PluginDispatchError> {
+            Ok(())
         }
     }
 
@@ -181,13 +180,13 @@ pub(crate) mod tests {
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
             _ctx: &mut CtxMut<'_, InWindow>,
-        ) -> Result<PluginActionOutcome, PluginDispatchError> {
-            Ok(PluginActionOutcome::Done)
+        ) -> Result<(), PluginDispatchError> {
+            Ok(())
         }
     }
 
     struct FakePluginAction;
-    impl KeydoAction for FakePluginAction {
+    impl Action for FakePluginAction {
         const ID: &'static str = "test.fake.action";
         const TITLE: &'static str = "Fake Plugin Action";
         const DESCRIPTION: &'static str = "Owned by FakePlugin.";
@@ -197,7 +196,7 @@ pub(crate) mod tests {
     }
 
     struct OtherFakePluginAction;
-    impl KeydoAction for OtherFakePluginAction {
+    impl Action for OtherFakePluginAction {
         const ID: &'static str = "test.other.action";
         const TITLE: &'static str = "Other Fake Plugin Action";
         const DESCRIPTION: &'static str = "Owned by OtherFakePlugin.";
@@ -271,7 +270,7 @@ pub(crate) mod tests {
         impl widget::Focusable for DummyWidget {}
 
         struct WidgetAction;
-        impl KeydoAction for WidgetAction {
+        impl Action for WidgetAction {
             const ID: &'static str = "test.widget.action";
             const TITLE: &'static str = "Widget Action";
             const DESCRIPTION: &'static str = "Owned by a widget, not a plugin.";

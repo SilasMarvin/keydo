@@ -26,10 +26,8 @@ use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
@@ -39,13 +37,11 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mode::ModeId;
 use keydo_core::mode::register_mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
@@ -87,7 +83,7 @@ register_mode! {
 /// The list chose an item whose documentation its server sends on request.
 pub(crate) struct CompletionDocsWanted;
 
-impl KeydoEvent for CompletionDocsWanted {
+impl Event for CompletionDocsWanted {
     type Payload = WantedDocs;
     type Scope = InWindow;
 }
@@ -101,7 +97,7 @@ pub(crate) struct WantedDocs {
 /// A server answered for an item's documentation.
 pub(crate) struct CompletionDocsResolved;
 
-impl KeydoEvent for CompletionDocsResolved {
+impl Event for CompletionDocsResolved {
     type Payload = ResolvedDocs;
     type Scope = InWindow;
 }
@@ -124,7 +120,7 @@ pub(crate) struct ItemKey {
 /// One server answered a completion request.
 pub(crate) struct CompletionResolved;
 
-impl KeydoEvent for CompletionResolved {
+impl Event for CompletionResolved {
     type Payload = ResolvedCompletion;
     type Scope = InWindow;
 }
@@ -152,7 +148,7 @@ pub(crate) struct Question {
 /// A server answered with the extra edits an accepted item left out.
 pub(crate) struct CompletionImportsResolved;
 
-impl KeydoEvent for CompletionImportsResolved {
+impl Event for CompletionImportsResolved {
     type Payload = ResolvedImports;
     type Scope = InWindow;
 }
@@ -552,7 +548,7 @@ fn cursor_in_window(ctx: Ctx<'_, InWindow>) -> Option<(BufferId, usize)> {
 /// Takes the selected completion.
 pub struct AcceptCompletion;
 
-impl KeydoAction for AcceptCompletion {
+impl Action for AcceptCompletion {
     const ID: &'static str = "keydo_lsp.accept_completion";
     const TITLE: &'static str = "Accept Completion";
     const DESCRIPTION: &'static str = "Insert the selected completion.";
@@ -566,7 +562,7 @@ keydo_core::register_action!(AcceptCompletion, crate::LspPlugin::accept_completi
 
 pub struct NextCompletion;
 
-impl KeydoAction for NextCompletion {
+impl Action for NextCompletion {
     const ID: &'static str = "keydo_lsp.next_completion";
     const TITLE: &'static str = "Next Completion";
     const DESCRIPTION: &'static str = "Move down the completion list.";
@@ -580,7 +576,7 @@ register_widget_action_in!(NextCompletion, CompletionList, panel::CompletionPane
 
 pub struct PrevCompletion;
 
-impl KeydoAction for PrevCompletion {
+impl Action for PrevCompletion {
     const ID: &'static str = "keydo_lsp.prev_completion";
     const TITLE: &'static str = "Previous Completion";
     const DESCRIPTION: &'static str = "Move up the completion list.";
@@ -594,7 +590,7 @@ register_widget_action_in!(PrevCompletion, CompletionList, panel::CompletionPane
 
 pub struct ScrollCompletionDocsDown;
 
-impl KeydoAction for ScrollCompletionDocsDown {
+impl Action for ScrollCompletionDocsDown {
     const ID: &'static str = "keydo_lsp.scroll_completion_docs_down";
     const TITLE: &'static str = "Scroll Completion Docs Down";
     const DESCRIPTION: &'static str =
@@ -613,7 +609,7 @@ register_widget_action_in!(
 
 pub struct ScrollCompletionDocsUp;
 
-impl KeydoAction for ScrollCompletionDocsUp {
+impl Action for ScrollCompletionDocsUp {
     const ID: &'static str = "keydo_lsp.scroll_completion_docs_up";
     const TITLE: &'static str = "Scroll Completion Docs Up";
     const DESCRIPTION: &'static str =
@@ -633,7 +629,7 @@ register_widget_action_in!(
 /// Closes the list without taking anything from it.
 pub struct CancelCompletion;
 
-impl KeydoAction for CancelCompletion {
+impl Action for CancelCompletion {
     const ID: &'static str = "keydo_lsp.cancel_completion";
     const TITLE: &'static str = "Cancel Completion";
     const DESCRIPTION: &'static str = "Close the completion list.";
@@ -773,7 +769,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedCompletion,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let question = resolved.question;
         if !self.take_answer(ctx.window_id(), Feature::Completion, resolved.asked_id) {
             return Ok(());
@@ -827,13 +823,13 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let chosen = ctx
             .read_all::<panel::CompletionPanel>()
             .next()
             .and_then(|(_, list)| list.chosen().map(|(item, asked)| (item.clone(), asked)));
         let Some((item, asked)) = chosen else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         // Read before the list closes: the typed letters are what the item replaces.
         let typed = name_at_cursor(ctx.read_only()).map_or_else(String::new, |(_, it)| it);
@@ -847,7 +843,7 @@ impl LspPlugin {
         {
             self.resolve_imports(&item.server, resolve, accepted, name_start, ctx);
         }
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     /// Asks the chosen item's server for its documentation, taking back the window's last ask.
@@ -855,7 +851,7 @@ impl LspPlugin {
         &mut self,
         wanted: &WantedDocs,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         self.withdraw_docs(window_id);
         let dispatch = ctx.dispatch().clone();
@@ -889,7 +885,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedDocs,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         // Only the window's latest question: an older answer may be about another name's list.
         let answered = self.in_flight_documentation.get(&window_id).map(|(_, id)| *id);
@@ -958,7 +954,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedImports,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let Some(now) = Asked::now(ctx.read_only()) else { return Ok(()) };
         if now.buffer_id != resolved.accepted.buffer_id {
             return Ok(());
@@ -1042,9 +1038,9 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         self.close_completion(ctx);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
@@ -1984,7 +1980,6 @@ pub mod panel {
 
     use gen_lsp_types::CompletionItem;
     use keydo_core::action::WidgetActionOutcome;
-    use keydo_core::action::WidgetActionResult;
     use keydo_core::attachment::Lifetime;
     use keydo_core::context::Ctx;
     use keydo_core::context::CtxMut;
@@ -2206,7 +2201,7 @@ pub mod panel {
             &mut self,
             _: &(),
             _: &mut CtxMut<'_, Of<Self>>,
-        ) -> WidgetActionResult<Self> {
+        ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.step(1);
             Ok(WidgetActionOutcome::Done)
         }
@@ -2215,7 +2210,7 @@ pub mod panel {
             &mut self,
             _: &(),
             _: &mut CtxMut<'_, Of<Self>>,
-        ) -> WidgetActionResult<Self> {
+        ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.step(-1);
             Ok(WidgetActionOutcome::Done)
         }
@@ -2232,7 +2227,7 @@ pub mod panel {
             &mut self,
             _: &(),
             ctx: &mut CtxMut<'_, Of<Self>>,
-        ) -> WidgetActionResult<Self> {
+        ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             scroll_documentation(self.docs, ScrollDirection::Down, ctx);
             Ok(WidgetActionOutcome::Done)
         }
@@ -2241,7 +2236,7 @@ pub mod panel {
             &mut self,
             _: &(),
             ctx: &mut CtxMut<'_, Of<Self>>,
-        ) -> WidgetActionResult<Self> {
+        ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             scroll_documentation(self.docs, ScrollDirection::Up, ctx);
             Ok(WidgetActionOutcome::Done)
         }

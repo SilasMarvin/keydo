@@ -1,5 +1,5 @@
 use crate::context::Global;
-use crate::event::KeydoEvent;
+use crate::event::Event;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationLevel {
@@ -34,7 +34,7 @@ impl Notification {
 
 pub struct UserNotification;
 
-impl KeydoEvent for UserNotification {
+impl Event for UserNotification {
     type Payload = Notification;
     type Scope = Global;
 }

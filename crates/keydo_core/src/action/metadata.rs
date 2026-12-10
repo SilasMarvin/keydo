@@ -34,7 +34,7 @@ pub struct ActionMetadata {
 }
 
 impl ActionMetadata {
-    pub fn from_action<A: crate::action::KeydoAction>() -> Self {
+    pub fn from_action<A: crate::action::Action>() -> Self {
         let title = A::TITLE.trim();
         let description = A::DESCRIPTION.trim();
         let category = A::CATEGORY.trim();
@@ -62,7 +62,7 @@ pub enum ActionParamsError {
     },
 }
 
-pub fn parse_params_for_action<A: crate::action::KeydoAction>(
+pub fn parse_params_for_action<A: crate::action::Action>(
     argv: &[String],
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {
@@ -74,7 +74,7 @@ pub fn parse_params_for_action<A: crate::action::KeydoAction>(
     Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
 }
 
-pub fn decode_params_for_action<A: crate::action::KeydoAction>(
+pub fn decode_params_for_action<A: crate::action::Action>(
     value: serde_json::Value,
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {

@@ -5,20 +5,17 @@ use gen_lsp_types::DocumentFormattingRequest;
 use gen_lsp_types::FormattingOptions;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::config::EditorConfig;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::indent::IndentStyle;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde_json::Value;
@@ -33,7 +30,7 @@ use crate::wire::workspace::Unusable;
 /// A server answered a formatting request.
 pub(crate) struct FormattingResolved;
 
-impl KeydoEvent for FormattingResolved {
+impl Event for FormattingResolved {
     type Payload = ResolvedFormatting;
     type Scope = InWindow;
 }
@@ -81,7 +78,7 @@ fn options_of(editor: &EditorConfig) -> FormattingOptions {
 /// Asks the server to format, and applies what comes back.
 pub struct Format;
 
-impl KeydoAction for Format {
+impl Action for Format {
     const ID: &'static str = "keydo_lsp.format";
     const TITLE: &'static str = "Format Document";
     const DESCRIPTION: &'static str = "Reformat this document with the language server.";
@@ -97,18 +94,18 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         let Some(buffer_id) = ctx.active_buffer_id() else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let options = options_of(&ctx.config().editor);
         let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
 
         let text_document = tracked.document();
@@ -138,7 +135,7 @@ impl LspPlugin {
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     /// Hands formatting edits to the window that asked for them.
@@ -146,7 +143,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedFormatting,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let request = ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
             buffer_id: resolved.origin.buffer_id,
             base_epoch: resolved.origin.epoch,

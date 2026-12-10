@@ -226,8 +226,8 @@ pub mod runtime {
     use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
+    use crate::event::AnyEvent;
     use crate::event::Event;
-    use crate::event::KeydoEvent;
     use crate::extensions::GlobalExtensions;
     use crate::input::TextIntent;
     use crate::keymap::KeymapRegistry;
@@ -323,7 +323,7 @@ pub mod runtime {
     /// Keeps what is dispatched to it, in order, for a test to read back.
     #[derive(Default)]
     pub struct Recorder {
-        events: Mutex<Vec<Event>>,
+        events: Mutex<Vec<AnyEvent>>,
         actions: Mutex<Vec<ActionInvocation>>,
         configures: Mutex<Vec<SettingChange>>,
         later: Mutex<Vec<Delayed>>,
@@ -331,7 +331,7 @@ pub mod runtime {
 
     impl Recorder {
         /// The events dispatched since last asked, oldest first.
-        pub fn take(&self) -> Vec<Event> {
+        pub fn take(&self) -> Vec<AnyEvent> {
             mem::take(&mut self.events.lock())
         }
 
@@ -654,18 +654,18 @@ pub mod runtime {
         }
 
         /// Hands the window's widgets an `E` as the runner does; `true` when one of them took it.
-        pub fn tell<E: KeydoEvent>(&mut self, payload: E::Payload) -> bool {
+        pub fn tell<E: Event>(&mut self, payload: E::Payload) -> bool {
             let event = self.event::<E>(payload);
             self.tell_event(&event)
         }
 
         /// An `E` as it is dispatched: in this window when it is scoped to one.
-        fn event<E: KeydoEvent>(&self, payload: E::Payload) -> Event {
+        fn event<E: Event>(&self, payload: E::Payload) -> AnyEvent {
             let in_window = TypeId::of::<E::Scope>() == TypeId::of::<InWindow>();
-            Event::erased::<E>(in_window.then_some(self.window.id), payload)
+            AnyEvent::erased::<E>(in_window.then_some(self.window.id), payload)
         }
 
-        fn tell_event(&mut self, event: &Event) -> bool {
+        fn tell_event(&mut self, event: &AnyEvent) -> bool {
             let (heard, ops) = {
                 let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
                 self.window.dispatch_widget_event(event, &factory)
@@ -675,7 +675,7 @@ pub mod runtime {
         }
 
         /// Hands `payload` to `plugged`'s handlers for `E`, as [`Self::deliver_event`] does.
-        pub fn deliver<E: KeydoEvent, P: Plugin>(
+        pub fn deliver<E: Event, P: Plugin>(
             &mut self,
             plugged: &mut Plugged<P>,
             payload: E::Payload,
@@ -685,7 +685,7 @@ pub mod runtime {
         }
 
         /// Hands `event` to `plugged`'s handlers for it, in the window it is for or none.
-        pub fn deliver_event<P: Plugin>(&mut self, plugged: &mut Plugged<P>, event: Event) {
+        pub fn deliver_event<P: Plugin>(&mut self, plugged: &mut Plugged<P>, event: AnyEvent) {
             let wrapper = &mut plugged.wrapper;
             let expect = "the plugin handles the event";
             match event.window() {

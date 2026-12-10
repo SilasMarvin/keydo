@@ -6,16 +6,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::Timer;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mode::Mode;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -61,7 +59,7 @@ pub use matcher::PickerSnapshot;
 /// The pickers of the window it is sent to have something new to show.
 pub(crate) struct PickerRefresh;
 
-impl KeydoEvent for PickerRefresh {
+impl Event for PickerRefresh {
     type Payload = ();
     type Scope = InWindow;
 }
@@ -69,7 +67,7 @@ impl KeydoEvent for PickerRefresh {
 /// A picker's query has stood for its debounce.
 struct PickerQueryDue;
 
-impl KeydoEvent for PickerQueryDue {
+impl Event for PickerQueryDue {
     type Payload = QueryDue;
     type Scope = InWindow;
 }
@@ -310,7 +308,7 @@ pub struct PickerConfig<T: PickerItem> {
 }
 
 pub type CancelCallback =
-    Box<dyn Fn(WidgetId, &mut CtxMut<'_, InWindow>) -> PluginResult + Send + Sync>;
+    Box<dyn Fn(WidgetId, &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> + Send + Sync>;
 pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + Sync>;
 /// Where a floating picker goes in the window `ctx` reads, given the rows it would fill.
 pub type PlaceCallback = Box<dyn Fn(Ctx<'_, InWindow>, u16) -> Rect + Send + Sync>;
@@ -418,7 +416,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     pub fn open<D: Mode<Widget = Self>>(self, ctx: &mut CtxMut<'_, InWindow>) -> Handle<Self> {
         let refresh = self.refresh.clone();
         refresh.shown_in(ctx.window_id());
-        let handle = ctx.set_main_focus::<D>(self);
+        let handle = ctx.set_main::<D>(self);
         refresh.mounted_as(handle.id());
         Self::listen(ctx, handle)
     }
@@ -462,7 +460,11 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         self.refresh.close();
     }
 
-    pub fn cancel(&mut self, _: &(), ctx: &mut CtxMut<'_, Of<Self>>) -> WidgetActionResult<Self> {
+    pub fn cancel(
+        &mut self,
+        _: &(),
+        ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         if let Some(cb) = self.on_cancel.take() {
             cb(ctx.handle().id(), &mut ctx.in_window_mut())?;
         }
@@ -475,7 +477,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         &mut self,
         _: &(),
         _: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
             return Ok(WidgetActionOutcome::Done);
@@ -489,7 +491,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         &mut self,
         _: &(),
         _: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         if self.selected_index > 0 {
             self.selected_index -= 1;
         }
@@ -497,7 +499,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         Ok(WidgetActionOutcome::Done)
     }
 
-    fn on_refresh(&mut self, _: &()) -> PluginResult {
+    fn on_refresh(&mut self, _: &()) -> anyhow::Result<()> {
         self.refresh_pending.store(false, Ordering::Release);
         let running = self.matcher.tick(MATCH_WAIT_MS);
         // The matcher's own word that a match has finished can be lost.
@@ -508,7 +510,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     }
 
     /// Hands the query over once it has stood for the debounce; an edit since cancels the timer.
-    fn on_query_due(&mut self, due: &QueryDue) -> PluginResult {
+    fn on_query_due(&mut self, due: &QueryDue) -> anyhow::Result<()> {
         if self.refresh.widget.get() != Some(&due.widget) || self.refresh.window().is_none() {
             return Ok(());
         }

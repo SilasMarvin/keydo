@@ -13,8 +13,7 @@ use crate::context::InWindow;
 use crate::context::Of;
 use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
-use crate::event::KeydoEvent;
-use crate::plugin::PluginResult;
+use crate::event::Event;
 use crate::test::runtime;
 use crate::test::runtime::Stage;
 use crate::tui::widget::DockPosition;
@@ -39,7 +38,7 @@ impl DispatchSink for Sent {
 
 struct Poked;
 
-impl KeydoEvent for Poked {
+impl Event for Poked {
     type Payload = ();
     type Scope = InWindow;
 }
@@ -55,7 +54,7 @@ impl Renderable for Ear {
 }
 
 impl Ear {
-    fn hear(&mut self, _: &(), _: &mut CtxMut<'_, Of<Self>>) -> PluginResult {
+    fn hear(&mut self, _: &(), _: &mut CtxMut<'_, Of<Self>>) -> anyhow::Result<()> {
         self.0 += 1;
         Ok(())
     }

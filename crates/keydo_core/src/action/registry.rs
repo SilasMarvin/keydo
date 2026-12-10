@@ -12,12 +12,12 @@ use snafu::Snafu;
 use snafu::location;
 use tracing::warn;
 
+use crate::action::Action;
 use crate::action::ActionParams;
 use crate::action::ActionParamsDecoder;
 use crate::action::ActionParamsHelp;
 use crate::action::ActionParamsParser;
 use crate::action::ErasedWidgetActionOutcome;
-use crate::action::KeydoAction;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetTargetOf;
 use crate::action::decode_params_for_action;
@@ -276,7 +276,7 @@ impl ActionRegistryBuilder {
 
     pub fn register_plugin_action<A>(&mut self) -> Result<(), ActionRegistryError>
     where
-        A: crate::action::KeydoAction,
+        A: crate::action::Action,
         A::Target: PluginTargetOf,
     {
         let id = ActionId::new(A::ID);
@@ -314,7 +314,7 @@ impl ActionRegistryBuilder {
         bindings: Vec<WidgetActionBinding>,
     ) -> Result<(), ActionRegistryError>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: WidgetTargetOf,
     {
         let id = ActionId::new(A::ID);
@@ -381,7 +381,7 @@ impl ActionRegistryBuilder {
         handler: AttachmentActionHandler,
     ) -> Result<(), ActionRegistryError>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: AttachmentTargetOf,
     {
         let id = ActionId::new(A::ID);
@@ -586,11 +586,11 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
+    use crate::action::Action;
     use crate::action::ActionId;
     use crate::action::ActionKind;
     use crate::action::ActionRegistryBuilder;
     use crate::action::ErasedWidgetActionOutcome;
-    use crate::action::KeydoAction;
     use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
@@ -629,7 +629,7 @@ mod tests {
 
     struct TestAction;
 
-    impl KeydoAction for TestAction {
+    impl Action for TestAction {
         const ID: &'static str = "test.action";
         const TITLE: &'static str = "Test Action";
         const DESCRIPTION: &'static str = "Test action for any-mode bindings.";
@@ -669,7 +669,7 @@ mod tests {
     impl Plugin for PluginB {}
 
     struct PluginAAction;
-    impl KeydoAction for PluginAAction {
+    impl Action for PluginAAction {
         const ID: &'static str = "test.plugin_a.action";
         const TITLE: &'static str = "Plugin A Action";
         const DESCRIPTION: &'static str = "Owned by PluginA";
@@ -679,7 +679,7 @@ mod tests {
     }
 
     struct PluginBAction;
-    impl KeydoAction for PluginBAction {
+    impl Action for PluginBAction {
         const ID: &'static str = "test.plugin_b.action";
         const TITLE: &'static str = "Plugin B Action";
         const DESCRIPTION: &'static str = "Owned by PluginB";

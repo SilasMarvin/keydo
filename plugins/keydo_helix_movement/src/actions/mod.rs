@@ -52,7 +52,7 @@ macro_rules! editor_action {
      |$editor:ident, $ctx:ident| $body:expr) => {
         pub struct $action;
 
-        impl ::keydo_core::action::KeydoAction for $action {
+        impl ::keydo_core::action::Action for $action {
             const ID: &'static str = $id;
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
@@ -70,7 +70,7 @@ macro_rules! editor_action {
                     '_,
                     ::keydo_core::context::Of<::keydo_core::tui::widget::editor::Editor>,
                 >,
-            ) -> ::keydo_core::action::WidgetActionResult<::keydo_core::tui::widget::editor::Editor> {
+            ) -> ::anyhow::Result<::keydo_core::action::WidgetActionOutcome<::keydo_core::tui::widget::editor::Editor>> {
                 $body;
                 Ok(::keydo_core::action::WidgetActionOutcome::Done)
             }

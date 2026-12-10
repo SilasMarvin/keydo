@@ -2,19 +2,16 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use anyhow::Context as _;
 use clap::Args;
 use clap::Parser;
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::buffers::open_buffer_from_url_at;
-use keydo_core::plugin::deps::anyhow;
-use keydo_core::plugin::deps::anyhow::Context as _;
 use keydo_core::register_action;
 use keydo_jump_list::Location;
 use serde::Deserialize;
@@ -70,7 +67,7 @@ impl FromStr for OpenFileArgs {
     }
 }
 
-impl KeydoAction for OpenFile {
+impl Action for OpenFile {
     const ID: &'static str = "keydo_core_actions.open_file";
     const TITLE: &'static str = "Open File";
     const DESCRIPTION: &'static str = "Open a file path or file:// URL in the current window.";
@@ -84,7 +81,7 @@ register_action!(OpenFile, open_file);
 fn open_file(
     params: &ParsedActionParams<OpenFileArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
-) -> PluginActionResult {
+) -> anyhow::Result<()> {
     let url = parse_open_url(&params.params)?;
     let (line, column) = match params.params.position {
         Some(pos) => (Some(pos.line), pos.column),
@@ -97,7 +94,7 @@ fn open_file(
     {
         keydo_jump_list::push(ctx, here);
     }
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 fn parse_open_url(params: &OpenFileArgs) -> anyhow::Result<Url> {
@@ -113,7 +110,7 @@ pub struct ShowBufferArgs {
     pub buffer_id: BufferId,
 }
 
-impl KeydoAction for ShowBuffer {
+impl Action for ShowBuffer {
     const ID: &'static str = "keydo_core_actions.show_buffer";
     const TITLE: &'static str = "Show Buffer";
     const DESCRIPTION: &'static str = "Show an open buffer in the current window.";
@@ -128,7 +125,7 @@ register_action!(ShowBuffer, show_buffer);
 fn show_buffer(
     params: &ParsedActionParams<ShowBufferArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
-) -> PluginActionResult {
+) -> anyhow::Result<()> {
     let buffer_id = params.params.buffer_id;
     let handle = ctx
         .buffers()
@@ -141,7 +138,7 @@ fn show_buffer(
     {
         keydo_jump_list::push(ctx, here);
     }
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 #[cfg(test)]

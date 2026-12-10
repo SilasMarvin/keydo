@@ -769,7 +769,7 @@ mod tests {
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::event::Event;
+    use keydo_core::event::AnyEvent;
     use keydo_core::watch::WatchEvent;
     use keydo_core::watch::WatchSpec;
     use serde_json::json;
@@ -782,7 +782,7 @@ mod tests {
     /// Collects dispatched events so a test can assert on what reached the main loop.
     #[derive(Default)]
     struct Collector {
-        events: Mutex<Vec<Event>>,
+        events: Mutex<Vec<AnyEvent>>,
     }
 
     impl DispatchSink for Collector {

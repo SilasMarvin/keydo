@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
+use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
@@ -14,7 +14,6 @@ use keydo_core::movement::Movement;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_widget_action_in;
 use keydo_core::selection::Selection;
-use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::Labels;
@@ -23,7 +22,7 @@ use crate::labels::Target;
 
 pub struct JumpToWord;
 
-impl KeydoAction for JumpToWord {
+impl Action for JumpToWord {
     const ID: &'static str = "keydo_flash.jump_to_word";
     const TITLE: &'static str = "Jump To Word";
     const DESCRIPTION: &'static str =
@@ -39,13 +38,13 @@ fn jump_to_word(
     editor: &mut Editor,
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     Ok(label_words(editor, ctx, Movement::Move))
 }
 
 pub struct ExtendToWord;
 
-impl KeydoAction for ExtendToWord {
+impl Action for ExtendToWord {
     const ID: &'static str = "keydo_flash.extend_to_word";
     const TITLE: &'static str = "Extend To Word";
     const DESCRIPTION: &'static str =
@@ -61,7 +60,7 @@ fn extend_to_word(
     editor: &mut Editor,
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     Ok(label_words(editor, ctx, Movement::Extend))
 }
 
@@ -89,9 +88,9 @@ impl Session {
         ctx: &mut CtxMut<'_, Of<Editor>>,
         chord: &KeyChord,
         behaviour: Movement,
-    ) -> Flow {
+    ) -> ClaimFlow {
         let flow = self.read(editor, ctx, chord, behaviour);
-        if flow == Flow::Done {
+        if flow == ClaimFlow::Release {
             editor.document.extensions_mut().remove::<Labels>();
         }
         flow
@@ -103,27 +102,27 @@ impl Session {
         ctx: &mut CtxMut<'_, Of<Editor>>,
         chord: &KeyChord,
         behaviour: Movement,
-    ) -> Flow {
+    ) -> ClaimFlow {
         let KeyCode::Char(key) = chord.code else {
-            return Flow::Done;
+            return ClaimFlow::Release;
         };
         // The words are not where they were once the text has changed.
         let moved = editor.document.buffer.read().history.mutation_epoch() != self.epoch;
         if moved || !chord.modifiers.is_empty() {
-            return Flow::Done;
+            return ClaimFlow::Release;
         }
         let Some(&first) = self.first.get() else {
             if !self.targets.iter().any(|target| target.label[0] == key) {
-                return Flow::Done;
+                return ClaimFlow::Release;
             }
             // Only this claim sets it, and it gets here once.
             let _ = self.first.set(key);
-            return Flow::Continue;
+            return ClaimFlow::Continue;
         };
         if let Some(target) = self.targets.iter().find(|target| target.label == [first, key]) {
             go_to(editor, ctx, target, behaviour);
         }
-        Flow::Done
+        ClaimFlow::Release
     }
 }
 

@@ -3,9 +3,8 @@
 //! write — the live diff pipeline recomputes hunks off the resulting edit.
 
 use keydo_core::Tendril;
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
@@ -52,7 +51,7 @@ fn jump_to(editor: &mut Editor, doc_line: usize) {
 
 pub struct NextHunk;
 
-impl KeydoAction for NextHunk {
+impl Action for NextHunk {
     const ID: &'static str = "keydo_git.next_hunk";
     const TITLE: &'static str = "Next Hunk";
     const DESCRIPTION: &'static str = "Jump to the next changed hunk in the focused editor.";
@@ -67,7 +66,7 @@ fn next_hunk(
     editor: &mut Editor,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let (hunks, cursor) = hunks_and_cursor(editor);
     // First hunk below the cursor, wrapping to the first hunk overall.
     let target = hunks
@@ -84,7 +83,7 @@ fn next_hunk(
 
 pub struct PrevHunk;
 
-impl KeydoAction for PrevHunk {
+impl Action for PrevHunk {
     const ID: &'static str = "keydo_git.prev_hunk";
     const TITLE: &'static str = "Previous Hunk";
     const DESCRIPTION: &'static str = "Jump to the previous changed hunk in the focused editor.";
@@ -99,7 +98,7 @@ fn prev_hunk(
     editor: &mut Editor,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let (hunks, cursor) = hunks_and_cursor(editor);
     // Last hunk above the cursor, wrapping to the last hunk overall.
     let target = hunks
@@ -116,7 +115,7 @@ fn prev_hunk(
 
 pub struct ResetHunk;
 
-impl KeydoAction for ResetHunk {
+impl Action for ResetHunk {
     const ID: &'static str = "keydo_git.reset_hunk";
     const TITLE: &'static str = "Reset Hunk";
     const DESCRIPTION: &'static str =
@@ -132,7 +131,7 @@ fn reset_hunk(
     editor: &mut Editor,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     // Build the reverting transaction under a read lock, then apply it after dropping the
     // lock (`apply_change` takes a write lock internally). `Transaction::change` owns its
     // changeset, so it outlives the borrow of the rope.

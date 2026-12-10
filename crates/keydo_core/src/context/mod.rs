@@ -53,7 +53,7 @@ use crate::buffer::store::BufferStore;
 use crate::buffer::store::RemoveBufferError;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
-use crate::event::KeydoEvent;
+use crate::event::Event;
 use crate::extensions::Extensions;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
@@ -803,7 +803,7 @@ impl<S: Windowed> CtxMut<'_, S> {
     }
 
     /// Sends a window event to this window, after this call.
-    pub fn dispatch_here<E: KeydoEvent<Scope = InWindow>>(&self, payload: E::Payload) {
+    pub fn dispatch_here<E: Event<Scope = InWindow>>(&self, payload: E::Payload) {
         self.dispatch().dispatch_in::<E>(self.window_id(), payload);
     }
 }

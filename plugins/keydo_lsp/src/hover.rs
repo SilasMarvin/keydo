@@ -3,19 +3,16 @@
 use gen_lsp_types::HoverParams;
 use gen_lsp_types::HoverRequest;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::attachment::Lifetime;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mode::register_mode;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
@@ -33,7 +30,7 @@ use crate::wire::markup::hover_text;
 /// Every server asked has answered a hover request.
 pub(crate) struct HoverResolved;
 
-impl KeydoEvent for HoverResolved {
+impl Event for HoverResolved {
     type Payload = ResolvedHover;
     type Scope = InWindow;
 }
@@ -63,7 +60,7 @@ pub(crate) fn first_with_content(answers: &[(ServerKey, Option<String>)]) -> Opt
 
 pub struct Hover;
 
-impl KeydoAction for Hover {
+impl Action for Hover {
     const ID: &'static str = "keydo_lsp.hover";
     const TITLE: &'static str = "Hover";
     const DESCRIPTION: &'static str =
@@ -89,7 +86,7 @@ register_mode! {
 
 pub struct ScrollHoverDown;
 
-impl KeydoAction for ScrollHoverDown {
+impl Action for ScrollHoverDown {
     const ID: &'static str = "keydo_lsp.scroll_hover_down";
     const TITLE: &'static str = "Scroll Hover Down";
     const DESCRIPTION: &'static str = "Scroll the hover panel down half its height.";
@@ -103,7 +100,7 @@ register_widget_action_in!(ScrollHoverDown, HoverPopup, panel::HoverPanel::scrol
 
 pub struct ScrollHoverUp;
 
-impl KeydoAction for ScrollHoverUp {
+impl Action for ScrollHoverUp {
     const ID: &'static str = "keydo_lsp.scroll_hover_up";
     const TITLE: &'static str = "Scroll Hover Up";
     const DESCRIPTION: &'static str = "Scroll the hover panel up half its height.";
@@ -118,7 +115,6 @@ register_widget_action_in!(ScrollHoverUp, HoverPopup, panel::HoverPanel::scroll_
 /// The panel the answer is shown in.
 pub mod panel {
     use keydo_core::action::WidgetActionOutcome;
-    use keydo_core::action::WidgetActionResult;
     use keydo_core::buffer::BufferId;
     use keydo_core::context::Ctx;
     use keydo_core::context::CtxMut;
@@ -164,7 +160,7 @@ pub mod panel {
             &mut self,
             _: &(),
             _: &mut CtxMut<'_, Of<Self>>,
-        ) -> WidgetActionResult<Self> {
+        ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.scroll_by_half(ScrollDirection::Down);
             Ok(WidgetActionOutcome::Done)
         }
@@ -173,7 +169,7 @@ pub mod panel {
             &mut self,
             _: &(),
             _: &mut CtxMut<'_, Of<Self>>,
-        ) -> WidgetActionResult<Self> {
+        ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.scroll_by_half(ScrollDirection::Up);
             Ok(WidgetActionOutcome::Done)
         }
@@ -427,19 +423,19 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::Hover, window_id);
         let Some(anchor) = ctx.focused_widget().typed::<Editor>() else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let Some(editor) = ctx.read(anchor.handle()) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let (buffer_id, at) = Self::selected_in(editor);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let params = HoverParams {
             text_document_position_params: tracked.at(at.position),
@@ -466,7 +462,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedHover,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let gathered = &resolved.gathered;
         if !self.take_gathered(Feature::Hover, ctx.window_id(), gathered.id) {
             return Ok(());

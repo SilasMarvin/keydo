@@ -36,29 +36,38 @@ use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 pub use crate::register_action;
 pub use crate::register_widget_action_in;
-use crate::tui::widget::Flow;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
 
-type KeyClaimHandler<W> = Box<dyn FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> Flow + Send>;
+type KeyClaimHandler<W> =
+    Box<dyn FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> ClaimFlow + Send>;
+
+/// Whether a key claim keeps the keystream after the key it was handed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ClaimFlow {
+    /// Hand it the next key too.
+    Continue,
+    /// Give the keystream back to the keymap.
+    Release,
+}
 
 /// What a successful **widget** action handler tells the runner to do next.
 pub enum WidgetActionOutcome<W: Focusable> {
     /// The handler finished; nothing more to do.
     Done,
     /// Claim the keystream: the closure is handed each subsequent key (with the
-    /// focused `&mut W`) until it returns [`Flow::Done`]. Build it with
+    /// focused `&mut W`) until it returns [`ClaimFlow::Release`]. Build it with
     /// [`claim`](Self::claim).
     ClaimKeys(KeyClaimHandler<W>),
 }
 
 impl<W: Focusable> WidgetActionOutcome<W> {
     /// Claim the keystream with a closure operating on the focused `&mut W`.
-    /// Releases automatically (with [`Flow::Done`]) if focus moves to a
+    /// Releases automatically (with [`ClaimFlow::Release`]) if focus moves to a
     /// different widget type before the next key.
     pub fn claim(
-        f: impl FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> Flow + Send + 'static,
+        f: impl FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> ClaimFlow + Send + 'static,
     ) -> Self {
         Self::ClaimKeys(Box::new(f))
     }
@@ -77,21 +86,9 @@ impl<W: Focusable> WidgetActionOutcome<W> {
 pub enum ErasedWidgetActionOutcome {
     /// The handler finished; nothing more to do.
     Done,
-    /// Claim the keystream with this handler until it returns [`Flow::Done`].
+    /// Claim the keystream with this handler until it returns [`ClaimFlow::Release`].
     ClaimKeys(KeyClaim),
 }
-
-/// Result of a widget action handler: a [`WidgetActionOutcome`] on success.
-pub type WidgetActionResult<W> = anyhow::Result<WidgetActionOutcome<W>>;
-
-/// What a successful **plugin** action handler tells the runner to do next.
-pub enum PluginActionOutcome {
-    /// The handler finished; nothing more to do.
-    Done,
-}
-
-/// Result of a plugin action handler: a [`PluginActionOutcome`] on success.
-pub type PluginActionResult = anyhow::Result<PluginActionOutcome>;
 
 mod invocation;
 mod macros;
@@ -210,7 +207,7 @@ pub type ActionParamsDecoder =
     fn(serde_json::Value) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
-pub trait KeydoAction: Send + Sync + 'static {
+pub trait Action: Send + Sync + 'static {
     const ID: &'static str;
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
@@ -268,7 +265,7 @@ impl<W: crate::tui::widget::Focusable> WidgetTargetOf for WidgetTarget<W> {
     type Widget = W;
 }
 
-pub trait WidgetActionIn<M: Mode>: KeydoAction {}
+pub trait WidgetActionIn<M: Mode>: Action {}
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]

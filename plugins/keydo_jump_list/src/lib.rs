@@ -17,7 +17,6 @@ use keydo_core::keymap::LayerId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowClosed;
@@ -233,7 +232,7 @@ fn release(buffers: &BufferReads, jumps: Vec<Jump>) {
 }
 
 /// Removes the marks a closed window's list still held, since dropping the list leaves them.
-fn forget_window(window: &WindowId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
+fn forget_window(window: &WindowId, ctx: &mut CtxMut<'_, Global>) -> anyhow::Result<()> {
     for buffer in ctx.buffers().values() {
         let mut guard = buffer.write();
         if guard.marks.get::<Jumps>().is_some() {
@@ -246,7 +245,7 @@ fn forget_window(window: &WindowId, ctx: &mut CtxMut<'_, Global>) -> PluginResul
 pub struct JumpListPlugin;
 
 impl Plugin for JumpListPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowClosed>().call(forget_window);
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_jump_list.defaults"), 10);

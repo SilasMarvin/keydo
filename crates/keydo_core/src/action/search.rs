@@ -329,9 +329,9 @@ impl ActionSearch {
 
 #[cfg(test)]
 mod tests {
+    use crate::action::Action;
     use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
-    use crate::action::KeydoAction;
     use crate::action::PluginTarget;
     use crate::plugin::Plugin;
 
@@ -340,7 +340,7 @@ mod tests {
     impl Plugin for TestPlugin {}
 
     struct ActFileSearch;
-    impl KeydoAction for ActFileSearch {
+    impl Action for ActFileSearch {
         const ID: &'static str = "keydo_file_search.open";
         const TITLE: &'static str = "Open File Search";
         const DESCRIPTION: &'static str = "Open the file search panel";
@@ -349,7 +349,7 @@ mod tests {
         type Target = PluginTarget<TestPlugin>;
     }
     struct ActCommand;
-    impl KeydoAction for ActCommand {
+    impl Action for ActCommand {
         const ID: &'static str = "keydo_command_palette.open";
         const TITLE: &'static str = "Open Command Palette";
         const DESCRIPTION: &'static str = "Open the command palette";
@@ -358,7 +358,7 @@ mod tests {
         type Target = PluginTarget<TestPlugin>;
     }
     struct ActMove;
-    impl KeydoAction for ActMove {
+    impl Action for ActMove {
         const ID: &'static str = "keydo_simple_movement.move_line_down";
         const TITLE: &'static str = "Move Line Down";
         const DESCRIPTION: &'static str = "Move the cursor down one line";
@@ -367,7 +367,7 @@ mod tests {
         type Target = PluginTarget<TestPlugin>;
     }
     struct ActHidden;
-    impl KeydoAction for ActHidden {
+    impl Action for ActHidden {
         const ID: &'static str = "keydo_internal.hidden";
         const TITLE: &'static str = "Hidden Action";
         const DESCRIPTION: &'static str = "Not searchable";

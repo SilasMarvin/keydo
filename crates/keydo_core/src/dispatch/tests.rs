@@ -11,7 +11,7 @@ use crate::test::runtime::Timers;
 /// Named in the order it is heard.
 struct Told;
 
-impl KeydoEvent for Told {
+impl Event for Told {
     type Payload = &'static str;
     type Scope = Global;
 }

@@ -4,7 +4,6 @@ use clap::Parser;
 use clap::ValueEnum;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
@@ -69,7 +68,7 @@ pub fn open_selected(
     picker_widget: &mut FileSearchPickerWidget,
     payload: &ParsedActionParams<OpenFileSearchSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<FileSearchPickerWidget>>,
-) -> WidgetActionResult<FileSearchPickerWidget> {
+) -> anyhow::Result<WidgetActionOutcome<FileSearchPickerWidget>> {
     let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {

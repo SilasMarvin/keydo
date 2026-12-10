@@ -67,15 +67,12 @@ pub enum Lifetime {
     UntilDetached,
 }
 
-/// Result of an attachment action handler.
-pub type AttachmentActionResult = anyhow::Result<AttachmentFlow>;
-
 type AttachmentActionFn = Arc<
     dyn for<'t> Fn(
             &mut dyn Any,
             Target<'t, Focus>,
             &(dyn Any + Send + Sync),
-        ) -> AttachmentActionResult
+        ) -> anyhow::Result<AttachmentFlow>
         + Send
         + Sync,
 >;
@@ -285,7 +282,7 @@ macro_rules! register_attachment_action {
     ($action:ty, $handler:path) => {
         #[allow(non_upper_case_globals)]
         const _: () = {
-            type __Attachment = <<$action as $crate::action::KeydoAction>::Target as $crate::attachment::AttachmentTargetOf>::Attachment;
+            type __Attachment = <<$action as $crate::action::Action>::Target as $crate::attachment::AttachmentTargetOf>::Attachment;
             type __Widget = <__Attachment as $crate::attachment::Attachment>::Widget;
 
             $crate::action::__inventory::submit! {
@@ -295,16 +292,16 @@ macro_rules! register_attachment_action {
                             |attachment: &mut dyn ::std::any::Any,
                              widget: $crate::context::Target<'_, $crate::tui::widget::Focus>,
                              payload: &(dyn ::std::any::Any + Send + Sync)| {
-                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::KeydoAction>::Params>() else {
+                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::Action>::Params>() else {
                                     return Err($crate::action::__anyhow::anyhow!(
                                         "Action payload type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
+                                        <$action as $crate::action::Action>::ID
                                     ));
                                 };
                                 let Some(attachment) = attachment.downcast_mut::<__Attachment>() else {
                                     return Err($crate::action::__anyhow::anyhow!(
                                         "Attachment type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
+                                        <$action as $crate::action::Action>::ID
                                     ));
                                 };
                                 let ran = widget.run::<__Widget, _>(|widget, ctx| {
@@ -312,7 +309,7 @@ macro_rules! register_attachment_action {
                                 });
                                 ran.unwrap_or_else(|| Err($crate::action::__anyhow::anyhow!(
                                     "Widget type mismatch for {}",
-                                    <$action as $crate::action::KeydoAction>::ID
+                                    <$action as $crate::action::Action>::ID
                                 )))
                             },
                         ));

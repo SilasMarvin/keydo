@@ -7,10 +7,9 @@ use std::path::PathBuf;
 use gen_lsp_types::Position;
 use gen_lsp_types::TextEdit;
 use keydo_core::Tendril;
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
@@ -20,15 +19,13 @@ use keydo_core::buffer::store::canonical;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::Of;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::line_ending::auto_detect_line_ending;
 use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow;
 // `clap::Parser` derives expand to `clap::` paths, so the crate has to be nameable here.
 use keydo_core::plugin::deps::clap;
 use keydo_core::selection::Selection;
@@ -168,7 +165,7 @@ pub(crate) struct ResolvedEdit {
 /// A server asked the client to make an edit, which is what running one of its commands comes to.
 pub(crate) struct EditRequested;
 
-impl KeydoEvent for EditRequested {
+impl Event for EditRequested {
     type Payload = ResolvedEdit;
     type Scope = Global;
 }
@@ -189,7 +186,7 @@ pub(crate) struct ApplyEditsArgs {
     pub(crate) snippet: bool,
 }
 
-impl KeydoAction for ApplyEdits {
+impl Action for ApplyEdits {
     const ID: &'static str = "keydo_lsp.apply_edits";
     const TITLE: &'static str = "Apply Workspace Edits";
     const DESCRIPTION: &'static str =
@@ -318,7 +315,7 @@ fn apply_edits(
     editor: &mut Editor,
     payload: &ParsedActionParams<ApplyEditsArgs>,
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     // Planned under a read lock and applied after it drops: `apply_change` takes a write lock.
     let planned = {
         let guard = editor.document.buffer.read();
@@ -420,7 +417,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedEdit,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         self.answer_edit(resolved, ctx);
         Ok(())
     }

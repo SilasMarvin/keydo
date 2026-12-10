@@ -7,8 +7,8 @@ use std::time::Instant;
 use crate::action::ActionInvocation;
 use crate::context::Global;
 use crate::context::InWindow;
+use crate::event::AnyEvent;
 use crate::event::Event;
-use crate::event::KeydoEvent;
 use crate::server::ServerAction;
 use crate::settings::SettingChange;
 use crate::window::WindowId;
@@ -18,7 +18,7 @@ use crate::window::WindowId;
 #[derive(Debug)]
 pub enum DispatchMessage {
     /// To whichever windows it says it is for.
-    Event(Event),
+    Event(AnyEvent),
     /// Runs in that window, and dropped once it has closed.
     Action { window_id: WindowId, invocation: ActionInvocation },
     /// Acts on that window, and dropped once it has closed.
@@ -35,7 +35,7 @@ pub enum DispatchMessage {
 #[derive(Debug)]
 pub struct Delayed {
     due: Instant,
-    event: Event,
+    event: AnyEvent,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -45,7 +45,7 @@ impl Delayed {
     }
 
     /// The event, unless its timer has been cancelled or dropped by now.
-    pub fn into_event(self) -> Option<Event> {
+    pub fn into_event(self) -> Option<AnyEvent> {
         (!self.cancelled.load(Ordering::Acquire)).then_some(self.event)
     }
 }
@@ -105,42 +105,38 @@ impl DispatchBus {
     }
 
     /// Dispatches an event to every window's widgets, and once to plugins with no window.
-    pub fn dispatch_event<E: KeydoEvent<Scope = Global>>(&self, payload: E::Payload) {
-        self.sink.dispatch(DispatchMessage::Event(Event::new::<E>(payload)));
+    pub fn dispatch_event<E: Event<Scope = Global>>(&self, payload: E::Payload) {
+        self.sink.dispatch(DispatchMessage::Event(AnyEvent::new::<E>(payload)));
     }
 
     /// Dispatches an event to `window` only; dropped if it has closed by delivery.
-    pub fn dispatch_in<E: KeydoEvent<Scope = InWindow>>(
-        &self,
-        window: WindowId,
-        payload: E::Payload,
-    ) {
-        self.sink.dispatch(DispatchMessage::Event(Event::new_in::<E>(window, payload)));
+    pub fn dispatch_in<E: Event<Scope = InWindow>>(&self, window: WindowId, payload: E::Payload) {
+        self.sink.dispatch(DispatchMessage::Event(AnyEvent::new_in::<E>(window, payload)));
     }
 
     /// [`Self::dispatch_event`] once `delay` has passed, unless the returned timer is dropped
     /// first.
     ///
     /// Timers that come due at the same moment reach the loop in no promised order.
-    pub fn dispatch_event_after<E: KeydoEvent<Scope = Global>>(
+    pub fn dispatch_event_after<E: Event<Scope = Global>>(
         &self,
         delay: Duration,
         payload: E::Payload,
     ) -> Timer {
-        self.later(delay, Event::new::<E>(payload))
+        self.later(delay, AnyEvent::new::<E>(payload))
     }
 
     /// [`Self::dispatch_in`] once `delay` has passed, unless the returned timer is dropped first.
-    pub fn dispatch_in_after<E: KeydoEvent<Scope = InWindow>>(
+    pub fn dispatch_in_after<E: Event<Scope = InWindow>>(
         &self,
         window: WindowId,
         delay: Duration,
         payload: E::Payload,
     ) -> Timer {
-        self.later(delay, Event::new_in::<E>(window, payload))
+        self.later(delay, AnyEvent::new_in::<E>(window, payload))
     }
 
-    fn later(&self, delay: Duration, event: Event) -> Timer {
+    fn later(&self, delay: Duration, event: AnyEvent) -> Timer {
         let cancelled = Arc::new(AtomicBool::new(false));
         let timer = Timer { cancelled: Some(Arc::clone(&cancelled)) };
         // A delay past what an `Instant` can hold never comes due.

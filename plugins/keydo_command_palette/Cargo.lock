@@ -1149,6 +1149,7 @@ dependencies = [
 name = "keydo_command_palette"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "unicode-segmentation",
  "unicode-width 0.1.14",

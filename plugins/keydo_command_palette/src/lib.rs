@@ -2,16 +2,13 @@ use std::any::TypeId;
 use std::collections::HashMap;
 
 use keydo_core::Tendril;
+use keydo_core::action::Action;
 use keydo_core::action::ActionId;
 use keydo_core::action::ActionKind;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -29,7 +26,6 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -79,7 +75,7 @@ register_action!(ShowCommandPalette, CommandPalettePlugin::show);
 
 pub struct OpenCommandPalette;
 
-impl KeydoAction for OpenCommandPalette {
+impl Action for OpenCommandPalette {
     const ID: &'static str = "keydo_command_palette.open";
     const TITLE: &'static str = "Open Command Palette";
     const DESCRIPTION: &'static str = "Open the command palette widget.";
@@ -90,7 +86,7 @@ impl KeydoAction for OpenCommandPalette {
 
 pub struct ShowCommandPalette;
 
-impl KeydoAction for ShowCommandPalette {
+impl Action for ShowCommandPalette {
     const ID: &'static str = "keydo_command_palette.show";
     const TITLE: &'static str = "Show Command Palette";
     const DESCRIPTION: &'static str = "Show the command palette widget in the current window.";
@@ -102,7 +98,7 @@ impl KeydoAction for ShowCommandPalette {
 
 struct AcceptCommandPalette;
 
-impl KeydoAction for AcceptCommandPalette {
+impl Action for AcceptCommandPalette {
     const ID: &'static str = "keydo_command_palette.accept";
     const TITLE: &'static str = "Accept Command Palette";
     const DESCRIPTION: &'static str = "Execute the current command and close the palette.";
@@ -116,7 +112,7 @@ register_widget_action_in!(AcceptCommandPalette, CommandPaletteMode, CommandPale
 
 struct CompleteCommandPalette;
 
-impl KeydoAction for CompleteCommandPalette {
+impl Action for CompleteCommandPalette {
     const ID: &'static str = "keydo_command_palette.complete";
     const TITLE: &'static str = "Complete Command Palette";
     const DESCRIPTION: &'static str = "Complete the selected command palette action.";
@@ -134,7 +130,7 @@ register_widget_action_in!(
 
 struct NextCommandPaletteMatch;
 
-impl KeydoAction for NextCommandPaletteMatch {
+impl Action for NextCommandPaletteMatch {
     const ID: &'static str = "keydo_command_palette.next_match";
     const TITLE: &'static str = "Next Command Palette Match";
     const DESCRIPTION: &'static str = "Move selection to the next command palette match.";
@@ -152,7 +148,7 @@ register_widget_action_in!(
 
 struct PrevCommandPaletteMatch;
 
-impl KeydoAction for PrevCommandPaletteMatch {
+impl Action for PrevCommandPaletteMatch {
     const ID: &'static str = "keydo_command_palette.prev_match";
     const TITLE: &'static str = "Previous Command Palette Match";
     const DESCRIPTION: &'static str = "Move selection to the previous command palette match.";
@@ -255,7 +251,7 @@ impl CommandPaletteWidget {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let Some(action_id) = self.selected_action_id() else {
             ctx.dispatch()
                 .dispatch_event::<UserNotification>(Notification::error("No command to run."));
@@ -282,7 +278,7 @@ impl CommandPaletteWidget {
         &mut self,
         _payload: &(),
         _ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let max = self.matches.len();
         if max == 0 {
             return Ok(WidgetActionOutcome::Done);
@@ -295,7 +291,7 @@ impl CommandPaletteWidget {
         &mut self,
         _payload: &(),
         _ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         if self.selected > 0 {
             self.selected -= 1;
         }
@@ -306,7 +302,7 @@ impl CommandPaletteWidget {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         if self.apply_tab_completion() {
             self.update_matches(ctx.actions());
             self.selected = 0;
@@ -683,17 +679,17 @@ impl CommandPalettePlugin {
         Self
     }
 
-    fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_command_palette.show");
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
-    fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let origin = *ctx.origin();
         let origin_active = origin.active_widget.or(Some(ctx.focused_widget()));
         let attached: Vec<TypeId> = match (origin_active, ctx.window_by_id(origin.window_id)) {
@@ -702,14 +698,14 @@ impl CommandPalettePlugin {
         };
         let widget =
             CommandPaletteWidget::new(ctx.actions(), ctx.keymaps(), origin_active, &attached);
-        let widget_handle = ctx.set_main_focus::<CommandPaletteMode>(widget);
+        let widget_handle = ctx.set_main::<CommandPaletteMode>(widget);
         ctx.set_focus(widget_handle);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
 impl Plugin for CommandPalettePlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);
         layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");

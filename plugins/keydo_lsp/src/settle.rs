@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use tokio::task::JoinHandle;
 
 // Longer than the gap between keystrokes, short enough that the answers feel immediate.
@@ -13,7 +13,7 @@ const SETTLE_AFTER: Duration = Duration::from_millis(250);
 /// The editing has stopped. The payload is the generation this was armed at.
 pub struct Settled;
 
-impl KeydoEvent for Settled {
+impl Event for Settled {
     type Payload = u64;
     type Scope = Global;
 }
@@ -58,7 +58,7 @@ mod tests {
 
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::event::Event;
+    use keydo_core::event::AnyEvent;
 
     use super::*;
 
@@ -69,7 +69,7 @@ mod tests {
 
     impl DispatchSink for Collector {
         fn dispatch(&self, message: DispatchMessage) {
-            if let DispatchMessage::Event(Event { payload, .. }) = message
+            if let DispatchMessage::Event(AnyEvent { payload, .. }) = message
                 && let Some(generation) = payload.downcast_ref::<u64>()
             {
                 self.settled.lock().expect("not poisoned").push(*generation);

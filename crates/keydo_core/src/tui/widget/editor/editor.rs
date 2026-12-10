@@ -340,7 +340,7 @@ mod tests {
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
-    use crate::event::Event;
+    use crate::event::AnyEvent;
     use crate::input::TextIntent;
     use crate::keymap::default_leader_sequence;
     use crate::mode::ModeId;
@@ -362,7 +362,7 @@ mod tests {
     use crate::window::WindowId;
 
     /// The selection changes among `events`, as each selection and the version it is against.
-    fn moves(events: Vec<Event>) -> Vec<(Selection, u64)> {
+    fn moves(events: Vec<AnyEvent>) -> Vec<(Selection, u64)> {
         events
             .iter()
             .filter_map(|event| event.payload.downcast_ref::<SelectionChange>())

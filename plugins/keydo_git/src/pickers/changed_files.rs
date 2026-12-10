@@ -4,14 +4,11 @@
 use std::any::Any;
 use std::path::PathBuf;
 
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -113,7 +110,7 @@ fn open_selected(
     picker: &mut ChangedFilesWidget,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<ChangedFilesWidget>>,
-) -> WidgetActionResult<ChangedFilesWidget> {
+) -> anyhow::Result<WidgetActionOutcome<ChangedFilesWidget>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
@@ -133,7 +130,7 @@ fn open_selected(
 
 pub struct OpenChangedFiles;
 
-impl KeydoAction for OpenChangedFiles {
+impl Action for OpenChangedFiles {
     const ID: &'static str = "keydo_git.changed_files";
     const TITLE: &'static str = "Changed Files";
     const DESCRIPTION: &'static str =
@@ -148,13 +145,13 @@ register_action!(OpenChangedFiles, open_changed_files);
 fn open_changed_files(
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
-) -> PluginActionResult {
+) -> anyhow::Result<()> {
     spawn_float_picker(ctx, "keydo_git.show_changed_files", &params.params.base)
 }
 
 pub struct ShowChangedFiles;
 
-impl KeydoAction for ShowChangedFiles {
+impl Action for ShowChangedFiles {
     const ID: &'static str = "keydo_git.show_changed_files";
     const TITLE: &'static str = "Show Changed Files";
     const DESCRIPTION: &'static str = "Mount the changed-files picker in the current window.";
@@ -169,14 +166,14 @@ register_action!(ShowChangedFiles, show_changed_files);
 fn show_changed_files(
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
-) -> PluginActionResult {
+) -> anyhow::Result<()> {
     show(ctx, DiffBase::parse(&params.params.base));
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 pub struct OpenChangedFileSelection;
 
-impl KeydoAction for OpenChangedFileSelection {
+impl Action for OpenChangedFileSelection {
     const ID: &'static str = "keydo_git.open_changed_file";
     const TITLE: &'static str = "Open Changed File";
     const DESCRIPTION: &'static str = "Open the selected changed file in the originating window.";
@@ -190,7 +187,7 @@ register_widget_action_in!(OpenChangedFileSelection, ChangedFilesMode, open_sele
 
 pub struct NextChangedFile;
 
-impl KeydoAction for NextChangedFile {
+impl Action for NextChangedFile {
     const ID: &'static str = "keydo_git.changed_files.next";
     const TITLE: &'static str = "Next Changed File";
     const DESCRIPTION: &'static str = "Move selection down.";
@@ -204,7 +201,7 @@ register_widget_action_in!(NextChangedFile, ChangedFilesMode, ChangedFilesWidget
 
 pub struct PrevChangedFile;
 
-impl KeydoAction for PrevChangedFile {
+impl Action for PrevChangedFile {
     const ID: &'static str = "keydo_git.changed_files.prev";
     const TITLE: &'static str = "Previous Changed File";
     const DESCRIPTION: &'static str = "Move selection up.";
@@ -218,7 +215,7 @@ register_widget_action_in!(PrevChangedFile, ChangedFilesMode, ChangedFilesWidget
 
 pub struct CancelChangedFiles;
 
-impl KeydoAction for CancelChangedFiles {
+impl Action for CancelChangedFiles {
     const ID: &'static str = "keydo_git.changed_files.cancel";
     const TITLE: &'static str = "Cancel Changed Files";
     const DESCRIPTION: &'static str = "Close the picker.";

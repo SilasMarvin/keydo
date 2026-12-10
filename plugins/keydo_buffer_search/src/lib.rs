@@ -20,9 +20,8 @@
 //! widget (it has read access to the shared buffer), so reach is used purely as
 //! a selection setter and never needs to read anything back.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -34,7 +33,6 @@ use keydo_core::keymap::LayerId;
 use keydo_core::mode::register_mode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
@@ -266,7 +264,7 @@ impl SearchPrompt {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         // Only navigation writes the search register and jumps; transforms don't.
         if let PromptMode::Search(direction) = self.mode {
             let origin =
@@ -292,7 +290,7 @@ impl SearchPrompt {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let selection = self.origin_selection.clone();
         let view = self.origin_view;
         ctx.reach(self.editor, move |e| {
@@ -347,7 +345,7 @@ fn open(
     editor: &mut Editor,
     ctx: &mut CtxMut<'_, Of<Editor>>,
     mode: PromptMode,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let Some(area) = ctx.area() else {
         return Ok(WidgetActionOutcome::Done);
     };
@@ -447,7 +445,7 @@ macro_rules! editor_search_action {
     ($action:ident, $id:literal, $title:literal, $desc:literal, $handler:path) => {
         pub struct $action;
 
-        impl KeydoAction for $action {
+        impl Action for $action {
             const ID: &'static str = $id;
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
@@ -468,7 +466,7 @@ macro_rules! editor_handler {
             $ed: &mut Editor,
             _payload: &(),
             $ctx: &mut CtxMut<'_, Of<Editor>>,
-        ) -> WidgetActionResult<Editor> {
+        ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
             $body
         }
     };
@@ -578,7 +576,7 @@ editor_search_action!(
 // ---------------------------------------------------------------------------
 
 struct CommitSearch;
-impl KeydoAction for CommitSearch {
+impl Action for CommitSearch {
     const ID: &'static str = "keydo_buffer_search.commit";
     const TITLE: &'static str = "Commit Search";
     const DESCRIPTION: &'static str = "Confirm the search and close the prompt.";
@@ -590,7 +588,7 @@ impl KeydoAction for CommitSearch {
 register_widget_action_in!(CommitSearch, SearchMode, SearchPrompt::commit);
 
 struct CancelSearch;
-impl KeydoAction for CancelSearch {
+impl Action for CancelSearch {
     const ID: &'static str = "keydo_buffer_search.cancel";
     const TITLE: &'static str = "Cancel Search";
     const DESCRIPTION: &'static str = "Abort the search, restoring the original selection.";
@@ -608,7 +606,7 @@ register_widget_action_in!(CancelSearch, SearchMode, SearchPrompt::cancel);
 pub struct BufferSearchPlugin;
 
 impl Plugin for BufferSearchPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_buffer_search.defaults"), 0);
 

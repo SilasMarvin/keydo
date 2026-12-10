@@ -9,8 +9,7 @@ use snafu::location;
 use crate::context::CtxMut;
 use crate::context::Of;
 use crate::context::Taken;
-use crate::event::KeydoEvent;
-use crate::plugin::PluginResult;
+use crate::event::Event;
 use crate::tui::widget::Renderable;
 
 pub struct EventHandlerWithContext;
@@ -43,39 +42,42 @@ pub enum EventListenerError {
 }
 
 /// A widget's handler for `E`, with or without its context.
-pub trait EventHandler<E: KeydoEvent, W: Renderable, M>: Send + Sync + 'static {
+pub trait EventHandler<E: Event, W: Renderable, M>: Send + Sync + 'static {
     fn call(
         &self,
         widget: &mut W,
         payload: &E::Payload,
         ctx: &mut CtxMut<'_, Of<W>>,
-    ) -> PluginResult;
+    ) -> anyhow::Result<()>;
 }
 
-impl<E: KeydoEvent, W: Renderable, F> EventHandler<E, W, EventHandlerWithoutContext> for F
+impl<E: Event, W: Renderable, F> EventHandler<E, W, EventHandlerWithoutContext> for F
 where
-    F: Fn(&mut W, &E::Payload) -> PluginResult + Send + Sync + 'static,
+    F: Fn(&mut W, &E::Payload) -> anyhow::Result<()> + Send + Sync + 'static,
 {
     fn call(
         &self,
         widget: &mut W,
         payload: &E::Payload,
         _ctx: &mut CtxMut<'_, Of<W>>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         (self)(widget, payload)
     }
 }
 
-impl<E: KeydoEvent, W: Renderable, F> EventHandler<E, W, EventHandlerWithContext> for F
+impl<E: Event, W: Renderable, F> EventHandler<E, W, EventHandlerWithContext> for F
 where
-    F: Fn(&mut W, &E::Payload, &mut CtxMut<'_, Of<W>>) -> PluginResult + Send + Sync + 'static,
+    F: Fn(&mut W, &E::Payload, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<()>
+        + Send
+        + Sync
+        + 'static,
 {
     fn call(
         &self,
         widget: &mut W,
         payload: &E::Payload,
         ctx: &mut CtxMut<'_, Of<W>>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         (self)(widget, payload, ctx)
     }
 }
@@ -90,12 +92,12 @@ pub trait RunnableEventListener: Send + Sync + 'static {
     ) -> Result<(), EventListenerError>;
 }
 
-pub(crate) struct EventListenerWrapper<E: KeydoEvent, W: Renderable, M> {
+pub(crate) struct EventListenerWrapper<E: Event, W: Renderable, M> {
     pub(crate) _types: PhantomData<fn() -> (E, W)>,
     pub(crate) listener: Box<dyn EventHandler<E, W, M>>,
 }
 
-impl<E: KeydoEvent, W: Renderable, M: Send + Sync + 'static> RunnableEventListener
+impl<E: Event, W: Renderable, M: Send + Sync + 'static> RunnableEventListener
     for EventListenerWrapper<E, W, M>
 {
     fn handle_event(

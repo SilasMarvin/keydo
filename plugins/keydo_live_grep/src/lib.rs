@@ -11,12 +11,9 @@ use grep::searcher::SearcherBuilder;
 use grep_searcher::sinks::UTF8;
 use ignore::WalkBuilder;
 use ignore::WalkState;
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -29,7 +26,6 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core_actions::FilePosition;
@@ -63,7 +59,7 @@ register_mode! {
 // ── Actions ─────────────────────────────────────────────────────────────────
 
 pub struct OpenLiveGrep;
-impl KeydoAction for OpenLiveGrep {
+impl Action for OpenLiveGrep {
     const ID: &'static str = "keydo_live_grep.open";
     const TITLE: &'static str = "Open Live Grep";
     const DESCRIPTION: &'static str = "Open the live grep picker in a floating pane.";
@@ -74,7 +70,7 @@ impl KeydoAction for OpenLiveGrep {
 register_action!(OpenLiveGrep, LiveGrepPlugin::open);
 
 pub struct ShowLiveGrep;
-impl KeydoAction for ShowLiveGrep {
+impl Action for ShowLiveGrep {
     const ID: &'static str = "keydo_live_grep.show";
     const TITLE: &'static str = "Show Live Grep";
     const DESCRIPTION: &'static str = "Show the live grep picker in the current pane.";
@@ -86,7 +82,7 @@ impl KeydoAction for ShowLiveGrep {
 register_action!(ShowLiveGrep, LiveGrepPlugin::show);
 
 pub struct GrepOpenInCurrent;
-impl KeydoAction for GrepOpenInCurrent {
+impl Action for GrepOpenInCurrent {
     const ID: &'static str = "keydo_live_grep.open_in_current";
     const TITLE: &'static str = "Open Match in Current Pane";
     const DESCRIPTION: &'static str = "Open the selected grep match in the origin pane.";
@@ -98,7 +94,7 @@ impl KeydoAction for GrepOpenInCurrent {
 register_widget_action_in!(GrepOpenInCurrent, GrepPickerMode, open_in_current);
 
 pub struct GrepOpenInNewPane;
-impl KeydoAction for GrepOpenInNewPane {
+impl Action for GrepOpenInNewPane {
     const ID: &'static str = "keydo_live_grep.open_in_new_pane";
     const TITLE: &'static str = "Open Match in New Pane";
     const DESCRIPTION: &'static str = "Open the selected grep match in a new pane.";
@@ -110,7 +106,7 @@ impl KeydoAction for GrepOpenInNewPane {
 register_widget_action_in!(GrepOpenInNewPane, GrepPickerMode, open_in_new_pane);
 
 pub struct GrepCancel;
-impl KeydoAction for GrepCancel {
+impl Action for GrepCancel {
     const ID: &'static str = "keydo_live_grep.cancel";
     const TITLE: &'static str = "Cancel Grep";
     const DESCRIPTION: &'static str = "Cancel the picker.";
@@ -126,7 +122,7 @@ register_widget_action_in!(
 );
 
 pub struct GrepNext;
-impl KeydoAction for GrepNext {
+impl Action for GrepNext {
     const ID: &'static str = "keydo_live_grep.next";
     const TITLE: &'static str = "Next Grep Match";
     const DESCRIPTION: &'static str = "Move to next match.";
@@ -142,7 +138,7 @@ register_widget_action_in!(
 );
 
 pub struct GrepPrev;
-impl KeydoAction for GrepPrev {
+impl Action for GrepPrev {
     const ID: &'static str = "keydo_live_grep.prev";
     const TITLE: &'static str = "Previous Grep Match";
     const DESCRIPTION: &'static str = "Move to previous match.";
@@ -329,16 +325,16 @@ impl LiveGrepPlugin {
         Self
     }
 
-    fn open(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    fn open(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action").arg("keydo_live_grep.show");
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
-    fn show(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    fn show(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let root = ctx.active_root().to_path_buf();
         let dispatch = ctx.dispatch().clone();
 
@@ -394,12 +390,12 @@ impl LiveGrepPlugin {
             PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
 
         widget.open::<GrepPickerMode>(ctx);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
 impl Plugin for LiveGrepPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer = registrar
             .keymaps_mut()
             .push_layer(keydo_core::keymap::LayerId::new("keydo_live_grep.defaults"), 10);
@@ -416,7 +412,7 @@ pub fn open_in_current(
     picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
     _: &(),
     ctx: &mut CtxMut<'_, Of<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>>,
-) -> WidgetActionResult<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>> {
+) -> anyhow::Result<WidgetActionOutcome<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>> {
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
             std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
@@ -441,7 +437,7 @@ pub fn open_in_new_pane(
     picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
     _: &(),
     ctx: &mut CtxMut<'_, Of<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>>,
-) -> WidgetActionResult<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>> {
+) -> anyhow::Result<WidgetActionOutcome<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>> {
     if let Some(item) = picker_widget.selected_item() {
         let mut command = std::process::Command::new("kdc");
         command.add_server_arg(ctx.read_only());

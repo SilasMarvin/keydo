@@ -51,8 +51,8 @@ use crate::context::WindowAt;
 use crate::context::factory::CtxFactory;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchSink;
+use crate::event::AnyEvent;
 use crate::event::Event;
-use crate::event::KeydoEvent;
 use crate::extensions::Extensions;
 use crate::keymap::KeyChord;
 use crate::keymap::KeyScope;
@@ -179,14 +179,14 @@ pub enum WindowEventDispatchError {
 
 /// A window opened; it is the window the event is delivered in.
 pub struct WindowOpened;
-impl KeydoEvent for WindowOpened {
+impl Event for WindowOpened {
     type Payload = ();
     type Scope = InWindow;
 }
 
 pub struct WindowClosed;
 
-impl KeydoEvent for WindowClosed {
+impl Event for WindowClosed {
     type Payload = WindowId;
     type Scope = Global;
 }
@@ -408,7 +408,7 @@ impl Window {
     /// Hands `event` to this window's widgets; `Ok(true)` when one of them took it.
     pub fn dispatch_widget_event(
         &mut self,
-        event: &Event,
+        event: &AnyEvent,
         factory: &CtxFactory<'_>,
     ) -> (Result<bool, WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
         let mut all_ops: Vec<(WindowId, WindowOp)> = Vec::new();
@@ -422,7 +422,7 @@ impl Window {
 
     fn dispatch_input(
         &mut self,
-        event: &Event,
+        event: &AnyEvent,
         factory: &CtxFactory<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> bool {
@@ -460,7 +460,7 @@ impl Window {
     /// the ops each queues onto `all_ops`. `Ok(true)` when any listener ran.
     fn dispatch_listeners(
         &mut self,
-        event: &Event,
+        event: &AnyEvent,
         factory: &CtxFactory<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> Result<bool, WindowEventDispatchError> {
@@ -475,7 +475,7 @@ impl Window {
     fn run_listeners(
         &mut self,
         listeners: &[(WidgetId, Box<dyn RunnableEventListener>)],
-        event: &Event,
+        event: &AnyEvent,
         factory: &CtxFactory<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> Result<bool, WindowEventDispatchError> {
@@ -3071,8 +3071,8 @@ mod tests {
 
     /// A key event, which `input_target` routes to the focused widget without
     /// consulting the widget rects.
-    fn key_event(window_id: WindowId) -> Event {
-        Event::new_in::<TerminalEvent>(
+    fn key_event(window_id: WindowId) -> AnyEvent {
+        AnyEvent::new_in::<TerminalEvent>(
             window_id,
             TerminalInputEvent {
                 window_id,

@@ -6,9 +6,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use keydo_core::Tendril;
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::attachment::Attachment;
-use keydo_core::attachment::AttachmentActionResult;
 use keydo_core::attachment::AttachmentFlow;
 use keydo_core::attachment::AttachmentTarget;
 use keydo_core::attachment::Lifetime;
@@ -53,7 +52,7 @@ pub struct TabstopMark {
 
 pub struct NextTabstop;
 
-impl KeydoAction for NextTabstop {
+impl Action for NextTabstop {
     const ID: &'static str = "keydo_snippet.next_tabstop";
     const TITLE: &'static str = "Next Tabstop";
     const DESCRIPTION: &'static str = "Select the snippet's next tabstop.";
@@ -67,7 +66,7 @@ register_attachment_action!(NextTabstop, SnippetSession::next);
 
 pub struct PrevTabstop;
 
-impl KeydoAction for PrevTabstop {
+impl Action for PrevTabstop {
     const ID: &'static str = "keydo_snippet.prev_tabstop";
     const TITLE: &'static str = "Previous Tabstop";
     const DESCRIPTION: &'static str = "Select the snippet's previous tabstop.";
@@ -114,7 +113,7 @@ impl SnippetSession {
         editor: &mut Editor,
         _: &(),
         _: &mut CtxMut<'_, Of<Editor>>,
-    ) -> AttachmentActionResult {
+    ) -> anyhow::Result<AttachmentFlow> {
         Ok(self.go(editor, self.current + 1))
     }
 
@@ -123,7 +122,7 @@ impl SnippetSession {
         editor: &mut Editor,
         _: &(),
         _: &mut CtxMut<'_, Of<Editor>>,
-    ) -> AttachmentActionResult {
+    ) -> anyhow::Result<AttachmentFlow> {
         Ok(self.go(editor, self.current.saturating_sub(1)))
     }
 

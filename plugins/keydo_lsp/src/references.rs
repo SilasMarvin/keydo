@@ -11,19 +11,16 @@ use gen_lsp_types::ReferenceContext;
 use gen_lsp_types::ReferenceParams;
 use gen_lsp_types::ReferencesRequest;
 use gen_lsp_types::WorkDoneProgressParams;
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -48,7 +45,7 @@ use crate::wire::capabilities::Feature;
 /// Every server asked has answered a references request.
 pub(crate) struct ReferencesResolved;
 
-impl KeydoEvent for ReferencesResolved {
+impl Event for ReferencesResolved {
     type Payload = ResolvedReferences;
     type Scope = InWindow;
 }
@@ -174,7 +171,7 @@ fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
 
 pub struct FindReferences;
 
-impl KeydoAction for FindReferences {
+impl Action for FindReferences {
     const ID: &'static str = "keydo_lsp.find_references";
     const TITLE: &'static str = "Find References";
     const DESCRIPTION: &'static str = "List every place the symbol under the cursor is used.";
@@ -187,7 +184,7 @@ register_action!(FindReferences, crate::LspPlugin::find_references);
 
 pub(crate) struct OpenReferences;
 
-impl KeydoAction for OpenReferences {
+impl Action for OpenReferences {
     const ID: &'static str = "keydo_lsp.open_references";
     const TITLE: &'static str = "Open References";
     const DESCRIPTION: &'static str = "Open the references picker in a floating client.";
@@ -201,7 +198,7 @@ register_action!(OpenReferences, crate::LspPlugin::open_references);
 
 pub(crate) struct ShowReferences;
 
-impl KeydoAction for ShowReferences {
+impl Action for ShowReferences {
     const ID: &'static str = "keydo_lsp.show_references";
     const TITLE: &'static str = "Show References";
     const DESCRIPTION: &'static str = "Mount the references picker in the current window.";
@@ -214,13 +211,13 @@ impl KeydoAction for ShowReferences {
 register_action!(ShowReferences, crate::LspPlugin::show_references);
 
 /// Launches the floating client that will run [`ShowReferences`].
-pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, batch: u64) -> PluginActionResult {
+pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, batch: u64) -> anyhow::Result<()> {
     picker::spawn_float(ctx, format!("{} {batch}", ShowReferences::ID))
 }
 
 pub(crate) struct OpenReferenceSelection;
 
-impl KeydoAction for OpenReferenceSelection {
+impl Action for OpenReferenceSelection {
     const ID: &'static str = "keydo_lsp.references.open";
     const TITLE: &'static str = "Open Reference";
     const DESCRIPTION: &'static str = "Jump to the selected reference in the originating window.";
@@ -234,7 +231,7 @@ register_widget_action_in!(OpenReferenceSelection, ReferencesMode, picker::open_
 
 pub(crate) struct NextReference;
 
-impl KeydoAction for NextReference {
+impl Action for NextReference {
     const ID: &'static str = "keydo_lsp.references.next";
     const TITLE: &'static str = "Next Reference";
     const DESCRIPTION: &'static str = "Move selection down.";
@@ -248,7 +245,7 @@ register_widget_action_in!(NextReference, ReferencesMode, ReferencesWidget::sele
 
 pub(crate) struct PrevReference;
 
-impl KeydoAction for PrevReference {
+impl Action for PrevReference {
     const ID: &'static str = "keydo_lsp.references.prev";
     const TITLE: &'static str = "Previous Reference";
     const DESCRIPTION: &'static str = "Move selection up.";
@@ -262,7 +259,7 @@ register_widget_action_in!(PrevReference, ReferencesMode, ReferencesWidget::sele
 
 pub(crate) struct CancelReferences;
 
-impl KeydoAction for CancelReferences {
+impl Action for CancelReferences {
     const ID: &'static str = "keydo_lsp.references.cancel";
     const TITLE: &'static str = "Cancel References";
     const DESCRIPTION: &'static str = "Close the picker.";
@@ -280,18 +277,18 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::References, window_id);
         let Some(buffer_id) = ctx.active_buffer_id() else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let params = ReferenceParams {
             // The declaration is one of the places the symbol is.
@@ -318,7 +315,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedReferences,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let gathered = &resolved.gathered;
         if !self.take_gathered(Feature::References, ctx.window_id(), gathered.id) {
             return Ok(());
@@ -340,7 +337,7 @@ impl LspPlugin {
         title: String,
         targets: Vec<Target>,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let batch = self.references.park(ParkedLocations { title, targets });
         let request =
             ActionRequest::typed_plugin::<OpenReferences, _>(picker::BatchArgs { batch })?;
@@ -353,7 +350,7 @@ impl LspPlugin {
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         spawn_float(ctx.read_only(), payload.params.batch)
     }
 
@@ -362,12 +359,12 @@ impl LspPlugin {
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let Some(parked) = self.references.claim(payload.params.batch) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         mount(ctx, &parked.title, parked.targets);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 

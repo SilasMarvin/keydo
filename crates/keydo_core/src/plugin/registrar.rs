@@ -12,24 +12,22 @@ use ahash::HashMap;
 use snafu::ResultExt;
 use snafu::location;
 
+use crate::action::Action;
 use crate::action::ActionId;
 use crate::action::ActionRegistryBuilder;
-use crate::action::KeydoAction;
-use crate::action::PluginActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
 use crate::context::InWindow;
 use crate::context::scope::EventSealed;
-use crate::event::KeydoEvent;
+use crate::event::Event;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
 use crate::plugin::Plugin;
 use crate::plugin::PluginActionRegistration;
 use crate::plugin::PluginDispatchError;
-use crate::plugin::PluginResult;
 use crate::plugin::handler::ActionHandler;
 use crate::plugin::handler::EventHandler;
 use crate::tui::widget::document::decoration::DecorationProvider;
@@ -45,7 +43,7 @@ pub struct EventBinder<'r, 's, P, E> {
     _marker: PhantomData<E>,
 }
 
-impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
+impl<'r, 's, P: Plugin, E: Event> EventBinder<'r, 's, P, E> {
     /// Registers the specific handler for this event.
     ///
     /// The handler can be a closure or function with one of four signatures:
@@ -124,7 +122,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.layouts.register(Box::new(provider));
     }
 
-    pub fn register_inventory_actions(&mut self) -> PluginResult
+    pub fn register_inventory_actions(&mut self) -> anyhow::Result<()>
     where
         P: 'static,
     {
@@ -137,9 +135,9 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         Ok(())
     }
 
-    pub fn register_action<A, H, M>(&mut self, handler: H) -> PluginResult
+    pub fn register_action<A, H, M>(&mut self, handler: H) -> anyhow::Result<()>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
@@ -152,14 +150,14 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
-    pub fn on<'r, E: KeydoEvent>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
+    pub fn on<'r, E: Event>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }
     }
 
     /// Internal helper to register the actual handler logic.
     fn register_handler<E, H, M>(&mut self, handler: H)
     where
-        E: KeydoEvent,
+        E: Event,
         E::Payload: Send + Sync + 'static,
         H: EventHandler<P, E, M> + 'static,
     {
@@ -186,9 +184,9 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.listeners.entry(event_type).or_default().push(trampoline);
     }
 
-    pub fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult
+    pub fn register_typed_action<A, H, M>(&mut self, handler: H) -> anyhow::Result<()>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
@@ -200,7 +198,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         handler: H,
     ) -> Result<(), PluginDispatchError>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
@@ -214,7 +212,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             move |plugin: &mut P,
                   payload: &(dyn Any + Send + Sync),
                   ctx: &mut CtxMut<'_, InWindow>|
-                  -> Result<PluginActionOutcome, PluginDispatchError> {
+                  -> Result<(), PluginDispatchError> {
                 let Some(payload) = payload.downcast_ref::<A::Params>() else {
                     return Err(PluginDispatchError::ActionPayloadMismatch {
                         action_id,
@@ -249,13 +247,11 @@ mod tests {
     use std::any::TypeId;
     use std::sync::Arc;
 
+    use crate::action::Action;
     use crate::action::ActionId;
     use crate::action::ActionKind;
     use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
-    use crate::action::KeydoAction;
-    use crate::action::PluginActionOutcome;
-    use crate::action::PluginActionResult;
     use crate::action::PluginTarget;
     use crate::context::CtxMut;
     use crate::context::InWindow;
@@ -267,7 +263,7 @@ mod tests {
     impl Plugin for CountingPlugin {}
 
     struct CountingAction;
-    impl KeydoAction for CountingAction {
+    impl Action for CountingAction {
         const ID: &'static str = "test.counting.action";
         const TITLE: &'static str = "Counting Action";
         const DESCRIPTION: &'static str = "Owned by CountingPlugin.";
@@ -310,7 +306,7 @@ mod tests {
                 |_plugin: &mut CountingPlugin,
                  _payload: &(),
                  _ctx: &mut CtxMut<'_, InWindow>|
-                 -> PluginActionResult { Ok(PluginActionOutcome::Done) },
+                 -> anyhow::Result<()> { Ok(()) },
             )
             .unwrap();
         drop(registrar);

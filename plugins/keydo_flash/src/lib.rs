@@ -18,7 +18,6 @@ use keydo_core::extensions::Extensible;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::plugin::deps::ratatui::style::Style;
@@ -114,7 +113,7 @@ fn label_style(theme: &Theme) -> Style {
 pub struct FlashPlugin;
 
 impl Plugin for FlashPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.register_decoration(LabelProvider);
         Ok(())
     }

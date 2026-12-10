@@ -2,6 +2,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use keydo::Error;
 use keydo::Keydo;
 use keydo::LoggingConfig;
@@ -31,8 +32,6 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow::Context;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
@@ -324,14 +323,18 @@ fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
 struct SavedToastPlugin;
 
 impl Plugin for SavedToastPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<SavedBuffer>().call(Self::on_saved);
         Ok(())
     }
 }
 
 impl SavedToastPlugin {
-    fn on_saved(&mut self, buffer_id: &BufferId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
+    fn on_saved(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
         let buffer = buffer.read();
         let BufferSource::File { path, .. } = &buffer.source else { return Ok(()) };

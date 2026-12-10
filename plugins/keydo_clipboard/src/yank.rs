@@ -1,6 +1,5 @@
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
@@ -21,7 +20,7 @@ use crate::spawn;
 
 pub struct Yank;
 
-impl KeydoAction for Yank {
+impl Action for Yank {
     const ID: &'static str = "keydo_clipboard.yank";
     const TITLE: &'static str = "Yank";
     const DESCRIPTION: &'static str = "Copy the selection to keydo's yank register.";
@@ -34,7 +33,7 @@ register_widget_action_in!(Yank, *, yank_to_register);
 
 pub struct YankToSystemClipboard;
 
-impl KeydoAction for YankToSystemClipboard {
+impl Action for YankToSystemClipboard {
     const ID: &'static str = "keydo_clipboard.yank_to_system_clipboard";
     const TITLE: &'static str = "Yank To System Clipboard";
     const DESCRIPTION: &'static str = "Copy the selection to the system clipboard.";
@@ -47,7 +46,7 @@ register_widget_action_in!(YankToSystemClipboard, *, yank_to_system_clipboard);
 
 pub struct YankToSystemPrimary;
 
-impl KeydoAction for YankToSystemPrimary {
+impl Action for YankToSystemPrimary {
     const ID: &'static str = "keydo_clipboard.yank_to_system_primary";
     const TITLE: &'static str = "Yank To System Primary Selection";
     const DESCRIPTION: &'static str =
@@ -63,7 +62,7 @@ fn yank_to_register(
     editor: &mut Editor,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     yank_into_register(editor, &mut ctx.global_mut());
     Ok(WidgetActionOutcome::Done)
 }
@@ -72,7 +71,7 @@ fn yank_to_system_clipboard(
     editor: &mut Editor,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     yank_to_system(editor, ctx, ClipboardTarget::System);
     Ok(WidgetActionOutcome::Done)
 }
@@ -81,7 +80,7 @@ fn yank_to_system_primary(
     editor: &mut Editor,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     yank_to_system(editor, ctx, ClipboardTarget::Primary);
     Ok(WidgetActionOutcome::Done)
 }

@@ -9,8 +9,8 @@ macro_rules! register_widget_action_in {
             // Compile-time guardrails: ensure the action target maps to a widget type.
             fn _asserts()
             where
-                $action: $crate::action::KeydoAction,
-                <$action as $crate::action::KeydoAction>::Target: $crate::action::WidgetTargetOf,
+                $action: $crate::action::Action,
+                <$action as $crate::action::Action>::Target: $crate::action::WidgetTargetOf,
             {
             }
             let _ = _asserts;
@@ -18,9 +18,9 @@ macro_rules! register_widget_action_in {
             impl<M> $crate::action::WidgetActionIn<M> for $action
             where
                 M: $crate::mode::Mode<
-                    Widget = <<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget,
+                    Widget = <<$action as $crate::action::Action>::Target as $crate::action::WidgetTargetOf>::Widget,
                 >,
-                <$action as $crate::action::KeydoAction>::Target: $crate::action::WidgetTargetOf,
+                <$action as $crate::action::Action>::Target: $crate::action::WidgetTargetOf,
             {
             }
 
@@ -30,17 +30,17 @@ macro_rules! register_widget_action_in {
                         let trampoline = $crate::action::WidgetActionHandler(::std::sync::Arc::new(
                             move |widget: $crate::context::Target<'_, $crate::tui::widget::Focus>,
                                   payload: &(dyn ::std::any::Any + Send + Sync)| {
-                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::KeydoAction>::Params>() else {
+                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::Action>::Params>() else {
                                     return Err($crate::action::__anyhow::anyhow!(
                                         "Action payload type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
+                                        <$action as $crate::action::Action>::ID
                                     ));
                                 };
-                                type __Widget = <<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget;
+                                type __Widget = <<$action as $crate::action::Action>::Target as $crate::action::WidgetTargetOf>::Widget;
                                 // Pin the handler's outcome to the action's target widget so a
                                 // mismatched return type is a compile error, then erase for the runner.
                                 let ran = widget.run::<__Widget, _>(|widget, ctx| {
-                                    let outcome: $crate::action::WidgetActionResult<__Widget> =
+                                    let outcome: $crate::action::__anyhow::Result<$crate::action::WidgetActionOutcome<__Widget>> =
                                         $handler(widget, payload, ctx);
                                     outcome
                                 });
@@ -48,7 +48,7 @@ macro_rules! register_widget_action_in {
                                     Some(outcome) => Ok(outcome?.erase()),
                                     None => Err($crate::action::__anyhow::anyhow!(
                                         "Widget type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
+                                        <$action as $crate::action::Action>::ID
                                     )),
                                 }
                             },
@@ -59,7 +59,7 @@ macro_rules! register_widget_action_in {
                                 trampoline,
                                 vec![$crate::action::WidgetActionBinding {
                                     mode: None,
-                                    widget_type: ::std::any::TypeId::of::<<<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget>(),
+                                    widget_type: ::std::any::TypeId::of::<<<$action as $crate::action::Action>::Target as $crate::action::WidgetTargetOf>::Widget>(),
                                 }],
                             )?
                             ;
@@ -75,11 +75,11 @@ macro_rules! register_widget_action_in {
             // Compile-time guardrails: ensure the action, mode, and widget target types match.
             fn _asserts()
             where
-                $action: $crate::action::KeydoAction,
+                $action: $crate::action::Action,
                 $action: $crate::action::WidgetActionIn<$mode>,
-                <$action as $crate::action::KeydoAction>::Target: $crate::action::WidgetTargetOf,
+                <$action as $crate::action::Action>::Target: $crate::action::WidgetTargetOf,
                 $mode: $crate::mode::Mode<
-                    Widget = <<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget,
+                    Widget = <<$action as $crate::action::Action>::Target as $crate::action::WidgetTargetOf>::Widget,
                 >,
             {
             }
@@ -93,17 +93,17 @@ macro_rules! register_widget_action_in {
                         let trampoline = $crate::action::WidgetActionHandler(::std::sync::Arc::new(
                             move |widget: $crate::context::Target<'_, $crate::tui::widget::Focus>,
                                   payload: &(dyn ::std::any::Any + Send + Sync)| {
-                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::KeydoAction>::Params>() else {
+                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::Action>::Params>() else {
                                     return Err($crate::action::__anyhow::anyhow!(
                                         "Action payload type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
+                                        <$action as $crate::action::Action>::ID
                                     ));
                                 };
-                                type __Widget = <<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget;
+                                type __Widget = <<$action as $crate::action::Action>::Target as $crate::action::WidgetTargetOf>::Widget;
                                 // Pin the handler's outcome to the action's target widget so a
                                 // mismatched return type is a compile error, then erase for the runner.
                                 let ran = widget.run::<__Widget, _>(|widget, ctx| {
-                                    let outcome: $crate::action::WidgetActionResult<__Widget> =
+                                    let outcome: $crate::action::__anyhow::Result<$crate::action::WidgetActionOutcome<__Widget>> =
                                         $handler(widget, payload, ctx);
                                     outcome
                                 });
@@ -111,7 +111,7 @@ macro_rules! register_widget_action_in {
                                     Some(outcome) => Ok(outcome?.erase()),
                                     None => Err($crate::action::__anyhow::anyhow!(
                                         "Widget type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
+                                        <$action as $crate::action::Action>::ID
                                     )),
                                 }
                             },
@@ -145,13 +145,13 @@ macro_rules! register_action {
         const _: () = {
             fn _asserts()
             where
-                $action: $crate::action::KeydoAction,
-                <$action as $crate::action::KeydoAction>::Target: $crate::action::PluginTargetOf,
+                $action: $crate::action::Action,
+                <$action as $crate::action::Action>::Target: $crate::action::PluginTargetOf,
             {
             }
             let _ = _asserts;
             type __Plugin =
-                <<$action as $crate::action::KeydoAction>::Target as $crate::action::PluginTargetOf>::Plugin;
+                <<$action as $crate::action::Action>::Target as $crate::action::PluginTargetOf>::Plugin;
 
             $crate::plugin::__inventory::submit! {
                 $crate::plugin::PluginActionRegistration {

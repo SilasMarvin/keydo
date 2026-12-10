@@ -5,10 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use keydo_core::action::ActionRequest;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::Ctx;
@@ -73,14 +70,14 @@ pub(crate) struct BatchArgs {
 }
 
 /// Launches a floating client that will run `action`.
-pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, action: String) -> PluginActionResult {
+pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, action: String) -> anyhow::Result<()> {
     let mut command = Command::new("kdc");
     command.arg("--action");
     command.arg(action);
     command.add_server_arg(ctx);
     command.add_origin_window_arg(ctx);
     command.run_in_pane(ctx, LaunchMode::Float)?;
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 /// A row that stands for somewhere in a file to go.
@@ -107,7 +104,7 @@ pub(crate) fn open_selected<M, T>(
     picker: &mut PickerWidget<M, T>,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<PickerWidget<M, T>>>,
-) -> WidgetActionResult<PickerWidget<M, T>>
+) -> anyhow::Result<WidgetActionOutcome<PickerWidget<M, T>>>
 where
     M: PickerMatcher<T>,
     T: Located,

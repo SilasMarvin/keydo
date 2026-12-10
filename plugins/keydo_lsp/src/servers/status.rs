@@ -8,13 +8,13 @@ use std::sync::OnceLock;
 use std::sync::RwLock;
 
 use keydo_core::context::Global;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 
 /// A server changed state: started, finished loading, failed, or ended. Handlers forget servers
 /// that have gone, announce the buffers a newly ready one should hear about, and redraw.
 pub struct ServerStatusChanged;
 
-impl KeydoEvent for ServerStatusChanged {
+impl Event for ServerStatusChanged {
     type Payload = ();
     type Scope = Global;
 }

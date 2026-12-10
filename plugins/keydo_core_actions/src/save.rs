@@ -1,9 +1,6 @@
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -17,7 +14,7 @@ use crate::CoreActionsPlugin;
 
 pub struct SaveBuffer;
 
-impl KeydoAction for SaveBuffer {
+impl Action for SaveBuffer {
     const ID: &'static str = "keydo_core_actions.save_buffer";
     const TITLE: &'static str = "Save Buffer";
     const DESCRIPTION: &'static str = "Save the currently focused editor buffer.";
@@ -30,7 +27,7 @@ register_widget_action_in!(SaveBuffer, *, save_buffer);
 
 pub struct SaveAll;
 
-impl KeydoAction for SaveAll {
+impl Action for SaveAll {
     const ID: &'static str = "keydo_core_actions.save_all";
     const TITLE: &'static str = "Save All";
     const DESCRIPTION: &'static str = "Save every open file with unsaved changes.";
@@ -45,12 +42,12 @@ fn save_buffer(
     editor: &mut Editor,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     editor.document.save_buffer(ctx.dispatch().clone());
     Ok(WidgetActionOutcome::Done)
 }
 
-fn save_all(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+fn save_all(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
     let dispatch = ctx.dispatch().clone();
     let buffers = ctx.buffers().values();
     for buffer in buffers {
@@ -62,5 +59,5 @@ fn save_all(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult
             save::save_buffer(buffer, dispatch.clone());
         }
     }
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }

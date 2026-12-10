@@ -28,7 +28,6 @@ use snafu::Snafu;
 
 use crate::action::ActionId;
 use crate::action::ActionRegistryError;
-use crate::action::PluginActionOutcome;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
 use crate::context::InWindow;
@@ -45,7 +44,7 @@ pub type ActionHandlerFn<P> = Box<
             &mut P,
             &(dyn Any + Send + Sync),
             &mut CtxMut<'_, InWindow>,
-        ) -> Result<PluginActionOutcome, PluginDispatchError>
+        ) -> Result<(), PluginDispatchError>
         + Send
         + Sync,
 >;
@@ -55,13 +54,11 @@ pub type ActionHandlerFn<P> = Box<
 /// trampolines for the matching plugin type.
 pub struct PluginActionRegistration {
     pub plugin: TypeId,
-    pub register: fn(*mut ()) -> PluginResult,
+    pub register: fn(*mut ()) -> anyhow::Result<()>,
 }
 
 inventory::collect!(PluginActionRegistration);
 pub use inventory as __inventory;
-
-pub type PluginResult = anyhow::Result<()>;
 
 /// Reasons a `PluginWrapper`'s dispatch trampoline might fail.
 #[derive(Debug, Snafu)]
@@ -113,7 +110,10 @@ pub enum PluginDispatchError {
 pub trait Plugin: Sized + Send + Sync + 'static {
     /// Called when the plugin is being initialized.
     /// Use the registrar to subscribe to events, etc...
-    fn setup(&mut self, _registrar: &mut registrar::PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(
+        &mut self,
+        _registrar: &mut registrar::PluginRegistrar<'_, Self>,
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 }

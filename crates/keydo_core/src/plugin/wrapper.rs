@@ -8,7 +8,6 @@ use std::any::TypeId;
 use ahash::HashMap;
 
 use crate::action::ActionId;
-use crate::action::PluginActionOutcome;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
 use crate::context::InWindow;
@@ -37,7 +36,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> Result<PluginActionOutcome, PluginDispatchError>;
+    ) -> Result<(), PluginDispatchError>;
 }
 
 /// Wraps a concrete plugin instance and its listeners/action handlers.
@@ -82,7 +81,7 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> Result<PluginActionOutcome, PluginDispatchError> {
+    ) -> Result<(), PluginDispatchError> {
         let (_payload_type, handler) = self.action_handlers.get(action_id).unwrap_or_else(|| {
             unreachable!(
                 "handle_action called for an action this plugin does not own: {action_id:?}; \

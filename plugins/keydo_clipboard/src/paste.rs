@@ -1,7 +1,6 @@
 use keydo_core::Tendril;
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -50,7 +49,7 @@ macro_rules! paste_action {
     ($action:ident, $id:literal, $title:literal, $desc:literal, $source:expr, $placement:expr) => {
         pub struct $action;
 
-        impl KeydoAction for $action {
+        impl Action for $action {
             const ID: &'static str = $id;
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
@@ -64,7 +63,7 @@ macro_rules! paste_action {
                 editor: &mut Editor,
                 _payload: &(),
                 ctx: &mut CtxMut<'_, Of<Editor>>,
-            ) -> WidgetActionResult<Editor> {
+            ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
                 paste_from(editor, ctx, $source, $placement);
                 Ok(WidgetActionOutcome::Done)
             }

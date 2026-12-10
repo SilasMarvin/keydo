@@ -3,9 +3,8 @@
 //! The action reads the count prefix from the firing snapshot and calls
 //! the matching editor method. Both exit select mode after applying.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
@@ -18,7 +17,7 @@ use super::modes::exit_select_mode_if_active;
 /// Indent every selected line by the count prefix.
 pub struct IndentSelection;
 
-impl KeydoAction for IndentSelection {
+impl Action for IndentSelection {
     const ID: &'static str = "keydo_helix_movement.indent";
     const TITLE: &'static str = "Indent Selection";
     const DESCRIPTION: &'static str =
@@ -32,7 +31,7 @@ fn indent_handler(
     editor: &mut Editor,
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let amount = count(ctx.read_only());
     if editor.indent(amount, &ctx.config().editor, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
@@ -45,7 +44,7 @@ register_widget_action_in!(IndentSelection, *, indent_handler);
 /// Unindent every selected line by the count prefix.
 pub struct UnindentSelection;
 
-impl KeydoAction for UnindentSelection {
+impl Action for UnindentSelection {
     const ID: &'static str = "keydo_helix_movement.unindent";
     const TITLE: &'static str = "Unindent Selection";
     const DESCRIPTION: &'static str =
@@ -59,7 +58,7 @@ fn unindent_handler(
     editor: &mut Editor,
     _params: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let amount = count(ctx.read_only());
     if editor.unindent(amount, &ctx.config().editor, ctx.runtime()) {
         exit_select_mode_if_active(ctx);

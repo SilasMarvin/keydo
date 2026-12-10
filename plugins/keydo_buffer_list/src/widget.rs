@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use clap::Parser;
 use clap::ValueEnum;
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferLifetime;
@@ -23,7 +22,6 @@ use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
 use keydo_core::tui::widget::document::save;
 use keydo_core_actions::ShowBuffer;
 use keydo_core_actions::ShowBufferArgs;
@@ -94,7 +92,7 @@ pub(crate) fn relist<P>(
     picker: &mut BufferListPicker,
     _: &P,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
-) -> PluginResult {
+) -> anyhow::Result<()> {
     picker.replace_items(open_buffers(ctx.in_window()), |item| item.buffer_id);
     Ok(())
 }
@@ -122,7 +120,7 @@ pub fn open_selected(
     picker: &mut BufferListPicker,
     payload: &ParsedActionParams<OpenBufferListSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
-) -> WidgetActionResult<BufferListPicker> {
+) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker.selected_item() {
@@ -154,7 +152,7 @@ pub fn save_selected(
     picker: &mut BufferListPicker,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
-) -> WidgetActionResult<BufferListPicker> {
+) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::Done) };
     let Some(buffer) = ctx.buffers().get(item.buffer_id) else {
         return Ok(WidgetActionOutcome::Done);
@@ -171,7 +169,7 @@ pub fn close_selected(
     picker: &mut BufferListPicker,
     payload: &ParsedActionParams<CloseBufferListSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
-) -> WidgetActionResult<BufferListPicker> {
+) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::Done) };
     if let Err(refused) = close(&mut ctx.global_mut(), item.buffer_id, payload.params.force) {
         let reason = match refused {

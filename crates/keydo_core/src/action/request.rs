@@ -4,9 +4,9 @@ use serde_json::Value;
 use snafu::ResultExt;
 use snafu::Snafu;
 
+use crate::action::Action;
 use crate::action::ActionInvocation;
 use crate::action::ActionRegistry;
-use crate::action::KeydoAction;
 use crate::action::WidgetTargetOf;
 use crate::action::metadata::ActionParamsError;
 use crate::action::registry::ActionRegistryError;
@@ -67,7 +67,7 @@ impl ActionRequest {
 
     pub fn typed_widget<A, P>(params: P) -> anyhow::Result<Self>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: WidgetTargetOf,
         A::Params: serde::Serialize,
         P: Into<A::Params>,
@@ -81,7 +81,7 @@ impl ActionRequest {
 
     pub fn typed_plugin<A, P>(params: P) -> anyhow::Result<Self>
     where
-        A: KeydoAction,
+        A: Action,
         A::Params: serde::Serialize,
         P: Into<A::Params>,
     {

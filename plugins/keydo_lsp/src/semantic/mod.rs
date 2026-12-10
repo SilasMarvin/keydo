@@ -21,10 +21,9 @@ use keydo_core::buffer::store::BufferReads;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::plugin::PluginResult;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
@@ -93,7 +92,7 @@ impl State {
 /// A server said the tokens it gave may be out of date.
 pub struct TokensStale;
 
-impl KeydoEvent for TokensStale {
+impl Event for TokensStale {
     type Payload = StaleTokens;
     type Scope = Global;
 }
@@ -105,7 +104,7 @@ pub struct StaleTokens {
 /// A server answered a semantic tokens request.
 pub struct TokensResolved;
 
-impl KeydoEvent for TokensResolved {
+impl Event for TokensResolved {
     type Payload = ResolvedTokens;
     type Scope = Global;
 }
@@ -301,7 +300,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedTokens,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         self.take_tokens(resolved, ctx.buffers());
         if self.tokens.any_due() {
             self.settling.arm(ctx.dispatch());
@@ -401,7 +400,7 @@ impl LspPlugin {
         &mut self,
         stale: &StaleTokens,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         self.mark_stale_by(&stale.server);
         self.settling.arm(ctx.dispatch());
         Ok(())

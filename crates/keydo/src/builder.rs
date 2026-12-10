@@ -143,7 +143,7 @@ mod tests {
     use std::any::TypeId;
     use std::sync::Arc;
 
-    use keydo_core::action::KeydoAction;
+    use keydo_core::action::Action;
     use keydo_core::action::PluginTarget;
     use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
@@ -167,7 +167,7 @@ mod tests {
 
     struct GhostAction;
 
-    impl KeydoAction for GhostAction {
+    impl Action for GhostAction {
         const ID: &'static str = "test.builder.ghost_action";
         const TITLE: &'static str = "Ghost Plugin Action";
         const DESCRIPTION: &'static str = "Owned by GhostPlugin, which is never added.";

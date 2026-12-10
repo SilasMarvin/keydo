@@ -21,7 +21,6 @@ use keydo_core::mode::ModeId;
 use keydo_core::mode::register_mode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::tracing;
 use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
@@ -137,7 +136,7 @@ impl EditorMovement for HelixMovement {
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         // The movement factory lives in GlobalConfig, which is frozen before
         // plugins load; warn if the user forgot to install it.
         let default_mode = registrar.config().editor_movement.default_mode();

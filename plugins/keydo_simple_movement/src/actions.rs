@@ -1,8 +1,7 @@
 use clap::Parser;
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
@@ -28,7 +27,7 @@ pub struct MoveLineDownPayload {
     pub count: u16,
 }
 
-impl KeydoAction for MoveLineDown {
+impl Action for MoveLineDown {
     const ID: &'static str = "keydo_simple_movement.move_line_down";
     const TITLE: &'static str = "Move Line Down";
     const DESCRIPTION: &'static str = "Move the cursor down by the given line count.";
@@ -43,7 +42,7 @@ pub fn move_line_down(
     editor: &mut Editor,
     payload: &ParsedActionParams<MoveLineDownPayload>,
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     if let Some(area) = ctx.area() {
         let mode = Some(ctx.mode());
         editor.move_line_down(payload.params.count, Movement::Move, area, mode, ctx.in_window());
@@ -65,7 +64,7 @@ pub struct MoveLineUpPayload {
     pub count: u16,
 }
 
-impl KeydoAction for MoveLineUp {
+impl Action for MoveLineUp {
     const ID: &'static str = "keydo_simple_movement.move_line_up";
     const TITLE: &'static str = "Move Line Up";
     const DESCRIPTION: &'static str = "Move the cursor up by the given line count.";
@@ -80,7 +79,7 @@ pub fn move_line_up(
     editor: &mut Editor,
     payload: &ParsedActionParams<MoveLineUpPayload>,
     ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     if let Some(area) = ctx.area() {
         let mode = Some(ctx.mode());
         editor.move_line_up(payload.params.count, Movement::Move, area, mode, ctx.in_window());
@@ -102,7 +101,7 @@ pub struct MoveCharPayload {
     pub count: u16,
 }
 
-impl KeydoAction for MoveCharLeft {
+impl Action for MoveCharLeft {
     const ID: &'static str = "keydo_simple_movement.move_char_left";
     const TITLE: &'static str = "Move Character Left";
     const DESCRIPTION: &'static str = "Move the cursor left by the given character count.";
@@ -117,14 +116,14 @@ pub fn move_char_left(
     editor: &mut Editor,
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     editor.move_char_left(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)
 }
 
 pub struct MoveCharRight;
 
-impl KeydoAction for MoveCharRight {
+impl Action for MoveCharRight {
     const ID: &'static str = "keydo_simple_movement.move_char_right";
     const TITLE: &'static str = "Move Character Right";
     const DESCRIPTION: &'static str = "Move the cursor right by the given character count.";
@@ -139,7 +138,7 @@ pub fn move_char_right(
     editor: &mut Editor,
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut CtxMut<'_, Of<Editor>>,
-) -> WidgetActionResult<Editor> {
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     editor.move_char_right(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)
 }

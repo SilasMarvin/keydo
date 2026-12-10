@@ -40,10 +40,7 @@ impl LineNumberPlugin {
 }
 
 impl Plugin for LineNumberPlugin {
-    fn setup(
-        &mut self,
-        registrar: &mut PluginRegistrar<'_, Self>,
-    ) -> keydo_core::plugin::PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.register_gutter(LineNumberGutter::new(self.config.clone()));
         Ok(())
     }

@@ -24,11 +24,10 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mark::Mark;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::theme::Theme;
 use serde_json::Value;
@@ -205,7 +204,7 @@ pub struct PublishedDiagnostics {
     pub version: Option<i32>,
 }
 
-impl KeydoEvent for DiagnosticsPublished {
+impl Event for DiagnosticsPublished {
     type Payload = PublishedDiagnostics;
     type Scope = Global;
 }
@@ -213,7 +212,7 @@ impl KeydoEvent for DiagnosticsPublished {
 /// A server said what it knows may have gone out of date, so it should be asked again.
 pub struct DiagnosticsStale;
 
-impl KeydoEvent for DiagnosticsStale {
+impl Event for DiagnosticsStale {
     type Payload = StaleDiagnostics;
     type Scope = Global;
 }
@@ -225,7 +224,7 @@ pub struct StaleDiagnostics {
 /// A server answered a `textDocument/diagnostic` request.
 pub struct DiagnosticsReported;
 
-impl KeydoEvent for DiagnosticsReported {
+impl Event for DiagnosticsReported {
     type Payload = ReportedDiagnostics;
     type Scope = Global;
 }
@@ -383,7 +382,7 @@ impl LspPlugin {
         &mut self,
         published: &PublishedDiagnostics,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let buffer_ids = self.buffers_for_path(&published.path);
         if buffer_ids.is_empty() {
             // Diagnostics for a file no buffer holds.
@@ -516,7 +515,7 @@ impl LspPlugin {
         &mut self,
         reported: &ReportedDiagnostics,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
             // The buffer that asked is gone, so nothing will draw this report.
             self.fold_report(reported, None);
@@ -588,7 +587,7 @@ impl LspPlugin {
         &mut self,
         stale: &StaleDiagnostics,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let attached = stale.server.clone();
         // What the server compared against is gone, so ask for everything afresh.
         self.diagnostics.forget_comparisons(&attached);

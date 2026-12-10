@@ -37,8 +37,6 @@ use gen_lsp_types::TextDocumentIdentifier;
 use gen_lsp_types::TextDocumentPositionParams;
 use gen_lsp_types::Uri;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::core::FileLoad;
@@ -59,8 +57,6 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
 use keydo_core::window::WindowClosed;
@@ -340,7 +336,7 @@ impl LspPlugin {
     }
 
     /// Asks everything marked due, unless newer editing has already superseded this wait.
-    fn on_settled(&mut self, generation: &u64, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
+    fn on_settled(&mut self, generation: &u64, ctx: &mut CtxMut<'_, Global>) -> anyhow::Result<()> {
         if self.settling.is_current(*generation) {
             self.pull_due_diagnostics(ctx);
             self.pull_due_hints(ctx);
@@ -353,7 +349,7 @@ impl LspPlugin {
         &mut self,
         buffer_id: &BufferId,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -457,7 +453,7 @@ impl LspPlugin {
     }
 
     /// Tells the servers a file is gone once the last buffer holding it closes.
-    fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> PluginResult {
+    fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> anyhow::Result<()> {
         self.edited_by.remove(buffer_id);
         self.forget_tokens(*buffer_id);
         let Some(closed) = self.tracked.remove(buffer_id) else {
@@ -535,7 +531,7 @@ impl LspPlugin {
         &mut self,
         edit: &BufferEdit,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         self.note_author(edit);
         self.describe_edit(edit, ctx.buffers())?;
         self.hear_edit_for_command(edit, ctx.dispatch());
@@ -546,7 +542,7 @@ impl LspPlugin {
     }
 
     /// Tells every server what this edit did, in whichever shape each asked for.
-    fn describe_edit(&mut self, edit: &BufferEdit, buffers: &BufferReads) -> PluginResult {
+    fn describe_edit(&mut self, edit: &BufferEdit, buffers: &BufferReads) -> anyhow::Result<()> {
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else {
             return Ok(());
         };
@@ -658,7 +654,7 @@ impl LspPlugin {
     }
 
     /// Tells the servers the file was saved.
-    fn on_buffer_saved(&mut self, buffer_id: &BufferId) -> PluginResult {
+    fn on_buffer_saved(&mut self, buffer_id: &BufferId) -> anyhow::Result<()> {
         let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
         };
@@ -673,7 +669,7 @@ impl LspPlugin {
         &mut self,
         learned: &LearnedCapabilities,
         ctx: &mut CtxMut<'_, Global>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let attached = learned.server.clone();
         self.learn_token_offer(&attached, learned.capabilities.semantic_tokens.as_ref());
         self.capabilities.insert(attached.clone(), learned.capabilities.clone());
@@ -691,7 +687,7 @@ impl LspPlugin {
         server: &ServerKey,
         params: R::Params,
         mut answer: impl FnMut(i64) -> OnResult,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         self.ask_each::<R>(
             window_id,
             buffer_id,
@@ -717,7 +713,7 @@ impl LspPlugin {
         which: impl Fn(&ServerKey, &Capabilities) -> bool,
         params: R::Params,
         mut answer: impl FnMut(&ServerKey, i64) -> OnAnswer,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let feature = R::FEATURE;
         // A window has one question of each kind out per server: asking again takes back every
         // server's last, including one not asked this time. Keyed by window, so a second pane
@@ -748,7 +744,7 @@ impl LspPlugin {
             let reply = answer(&attached, asked_id);
             self.servers.request::<R>(&attached, asked_id, &params, reply);
         }
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     /// Asks `R` of every server on `buffer_id` offering it, handing `done` every answer at the end.
@@ -759,7 +755,7 @@ impl LspPlugin {
         params: R::Params,
         read: impl Fn(&ServerKey, Value) -> T + Send + std::marker::Sync + 'static,
         done: impl FnOnce(Gathered<T>) + Send + 'static,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let feature = R::FEATURE;
         // Before anything that can fail: a question that cannot be asked still replaces the last.
         self.supersede(feature, window_id);
@@ -808,7 +804,7 @@ impl LspPlugin {
                 }),
             );
         }
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     /// Takes back `window_id`'s last `feature` question, from every server, whether or not it
@@ -921,7 +917,7 @@ impl LspPlugin {
     }
 
     /// Drops everything held for a closed window.
-    fn on_window_closed(&mut self, window_id: &WindowId) -> PluginResult {
+    fn on_window_closed(&mut self, window_id: &WindowId) -> anyhow::Result<()> {
         // Nobody is left to take the answers this window was waiting on.
         self.withdraw(|_, asked_by| asked_by == window_id);
         self.gathers.retain(|(_, asked_by), _| asked_by != window_id);
@@ -933,7 +929,11 @@ impl LspPlugin {
     }
 
     /// Lets go of servers that have gone, and starts the loading animation if one needs it.
-    fn on_status_changed(&mut self, _payload: &(), ctx: &mut CtxMut<'_, Global>) -> PluginResult {
+    fn on_status_changed(
+        &mut self,
+        _payload: &(),
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let gone: Vec<ServerKey> = self
             .capabilities
             .keys()
@@ -974,7 +974,7 @@ impl LspPlugin {
 
     /// Puts this window's loading indicator, signature panel and completion documentation in
     /// place.
-    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginResult {
+    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         ctx.add_floating_render_only(LoadingWidget::new(), panel::LOADING_Z);
         let signature = ctx.add_floating_render_only(SignaturePanel::new(), panel::SIGNATURE_Z);
         self.signature_panels.insert(ctx.window_id(), signature);
@@ -1001,7 +1001,7 @@ pub fn diagnostic_counts(ctx: Ctx<'_, InWindow>) -> Counts {
 }
 
 impl Plugin for LspPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         self.config = Config::load()?;
 
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
@@ -1104,7 +1104,7 @@ mod tests {
     use keydo_core::config::EditorConfig;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::event::KeydoEvent;
+    use keydo_core::event::Event;
     use keydo_core::mode::ModeId;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::Recorder;
@@ -1142,7 +1142,7 @@ mod tests {
     }
 
     /// The `E` payloads among what `recorder` was handed since last asked.
-    pub(super) fn heard<E: KeydoEvent>(recorder: &Recorder) -> Vec<E::Payload> {
+    pub(super) fn heard<E: Event>(recorder: &Recorder) -> Vec<E::Payload> {
         let events = recorder.take().into_iter();
         let of_e = events.filter(|event| event.event_type == std::any::TypeId::of::<E>());
         of_e.filter_map(|event| event.payload.downcast::<E::Payload>().ok()).map(|p| *p).collect()
@@ -1572,7 +1572,7 @@ mod sync_tests {
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::RuntimeEnv;
-    use keydo_core::event::KeydoEvent;
+    use keydo_core::event::Event;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::Plugged;
     use keydo_core::test::runtime::Recorder;
@@ -1637,7 +1637,7 @@ mod sync_tests {
             self.stage.buffer().id()
         }
 
-        pub(crate) fn deliver<E: KeydoEvent>(&mut self, payload: E::Payload) {
+        pub(crate) fn deliver<E: Event>(&mut self, payload: E::Payload) {
             self.stage.deliver::<E, _>(&mut self.plugged, payload);
         }
 
@@ -1900,7 +1900,7 @@ mod ask_tests {
     }
 
     /// Asks rust-analyzer what the call in `buffer_id` takes, on behalf of window 1.
-    fn ask_signature(plugin: &mut LspPlugin, buffer_id: BufferId) -> PluginActionResult {
+    fn ask_signature(plugin: &mut LspPlugin, buffer_id: BufferId) -> anyhow::Result<()> {
         ask_signature_from(plugin, 1, buffer_id)
     }
 
@@ -1909,7 +1909,7 @@ mod ask_tests {
         plugin: &mut LspPlugin,
         window_id: WindowId,
         buffer_id: BufferId,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         plugin.ask_one::<SignatureHelpRequest>(
             &silent(),
             window_id,

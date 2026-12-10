@@ -12,6 +12,7 @@ use crossterm::event::Event as CrosstermEvent;
 use keydo_core::action::ActionId;
 use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRequest;
+use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
@@ -32,7 +33,7 @@ use keydo_core::dispatch::Delayed;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
-use keydo_core::event::Event;
+use keydo_core::event::AnyEvent;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::live_config::LiveConfigWriter;
@@ -46,7 +47,6 @@ use keydo_core::server::ServerAction;
 use keydo_core::settings::SettingChange;
 use keydo_core::term::TerminalEvent;
 use keydo_core::term::TerminalInputEvent;
-use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::KeyOutcome;
@@ -634,7 +634,7 @@ impl ServerRunner {
         }
     }
 
-    fn handle_event(&mut self, event: &Event, render_windows: &mut HashSet<WindowId>) {
+    fn handle_event(&mut self, event: &AnyEvent, render_windows: &mut HashSet<WindowId>) {
         match event.window() {
             Some(window_id) => {
                 let span = tracing::info_span!("window_event", window_id = window_id);
@@ -723,7 +723,7 @@ impl ServerRunner {
             window_id,
             WindowState { window, client, last_buffer: None, active_claim: None },
         );
-        self.deliver_addressed(window_id, &Event::new_in::<WindowOpened>(window_id, ()));
+        self.deliver_addressed(window_id, &AnyEvent::new_in::<WindowOpened>(window_id, ()));
 
         Ok(window_id)
     }
@@ -862,7 +862,7 @@ impl ServerRunner {
             window_state.window.height = height;
             self.process_event(
                 window_id,
-                &Event::new_in::<TerminalEvent>(
+                &AnyEvent::new_in::<TerminalEvent>(
                     window_id,
                     TerminalInputEvent { window_id, input: term_event },
                 ),
@@ -879,7 +879,7 @@ impl ServerRunner {
         let Some(chord) = chord else {
             self.process_event(
                 window_id,
-                &Event::new_in::<TerminalEvent>(
+                &AnyEvent::new_in::<TerminalEvent>(
                     window_id,
                     TerminalInputEvent { window_id, input: term_event },
                 ),
@@ -917,7 +917,7 @@ impl ServerRunner {
             let result = match outcome {
                 KeyOutcome::Replay(event) => self.process_event(
                     window_id,
-                    &Event::new_in::<TerminalEvent>(
+                    &AnyEvent::new_in::<TerminalEvent>(
                         window_id,
                         TerminalInputEvent { window_id, input: event },
                     ),
@@ -983,7 +983,7 @@ impl ServerRunner {
     fn process_event(
         &mut self,
         window_id: WindowId,
-        event: &Event,
+        event: &AnyEvent,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let result = self.deliver_event(window_id, event, dispatch);
@@ -992,7 +992,7 @@ impl ServerRunner {
     }
 
     /// Delivers an event to the window it is addressed to; true when that window needs a repaint.
-    fn deliver_addressed(&mut self, window_id: WindowId, event: &Event) -> bool {
+    fn deliver_addressed(&mut self, window_id: WindowId, event: &AnyEvent) -> bool {
         // Sent while the window was open and handled after it closed: nothing is left to tell.
         if !self.windows.contains_key(&window_id) {
             tracing::debug!(window_id, event = event.event_name, "event for a closed window");
@@ -1018,7 +1018,7 @@ impl ServerRunner {
     fn deliver_event(
         &mut self,
         window_id: WindowId,
-        event: &Event,
+        event: &AnyEvent,
         dispatch: &DispatchBus,
     ) -> Result<bool, RunnerError> {
         let window_state =
@@ -1298,7 +1298,7 @@ impl ServerRunner {
             return Ok(());
         };
 
-        if flow == Flow::Continue {
+        if flow == ClaimFlow::Continue {
             window_state.active_claim = Some((claimant, claim));
         }
         self.windows.insert(window_id, window_state);
@@ -1308,7 +1308,7 @@ impl ServerRunner {
     }
 
     /// Delivers an event that named no window to every window's widgets, and once to plugins.
-    fn handle_windowless_event(&mut self, event: &Event) -> Result<(), RunnerError> {
+    fn handle_windowless_event(&mut self, event: &AnyEvent) -> Result<(), RunnerError> {
         tracing::info!("Dispatching event: {}", event.event_name);
 
         let bus = self.bus();
@@ -1747,10 +1747,10 @@ mod tests {
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyModifiers;
+    use keydo_core::action::Action;
     use keydo_core::action::ActionRegistry;
     use keydo_core::action::ActionRegistryBuilder;
     use keydo_core::action::ErasedWidgetActionOutcome;
-    use keydo_core::action::KeydoAction;
     use keydo_core::action::WidgetActionBinding;
     use keydo_core::action::WidgetActionHandler;
     use keydo_core::action::WidgetActionIn;
@@ -1780,7 +1780,7 @@ mod tests {
     use keydo_core::context::RuntimeParts;
     use keydo_core::context::Target;
     use keydo_core::dispatch::Timer;
-    use keydo_core::event::KeydoEvent;
+    use keydo_core::event::Event;
     use keydo_core::keymap::Binding;
     use keydo_core::keymap::KeyScope;
     use keydo_core::keymap::KeySequence;
@@ -1789,7 +1789,6 @@ mod tests {
     use keydo_core::keymap::LayerId;
     use keydo_core::keymap::ParamsSource;
     use keydo_core::live_config::LiveConfig;
-    use keydo_core::plugin::PluginResult;
     use keydo_core::register_mode;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::settings::SettingAction;
@@ -2032,7 +2031,7 @@ mod tests {
     /// Counts a hit on the probe.
     struct Poke;
 
-    impl KeydoAction for Poke {
+    impl Action for Poke {
         const ID: &'static str = "test.runner.poke";
         const TITLE: &'static str = "Poke";
         const DESCRIPTION: &'static str = "Counts a hit on the floating probe.";
@@ -2046,7 +2045,7 @@ mod tests {
     /// Claims the next key for the probe.
     struct Grab;
 
-    impl KeydoAction for Grab {
+    impl Action for Grab {
         const ID: &'static str = "test.runner.grab";
         const TITLE: &'static str = "Grab";
         const DESCRIPTION: &'static str = "Claims the next key for the floating probe.";
@@ -2091,7 +2090,7 @@ mod tests {
 
     struct Count;
 
-    impl KeydoAction for Count {
+    impl Action for Count {
         const ID: &'static str = "test.runner.count";
         const TITLE: &'static str = "Count";
         const DESCRIPTION: &'static str = "Counts a hit on the tally.";
@@ -2102,7 +2101,7 @@ mod tests {
 
     struct Finish;
 
-    impl KeydoAction for Finish {
+    impl Action for Finish {
         const ID: &'static str = "test.runner.finish";
         const TITLE: &'static str = "Finish";
         const DESCRIPTION: &'static str = "Detaches the tally.";
@@ -2171,7 +2170,7 @@ mod tests {
                         Ok(ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<FloatingProbe>(
                             |probe, _, _| {
                                 probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
-                                Flow::Done
+                                ClaimFlow::Release
                             },
                         )))
                     },
@@ -2207,7 +2206,7 @@ mod tests {
     /// Notes its name in the log, then does what the table lists for that name.
     struct Note;
 
-    impl KeydoAction for Note {
+    impl Action for Note {
         const ID: &'static str = "test.runner.note";
         const TITLE: &'static str = "Note";
         const DESCRIPTION: &'static str = "Notes a name and does what follows it.";
@@ -2227,7 +2226,7 @@ mod tests {
     /// Noted by name in the window it names, as a [`Note`] is.
     struct Heard;
 
-    impl KeydoEvent for Heard {
+    impl Event for Heard {
         type Scope = InWindow;
         type Payload = String;
     }
@@ -2333,13 +2332,13 @@ mod tests {
                 move |_: &mut Editor,
                       told: &String,
                       ctx: &mut CtxMut<'_, Of<Editor>>|
-                      -> PluginResult {
+                      -> anyhow::Result<()> {
                     heard.note(told, &mut ctx.in_window_mut());
                     Ok(())
                 },
             );
             ctx.on::<EditedBuffer>().target(editor).call(
-                move |_: &mut Editor, _: &BufferEdit| -> PluginResult {
+                move |_: &mut Editor, _: &BufferEdit| -> anyhow::Result<()> {
                     edited.log.lock().expect("log").push("edited".to_string());
                     Ok(())
                 },
@@ -3028,9 +3027,7 @@ mod tests {
             .collect()
     }
 
-    fn announced<E: KeydoEvent>(
-        dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>,
-    ) -> Vec<E::Payload>
+    fn announced<E: Event>(dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<E::Payload>
     where
         E::Payload: Clone,
     {
@@ -3048,7 +3045,7 @@ mod tests {
 
     struct SetScrolloff;
 
-    impl KeydoAction for SetScrolloff {
+    impl Action for SetScrolloff {
         const ID: &'static str = "test.runner.set_scrolloff";
         const TITLE: &'static str = "Set Scrolloff";
         const DESCRIPTION: &'static str = "Sets the scrolloff.";
@@ -3067,7 +3064,7 @@ mod tests {
 
     struct ToggleSoftWrap;
 
-    impl KeydoAction for ToggleSoftWrap {
+    impl Action for ToggleSoftWrap {
         const ID: &'static str = "test.runner.toggle_soft_wrap";
         const TITLE: &'static str = "Toggle Soft Wrap";
         const DESCRIPTION: &'static str = "Flips soft wrap.";
@@ -3085,7 +3082,7 @@ mod tests {
 
     struct SetTheme;
 
-    impl KeydoAction for SetTheme {
+    impl Action for SetTheme {
         const ID: &'static str = "test.runner.set_theme";
         const TITLE: &'static str = "Set Theme";
         const DESCRIPTION: &'static str = "Sets the theme.";
@@ -3615,7 +3612,7 @@ mod tests {
     /// Addressed to the window it names, and about nothing.
     struct Knock;
 
-    impl KeydoEvent for Knock {
+    impl Event for Knock {
         type Scope = InWindow;
         type Payload = ();
     }
@@ -3626,7 +3623,8 @@ mod tests {
         let window_id = open_window(&mut runner);
         let settles = dock_settler(&mut runner, window_id, WidgetId::from_raw(4242), 0);
 
-        let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
+        let repaint =
+            runner.deliver_addressed(window_id, &AnyEvent::new_in::<Knock>(window_id, ()));
 
         assert!(!repaint, "nothing to repaint");
         assert_eq!(settles.load(Ordering::SeqCst), 0, "and nothing settled");
@@ -3682,14 +3680,15 @@ mod tests {
             let editor = ctx.main_widget().typed::<Editor>().expect("an editor").handle();
             ctx.on::<Knock>()
                 .target(editor)
-                .call(|_: &mut Editor, _: &()| -> PluginResult { Ok(()) });
+                .call(|_: &mut Editor, _: &()| -> anyhow::Result<()> { Ok(()) });
             Ok(())
         }));
         let bus = runner.bus();
         runner.run_keybind(window_id, listen, &bus).expect("the listener registers");
         let settles = dock_settler(&mut runner, window_id, WidgetId::from_raw(4242), 0);
 
-        let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
+        let repaint =
+            runner.deliver_addressed(window_id, &AnyEvent::new_in::<Knock>(window_id, ()));
 
         assert!(repaint, "repainted");
         assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");
@@ -3706,7 +3705,7 @@ mod tests {
             let saw = Arc::clone(&saw);
             let editor = ctx.main_widget().typed::<Editor>().expect("an editor").handle();
             ctx.on::<Knock>().target(editor).call(
-                move |editor: &mut Editor, _: &()| -> PluginResult {
+                move |editor: &mut Editor, _: &()| -> anyhow::Result<()> {
                     let text = editor.document.buffer.read().rope.clone();
                     let cursor = editor.document.selection().primary().cursor(text.slice(..));
                     saw.store(cursor, Ordering::SeqCst);
@@ -3721,7 +3720,7 @@ mod tests {
         // An edit no window made, as a plugin's handler for the same event makes one.
         buffer_edit(&runner, &handle, 0, 0, "ab");
 
-        runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
+        runner.deliver_addressed(window_id, &AnyEvent::new_in::<Knock>(window_id, ()));
 
         let after = cursor(&runner, window_id);
         assert_ne!(after, before, "the edit moved the cursor");
@@ -3737,7 +3736,8 @@ mod tests {
         buffer_edit(&runner, &handle, 0, 0, "x");
         runner.follow_edits();
 
-        let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
+        let repaint =
+            runner.deliver_addressed(window_id, &AnyEvent::new_in::<Knock>(window_id, ()));
 
         assert!(repaint, "repainted");
         assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");

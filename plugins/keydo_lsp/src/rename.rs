@@ -6,14 +6,11 @@ use gen_lsp_types::TextDocumentIdentifier;
 use gen_lsp_types::TextDocumentPositionParams;
 use gen_lsp_types::Uri;
 use gen_lsp_types::WorkDoneProgressParams;
+use keydo_core::action::Action;
 use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::chars;
@@ -23,7 +20,7 @@ use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::notification::Notification;
@@ -97,7 +94,7 @@ impl RenamePrompt {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let new_name = self.input.text();
         ctx.remove();
         if new_name.is_empty() || new_name == self.current {
@@ -118,7 +115,7 @@ impl RenamePrompt {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
-    ) -> WidgetActionResult<Self> {
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         ctx.remove();
         Ok(WidgetActionOutcome::Done)
     }
@@ -183,7 +180,7 @@ pub(crate) struct RenameArgs {
 /// Asks a server to work out a rename, once the prompt has a name.
 pub(crate) struct RequestRename;
 
-impl KeydoAction for RequestRename {
+impl Action for RequestRename {
     const ID: &'static str = "keydo_lsp.request_rename";
     const TITLE: &'static str = "Request Rename";
     const DESCRIPTION: &'static str = "Ask the language server to rename a symbol to a given name.";
@@ -198,7 +195,7 @@ register_action!(RequestRename, crate::LspPlugin::request_rename);
 /// A server answered a rename request.
 pub(crate) struct RenameResolved;
 
-impl KeydoEvent for RenameResolved {
+impl Event for RenameResolved {
     type Payload = ResolvedEdit;
     type Scope = Global;
 }
@@ -206,7 +203,7 @@ impl KeydoEvent for RenameResolved {
 /// Opens the prompt. Nothing is sent until a name is typed.
 pub struct Rename;
 
-impl KeydoAction for Rename {
+impl Action for Rename {
     const ID: &'static str = "keydo_lsp.rename";
     const TITLE: &'static str = "Rename Symbol";
     const DESCRIPTION: &'static str = "Rename the symbol under the cursor, everywhere it is used.";
@@ -231,7 +228,7 @@ pub(crate) fn open(
 
 pub(crate) struct CommitRename;
 
-impl KeydoAction for CommitRename {
+impl Action for CommitRename {
     const ID: &'static str = "keydo_lsp.commit_rename";
     const TITLE: &'static str = "Commit Rename";
     const DESCRIPTION: &'static str = "Send the typed name to the language server.";
@@ -245,7 +242,7 @@ register_widget_action_in!(CommitRename, RenameMode, RenamePrompt::commit);
 
 pub(crate) struct CancelRename;
 
-impl KeydoAction for CancelRename {
+impl Action for CancelRename {
     const ID: &'static str = "keydo_lsp.cancel_rename";
     const TITLE: &'static str = "Cancel Rename";
     const DESCRIPTION: &'static str = "Close the rename prompt without renaming anything.";
@@ -263,15 +260,15 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let Some(buffer_id) = ctx.active_buffer_id() else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let uri = tracked.uri.clone();
         if !tracked
@@ -292,7 +289,7 @@ impl LspPlugin {
         };
 
         open(ctx, buffer_id, uri, at.position, current);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     /// Asks one server to work out the rename.
@@ -300,17 +297,17 @@ impl LspPlugin {
         &mut self,
         payload: &ParsedActionParams<RenameArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         let request = &payload.params;
         let Some(buffer_arc) = ctx.buffers().get(request.buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let origin = Origin {
             buffer_id: request.buffer_id,
             epoch: buffer_arc.read().history.mutation_epoch(),
         };
         let Some(tracked) = self.tracked.get(&request.buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let Some(attached) = tracked
             .servers
@@ -318,7 +315,7 @@ impl LspPlugin {
             .find(|attached| self.server_offers(attached, gen_lsp_types::RenameRequest::FEATURE))
             .cloned()
         else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let dispatch = ctx.dispatch().clone();
         let params = RenameParams {
@@ -340,7 +337,7 @@ impl LspPlugin {
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 

@@ -20,9 +20,8 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mode::ModeId;
-use keydo_core::plugin::PluginResult;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::transaction::Operation;
 use keydo_core::tui::widget::editor::events::SelectionChange;
@@ -39,7 +38,7 @@ use crate::wire::markup::documentation_text;
 /// A server answered a signature help request.
 pub struct SignatureResolved;
 
-impl KeydoEvent for SignatureResolved {
+impl Event for SignatureResolved {
     type Payload = ResolvedSignature;
     type Scope = InWindow;
 }
@@ -221,7 +220,7 @@ impl LspPlugin {
         &mut self,
         change: &SelectionChange,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let (window_id, buffer_id) = (ctx.window_id(), change.buffer_id);
         // Typing asks with each key, about the text and cursor as they are now.
         let now = ctx.buffers().get(buffer_id).map(|buffer| buffer.read().history.mutation_epoch());
@@ -276,7 +275,7 @@ impl LspPlugin {
         &mut self,
         resolved: &ResolvedSignature,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         // Looked up first: an answer outliving its window must not put the id back.
         let Some(handle) = self.signature_panels.get(&window_id).copied() else {

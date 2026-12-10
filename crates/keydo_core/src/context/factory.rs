@@ -17,7 +17,6 @@ use super::Taken;
 use super::Target;
 use super::WindowAt;
 use super::WindowLookup;
-use crate::attachment::AttachmentActionResult;
 use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::dispatch::DispatchBus;
@@ -121,8 +120,8 @@ impl<'a> CtxFactory<'a> {
         window: &mut Window,
         id: AttachmentId,
         attachment_type: TypeId,
-        run: impl FnOnce(&mut dyn Any, Target<'_, Focus>) -> AttachmentActionResult,
-    ) -> Option<(AttachmentActionResult, Queued)> {
+        run: impl FnOnce(&mut dyn Any, Target<'_, Focus>) -> anyhow::Result<AttachmentFlow>,
+    ) -> Option<(anyhow::Result<AttachmentFlow>, Queued)> {
         let host = window.attachment_host(id, attachment_type)?;
         let mut state = window.take_attached_state(id)?;
         let dispatched = self

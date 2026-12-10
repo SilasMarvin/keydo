@@ -6,9 +6,7 @@
 
 use std::sync::atomic::Ordering;
 
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -124,7 +122,7 @@ impl GutterRenderer for BlameGutter {
 /// all open buffers (blame never runs while hidden).
 pub struct ToggleBlame;
 
-impl KeydoAction for ToggleBlame {
+impl Action for ToggleBlame {
     const ID: &'static str = "keydo_git.toggle_blame";
     const TITLE: &'static str = "Toggle Blame";
     const DESCRIPTION: &'static str = "Show or hide the GitHub-style blame gutter.";
@@ -135,14 +133,14 @@ impl KeydoAction for ToggleBlame {
 
 register_action!(ToggleBlame, toggle_blame);
 
-fn toggle_blame(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+fn toggle_blame(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
     let shared = shared();
     let now = !shared.blame_visible.load(Ordering::Relaxed);
     shared.blame_visible.store(now, Ordering::Relaxed);
     if now {
         recompute_all_blame(&ctx.global_mut());
     }
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 #[cfg(test)]

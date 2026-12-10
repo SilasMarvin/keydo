@@ -9,7 +9,6 @@ use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::style::Style;
@@ -321,7 +320,7 @@ impl StatusLinePlugin {
         self
     }
 
-    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginResult {
+    fn on_window_opened(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         // Freeze the configured layout into the shared copy on first use, then
         // hand every window a clone of that `Arc`.
         let shared = self.shared.get_or_insert_with(|| Arc::new(std::mem::take(&mut self.layout)));
@@ -344,7 +343,7 @@ impl Default for StatusLinePlugin {
 }
 
 impl Plugin for StatusLinePlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
     }

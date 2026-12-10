@@ -1,16 +1,13 @@
 //! One action per part of the config that can change while keydo runs. Each sends its change to
 //! the runner, which applies it between handlers for the rest of the session.
 
+use keydo_core::action::Action;
 use keydo_core::action::ActionParams;
 use keydo_core::action::ActionParamsHelp;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_action;
 use keydo_core::settings::SettingAction;
 use keydo_core::settings::SettingChange;
@@ -68,17 +65,17 @@ fn replace<T: PartialEq>(field: &mut T, value: T) -> bool {
 }
 
 /// Sends the change `A` makes with `params` to the runner.
-fn set<A: SettingAction>(params: &A::Params, ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult
+fn set<A: SettingAction>(params: &A::Params, ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()>
 where
     A::Params: Clone,
 {
     ctx.dispatch().configure(SettingChange::new::<A>(params.clone()));
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 pub struct SetTheme;
 
-impl KeydoAction for SetTheme {
+impl Action for SetTheme {
     const ID: &'static str = "keydo_core_actions.set_theme";
     const TITLE: &'static str = "Set Theme";
     const DESCRIPTION: &'static str = "Draw every window in a theme.";
@@ -97,7 +94,7 @@ register_action!(SetTheme, set::<SetTheme>);
 
 pub struct SetSoftWrap;
 
-impl KeydoAction for SetSoftWrap {
+impl Action for SetSoftWrap {
     const ID: &'static str = "keydo_core_actions.set_soft_wrap";
     const TITLE: &'static str = "Set Soft Wrap";
     const DESCRIPTION: &'static str = "Wrap lines too long for the view onto the next row.";
@@ -116,7 +113,7 @@ register_action!(SetSoftWrap, set::<SetSoftWrap>);
 
 pub struct SetSoftWrapAtTextWidth;
 
-impl KeydoAction for SetSoftWrapAtTextWidth {
+impl Action for SetSoftWrapAtTextWidth {
     const ID: &'static str = "keydo_core_actions.set_soft_wrap_at_text_width";
     const TITLE: &'static str = "Set Soft Wrap At Text Width";
     const DESCRIPTION: &'static str = "Wrap at the text width when the view is wider than it.";
@@ -135,7 +132,7 @@ register_action!(SetSoftWrapAtTextWidth, set::<SetSoftWrapAtTextWidth>);
 
 pub struct SetSoftWrapMaxWrap;
 
-impl KeydoAction for SetSoftWrapMaxWrap {
+impl Action for SetSoftWrapMaxWrap {
     const ID: &'static str = "keydo_core_actions.set_soft_wrap_max_wrap";
     const TITLE: &'static str = "Set Soft Wrap Max Wrap";
     const DESCRIPTION: &'static str =
@@ -155,7 +152,7 @@ register_action!(SetSoftWrapMaxWrap, set::<SetSoftWrapMaxWrap>);
 
 pub struct SetSoftWrapMaxIndentRetain;
 
-impl KeydoAction for SetSoftWrapMaxIndentRetain {
+impl Action for SetSoftWrapMaxIndentRetain {
     const ID: &'static str = "keydo_core_actions.set_soft_wrap_max_indent_retain";
     const TITLE: &'static str = "Set Soft Wrap Max Indent Retain";
     const DESCRIPTION: &'static str =
@@ -175,7 +172,7 @@ register_action!(SetSoftWrapMaxIndentRetain, set::<SetSoftWrapMaxIndentRetain>);
 
 pub struct SetSoftWrapIndicator;
 
-impl KeydoAction for SetSoftWrapIndicator {
+impl Action for SetSoftWrapIndicator {
     const ID: &'static str = "keydo_core_actions.set_soft_wrap_indicator";
     const TITLE: &'static str = "Set Soft Wrap Indicator";
     const DESCRIPTION: &'static str = "Set what is drawn at the start of each wrapped row.";
@@ -194,7 +191,7 @@ register_action!(SetSoftWrapIndicator, set::<SetSoftWrapIndicator>);
 
 pub struct SetTextWidth;
 
-impl KeydoAction for SetTextWidth {
+impl Action for SetTextWidth {
     const ID: &'static str = "keydo_core_actions.set_text_width";
     const TITLE: &'static str = "Set Text Width";
     const DESCRIPTION: &'static str = "Set the preferred line width for wrapping and formatting.";
@@ -213,7 +210,7 @@ register_action!(SetTextWidth, set::<SetTextWidth>);
 
 pub struct SetScrolloff;
 
-impl KeydoAction for SetScrolloff {
+impl Action for SetScrolloff {
     const ID: &'static str = "keydo_core_actions.set_scrolloff";
     const TITLE: &'static str = "Set Scrolloff";
     const DESCRIPTION: &'static str = "Set the rows kept visible above and below the cursor.";
@@ -232,7 +229,7 @@ register_action!(SetScrolloff, set::<SetScrolloff>);
 
 pub struct SetIndentGuides;
 
-impl KeydoAction for SetIndentGuides {
+impl Action for SetIndentGuides {
     const ID: &'static str = "keydo_core_actions.set_indent_guides";
     const TITLE: &'static str = "Set Indent Guides";
     const DESCRIPTION: &'static str = "Draw a guide at each level of indentation.";

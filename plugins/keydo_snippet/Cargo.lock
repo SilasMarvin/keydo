@@ -1202,6 +1202,7 @@ dependencies = [
 name = "keydo_snippet"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "keydo_stdx",
  "parking_lot",

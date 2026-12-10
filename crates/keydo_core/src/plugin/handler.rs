@@ -2,12 +2,10 @@
 //! a single `call` signature. Used by both event registration and action
 //! registration (the trampolines live in `super::registrar`).
 
-use crate::action::KeydoAction;
-use crate::action::PluginActionResult;
+use crate::action::Action;
 use crate::context::CtxMut;
 use crate::context::InWindow;
-use crate::event::KeydoEvent;
-use crate::plugin::PluginResult;
+use crate::event::Event;
 
 // --- Event handlers ---
 
@@ -18,71 +16,71 @@ pub struct StatelessWithContext;
 pub struct StatefulWithContext;
 
 /// Normalizes handler closures of four shapes into one `call` signature.
-pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
+pub trait EventHandler<P, E: Event, M>: Send + Sync {
     fn call(
         &self,
         plugin: &mut P,
         payload: &E::Payload,
         ctx: &mut CtxMut<'_, E::Scope>,
-    ) -> PluginResult;
+    ) -> anyhow::Result<()>;
 }
 
 impl<P, E, F> EventHandler<P, E, Stateless> for F
 where
-    E: KeydoEvent,
-    F: Fn(&E::Payload) -> PluginResult + Send + Sync,
+    E: Event,
+    F: Fn(&E::Payload) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &E::Payload,
         _ctx: &mut CtxMut<'_, E::Scope>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         (self)(payload)
     }
 }
 
 impl<P, E, F> EventHandler<P, E, Stateful> for F
 where
-    E: KeydoEvent,
-    F: Fn(&mut P, &E::Payload) -> PluginResult + Send + Sync,
+    E: Event,
+    F: Fn(&mut P, &E::Payload) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &E::Payload,
         _ctx: &mut CtxMut<'_, E::Scope>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         (self)(plugin, payload)
     }
 }
 
 impl<P, E, F> EventHandler<P, E, StatelessWithContext> for F
 where
-    E: KeydoEvent,
-    F: Fn(&E::Payload, &mut CtxMut<'_, E::Scope>) -> PluginResult + Send + Sync,
+    E: Event,
+    F: Fn(&E::Payload, &mut CtxMut<'_, E::Scope>) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &E::Payload,
         ctx: &mut CtxMut<'_, E::Scope>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         (self)(payload, ctx)
     }
 }
 
 impl<P, E, F> EventHandler<P, E, StatefulWithContext> for F
 where
-    E: KeydoEvent,
-    F: Fn(&mut P, &E::Payload, &mut CtxMut<'_, E::Scope>) -> PluginResult + Send + Sync,
+    E: Event,
+    F: Fn(&mut P, &E::Payload, &mut CtxMut<'_, E::Scope>) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &E::Payload,
         ctx: &mut CtxMut<'_, E::Scope>,
-    ) -> PluginResult {
+    ) -> anyhow::Result<()> {
         (self)(plugin, payload, ctx)
     }
 }
@@ -91,13 +89,13 @@ where
 
 /// Normalizes plugin-action handler closures of four shapes into a single
 /// `call` signature.
-pub trait ActionHandler<P, A: KeydoAction, M>: Send + Sync {
+pub trait ActionHandler<P, A: Action, M>: Send + Sync {
     fn call(
         &self,
         plugin: &mut P,
         payload: &A::Params,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult;
+    ) -> anyhow::Result<()>;
 }
 
 pub struct StatelessAction;
@@ -107,60 +105,60 @@ pub struct StatefulActionWithContext;
 
 impl<P, A, F> ActionHandler<P, A, StatelessAction> for F
 where
-    A: KeydoAction,
-    F: Fn(&A::Params) -> PluginActionResult + Send + Sync,
+    A: Action,
+    F: Fn(&A::Params) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &A::Params,
         _ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         (self)(payload)
     }
 }
 
 impl<P, A, F> ActionHandler<P, A, StatefulAction> for F
 where
-    A: KeydoAction,
-    F: Fn(&mut P, &A::Params) -> PluginActionResult + Send + Sync,
+    A: Action,
+    F: Fn(&mut P, &A::Params) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &A::Params,
         _ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         (self)(plugin, payload)
     }
 }
 
 impl<P, A, F> ActionHandler<P, A, StatelessActionWithContext> for F
 where
-    A: KeydoAction,
-    F: Fn(&A::Params, &mut CtxMut<'_, InWindow>) -> PluginActionResult + Send + Sync,
+    A: Action,
+    F: Fn(&A::Params, &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &A::Params,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         (self)(payload, ctx)
     }
 }
 
 impl<P, A, F> ActionHandler<P, A, StatefulActionWithContext> for F
 where
-    A: KeydoAction,
-    F: Fn(&mut P, &A::Params, &mut CtxMut<'_, InWindow>) -> PluginActionResult + Send + Sync,
+    A: Action,
+    F: Fn(&mut P, &A::Params, &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &A::Params,
         ctx: &mut CtxMut<'_, InWindow>,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         (self)(plugin, payload, ctx)
     }
 }

@@ -1,6 +1,4 @@
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::buffer::events::OpenedBuffer;
@@ -12,7 +10,6 @@ use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
@@ -44,17 +41,17 @@ impl BufferListPlugin {
         Self
     }
 
-    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg(ShowBufferList::ID);
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
-    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let preview = BufferPreviewWidget::new(Box::new(|item: &BufferListItem| {
             BufferTarget::new(item.buffer_id, None)
         }));
@@ -79,12 +76,12 @@ impl BufferListPlugin {
         ctx.on::<ClosedBuffer>().target(handle).call(relist);
         ctx.on::<ModifiedChanged>().target(handle).call(relist);
         ctx.on::<RetargetedBuffer>().target(handle).call(relist);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
 impl Plugin for BufferListPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_buffer_list.defaults"), 10);
         let open = |target| OpenBufferListSelectionArgs { target };

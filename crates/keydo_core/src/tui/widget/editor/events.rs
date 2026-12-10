@@ -1,6 +1,6 @@
 use crate::buffer::BufferId;
 use crate::context::InWindow;
-use crate::event::KeydoEvent;
+use crate::event::Event;
 use crate::selection::Selection;
 use crate::window::WindowId;
 
@@ -17,7 +17,7 @@ pub struct SelectionChange {
 /// An editor's selection moved since it last settled, or the editor is settling for the first time.
 pub struct SelectionChanged;
 
-impl KeydoEvent for SelectionChanged {
+impl Event for SelectionChanged {
     type Payload = SelectionChange;
     type Scope = InWindow;
 }

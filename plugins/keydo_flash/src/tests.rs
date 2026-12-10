@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use keydo_core::Tendril;
+use keydo_core::action::ClaimFlow;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
@@ -15,7 +16,6 @@ use keydo_core::test::runtime::Plugged;
 use keydo_core::test::runtime::Stage;
 use keydo_core::theme::ThemedStyle;
 use keydo_core::transaction::Transaction;
-use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::document::layout::LayoutContext;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
@@ -64,7 +64,12 @@ fn key(code: KeyCode) -> KeyChord {
     KeyChord { code, modifiers: KeyModifiers::NONE }
 }
 
-fn press(stage: &mut Stage, session: &Arc<Session>, code: KeyCode, behaviour: Movement) -> Flow {
+fn press(
+    stage: &mut Stage,
+    session: &Arc<Session>,
+    code: KeyCode,
+    behaviour: Movement,
+) -> ClaimFlow {
     stage.act(|editor: &mut Editor, ctx| session.key(editor, ctx, &key(code), behaviour))
 }
 
@@ -143,7 +148,7 @@ fn the_first_key_leaves_only_the_labels_it_starts() {
 
     let flow = press(&mut stage, &session, KeyCode::Char('b'), Movement::Move);
 
-    assert_eq!(flow, Flow::Continue);
+    assert_eq!(flow, ClaimFlow::Continue);
     let rows = stage.draw();
     assert_eq!(rows[..3], lines[..3], "the `a` labels are gone");
     assert_eq!(rows[3], "w21 w22 w23 w24 w25 ba6 bb7");
@@ -157,10 +162,10 @@ fn a_key_that_is_no_label_ends_the_jump_where_the_selection_was() {
         let mut stage = stage("alpha beta gamma\n");
         let session = begin(&mut stage);
 
-        let flows: Vec<Flow> =
+        let flows: Vec<ClaimFlow> =
             keys.iter().map(|&code| press(&mut stage, &session, code, Movement::Move)).collect();
 
-        assert_eq!(flows.last(), Some(&Flow::Done), "{keys:?}");
+        assert_eq!(flows.last(), Some(&ClaimFlow::Release), "{keys:?}");
         assert_eq!(selection(&mut stage), (0, 0), "{keys:?}");
         assert_eq!(stage.draw()[0], "alpha beta gamma", "{keys:?}");
     }
@@ -175,7 +180,7 @@ fn a_label_key_held_with_a_modifier_ends_the_jump() {
     let flow =
         stage.act(|editor: &mut Editor, ctx| session.key(editor, ctx, &chord, Movement::Move));
 
-    assert_eq!(flow, Flow::Done);
+    assert_eq!(flow, ClaimFlow::Release);
     assert_eq!(stage.draw()[0], "alpha beta gamma");
 }
 
@@ -221,7 +226,7 @@ fn an_edit_from_elsewhere_takes_the_labels_down_and_the_next_key_goes_nowhere() 
 
     assert_eq!(stage.draw()[0], "new alpha beta gamma");
     let before = selection(&mut stage);
-    assert_eq!(press(&mut stage, &session, KeyCode::Char('a'), Movement::Move), Flow::Done);
+    assert_eq!(press(&mut stage, &session, KeyCode::Char('a'), Movement::Move), ClaimFlow::Release);
     assert_eq!(selection(&mut stage), before);
 }
 

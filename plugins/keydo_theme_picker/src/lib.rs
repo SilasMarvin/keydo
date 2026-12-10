@@ -8,12 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -24,7 +21,6 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::layout::Size;
@@ -107,11 +103,11 @@ impl ThemePickerPlugin {
     }
 
     /// Floats the theme list in the top right of the current window.
-    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         if self.open.swap(true, Ordering::AcqRel) {
             let notice = Notification::info("A theme picker is already open");
             ctx.dispatch().dispatch_event::<UserNotification>(notice);
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         }
         let current = ctx.config().theme.name.clone();
         let trial =
@@ -135,7 +131,7 @@ impl ThemePickerPlugin {
         widget.set_placement(Box::new(place));
 
         widget.open_floating::<ThemePickerMode>(ctx, PROMPT_Z);
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
@@ -144,7 +140,7 @@ fn pick(
     picker: &mut ThemePicker,
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<ThemePicker>>,
-) -> WidgetActionResult<ThemePicker> {
+) -> anyhow::Result<WidgetActionOutcome<ThemePicker>> {
     if let Some(item) = picker.selected_item() {
         picker.state_mut().keep(&item.name);
     }
@@ -154,7 +150,7 @@ fn pick(
 }
 
 impl Plugin for ThemePickerPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_theme_picker.defaults"), 10);
         layer.bind::<ThemePickerMode>().action::<PickTheme>().keys("Enter");
@@ -167,7 +163,7 @@ impl Plugin for ThemePickerPlugin {
 
 pub struct OpenThemePicker;
 
-impl KeydoAction for OpenThemePicker {
+impl Action for OpenThemePicker {
     const ID: &'static str = "keydo_theme_picker.open";
     const TITLE: &'static str = "Open Theme Picker";
     const DESCRIPTION: &'static str =
@@ -181,7 +177,7 @@ register_action!(OpenThemePicker, ThemePickerPlugin::open);
 
 pub struct PickTheme;
 
-impl KeydoAction for PickTheme {
+impl Action for PickTheme {
     const ID: &'static str = "keydo_theme_picker.pick";
     const TITLE: &'static str = "Pick Theme";
     const DESCRIPTION: &'static str = "Keep the selected theme for the session.";
@@ -194,7 +190,7 @@ register_widget_action_in!(PickTheme, ThemePickerMode, pick);
 
 pub struct NextThemePickerMatch;
 
-impl KeydoAction for NextThemePickerMatch {
+impl Action for NextThemePickerMatch {
     const ID: &'static str = "keydo_theme_picker.next_match";
     const TITLE: &'static str = "Next Theme Picker Match";
     const DESCRIPTION: &'static str = "Move selection to the next theme.";
@@ -207,7 +203,7 @@ register_widget_action_in!(NextThemePickerMatch, ThemePickerMode, ThemePicker::s
 
 pub struct PrevThemePickerMatch;
 
-impl KeydoAction for PrevThemePickerMatch {
+impl Action for PrevThemePickerMatch {
     const ID: &'static str = "keydo_theme_picker.prev_match";
     const TITLE: &'static str = "Previous Theme Picker Match";
     const DESCRIPTION: &'static str = "Move selection to the previous theme.";
@@ -220,7 +216,7 @@ register_widget_action_in!(PrevThemePickerMatch, ThemePickerMode, ThemePicker::s
 
 pub struct CancelThemePicker;
 
-impl KeydoAction for CancelThemePicker {
+impl Action for CancelThemePicker {
     const ID: &'static str = "keydo_theme_picker.cancel";
     const TITLE: &'static str = "Cancel Theme Picker";
     const DESCRIPTION: &'static str =

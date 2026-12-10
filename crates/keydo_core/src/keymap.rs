@@ -587,7 +587,7 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
     pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
     where
         A::Target: PushBinding<M, A>,
-        A: crate::action::KeydoAction<Params = ()>,
+        A: crate::action::Action<Params = ()>,
     {
         KeyBindingActionBuilder { layer: self.layer, _marker: std::marker::PhantomData }
     }
@@ -597,7 +597,7 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
         payload: P,
     ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
     where
-        A: crate::action::KeydoAction,
+        A: crate::action::Action,
         A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
         P: Into<A::Params>,
@@ -614,7 +614,7 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
         f: F,
     ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
     where
-        A: crate::action::KeydoAction,
+        A: crate::action::Action,
         A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
         F: for<'ctx> Fn(Ctx<'ctx, InWindow>) -> P + Send + Sync + 'static,
@@ -643,8 +643,7 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
     }
 }
 
-pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: crate::action::KeydoAction<Params = ()>>
-{
+pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: crate::action::Action<Params = ()>> {
     layer: &'a mut KeymapLayer,
     _marker: std::marker::PhantomData<(M, A)>,
 }
@@ -653,7 +652,7 @@ impl<'a, M, A> KeyBindingActionBuilder<'a, M, A>
 where
     M: BindingScope,
     A::Target: PushBinding<M, A>,
-    A: crate::action::KeydoAction<Params = ()>,
+    A: crate::action::Action<Params = ()>,
 {
     pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
         <A::Target as PushBinding<M, A>>::push(self.layer, sequence.into());
@@ -661,7 +660,7 @@ where
     }
 }
 
-pub struct KeyBindingActionBuilderWithPayload<'a, M: BindingScope, A: crate::action::KeydoAction> {
+pub struct KeyBindingActionBuilderWithPayload<'a, M: BindingScope, A: crate::action::Action> {
     layer: &'a mut KeymapLayer,
     payload: ParamsSource,
     _marker: std::marker::PhantomData<(M, A)>,
@@ -687,7 +686,7 @@ impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
 impl<'a, M, A> KeyBindingActionBuilderWithPayload<'a, M, A>
 where
     M: BindingScope,
-    A: crate::action::KeydoAction,
+    A: crate::action::Action,
     A::Params: Send + Sync + 'static,
     A::Target: PushBindingWithPayload<M, A>,
 {
@@ -701,11 +700,11 @@ where
     }
 }
 
-pub trait PushBinding<M: BindingScope, A: crate::action::KeydoAction<Params = ()>> {
+pub trait PushBinding<M: BindingScope, A: crate::action::Action<Params = ()>> {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence);
 }
 
-pub trait PushBindingWithPayload<M: BindingScope, A: crate::action::KeydoAction> {
+pub trait PushBindingWithPayload<M: BindingScope, A: crate::action::Action> {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource);
 }
 
@@ -713,7 +712,7 @@ impl<M, A, P> PushBinding<M, A> for PluginTarget<P>
 where
     M: BindingScope,
     P: crate::plugin::Plugin,
-    A: crate::action::KeydoAction<Params = (), Target = PluginTarget<P>>,
+    A: crate::action::Action<Params = (), Target = PluginTarget<P>>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
         <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
@@ -724,7 +723,7 @@ impl<M, A, P> PushBindingWithPayload<M, A> for PluginTarget<P>
 where
     M: BindingScope,
     P: crate::plugin::Plugin,
-    A: crate::action::KeydoAction<Target = PluginTarget<P>>,
+    A: crate::action::Action<Target = PluginTarget<P>>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {
@@ -743,7 +742,7 @@ where
 impl<M, A> PushBinding<M, A> for crate::action::WidgetTarget<M::Widget>
 where
     M: Mode + BindingScope,
-    A: crate::action::KeydoAction<Params = (), Target = crate::action::WidgetTarget<M::Widget>>
+    A: crate::action::Action<Params = (), Target = crate::action::WidgetTarget<M::Widget>>
         + WidgetActionIn<M>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
@@ -754,8 +753,7 @@ where
 impl<M, A> PushBindingWithPayload<M, A> for crate::action::WidgetTarget<M::Widget>
 where
     M: Mode + BindingScope,
-    A: crate::action::KeydoAction<Target = crate::action::WidgetTarget<M::Widget>>
-        + WidgetActionIn<M>,
+    A: crate::action::Action<Target = crate::action::WidgetTarget<M::Widget>> + WidgetActionIn<M>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {
@@ -774,7 +772,7 @@ where
 impl<T, A> PushBinding<T, A> for AttachmentTarget<T>
 where
     T: Attachment,
-    A: crate::action::KeydoAction<Params = (), Target = AttachmentTarget<T>>,
+    A: crate::action::Action<Params = (), Target = AttachmentTarget<T>>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
         <Self as PushBindingWithPayload<T, A>>::push(layer, sequence, ParamsSource::Unit);
@@ -784,7 +782,7 @@ where
 impl<T, A> PushBindingWithPayload<T, A> for AttachmentTarget<T>
 where
     T: Attachment,
-    A: crate::action::KeydoAction<Target = AttachmentTarget<T>>,
+    A: crate::action::Action<Target = AttachmentTarget<T>>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {

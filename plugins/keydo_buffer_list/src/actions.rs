@@ -1,4 +1,4 @@
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
@@ -26,7 +26,7 @@ register_mode! {
 
 pub struct OpenBufferList;
 
-impl KeydoAction for OpenBufferList {
+impl Action for OpenBufferList {
     const ID: &'static str = "keydo_buffer_list.open";
     const TITLE: &'static str = "Open Buffer List";
     const DESCRIPTION: &'static str = "Open the list of open buffers in a floating client.";
@@ -39,7 +39,7 @@ register_action!(OpenBufferList, BufferListPlugin::open);
 
 pub struct ShowBufferList;
 
-impl KeydoAction for ShowBufferList {
+impl Action for ShowBufferList {
     const ID: &'static str = "keydo_buffer_list.show";
     const TITLE: &'static str = "Show Buffer List";
     const DESCRIPTION: &'static str = "Show the list of open buffers in the current window.";
@@ -53,7 +53,7 @@ register_action!(ShowBufferList, BufferListPlugin::show);
 
 pub struct OpenBufferListSelection;
 
-impl KeydoAction for OpenBufferListSelection {
+impl Action for OpenBufferListSelection {
     const ID: &'static str = "keydo_buffer_list.open_selection";
     const TITLE: &'static str = "Open Buffer List Selection";
     const DESCRIPTION: &'static str =
@@ -67,7 +67,7 @@ register_widget_action_in!(OpenBufferListSelection, BufferListMode, crate::widge
 
 pub struct SaveBufferListSelection;
 
-impl KeydoAction for SaveBufferListSelection {
+impl Action for SaveBufferListSelection {
     const ID: &'static str = "keydo_buffer_list.save_selection";
     const TITLE: &'static str = "Save Buffer List Selection";
     const DESCRIPTION: &'static str = "Save the selected buffer to its file.";
@@ -80,7 +80,7 @@ register_widget_action_in!(SaveBufferListSelection, BufferListMode, crate::widge
 
 pub struct CloseBufferListSelection;
 
-impl KeydoAction for CloseBufferListSelection {
+impl Action for CloseBufferListSelection {
     const ID: &'static str = "keydo_buffer_list.close_selection";
     const TITLE: &'static str = "Close Buffer List Selection";
     const DESCRIPTION: &'static str =
@@ -94,7 +94,7 @@ register_widget_action_in!(CloseBufferListSelection, BufferListMode, crate::widg
 
 pub struct NextBufferListMatch;
 
-impl KeydoAction for NextBufferListMatch {
+impl Action for NextBufferListMatch {
     const ID: &'static str = "keydo_buffer_list.next_match";
     const TITLE: &'static str = "Next Buffer List Match";
     const DESCRIPTION: &'static str = "Move selection to the next buffer.";
@@ -107,7 +107,7 @@ register_widget_action_in!(NextBufferListMatch, BufferListMode, BufferListPicker
 
 pub struct PrevBufferListMatch;
 
-impl KeydoAction for PrevBufferListMatch {
+impl Action for PrevBufferListMatch {
     const ID: &'static str = "keydo_buffer_list.prev_match";
     const TITLE: &'static str = "Previous Buffer List Match";
     const DESCRIPTION: &'static str = "Move selection to the previous buffer.";
@@ -120,7 +120,7 @@ register_widget_action_in!(PrevBufferListMatch, BufferListMode, BufferListPicker
 
 pub struct CancelBufferList;
 
-impl KeydoAction for CancelBufferList {
+impl Action for CancelBufferList {
     const ID: &'static str = "keydo_buffer_list.cancel";
     const TITLE: &'static str = "Cancel Buffer List";
     const DESCRIPTION: &'static str = "Close the buffer list.";

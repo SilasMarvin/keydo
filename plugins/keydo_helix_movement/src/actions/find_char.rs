@@ -19,16 +19,15 @@
 //! non-char key (`Esc`) cancels, like vim's `f<Esc>`. One key resolves a find
 //! either way.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
+use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::movement::Movement;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -40,7 +39,7 @@ macro_rules! find_char_action {
         #[doc = $desc]
         pub struct $action;
 
-        impl KeydoAction for $action {
+        impl Action for $action {
             const ID: &'static str = $id;
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
@@ -54,7 +53,7 @@ macro_rules! find_char_action {
                 _editor: &mut Editor,
                 _params: &(),
                 ctx: &mut CtxMut<'_, Of<Editor>>,
-            ) -> WidgetActionResult<Editor> {
+            ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
                 let count = count(ctx.read_only());
                 Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
                     if let KeyCode::Char(ch) = chord.code
@@ -62,7 +61,7 @@ macro_rules! find_char_action {
                     {
                         editor.$method(ch, count, $behaviour);
                     }
-                    Flow::Done
+                    ClaimFlow::Release
                 }))
             }
     register_widget_action_in!($action, *, handler);

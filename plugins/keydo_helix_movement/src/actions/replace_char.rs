@@ -8,15 +8,14 @@
 //! length-preserving so the selection stays where it was (no `Extend*`
 //! variant needed). The plugin's select-mode keymap binds the same action.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
+use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -25,7 +24,7 @@ use super::count;
 /// typed character. Each char in a non-empty selection becomes one copy.
 pub struct ReplaceChar;
 
-impl KeydoAction for ReplaceChar {
+impl Action for ReplaceChar {
     const ID: &'static str = "keydo_helix_movement.replace_char";
     const TITLE: &'static str = "Replace Char";
     const DESCRIPTION: &'static str = "Replace the char under the cursor (or each char in the selection) with the next typed character.";
@@ -39,7 +38,7 @@ const _: () = {
         _editor: &mut Editor,
         _params: &(),
         ctx: &mut CtxMut<'_, Of<Editor>>,
-    ) -> WidgetActionResult<Editor> {
+    ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
         let count = count(ctx.read_only());
         Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, ctx, chord| {
             if let KeyCode::Char(ch) = chord.code
@@ -47,7 +46,7 @@ const _: () = {
             {
                 editor.replace_with_char(ch, count, ctx.runtime());
             }
-            Flow::Done
+            ClaimFlow::Release
         }))
     }
     register_widget_action_in!(ReplaceChar, *, handler);

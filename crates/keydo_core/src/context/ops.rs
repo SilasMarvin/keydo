@@ -18,7 +18,7 @@ use crate::attachment::AttachmentHandle;
 use crate::attachment::AttachmentId;
 use crate::attachment::Lifetime;
 use crate::buffer::store::BufferHandle;
-use crate::event::KeydoEvent;
+use crate::event::Event;
 use crate::extensions::Extensions;
 use crate::mode::Mode;
 use crate::mode::ModeId;
@@ -127,7 +127,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
     }
 
     /// Replaces the main widget with `widget`, in mode `M`.
-    pub fn set_main_focus<M: Mode>(&mut self, widget: M::Widget) -> Handle<M::Widget> {
+    pub fn set_main<M: Mode>(&mut self, widget: M::Widget) -> Handle<M::Widget> {
         let focus_id = FocusId::new(WidgetId::fresh());
         let widget = FocusEntry::new::<M>(widget);
         self.queue(WindowOp::SetMain { focus_id, widget });
@@ -251,12 +251,12 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
     }
 
     /// Registers a widget's listener for `E`; see [`On::target`].
-    pub fn on<E: KeydoEvent>(&mut self) -> On<'_, E> {
+    pub fn on<E: Event>(&mut self) -> On<'_, E> {
         On { window: self.ctx.window().id, effects: self.effects, _event: PhantomData }
     }
 
     /// Drops every listener `widget` registered for `E`.
-    pub fn off<E: KeydoEvent>(&mut self, widget: impl Into<WidgetId>) {
+    pub fn off<E: Event>(&mut self, widget: impl Into<WidgetId>) {
         let widget_id = widget.into();
         self.queue(WindowOp::UnregisterListener { event_type: TypeId::of::<E>(), widget_id });
     }
@@ -270,7 +270,7 @@ pub struct On<'c, E> {
     _event: PhantomData<E>,
 }
 
-impl<'c, E: KeydoEvent> On<'c, E> {
+impl<'c, E: Event> On<'c, E> {
     /// The widget the listener runs on.
     pub fn target<W: Renderable>(self, handle: Handle<W>) -> OnTarget<'c, E, W> {
         OnTarget { on: self, handle }
@@ -284,7 +284,7 @@ pub struct OnTarget<'c, E, W> {
     handle: Handle<W>,
 }
 
-impl<E: KeydoEvent, W: Renderable> OnTarget<'_, E, W> {
+impl<E: Event, W: Renderable> OnTarget<'_, E, W> {
     /// Registers `handler`. A widget's listener runs with its widget's scope, whatever `E`'s.
     pub fn call<H, M>(self, handler: H)
     where
