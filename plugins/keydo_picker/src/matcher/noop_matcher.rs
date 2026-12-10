@@ -24,16 +24,20 @@ impl<T: Send + Sync + 'static> MatcherInjector<T> for VecInjector<T> {
 // ── VecSnapshot ─────────────────────────────────────────────────────────────
 
 pub struct VecSnapshot<T> {
-    items: Vec<T>,
+    items: Arc<Mutex<Vec<T>>>,
+    len: usize,
 }
 
 impl<T: Clone + Send + Sync> PickerSnapshot<T> for VecSnapshot<T> {
     fn matched_item_count(&self) -> usize {
-        self.items.len()
+        self.len
     }
 
     fn get_item(&self, idx: usize) -> Option<T> {
-        self.items.get(idx).cloned()
+        if idx >= self.len {
+            return None;
+        }
+        self.items.lock().get(idx).cloned()
     }
 }
 
@@ -52,7 +56,8 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     }
 
     fn snapshot(&self) -> Box<dyn PickerSnapshot<T>> {
-        Box::new(VecSnapshot { items: self.items.lock().clone() })
+        // Items are only appended until `restart` replaces them, so a captured prefix is stable.
+        Box::new(VecSnapshot { items: Arc::clone(&self.items), len: self.items.lock().len() })
     }
 
     fn tick(&mut self, _timeout_ms: u64) {
@@ -60,8 +65,8 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     }
 
     fn restart(&mut self) -> Arc<dyn MatcherInjector<T>> {
-        self.items.lock().clear();
-        Arc::new(VecInjector { items: Arc::clone(&self.items) })
+        self.items = Arc::new(Mutex::new(Vec::new()));
+        self.injector()
     }
 
     fn injector(&self) -> Arc<dyn MatcherInjector<T>> {
@@ -76,3 +81,6 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
         // No-op: no filtering based on query.
     }
 }
+
+#[cfg(test)]
+mod tests;
