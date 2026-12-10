@@ -57,26 +57,32 @@ pub type ThemeResult<T> = std::result::Result<T, ThemeError>;
 #[non_exhaustive]
 pub enum ThemeError {
     #[snafu(display("Failed to read theme file {}", path.display()))]
+    #[non_exhaustive]
     Io { source: std::io::Error, path: PathBuf },
     #[snafu(display("Failed to parse theme file {}", path.display()))]
+    #[non_exhaustive]
     Toml {
         #[snafu(source(from(toml::de::Error, Box::new)))]
         source: Box<toml::de::Error>,
         path: PathBuf,
     },
     #[snafu(display("Theme file not found for '{name}'"))]
+    #[non_exhaustive]
     ThemeNotFound { name: String },
     #[snafu(display("Inheritance cycle detected while loading '{name}'"))]
+    #[non_exhaustive]
     InheritanceCycle { name: String },
     #[snafu(display("{message}"))]
+    #[non_exhaustive]
     InvalidTheme { message: String },
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ThemeManagerError {
     #[snafu(display("Failed to load theme '{name}' (search dirs: [{search_dirs}])"))]
+    #[non_exhaustive]
     LoadTheme {
         name: String,
         search_dirs: String,

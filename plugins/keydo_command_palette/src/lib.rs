@@ -121,8 +121,7 @@ impl Action for CompleteCommandPalette {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_action!(CompleteCommandPalette, in CommandPaletteMode, CommandPaletteWidget::complete
-);
+register_action!(CompleteCommandPalette, in CommandPaletteMode, CommandPaletteWidget::complete);
 
 struct NextCommandPaletteMatch;
 
@@ -136,8 +135,7 @@ impl Action for NextCommandPaletteMatch {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_action!(NextCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_next
-);
+register_action!(NextCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_next);
 
 struct PrevCommandPaletteMatch;
 
@@ -151,8 +149,7 @@ impl Action for PrevCommandPaletteMatch {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_action!(PrevCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_prev
-);
+register_action!(PrevCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_prev);
 
 struct CommandPaletteWidget {
     input: InputLine,
@@ -199,13 +196,10 @@ impl CommandPaletteWidget {
         }
 
         let mut widget = Self {
-            input: InputLine::new().with_prefix("› ").with_mapper(TextInputMapper::new(
-                TextInputConfig {
-                    allow_tab: false,
-                    allow_enter: false, // keep Enter bound to AcceptCommandPalette action
-                    ..Default::default()
-                },
-            )),
+            // Enter stays bound to AcceptCommandPalette.
+            input: InputLine::new()
+                .with_prefix("› ")
+                .with_mapper(TextInputMapper::new(TextInputConfig::single_line())),
             all_actions,
             action_index,
             matches: Vec::new(),

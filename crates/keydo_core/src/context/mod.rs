@@ -53,7 +53,7 @@ use crate::attachment::Attachment;
 use crate::attachment::AttachmentHandle;
 use crate::buffer::BufferId;
 use crate::buffer::core::Buffer;
-use crate::buffer::events::OpenedBuffer;
+use crate::buffer::events::BufferOpened;
 use crate::buffer::events::Retarget;
 use crate::buffer::shared::SharedBuffer;
 use crate::buffer::store::BufferHandle;
@@ -788,11 +788,11 @@ impl<'a, S: CtxScope> CtxMut<'a, S> {
         self.ctx.rt.env().globals.try_write()
     }
 
-    /// Opens `buffer`, announcing it with [`OpenedBuffer`]. Lands at once; showing it is
+    /// Opens `buffer`, announcing it with [`BufferOpened`]. Lands at once; showing it is
     /// [`CtxMut::set_active_buffer`].
     pub fn insert_buffer(&mut self, buffer: Buffer) -> BufferHandle {
         let handle = self.ctx.rt.env().buffers.0.insert(buffer);
-        self.dispatch().dispatch_event::<OpenedBuffer>(handle.id());
+        self.dispatch().dispatch_event::<BufferOpened>(handle.id());
         handle
     }
 

@@ -13,6 +13,7 @@ use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
 use crate::action::invocation::ActionInvocation;
 use crate::action::registry::WidgetDispatch;
+use crate::action::sealed::TargetSealed;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentTarget;
 use crate::context::CtxMut;
@@ -191,12 +192,15 @@ impl From<&str> for KeySequence {
 #[non_exhaustive]
 pub enum ParseKeySequenceError {
     #[snafu(display("Invalid key chord: {token}"))]
+    #[non_exhaustive]
     InvalidChord { token: String },
 
     #[snafu(display("Invalid key: {token}"))]
+    #[non_exhaustive]
     InvalidKey { token: String },
 
     #[snafu(display("Invalid function key: {token}"))]
+    #[non_exhaustive]
     InvalidFunctionKey { token: String },
 }
 
@@ -372,6 +376,7 @@ fn format_key_code(code: &KeyCode) -> String {
     }
 }
 /// Which bindings are live together: a widget type's in one of its modes, or an attachment type's.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyScope {
     Mode { widget_type: TypeId, mode: ModeId },
@@ -388,11 +393,17 @@ impl KeyScope {
 }
 
 /// What `bind::<Self>()` binds in: a mode, through `register_mode!`, or an [`Attachment`].
-pub trait BindingScope: 'static {
+pub trait BindingScope: ScopeOf {}
+
+/// The scope behind a [`BindingScope`]; implemented by `register_mode!` and for attachments.
+#[doc(hidden)]
+pub trait ScopeOf: 'static {
     fn key_scope() -> KeyScope;
 }
 
-impl<A: Attachment> BindingScope for A {
+impl<A: Attachment> BindingScope for A {}
+
+impl<A: Attachment> ScopeOf for A {
     fn key_scope() -> KeyScope {
         KeyScope::Attachment { attachment_type: TypeId::of::<A>(), title: A::TITLE }
     }
@@ -412,7 +423,11 @@ pub enum ParamsSource {
 }
 
 impl ParamsSource {
+    /// `Unit` for `()`, so every unit-params binding reads the same.
     pub fn static_value<T: Send + Sync + 'static>(value: T) -> Self {
+        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<()>() {
+            return Self::Unit;
+        }
         Self::Static(Arc::new(value))
     }
 }
@@ -625,17 +640,9 @@ impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
     }
 }
 
-mod sealed {
-    pub trait Sealed {}
-}
-
-impl<P: crate::plugin::Plugin> sealed::Sealed for PluginTarget<P> {}
-impl<W: crate::tui::widget::Focusable> sealed::Sealed for crate::action::WidgetTarget<W> {}
-impl<T: Attachment> sealed::Sealed for AttachmentTarget<T> {}
-
 /// An action target whose actions can be bound in scope `M`: a plugin action anywhere, a widget
 /// action in a mode it is registered in, an attachment action on its attachment.
-pub trait BindsIn<M: BindingScope, A: Action>: sealed::Sealed {}
+pub trait BindsIn<M: BindingScope, A: Action>: TargetSealed {}
 
 impl<M, A, P> BindsIn<M, A> for PluginTarget<P>
 where
@@ -828,10 +835,11 @@ mod tests {
         let mut trie = trie_of(&[("j", "a"), ("gg", "b")]);
         trie.pin_to(WidgetDispatch::Widget(FocusId::new(WidgetId::from_raw(42))));
 
+        let pinned = FocusId::new(WidgetId::from_raw(42));
         for (_, invocation) in trie.flatten() {
             let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
             assert!(
-                matches!(invocation.dispatch(), Some(WidgetDispatch::Widget(id)) if id == FocusId::new(WidgetId::from_raw(42))),
+                matches!(invocation.dispatch(), Some(WidgetDispatch::Widget(id)) if id == pinned),
                 "{:?} still targets {:?}",
                 invocation.action(),
                 invocation.dispatch()

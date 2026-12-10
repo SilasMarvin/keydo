@@ -40,11 +40,11 @@ use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::core::FileLoad;
+use keydo_core::buffer::events::BufferClosed;
 use keydo_core::buffer::events::BufferEdit;
-use keydo_core::buffer::events::ClosedBuffer;
-use keydo_core::buffer::events::EditedBuffer;
-use keydo_core::buffer::events::OpenedBuffer;
-use keydo_core::buffer::events::SavedBuffer;
+use keydo_core::buffer::events::BufferEdited;
+use keydo_core::buffer::events::BufferOpened;
+use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -355,7 +355,7 @@ impl LspPlugin {
         };
         let (path, language_id, version, rope) = {
             let buffer = buffer_arc.read();
-            let BufferSource::File { path, load } = &buffer.source else {
+            let BufferSource::File { path, load } = &buffer.source() else {
                 // A scratch buffer has no URI to name.
                 return Ok(());
             };
@@ -364,14 +364,14 @@ impl LspPlugin {
                 tracing::trace!(path = %path.display(), "not telling servers about a partial load");
                 return Ok(());
             }
-            let Some(language) = buffer.language.as_ref() else {
+            let Some(language) = buffer.language() else {
                 return Ok(());
             };
             (
                 path.clone(),
                 language.config.name.clone(),
-                document_version(buffer.history.mutation_epoch()),
-                buffer.rope.clone(),
+                document_version(buffer.history().mutation_epoch()),
+                buffer.rope().clone(),
             )
         };
 
@@ -519,8 +519,8 @@ impl LspPlugin {
                 Notice::DidOpen {
                     uri,
                     language_id,
-                    version: document_version(buffer.history.mutation_epoch()),
-                    text: buffer.rope.clone(),
+                    version: document_version(buffer.history().mutation_epoch()),
+                    text: buffer.rope().clone(),
                 }
             };
             self.servers.notify(attached, notice);
@@ -564,7 +564,7 @@ impl LspPlugin {
                 path = %path.display(),
                 "edit does not describe the text the servers hold; resending the document"
             );
-            now = buffer_arc.read().rope.clone();
+            now = buffer_arc.read().rope().clone();
         }
 
         // Built once and only if somebody wants it: two servers on one buffer that both take
@@ -606,7 +606,7 @@ impl LspPlugin {
         let Some(at) = self.selected(buffer_id, ctx.read_only()) else { return };
         let Some(tracked) = self.tracked.get(&buffer_id) else { return };
         if let Some(buffer) = ctx.buffers().get(buffer_id) {
-            let version = buffer.read().history.mutation_epoch();
+            let version = buffer.read().history().mutation_epoch();
             self.signature_asked_at.insert(window_id, (buffer_id, version, at.offset));
         }
         let params = SignatureHelpParams {
@@ -844,7 +844,7 @@ impl LspPlugin {
     fn selected_in(editor: &Editor) -> (BufferId, Selected) {
         let selection = editor.document.selection();
         let buffer = editor.document.buffer.read();
-        let text = buffer.rope.slice(..);
+        let text = buffer.rope().slice(..);
         let primary = selection.primary();
         let offset = primary.cursor(text);
         let selected = Selected {
@@ -855,7 +855,7 @@ impl LspPlugin {
                 end: position::char_to_position(text, primary.to()),
             },
         };
-        (buffer.id, selected)
+        (buffer.id(), selected)
     }
 
     /// Tells the user a request failed, in the words the failure deserves.
@@ -1007,10 +1007,10 @@ impl Plugin for LspPlugin {
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         registrar.on::<WindowClosed>().call(|lsp, window, _| lsp.on_window_closed(window));
 
-        registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
-        registrar.on::<ClosedBuffer>().call(|lsp, buffer, _| lsp.on_buffer_closed(buffer));
-        registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
-        registrar.on::<SavedBuffer>().call(|lsp, buffer, _| lsp.on_buffer_saved(buffer));
+        registrar.on::<BufferOpened>().call(Self::on_buffer_opened);
+        registrar.on::<BufferClosed>().call(|lsp, buffer, _| lsp.on_buffer_closed(buffer));
+        registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
+        registrar.on::<BufferSaved>().call(|lsp, buffer, _| lsp.on_buffer_saved(buffer));
 
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<CapabilitiesLearned>().call(Self::on_server_capabilities);
@@ -1100,7 +1100,7 @@ mod tests {
     use gen_lsp_types::TextEdit;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
-    use keydo_core::buffer::events::RetargetedBuffer;
+    use keydo_core::buffer::events::BufferRetargeted;
     use keydo_core::config::EditorConfig;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
@@ -1302,7 +1302,7 @@ mod tests {
             after_both.clone(),
             None,
         );
-        let buffer_id = buffer.id;
+        let buffer_id = buffer.id();
         let _handle = buffers.insert(buffer);
 
         let mut plugin = LspPlugin::default();
@@ -1358,7 +1358,7 @@ mod tests {
             Rope::from_str("fn main() {}\n"),
             None,
         );
-        let buffer_id = buffer.id;
+        let buffer_id = buffer.id();
         let handle = buffers.insert(buffer);
         let canonical_from = real.join("foo.rs").canonicalize().expect("it exists");
 
@@ -1394,7 +1394,7 @@ mod tests {
         );
         let buffer = buffers.get_from_handle(&handle);
         assert!(
-            matches!(&buffer.read().source, BufferSource::File { path, .. } if *path == canonical_to),
+            matches!(&buffer.read().source(), BufferSource::File { path, .. } if *path == canonical_to),
             "and so did the buffer, which is what stops it saving to the old name"
         );
         assert_eq!(
@@ -1420,7 +1420,7 @@ mod tests {
             start.clone(),
             None,
         );
-        let buffer_id = buffer.id;
+        let buffer_id = buffer.id();
         let _handle = buffers.insert(buffer);
 
         let mut plugin = LspPlugin::default();
@@ -1445,7 +1445,7 @@ mod tests {
             reply: None,
         };
         stage.handle_windowless(|ctx| plugin.put_edit(&resolved, ctx)).expect("made");
-        let edits = heard::<EditedBuffer>(&recorder);
+        let edits = heard::<BufferEdited>(&recorder);
         assert!(!edits.is_empty(), "the edit is announced");
         for edit in &edits {
             stage.read_only(|ctx| plugin.describe_edit(edit, ctx.buffers())).expect("describes");
@@ -1480,7 +1480,7 @@ mod tests {
             Rope::from_str("fn main() {}\n"),
             None,
         );
-        let buffer_id = buffer.id;
+        let buffer_id = buffer.id();
         let handle = buffers.insert(buffer);
 
         let mut plugin = LspPlugin::default();
@@ -1497,7 +1497,7 @@ mod tests {
         assert_eq!(tracked.uri, uri::from_path(Path::new("/work/bar.rs")));
         let buffer = buffers.get_from_handle(&handle);
         assert!(matches!(
-            &buffer.read().source,
+            &buffer.read().source(),
             BufferSource::File { path, .. } if path == Path::new("/work/bar.rs")
         ));
         assert_eq!(
@@ -1537,7 +1537,7 @@ mod tests {
         let moving = buffers.under(Path::new("/work/src"));
         stage.handle_windowless(|ctx| plugin.reopen_renamed(Path::new("/work/lib"), &moving, ctx));
 
-        let path_of = |buffer_id| match &buffers.get(buffer_id).expect("open").read().source {
+        let path_of = |buffer_id| match &buffers.get(buffer_id).expect("open").read().source() {
             BufferSource::File { path, .. } => path.clone(),
             BufferSource::Memory { .. } => unreachable!("a file buffer"),
         };
@@ -1560,7 +1560,7 @@ mod tests {
             ],
             "the tracked file closed and reopened"
         );
-        assert_eq!(heard::<RetargetedBuffer>(&recorder).len(), 2, "both moves are announced");
+        assert_eq!(heard::<BufferRetargeted>(&recorder).len(), 2, "both moves are announced");
     }
 }
 
@@ -1661,19 +1661,25 @@ mod sync_tests {
             for &(from, to, text) in edits {
                 let mut buffer = buffer.write();
                 let change =
-                    Transaction::change(&buffer.rope, [(from, to, Some(text.into()))].into_iter());
-                let epoch = buffer.history.mutation_epoch();
+                    Transaction::change(buffer.rope(), [(from, to, Some(text.into()))].into_iter());
+                let epoch = buffer.history().mutation_epoch();
                 let configured = self.stage.env().live_config().load();
                 let loader = configured.runtime.syntax_loader();
                 buffer.apply(change.changes(), epoch, loader).expect("the edit applies");
             }
             for edit in self.stage.edits() {
-                self.deliver::<EditedBuffer>(edit);
+                self.deliver::<BufferEdited>(edit);
             }
         }
 
         fn text(&self) -> String {
-            self.stage.env().buffers().get_from_handle(self.stage.buffer()).read().rope.to_string()
+            self.stage
+                .env()
+                .buffers()
+                .get_from_handle(self.stage.buffer())
+                .read()
+                .rope()
+                .to_string()
         }
 
         /// The actions dispatched to the window since last asked.
@@ -1690,7 +1696,7 @@ mod sync_tests {
     async fn opening_a_file_tells_its_server_what_the_buffer_holds() {
         let mut serving = Serving::new("fn main() {}\n");
 
-        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferOpened>(serving.buffer_id());
 
         let notices = serving.notices();
         let [Notice::DidOpen { uri, language_id, text, .. }] = notices.as_slice() else {
@@ -1704,12 +1710,12 @@ mod sync_tests {
     #[tokio::test]
     async fn a_second_buffer_on_a_file_the_server_holds_is_tracked_and_not_announced_again() {
         let mut serving = Serving::new("fn main() {}\n");
-        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferOpened>(serving.buffer_id());
         let _opened = serving.notices();
 
         let second = Serving::buffer(serving.stage.env(), &serving.path);
         let second = serving.stage.env().buffers().insert(second).id();
-        serving.deliver::<OpenedBuffer>(second);
+        serving.deliver::<BufferOpened>(second);
 
         assert_eq!(serving.notices(), []);
         assert!(
@@ -1723,7 +1729,7 @@ mod sync_tests {
         let mut serving = Serving::new("fn main() {\n    let a = 1;\n}\n");
         let caps = Capabilities { sync: Sync::Incremental, ..Capabilities::default() };
         serving.plugged.plugin().capabilities.insert(serving.server.clone(), caps);
-        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferOpened>(serving.buffer_id());
         let notices = serving.notices();
         let [Notice::DidOpen { text, version: opened, .. }] = notices.as_slice() else {
             panic!("one didOpen");
@@ -1748,10 +1754,10 @@ mod sync_tests {
     #[tokio::test]
     async fn saving_a_file_tells_its_server() {
         let mut serving = Serving::new("fn main() {}\n");
-        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferOpened>(serving.buffer_id());
         let _opened = serving.notices();
 
-        serving.deliver::<SavedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferSaved>(serving.buffer_id());
 
         assert_eq!(serving.notices(), [Notice::DidSave { uri: uri::from_path(&serving.path) }]);
     }
@@ -1759,7 +1765,7 @@ mod sync_tests {
     #[tokio::test]
     async fn a_diagnostic_keeps_to_its_text_when_text_goes_in_against_either_end() {
         let mut serving = Serving::new("fn main() {\n    bad();\n}\n");
-        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferOpened>(serving.buffer_id());
         let reported = serde_json::from_value(json!({
             "range": {
                 "start": { "line": 1, "character": 4 },
@@ -1780,10 +1786,10 @@ mod sync_tests {
         assert!(serving.text().contains("xbady"), "both went in against it");
         let buffer = serving.stage.env().buffers().get_from_handle(serving.stage.buffer());
         let buffer = buffer.read();
-        let marks = buffer.marks.get::<Diagnostics>().expect("diagnostic marks");
+        let marks = buffer.marks().get::<Diagnostics>().expect("diagnostic marks");
         let [mark] = marks.iter().collect::<Vec<_>>()[..] else { panic!("one diagnostic") };
         assert!(mark.is_valid());
-        assert_eq!(buffer.rope.slice(mark.range.start..mark.range.end).to_string(), "bad");
+        assert_eq!(buffer.rope().slice(mark.range.start..mark.range.end).to_string(), "bad");
     }
 }
 

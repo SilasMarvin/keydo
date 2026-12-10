@@ -18,6 +18,7 @@ use crate::multiplexer::CommandTemplateVars;
 #[non_exhaustive]
 pub enum CommandError {
     #[snafu(display("{context} is not valid UTF-8: {input:?}"))]
+    #[non_exhaustive]
     InvalidUtf8 {
         #[snafu(implicit)]
         location: Location,
@@ -26,9 +27,11 @@ pub enum CommandError {
     },
 
     #[snafu(transparent)]
+    #[non_exhaustive]
     Multiplexer { source: crate::multiplexer::MultiplexerError },
 
     #[snafu(display("Failed to run multiplexer command"))]
+    #[non_exhaustive]
     RunMultiplexer {
         #[snafu(implicit)]
         location: Location,

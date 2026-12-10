@@ -35,8 +35,8 @@ fn memory(buffers: &Arc<BufferStore>, name: &str) -> BufferHandle {
 fn modify(buffers: &BufferStore, buffer_id: BufferId) {
     let buffer = buffers.get(buffer_id).expect("open");
     let mut buffer = buffer.write();
-    let txn = Transaction::change(&buffer.rope, [(0, 0, Some("a".into()))].into_iter());
-    let base = buffer.history.mutation_epoch();
+    let txn = Transaction::change(buffer.rope(), [(0, 0, Some("a".into()))].into_iter());
+    let base = buffer.history().mutation_epoch();
     buffer.apply(txn.changes(), base, &Loader::default()).expect("edit");
 }
 

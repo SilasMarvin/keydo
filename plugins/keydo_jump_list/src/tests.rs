@@ -89,10 +89,10 @@ fn insert(stage: &Stage, buffer: BufferId, pos: usize, text: &str) {
     let buffer = stage.env().buffers().get(buffer).expect("an open buffer");
     let mut guard = buffer.write();
     let changes =
-        Transaction::change(&guard.rope, [(pos, pos, Some(Tendril::from(text)))].into_iter())
+        Transaction::change(guard.rope(), [(pos, pos, Some(Tendril::from(text)))].into_iter())
             .changes()
             .clone();
-    let epoch = guard.history.mutation_epoch();
+    let epoch = guard.history().mutation_epoch();
     guard
         .apply(&changes, epoch, stage.env().live_config().load().runtime.syntax_loader())
         .expect("the edit fits");
@@ -100,7 +100,7 @@ fn insert(stage: &Stage, buffer: BufferId, pos: usize, text: &str) {
 
 fn jump_marks(stage: &Stage, buffer: BufferId) -> usize {
     let buffer = stage.env().buffers().get(buffer).expect("an open buffer");
-    buffer.read().marks.get::<Jumps>().map_or(0, |tree| tree.len())
+    buffer.read().marks().get::<Jumps>().map_or(0, |tree| tree.len())
 }
 
 #[test]

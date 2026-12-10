@@ -9,21 +9,24 @@ use std::sync::atomic::Ordering;
 
 use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
+use crossterm::event::KeyEventKind;
 use keydo_core::action::ActionId;
 use keydo_core::action::ClaimFlow;
+use keydo_core::action::ErasedWidgetActionOutcome;
 use keydo_core::action::invocation::ActionInvocation;
+use keydo_core::action::registry::ActionKind;
 use keydo_core::action::registry::WidgetDispatch;
 use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
 use keydo_core::buffer::core::BufferBuilderError;
 use keydo_core::buffer::disk::DiskCheck;
+use keydo_core::buffer::events::BufferClosed;
 use keydo_core::buffer::events::BufferEdit;
-use keydo_core::buffer::events::ClosedBuffer;
-use keydo_core::buffer::events::EditedBuffer;
+use keydo_core::buffer::events::BufferEdited;
+use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::ModifiedChange;
 use keydo_core::buffer::events::ModifiedChanged;
-use keydo_core::buffer::events::RetargetedBuffer;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::EventCtx;
 use keydo_core::context::RuntimeEnv;
@@ -371,7 +374,7 @@ pub struct ServerRunner {
     written_to: HashSet<WindowId>,
     /// Windows settled since they were written into, still to repaint.
     settled: HashSet<WindowId>,
-    /// Edits drained from their buffers and followed, not yet dispatched as `EditedBuffer`.
+    /// Edits drained from their buffers and followed, not yet dispatched as `BufferEdited`.
     unannounced: Vec<BufferEdit>,
     buffer_watcher: BufferWatcher,
 }
@@ -878,12 +881,11 @@ impl ServerRunner {
             return Ok(());
         }
 
-        let chord = match term_event {
-            CrosstermEvent::Key(k) => KeyChord::from_crossterm(&k),
+        let pressed = match term_event {
+            CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => Some(key),
             _ => None,
         };
-
-        let Some(chord) = chord else {
+        let Some(key) = pressed else {
             self.process_event(
                 window_id,
                 &AnyEvent::new_in::<TerminalEvent>(
@@ -894,6 +896,7 @@ impl ServerRunner {
             )?;
             return Ok(());
         };
+        let chord = KeyChord::from_crossterm(&key);
 
         if let Some(state) = self.windows.get_mut(&window_id) {
             // A claim lasts only while its widget would get the key anyway.
@@ -905,7 +908,17 @@ impl ServerRunner {
                 state.active_claim = None;
             }
             if state.active_claim.is_some() {
-                self.run_active_claim(window_id, chord, &dispatch)?;
+                match chord {
+                    Some(chord) => self.run_active_claim(window_id, chord, &dispatch)?,
+                    None => self.process_event(
+                        window_id,
+                        &AnyEvent::new_in::<TerminalEvent>(
+                            window_id,
+                            TerminalInputEvent { window_id, input: term_event },
+                        ),
+                        &dispatch,
+                    )?,
+                }
                 return Ok(());
             }
         }
@@ -1132,7 +1145,7 @@ impl ServerRunner {
         );
 
         match &registered.kind {
-            keydo_core::action::registry::ActionKind::Plugin { .. } => {
+            ActionKind::Plugin { .. } => {
                 // Resolved before the context opens: nothing has been queued yet,
                 // so failing here has nothing to apply.
                 let plugin =
@@ -1170,7 +1183,7 @@ impl ServerRunner {
 
                 Ok(())
             }
-            keydo_core::action::registry::ActionKind::Widget(handlers) => {
+            ActionKind::Widget(handlers) => {
                 let widget_dispatch = invocation
                     .dispatch()
                     .context(MissingDispatchSnafu { action: invocation.action() })?;
@@ -1207,7 +1220,7 @@ impl ServerRunner {
 
                 Ok(())
             }
-            keydo_core::action::registry::ActionKind::Attachment { handler, attachment_type } => {
+            ActionKind::Attachment { handler, attachment_type } => {
                 let widget_dispatch = invocation
                     .dispatch()
                     .context(MissingDispatchSnafu { action: invocation.action() })?;
@@ -1252,11 +1265,11 @@ impl ServerRunner {
     fn apply_action_outcome(
         window_state: &mut WindowState,
         claimant: WidgetId,
-        outcome: keydo_core::action::ErasedWidgetActionOutcome,
+        outcome: ErasedWidgetActionOutcome,
     ) {
         match outcome {
-            keydo_core::action::ErasedWidgetActionOutcome::Done => {}
-            keydo_core::action::ErasedWidgetActionOutcome::ClaimKeys(claim) => {
+            ErasedWidgetActionOutcome::Done => {}
+            ErasedWidgetActionOutcome::ClaimKeys(claim) => {
                 window_state.active_claim = Some((claimant, claim));
             }
         }
@@ -1462,7 +1475,7 @@ impl ServerRunner {
         self.follow_edits();
         let bus = self.bus();
         for edit in self.unannounced.drain(..) {
-            bus.dispatch_event::<EditedBuffer>(edit);
+            bus.dispatch_event::<BufferEdited>(edit);
         }
     }
 
@@ -1474,17 +1487,17 @@ impl ServerRunner {
         for buffer in self.env.buffers().values() {
             let mut buffer = buffer.write();
             if let Some(modified) = buffer.take_modified_change() {
-                bus.dispatch_event::<ModifiedChanged>(ModifiedChange::new(buffer.id, modified));
+                bus.dispatch_event::<ModifiedChanged>(ModifiedChange::new(buffer.id(), modified));
             }
         }
         for retarget in self.env.buffers().take_retargeted() {
             for (_, state) in self.windows.iter_mut() {
                 state.window.follow_retarget(&retarget, &self.env);
             }
-            bus.dispatch_event::<RetargetedBuffer>(retarget);
+            bus.dispatch_event::<BufferRetargeted>(retarget);
         }
         for buffer_id in self.env.buffers().take_closed() {
-            bus.dispatch_event::<ClosedBuffer>(buffer_id);
+            bus.dispatch_event::<BufferClosed>(buffer_id);
         }
         self.buffer_watcher.follow(self.env.buffers());
     }
@@ -1762,7 +1775,7 @@ mod tests {
     use keydo_core::buffer::disk::DiskChange;
     use keydo_core::buffer::disk::FileStamp;
     use keydo_core::buffer::disk::check_disk;
-    use keydo_core::buffer::events::RefreshedBuffer;
+    use keydo_core::buffer::events::BufferRefreshed;
     use keydo_core::buffer::events::Retarget;
     use keydo_core::buffer::shared::SharedBuffer;
     use keydo_core::buffer::store::BufferHandle;
@@ -1945,7 +1958,7 @@ mod tests {
         let window = &mut runner.windows.get_mut(&window_id).expect("open").window;
 
         let outcomes = window.on_key(
-            KeyChord::from_crossterm(&key).expect("a chord"),
+            KeyChord::from_crossterm(&key),
             CrosstermEvent::Key(key),
             &KeymapTrie::default(),
             ModeId::new("test.normal"),
@@ -2249,9 +2262,9 @@ mod tests {
                     }
                     Then::Edit => {
                         let mut buffer = self.buffer.write();
-                        let epoch = buffer.history.mutation_epoch();
+                        let epoch = buffer.history().mutation_epoch();
                         let typed = [(0, 0, Some("x".into()))].into_iter();
-                        let changes = Transaction::change(&buffer.rope, typed);
+                        let changes = Transaction::change(buffer.rope(), typed);
                         buffer.apply(changes.changes(), epoch, &Loader::default()).expect("typed");
                     }
                 }
@@ -2301,7 +2314,7 @@ mod tests {
                     Ok(())
                 },
             );
-            ctx.on::<EditedBuffer>().target(editor).call(
+            ctx.on::<BufferEdited>().target(editor).call(
                 move |_: &mut Editor,
                       _: &BufferEdit,
                       _: &mut CtxMut<'_, Of<Editor>>|
@@ -2950,9 +2963,9 @@ mod tests {
     ) {
         let buffer = runner.env.buffers().get_from_handle(handle);
         let mut buffer = buffer.write();
-        let epoch = buffer.history.mutation_epoch();
+        let epoch = buffer.history().mutation_epoch();
         let text = (!text.is_empty()).then(|| text.into());
-        let changes = Transaction::change(&buffer.rope, [(from, to, text)].into_iter());
+        let changes = Transaction::change(buffer.rope(), [(from, to, text)].into_iter());
         buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
     }
 
@@ -2970,7 +2983,7 @@ mod tests {
     fn cursor(runner: &ServerRunner, window_id: WindowId) -> usize {
         reading(runner, window_id, |ctx| {
             let editor = ctx.read_main::<Editor>().expect("an editor");
-            let rope = editor.document.buffer.read().rope.clone();
+            let rope = editor.document.buffer.read().rope().clone();
             editor.document.selection().primary().cursor(rope.slice(..))
         })
     }
@@ -3137,7 +3150,7 @@ mod tests {
         runner.flush_buffer_events();
         runner.flush_buffer_events();
 
-        assert_eq!(announced::<ClosedBuffer>(&mut dispatched), [id]);
+        assert_eq!(announced::<BufferClosed>(&mut dispatched), [id]);
     }
 
     #[tokio::test]
@@ -3160,7 +3173,7 @@ mod tests {
 
         let retarget =
             Retarget::new(moved.id(), PathBuf::from("/work/a.rs"), PathBuf::from("/work/b.rs"));
-        assert_eq!(announced::<RetargetedBuffer>(&mut dispatched), [retarget]);
+        assert_eq!(announced::<BufferRetargeted>(&mut dispatched), [retarget]);
     }
 
     fn file_buffer(runner: &ServerRunner, path: &Path) -> BufferHandle {
@@ -3220,9 +3233,9 @@ mod tests {
         runner.settle_disk(buffer_id, check);
 
         let buffer = runner.env.buffers().get_from_handle(&handle);
-        assert_eq!(buffer.read().rope, "three\n");
+        assert_eq!(buffer.read().rope(), "three\n");
         assert!(!buffer.read().is_modified());
-        assert_eq!(announced::<RefreshedBuffer>(&mut dispatched), [handle.id()]);
+        assert_eq!(announced::<BufferRefreshed>(&mut dispatched), [handle.id()]);
     }
 
     #[tokio::test]
@@ -3264,7 +3277,7 @@ mod tests {
         runner.settle_disk(buffer_id, check);
 
         let buffer = runner.env.buffers().get_from_handle(&handle);
-        assert_eq!(buffer.read().rope, "xone\n");
+        assert_eq!(buffer.read().rope(), "xone\n");
         assert_eq!(announced::<UserNotification>(&mut dispatched).len(), 1);
     }
 
@@ -3320,7 +3333,7 @@ mod tests {
         runner.settle_disk(buffer_id, check);
 
         let buffer = runner.env.buffers().get_from_handle(&handle);
-        assert_eq!(buffer.read().rope, "three hundred\n");
+        assert_eq!(buffer.read().rope(), "three hundred\n");
     }
 
     #[tokio::test]
@@ -3334,7 +3347,7 @@ mod tests {
         }
 
         let buffer = runner.env.buffers().get_from_handle(&handle);
-        assert_eq!(buffer.read().rope, "three hundred\n");
+        assert_eq!(buffer.read().rope(), "three hundred\n");
     }
 
     #[tokio::test]
@@ -3352,7 +3365,7 @@ mod tests {
         runner.settle_disk(handle.id(), again);
 
         let buffer = runner.env.buffers().get_from_handle(&handle);
-        assert_eq!(buffer.read().rope, "xtwenty\n");
+        assert_eq!(buffer.read().rope(), "xtwenty\n");
         assert!(announced::<UserNotification>(&mut dispatched).is_empty());
     }
 
@@ -3371,7 +3384,7 @@ mod tests {
         runner.settle_disk(buffer_id, check);
 
         let buffer = runner.env.buffers().get_from_handle(&handle);
-        assert_eq!(buffer.read().rope, "twenty\n");
+        assert_eq!(buffer.read().rope(), "twenty\n");
         assert!(announced::<UserNotification>(&mut dispatched).is_empty());
     }
 
@@ -3388,7 +3401,7 @@ mod tests {
 
         runner.settle_disk(handle.id(), missing);
 
-        assert!(runner.env.buffers().get_from_handle(&handle).read().exists);
+        assert!(runner.env.buffers().get_from_handle(&handle).read().exists());
         assert!(announced::<UserNotification>(&mut dispatched).is_empty());
     }
 
@@ -3535,8 +3548,9 @@ mod tests {
                 return;
             }
             let mut buffer = self.buffer.write();
-            let epoch = buffer.history.mutation_epoch();
-            let changes = Transaction::change(&buffer.rope, [(0, 0, Some("x".into()))].into_iter());
+            let epoch = buffer.history().mutation_epoch();
+            let changes =
+                Transaction::change(buffer.rope(), [(0, 0, Some("x".into()))].into_iter());
             buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
         }
     }
@@ -3559,7 +3573,7 @@ mod tests {
 
         let repaint = runner.settle_written();
 
-        let edits = announced::<EditedBuffer>(&mut dispatched);
+        let edits = announced::<BufferEdited>(&mut dispatched);
         assert_eq!(edits.iter().map(|edit| edit.buffer_id).collect::<Vec<_>>(), [handle.id()]);
         assert!(repaint.contains(&following), "the window following the edit is settled too");
         assert_eq!(cursor(&runner, following), 1);
@@ -3667,7 +3681,7 @@ mod tests {
                       _: &(),
                       _: &mut CtxMut<'_, Of<Editor>>|
                       -> anyhow::Result<()> {
-                    let text = editor.document.buffer.read().rope.clone();
+                    let text = editor.document.buffer.read().rope().clone();
                     let cursor = editor.document.selection().primary().cursor(text.slice(..));
                     saw.store(cursor, Ordering::SeqCst);
                     Ok(())
@@ -3714,8 +3728,9 @@ mod tests {
         let buffer = runner.env.buffers().get_from_handle(&handle);
         {
             let mut buffer = buffer.write();
-            let change = Transaction::change(&buffer.rope, [(0, 0, Some("ab".into()))].into_iter());
-            let epoch = buffer.history.mutation_epoch();
+            let change =
+                Transaction::change(buffer.rope(), [(0, 0, Some("ab".into()))].into_iter());
+            let epoch = buffer.history().mutation_epoch();
             let configured = runner.env.live_config().load();
             buffer
                 .apply(change.changes(), epoch, configured.runtime.syntax_loader())
@@ -3732,7 +3747,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let edited = fired.iter().position(|kind| *kind == TypeId::of::<EditedBuffer>());
+        let edited = fired.iter().position(|kind| *kind == TypeId::of::<BufferEdited>());
         let moved = fired.iter().position(|kind| *kind == TypeId::of::<SelectionChanged>());
         let in_order = matches!((edited, moved), (Some(edited), Some(moved)) if edited < moved);
         assert!(in_order, "the edit first: {fired:?}");

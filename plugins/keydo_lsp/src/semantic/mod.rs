@@ -217,7 +217,7 @@ impl LspPlugin {
             self.servers.cancel(&old.owner, asked);
         }
         let Some((server, offer)) = serving else {
-            buffer_arc.write().marks.get_mut::<Tokens>().clear();
+            buffer_arc.write().marks_mut().get_mut::<Tokens>().clear();
             return;
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
@@ -225,8 +225,8 @@ impl LspPlugin {
         };
         let (rope, asked_at, drawn) = {
             let buffer = buffer_arc.read();
-            let drawn = buffer.marks.get::<Tokens>().is_some_and(|tree| !tree.is_empty());
-            (buffer.rope.clone(), buffer.history.mutation_epoch(), drawn)
+            let drawn = buffer.marks().get::<Tokens>().is_some_and(|tree| !tree.is_empty());
+            (buffer.rope().clone(), buffer.history().mutation_epoch(), drawn)
         };
         // An edit the servers have not been told of yet; telling them marks this due again.
         if !self.servers_hold(&tracked.path, &rope) {
@@ -322,7 +322,7 @@ impl LspPlugin {
         let Some(buffer_arc) = buffers.get(resolved.buffer_id) else {
             return;
         };
-        let current = buffer_arc.read().history.mutation_epoch() == resolved.asked_at;
+        let current = buffer_arc.read().history().mutation_epoch() == resolved.asked_at;
         match &resolved.outcome {
             Outcome::Tokens { result_id, data, tokens } => {
                 // A late answer is still what the server will take the next delta against.
@@ -337,7 +337,7 @@ impl LspPlugin {
                 state.inherited = false;
                 let anchored =
                     tokens.iter().map(|token| (token.range, Tokens::defaults(), token.scope));
-                buffer_arc.write().marks.get_mut::<Tokens>().replace_all_with(anchored);
+                buffer_arc.write().marks_mut().get_mut::<Tokens>().replace_all_with(anchored);
             }
             Outcome::Unfit => {
                 state.previous = None;
@@ -351,7 +351,7 @@ impl LspPlugin {
                 {
                     self.tokens.stale.insert(resolved.buffer_id);
                 } else if std::mem::take(&mut state.inherited) {
-                    buffer_arc.write().marks.get_mut::<Tokens>().clear();
+                    buffer_arc.write().marks_mut().get_mut::<Tokens>().clear();
                 }
             }
         }
@@ -477,7 +477,7 @@ mod tests {
     fn fixture(text: &str, servers: &[ServerKey]) -> Fixture {
         let buffer =
             Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer");
-        let buffer_id = buffer.id;
+        let buffer_id = buffer.id();
         let buffers = crate::tests::reads_holding(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.lean", servers.to_vec());
@@ -490,7 +490,7 @@ mod tests {
 
     impl Fixture {
         fn epoch(&self) -> u64 {
-            self.buffers.get(self.buffer_id).expect("open").read().history.mutation_epoch()
+            self.buffers.get(self.buffer_id).expect("open").read().history().mutation_epoch()
         }
 
         /// `server`'s answer to request `id`, asked at `asked_at`: tokens over these char ranges.
@@ -532,10 +532,10 @@ mod tests {
             let buffer = self.buffers.get(self.buffer_id).expect("open");
             let mut guard = buffer.write();
             let changes =
-                Transaction::change(&guard.rope, [(from, to, Some(text.into()))].into_iter())
+                Transaction::change(guard.rope(), [(from, to, Some(text.into()))].into_iter())
                     .changes()
                     .clone();
-            let base = guard.history.mutation_epoch();
+            let base = guard.history().mutation_epoch();
             guard.apply(&changes, base, &Loader::default()).expect("applies");
         }
 
@@ -543,15 +543,15 @@ mod tests {
         fn shown(&self) -> Vec<String> {
             let buffer = self.buffers.get(self.buffer_id).expect("open");
             let guard = buffer.read();
-            let Some(tree) = guard.marks.get::<Tokens>() else { return Vec::new() };
-            let everywhere = Range { start: 0, end: guard.rope.len_chars() + 1 };
+            let Some(tree) = guard.marks().get::<Tokens>() else { return Vec::new() };
+            let everywhere = Range { start: 0, end: guard.rope().len_chars() + 1 };
             let mut shown: Vec<(usize, String)> = tree
                 .overlapping_with(everywhere)
                 .filter(|(mark, _)| mark.is_valid())
                 .map(|(mark, _)| {
                     (
                         mark.range.start,
-                        guard.rope.slice(mark.range.start..mark.range.end).to_string(),
+                        guard.rope().slice(mark.range.start..mark.range.end).to_string(),
                     )
                 })
                 .collect();

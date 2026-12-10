@@ -42,7 +42,7 @@ pub struct Location {
 impl Location {
     pub fn of(editor: &Editor) -> Self {
         Self {
-            buffer: editor.document.buffer.read().id,
+            buffer: editor.document.buffer.read().id(),
             selection: editor.document.selection().clone(),
         }
     }
@@ -63,7 +63,7 @@ impl Location {
         }
         let Some(buffer) = buffers.get(self.buffer) else { return false };
         let guard = buffer.read();
-        let text = guard.rope.slice(..);
+        let text = guard.rope().slice(..);
         let ends = |location: &Self| -> Vec<(usize, usize)> {
             let ranges = location.selection.ranges().iter();
             ranges
@@ -207,7 +207,7 @@ fn purge(ctx: &mut CtxMut<'_, InWindow>) {
 fn place(buffers: &BufferReads, window: WindowId, location: &Location) -> Option<Jump> {
     let buffer = buffers.get(location.buffer)?;
     let mut guard = buffer.write();
-    let tree = guard.marks.get_mut::<Jumps>();
+    let tree = guard.marks_mut().get_mut::<Jumps>();
     let ranges = location
         .selection
         .ranges()
@@ -224,7 +224,7 @@ fn release(buffers: &BufferReads, jumps: Vec<Jump>) {
     for jump in jumps {
         let Some(buffer) = buffers.get(jump.buffer()) else { continue };
         let mut guard = buffer.write();
-        let tree = guard.marks.get_mut::<Jumps>();
+        let tree = guard.marks_mut().get_mut::<Jumps>();
         for id in jump.marks() {
             tree.remove(id);
         }
@@ -239,8 +239,8 @@ fn forget_window(
 ) -> anyhow::Result<()> {
     for buffer in ctx.buffers().values() {
         let mut guard = buffer.write();
-        if guard.marks.get::<Jumps>().is_some() {
-            guard.marks.get_mut::<Jumps>().retain(|_, owner| owner != window);
+        if guard.marks().get::<Jumps>().is_some() {
+            guard.marks_mut().get_mut::<Jumps>().retain(|_, owner| owner != window);
         }
     }
     Ok(())

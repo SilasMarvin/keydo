@@ -188,7 +188,7 @@ impl Asked {
     /// What the window is showing now.
     fn now(ctx: Ctx<'_, InWindow>) -> Option<Asked> {
         let buffer_id = ctx.active_buffer_id()?;
-        let epoch = ctx.buffers().get(buffer_id)?.read().history.mutation_epoch();
+        let epoch = ctx.buffers().get(buffer_id)?.read().history().mutation_epoch();
         Some(Asked { buffer_id, epoch })
     }
 }
@@ -526,7 +526,7 @@ pub(crate) fn still_completing(ctx: Ctx<'_, InWindow>, anchor: usize) -> bool {
     let Some((buffer_id, cursor)) = cursor_in_window(ctx) else { return false };
     let Some(buffer) = ctx.buffers().get(buffer_id) else { return false };
     let guard = buffer.read();
-    cursor_still_in_name(guard.rope.slice(..), anchor, cursor)
+    cursor_still_in_name(guard.rope().slice(..), anchor, cursor)
 }
 
 /// Whether `cursor` is still inside the name that starts at `anchor` in `text`.
@@ -543,7 +543,7 @@ fn cursor_in_window(ctx: Ctx<'_, InWindow>) -> Option<(BufferId, usize)> {
     let selection = ctx.read_main::<Editor>()?.document.selection();
     let buffer = ctx.buffers().get(buffer_id)?;
     let guard = buffer.read();
-    Some((buffer_id, selection.primary().cursor(guard.rope.slice(..))))
+    Some((buffer_id, selection.primary().cursor(guard.rope().slice(..))))
 }
 
 /// Takes the selected completion.
@@ -602,7 +602,10 @@ impl Action for ScrollCompletionDocsDown {
     type Target = WidgetTarget<panel::CompletionPanel>;
 }
 
-register_action!(ScrollCompletionDocsDown, in CompletionList, panel::CompletionPanel::scroll_documentation_down
+register_action!(
+    ScrollCompletionDocsDown,
+    in CompletionList,
+    panel::CompletionPanel::scroll_documentation_down
 );
 
 pub struct ScrollCompletionDocsUp;
@@ -618,7 +621,10 @@ impl Action for ScrollCompletionDocsUp {
     type Target = WidgetTarget<panel::CompletionPanel>;
 }
 
-register_action!(ScrollCompletionDocsUp, in CompletionList, panel::CompletionPanel::scroll_documentation_up
+register_action!(
+    ScrollCompletionDocsUp,
+    in CompletionList,
+    panel::CompletionPanel::scroll_documentation_up
 );
 
 /// Closes the list without taking anything from it.
@@ -999,7 +1005,7 @@ impl LspPlugin {
         let name = {
             let buffer = buffer_arc.read();
             let start = at.offset.saturating_sub(typed.chars().count());
-            Range { start: char_to_position(buffer.rope.slice(..), start), end: at.position }
+            Range { start: char_to_position(buffer.rope().slice(..), start), end: at.position }
         };
         let edits = edits_for(item, name, now == asked);
         let name_start = edits.last().map(|edit| edit.range.start);
@@ -1044,7 +1050,7 @@ fn name_at_cursor(ctx: Ctx<'_, InWindow>) -> Option<(usize, String)> {
     let buffer_arc = ctx.buffers().get(ctx.active_buffer_id()?)?;
     let selection = ctx.read_main::<Editor>()?.document.selection();
     let buffer = buffer_arc.read();
-    let text = buffer.rope.slice(..);
+    let text = buffer.rope().slice(..);
     let cursor = selection.primary().cursor(text);
     // Only the line, and only back to its start: a name does not span one.
     let line = text.char_to_line(cursor);
@@ -1061,7 +1067,7 @@ fn open_list(ctx: Ctx<'_, InWindow>) -> Option<Handle<panel::CompletionPanel>> {
 mod tests {
     use keydo_core::action::ClapParams;
     use keydo_core::buffer::events::BufferEdit;
-    use keydo_core::buffer::events::OpenedBuffer;
+    use keydo_core::buffer::events::BufferOpened;
     use keydo_core::keymap::ParamsSource;
     use keydo_core::selection::Selection;
     use keydo_core::transaction::Transaction;
@@ -1755,7 +1761,7 @@ mod tests {
     #[tokio::test]
     async fn accepting_a_snippet_hands_the_editor_its_text_as_a_snippet() {
         let mut serving = Serving::new("fn main() {}\n");
-        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferOpened>(serving.buffer_id());
         let item = Item {
             snippet: true,
             text: "push(${1:value})".into(),

@@ -4,9 +4,11 @@ use snafu::Snafu;
 #[non_exhaustive]
 pub enum MultiplexerError {
     #[snafu(display("Multiplexer {name} must include {{script}} or {{script_sh}}"))]
+    #[non_exhaustive]
     MissingScriptPlaceholder { name: String },
 
     #[snafu(display("Multiplexer {name} arg {arg:?} has unsupported placeholders"))]
+    #[non_exhaustive]
     UnsupportedPlaceholder { name: String, arg: &'static str },
 }
 

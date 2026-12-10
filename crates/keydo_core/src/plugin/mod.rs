@@ -38,10 +38,11 @@ pub type ActionHandlerFn<P> = Box<
 
 /// Reasons a `PluginWrapper`'s dispatch trampoline might fail.
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum PluginDispatchError {
     #[snafu(display("Failed to register plugin action"))]
+    #[non_exhaustive]
     ActionRegistry {
         #[snafu(implicit)]
         location: Location,
@@ -49,6 +50,7 @@ pub enum PluginDispatchError {
     },
 
     #[snafu(display("Duplicate action handler for {action_id:?}"))]
+    #[non_exhaustive]
     DuplicateActionHandler {
         #[snafu(implicit)]
         location: Location,
@@ -58,6 +60,7 @@ pub enum PluginDispatchError {
     #[snafu(display(
         "Action payload type mismatch for {action_id:?}: expected {expected:?}, got {actual:?}"
     ))]
+    #[non_exhaustive]
     ActionPayloadMismatch {
         #[snafu(implicit)]
         location: Location,
@@ -67,6 +70,7 @@ pub enum PluginDispatchError {
     },
 
     #[snafu(display("Plugin event handler failed for event {event_type:?}"))]
+    #[non_exhaustive]
     EventHandlerFailed {
         #[snafu(implicit)]
         location: Location,
@@ -75,6 +79,7 @@ pub enum PluginDispatchError {
     },
 
     #[snafu(display("Plugin action handler failed for action {action_id:?}"))]
+    #[non_exhaustive]
     ActionHandlerFailed {
         #[snafu(implicit)]
         location: Location,

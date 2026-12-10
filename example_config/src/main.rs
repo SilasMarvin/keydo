@@ -12,12 +12,10 @@ use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
-use keydo_core::buffer::events::SavedBuffer;
+use keydo_core::buffer::events::BufferSaved;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
-use keydo_core::config::ThemeConfig;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
@@ -79,13 +77,8 @@ fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Global Config
     //////////////////////////////////////////////////////////
-    let config = GlobalConfig {
-        editor_movement: Arc::new(HelixMovementFactory),
-        editor: EditorConfig::default(),
-        leader: KeySequence::char(' '),
-        multiplexer: detect_multiplexer()?,
-        theme: ThemeConfig::default(),
-    };
+    let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), detect_multiplexer()?);
+    config.leader = KeySequence::char(' ');
 
     //////////////////////////////////////////////////////////
     // Editor + Plugins
@@ -216,7 +209,7 @@ fn build_editor() -> Result<Keydo, Error> {
             let buffer_id = ctx.active_buffer_id().context("Getting active buffer id")?;
             let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
             let buffer = buffer_arc.read();
-            let name = match &buffer.source {
+            let name = match &buffer.source() {
                 BufferSource::File { path, .. } => {
                     path.to_str().context("Invalid path")?.to_string()
                 }
@@ -292,7 +285,7 @@ struct SavedToastPlugin;
 
 impl Plugin for SavedToastPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        registrar.on::<SavedBuffer>().call(Self::on_saved);
+        registrar.on::<BufferSaved>().call(Self::on_saved);
         Ok(())
     }
 }
@@ -305,7 +298,7 @@ impl SavedToastPlugin {
     ) -> anyhow::Result<()> {
         let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
         let buffer = buffer.read();
-        let BufferSource::File { path, .. } = &buffer.source else { return Ok(()) };
+        let BufferSource::File { path, .. } = &buffer.source() else { return Ok(()) };
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let notice = Notification::info(format!("Saved {name}"));
         ctx.dispatch().dispatch_event::<UserNotification>(notice);

@@ -7,7 +7,7 @@ use snafu::Snafu;
 use snafu::location;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 pub enum FaccessError {
     #[snafu(display("Failed to read metadata for {path:?}"))]
     Metadata {

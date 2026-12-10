@@ -36,8 +36,8 @@ use crate::attachment::Body;
 use crate::attachment::Lifetime;
 use crate::buffer::BufferId;
 use crate::buffer::events::BufferEdit;
-use crate::buffer::events::FocusedBuffer;
-use crate::buffer::events::UnfocusedBuffer;
+use crate::buffer::events::BufferFocused;
+use crate::buffer::events::BufferUnfocused;
 use crate::buffer::shared::SharedBuffer;
 use crate::buffer::store::BufferHandle;
 use crate::context::Global;
@@ -113,10 +113,11 @@ impl FocusId {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum WindowError {
     #[snafu(display("Cannot focus missing widget {widget_id:?}"))]
+    #[non_exhaustive]
     MissingFocusWidget {
         #[snafu(implicit)]
         location: Location,
@@ -126,6 +127,7 @@ pub enum WindowError {
     #[snafu(display(
         "Widget {widget_id:?} has wrong type for mode {mode}: expected {expected:?}, got {actual:?}"
     ))]
+    #[non_exhaustive]
     WrongWidgetType {
         #[snafu(implicit)]
         location: Location,
@@ -136,6 +138,7 @@ pub enum WindowError {
     },
 
     #[snafu(display("Widget {widget_id:?} is attached to another, and never takes focus"))]
+    #[non_exhaustive]
     AttachedFocus {
         #[snafu(implicit)]
         location: Location,
@@ -143,6 +146,7 @@ pub enum WindowError {
     },
 
     #[snafu(display("Widget {widget_id:?} not found for pushing mode {mode}"))]
+    #[non_exhaustive]
     MissingWidgetForMode {
         #[snafu(implicit)]
         location: Location,
@@ -152,10 +156,11 @@ pub enum WindowError {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum WindowCommandError {
     #[snafu(display("Failed to set active buffer {buffer_id:?}"))]
+    #[non_exhaustive]
     SetActiveBuffer {
         #[snafu(implicit)]
         location: Location,
@@ -164,6 +169,7 @@ pub enum WindowCommandError {
     },
 
     #[snafu(display("Failed to apply mode transition"))]
+    #[non_exhaustive]
     ModeTransition {
         #[snafu(implicit)]
         location: Location,
@@ -172,13 +178,15 @@ pub enum WindowCommandError {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum WindowEventDispatchError {
     #[snafu(display("Widget event listener failed"))]
+    #[non_exhaustive]
     Listener { source: EventListenerError },
 
     #[snafu(display("Window command application failed"))]
+    #[non_exhaustive]
     ApplyCommands { source: WindowCommandError },
 }
 
@@ -1166,11 +1174,12 @@ impl Window {
         guard
     }
 
-    /// Feeds one chord to this window's keymap; `counts` is whether the mode takes count prefixes.
+    /// Feeds one key to this window's keymap, `None` for one keydo has no name for; `counts` is
+    /// whether the mode takes count prefixes.
     #[doc(hidden)]
     pub fn on_key(
         &mut self,
-        chord: KeyChord,
+        chord: Option<KeyChord>,
         event: crossterm::event::Event,
         trie: &KeymapTrie,
         mode: ModeId,
@@ -1289,9 +1298,9 @@ impl Window {
             return Ok(());
         }
         if let Some(previous) = previous {
-            dispatch.dispatch_event::<UnfocusedBuffer>(previous);
+            dispatch.dispatch_event::<BufferUnfocused>(previous);
         }
-        dispatch.dispatch_event::<FocusedBuffer>(buffer_id);
+        dispatch.dispatch_event::<BufferFocused>(buffer_id);
         Ok(())
     }
 

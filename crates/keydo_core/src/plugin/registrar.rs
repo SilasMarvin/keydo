@@ -176,7 +176,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     /// window for one in a window.
     ///
     /// ```ignore
-    /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
+    /// registrar.on::<BufferOpened>().call(Self::on_buffer_opened);
     /// ```
     pub fn on<'r, E: Event>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }
@@ -226,6 +226,8 @@ mod tests {
     use crate::action::registry::ActionKind;
     use crate::action::registry::ActionRegistry;
     use crate::action::registry::ActionRegistryBuilder;
+    use crate::action::registry::ActionRegistryError;
+    use crate::action::registry::RegisterActionError;
     use crate::context::CtxMut;
     use crate::context::InWindow;
     use crate::plugin::Plugin;
@@ -299,8 +301,8 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(crate::action::registry::ActionRegistryError::Register {
-                    source: crate::action::registry::RegisterActionError::DuplicateActionId { .. },
+                Err(ActionRegistryError::Register {
+                    source: RegisterActionError::DuplicateActionId { .. },
                 })
             ),
             "second register_plugin_action for the same id should fail with DuplicateActionId, got {result:?}",

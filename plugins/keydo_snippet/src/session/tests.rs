@@ -90,7 +90,7 @@ fn insert_at(stage: &mut Stage, start: usize, end: usize, snippet: &str) {
 }
 
 fn text(stage: &Stage) -> String {
-    stage.env().buffers().get_from_handle(stage.buffer()).read().rope.to_string()
+    stage.env().buffers().get_from_handle(stage.buffer()).read().rope().to_string()
 }
 
 /// The editor's selection, as `(anchor, head)` pairs.
@@ -119,7 +119,7 @@ fn tab(stage: &mut Stage, forward: bool) {
 fn tabstop_marks(stage: &Stage) -> usize {
     let buffer = stage.env().buffers().get_from_handle(stage.buffer());
     let buffer = buffer.read();
-    buffer.marks.get::<Tabstops>().map_or(0, |tree| tree.len())
+    buffer.marks().get::<Tabstops>().map_or(0, |tree| tree.len())
 }
 
 #[test]
@@ -205,8 +205,8 @@ fn tabstops_move_with_edits_made_before_them() {
     let buffer = stage.env().buffers().get_from_handle(stage.buffer());
     {
         let mut buffer = buffer.write();
-        let change = Transaction::change(&buffer.rope, [(0, 0, Some("// \n".into()))].into_iter());
-        let epoch = buffer.history.mutation_epoch();
+        let change = Transaction::change(buffer.rope(), [(0, 0, Some("// \n".into()))].into_iter());
+        let epoch = buffer.history().mutation_epoch();
         let configured = stage.env().live_config().load();
         let loader = configured.runtime.syntax_loader();
         buffer.apply(change.changes(), epoch, loader).expect("applies");

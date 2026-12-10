@@ -19,10 +19,10 @@ use std::thread;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::BufferEdit;
-use keydo_core::buffer::events::EditedBuffer;
-use keydo_core::buffer::events::FocusedBuffer;
-use keydo_core::buffer::events::RefreshedBuffer;
-use keydo_core::buffer::events::SavedBuffer;
+use keydo_core::buffer::events::BufferEdited;
+use keydo_core::buffer::events::BufferFocused;
+use keydo_core::buffer::events::BufferRefreshed;
+use keydo_core::buffer::events::BufferSaved;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::event::Event;
@@ -135,7 +135,7 @@ impl GitPlugin {
         };
         let path = {
             let buffer = buffer_arc.read();
-            match &buffer.source {
+            match &buffer.source() {
                 BufferSource::File { path, .. } => path.clone(),
                 BufferSource::Memory { .. } => return Ok(()),
             }
@@ -249,7 +249,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     };
     let (path, rope) = {
         let mut buffer = buffer_arc.write();
-        let path = match &buffer.source {
+        let path = match &buffer.source() {
             BufferSource::File { path, .. } => path.clone(),
             BufferSource::Memory { .. } => return,
         };
@@ -260,7 +260,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
         }
         job.in_flight = true;
         // `Rope::clone` is O(1); stringify on the worker, not here under the lock.
-        (path, buffer.rope.clone())
+        (path, buffer.rope().clone())
     };
 
     // The always-on working surface (gutter signs + inline overlay) is pinned to the index:
@@ -292,7 +292,7 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     };
     let path = {
         let mut buffer = buffer_arc.write();
-        let path = match &buffer.source {
+        let path = match &buffer.source() {
             BufferSource::File { path, .. } => path.clone(),
             BufferSource::Memory { .. } => return,
         };
@@ -320,7 +320,8 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
 
 /// Recompute blame for every open buffer — used when blame is toggled on.
 pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
-    let ids: Vec<BufferId> = ctx.buffers().values().iter().map(|buffer| buffer.read().id).collect();
+    let ids: Vec<BufferId> =
+        ctx.buffers().values().iter().map(|buffer| buffer.read().id()).collect();
     for id in ids {
         request_blame(id, ctx);
     }
@@ -328,10 +329,10 @@ pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
 
 impl Plugin for GitPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        registrar.on::<FocusedBuffer>().call(Self::refresh);
-        registrar.on::<SavedBuffer>().call(Self::refresh);
-        registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
-        registrar.on::<RefreshedBuffer>().call(Self::on_refreshed);
+        registrar.on::<BufferFocused>().call(Self::refresh);
+        registrar.on::<BufferSaved>().call(Self::refresh);
+        registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
+        registrar.on::<BufferRefreshed>().call(Self::on_refreshed);
         registrar.on::<BranchResolved>().call(Self::on_branch_resolved);
         registrar.on::<DiffResolved>().call(Self::on_diff_resolved);
         registrar.on::<BlameResolved>().call(Self::on_blame_resolved);

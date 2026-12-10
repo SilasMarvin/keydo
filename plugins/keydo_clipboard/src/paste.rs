@@ -239,12 +239,12 @@ fn paste(
     let transaction = {
         let buffer = editor.document.buffer.read();
         plan(
-            &buffer.rope,
+            buffer.rope(),
             editor.document.selection(),
             values,
             linewise,
             placement,
-            buffer.line_ending,
+            buffer.line_ending(),
         )
     };
 

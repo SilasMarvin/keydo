@@ -13,10 +13,11 @@ use crate::event::Event;
 use crate::tui::widget::Renderable;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum EventListenerError {
     #[snafu(display("Widget type mismatch for event {event_type:?}"))]
+    #[non_exhaustive]
     WidgetDowncast {
         event_type: TypeId,
         #[snafu(implicit)]
@@ -24,6 +25,7 @@ pub enum EventListenerError {
     },
 
     #[snafu(display("Payload type mismatch for event {event_type:?}"))]
+    #[non_exhaustive]
     PayloadTypeMismatch {
         event_type: TypeId,
         #[snafu(implicit)]
@@ -31,6 +33,7 @@ pub enum EventListenerError {
     },
 
     #[snafu(display("Widget event handler failed for event {event_type:?}"))]
+    #[non_exhaustive]
     HandlerFailed {
         event_type: TypeId,
         source: anyhow::Error,
@@ -47,6 +50,7 @@ pub(crate) type EventHandler<E, W> = Box<
 >;
 
 /// A widget's listener with its types erased.
+#[doc(hidden)]
 pub trait RunnableEventListener: Send + Sync + 'static {
     fn handle_event(
         &self,

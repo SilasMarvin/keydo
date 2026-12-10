@@ -11,8 +11,8 @@ use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::context::Of;
 use crate::context::Target;
-use crate::keymap::BindingScope;
 use crate::keymap::KeyScope;
+use crate::keymap::ScopeOf;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::tui::widget::Focus;
@@ -166,7 +166,8 @@ impl<A: Attachment> std::fmt::Debug for AttachmentHandle<A> {
 /// The target of an action that runs on an attachment of type `A` and its widget.
 pub struct AttachmentTarget<A: Attachment>(PhantomData<A>);
 
-pub trait AttachmentTargetOf {
+#[doc(hidden)]
+pub trait AttachmentTargetOf: crate::action::sealed::TargetSealed {
     type Attachment: Attachment;
 }
 

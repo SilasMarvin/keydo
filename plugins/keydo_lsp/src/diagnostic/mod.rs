@@ -442,7 +442,7 @@ impl LspPlugin {
         };
         let (rope, epoch) = {
             let buffer = buffer_arc.read();
-            (buffer.rope.clone(), buffer.history.mutation_epoch())
+            (buffer.rope().clone(), buffer.history().mutation_epoch())
         };
         // An edit the servers have not been told of yet; telling them marks this due again.
         if !self.servers_hold(&path, &rope) {
@@ -613,7 +613,7 @@ pub fn is_stale(buffer: &Buffer, published: Option<i32>) -> bool {
     let Some(published) = published else {
         return false;
     };
-    published < document_version(buffer.history.mutation_epoch())
+    published < document_version(buffer.history().mutation_epoch())
 }
 
 /// Resolves `diagnostics` against the buffer's current text and replaces `reporter`'s marks
@@ -623,7 +623,7 @@ pub fn apply(
     reporter: &Reporter,
     diagnostics: &[gen_lsp_types::Diagnostic],
 ) -> usize {
-    let text = buffer.rope.slice(..);
+    let text = buffer.rope().slice(..);
     let resolved: Vec<_> = diagnostics
         .iter()
         .filter_map(|wire| {
@@ -637,7 +637,7 @@ pub fn apply(
         .collect();
 
     let count = resolved.len();
-    let tree = buffer.marks.get_mut::<Diagnostics>();
+    let tree = buffer.marks_mut().get_mut::<Diagnostics>();
     tree.retain(|_, diagnostic| &diagnostic.reporter != reporter);
     tree.extend(resolved);
     count
@@ -669,7 +669,7 @@ pub fn counts_for(ctx: Ctx<'_, InWindow>) -> Counts {
 }
 
 fn counts_in(buffer: &Buffer) -> Counts {
-    let Some(tree) = buffer.marks.get::<Diagnostics>() else {
+    let Some(tree) = buffer.marks().get::<Diagnostics>() else {
         return Counts::default();
     };
     counts_of(tree.iter().filter_map(|mark| Some((mark, tree.payload(mark.id)?))))
@@ -732,8 +732,8 @@ mod tests {
         );
         assert_eq!(counts_in(&buffer).errors, 2);
 
-        let deleted = Transaction::change(&buffer.rope, [(0, 4, None)].into_iter());
-        let base = buffer.history.mutation_epoch();
+        let deleted = Transaction::change(buffer.rope(), [(0, 4, None)].into_iter());
+        let base = buffer.history().mutation_epoch();
         buffer.apply(deleted.changes(), base, &Loader::default()).expect("edit");
 
         assert_eq!(counts_in(&buffer).errors, 1);
@@ -845,7 +845,7 @@ mod apply_tests {
     }
 
     fn messages(buffer: &mut Buffer) -> Vec<String> {
-        let tree = buffer.marks.get_mut::<Diagnostics>();
+        let tree = buffer.marks_mut().get_mut::<Diagnostics>();
         let ids: Vec<_> = tree.iter().map(|mark| mark.id).collect();
         ids.into_iter()
             .filter_map(|id| tree.payload(id).map(|diagnostic| diagnostic.message.clone()))
@@ -855,7 +855,7 @@ mod apply_tests {
     #[test]
     fn diagnostics_for_a_version_the_buffer_has_passed_are_dropped() {
         let buffer = buffer("one\n");
-        let epoch = document_version(buffer.history.mutation_epoch());
+        let epoch = document_version(buffer.history().mutation_epoch());
 
         assert!(is_stale(&buffer, Some(epoch - 1)), "older than the buffer");
         assert!(!is_stale(&buffer, Some(epoch)), "exactly what the buffer has");
@@ -1173,7 +1173,7 @@ mod report_folding_tests {
     fn a_superseded_pull_is_neither_drawn_nor_stored_nor_compared_against() {
         let mut plugin = plugin();
         let buffer = buffer("one\n");
-        let asked_at = document_version(buffer.history.mutation_epoch());
+        let asked_at = document_version(buffer.history().mutation_epoch());
         let mut earlier = reported(asked_at, full("r2", "superseded"));
         earlier.id = ASKED - 1;
 
@@ -1193,7 +1193,7 @@ mod report_folding_tests {
     fn a_stale_report_leaves_the_stored_result_id_as_it_was() {
         let mut plugin = plugin();
         let buffer = buffer("one\n");
-        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+        let asked_at = document_version(buffer.history().mutation_epoch()) - 1;
 
         plugin.fold_report(&reported(asked_at, full("r2", "stale")), Some(&buffer));
 
@@ -1208,7 +1208,7 @@ mod report_folding_tests {
     fn an_unchanged_report_the_buffer_has_moved_past_is_not_compared_against_either() {
         let mut plugin = plugin();
         let buffer = buffer("one\n");
-        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+        let asked_at = document_version(buffer.history().mutation_epoch()) - 1;
         let report = Report::Unchanged { result_id: "r2".into() };
 
         assert_eq!(plugin.fold_report(&reported(asked_at, report), Some(&buffer)), None);
@@ -1234,7 +1234,7 @@ mod report_folding_tests {
     fn a_report_for_a_file_no_buffer_holds_any_more_is_dropped_whole() {
         let mut plugin = plugin();
         let buffer = buffer("one\n");
-        let asked_at = document_version(buffer.history.mutation_epoch());
+        let asked_at = document_version(buffer.history().mutation_epoch());
         // The last buffer on this path closed while the server worked.
         plugin.tracked.remove(&BUFFER);
 
@@ -1250,7 +1250,7 @@ mod report_folding_tests {
     fn a_stale_report_is_not_drawn_on_the_buffer_that_asked() {
         let mut plugin = plugin();
         let buffer = buffer("one\n");
-        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+        let asked_at = document_version(buffer.history().mutation_epoch()) - 1;
 
         let report = reported(asked_at, full("r2", "stale"));
         let to_draw = plugin.fold_report(&report, Some(&buffer));
@@ -1262,7 +1262,7 @@ mod report_folding_tests {
     fn a_stale_report_is_still_the_servers_latest_word_about_the_file() {
         let mut plugin = plugin();
         let buffer = buffer("one\n");
-        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+        let asked_at = document_version(buffer.history().mutation_epoch()) - 1;
 
         plugin.fold_report(&reported(asked_at, full("r2", "stale")), Some(&buffer));
 
@@ -1278,7 +1278,7 @@ mod report_folding_tests {
     fn a_fresh_report_is_drawn_and_recorded_both_ways() {
         let mut plugin = plugin();
         let buffer = buffer("one\n");
-        let asked_at = document_version(buffer.history.mutation_epoch());
+        let asked_at = document_version(buffer.history().mutation_epoch());
 
         let report = reported(asked_at, full("r2", "fresh"));
         let to_draw = plugin.fold_report(&report, Some(&buffer));
@@ -1408,7 +1408,7 @@ mod tracker_tests {
 
 #[cfg(test)]
 mod pull_tests {
-    use keydo_core::buffer::events::OpenedBuffer;
+    use keydo_core::buffer::events::BufferOpened;
     use ropey::Rope;
 
     use crate::Held;
@@ -1426,7 +1426,7 @@ mod pull_tests {
             ..Capabilities::default()
         };
         serving.plugged.plugin().capabilities.insert(server.clone(), caps);
-        serving.deliver::<OpenedBuffer>(buffer_id);
+        serving.deliver::<BufferOpened>(buffer_id);
         while serving.received.try_recv().is_ok() {}
         let plugin = serving.plugged.plugin();
         let path = plugin.tracked[&buffer_id].path.clone();
@@ -1448,7 +1448,7 @@ mod pull_tests {
         let (server, buffer_id) = (serving.server.clone(), serving.buffer_id());
         let caps = Capabilities { pull_diagnostics: true, ..Capabilities::default() };
         serving.plugged.plugin().capabilities.insert(server, caps);
-        serving.deliver::<OpenedBuffer>(buffer_id);
+        serving.deliver::<BufferOpened>(buffer_id);
         while serving.received.try_recv().is_ok() {}
         let plugin = serving.plugged.plugin();
         let path = plugin.tracked[&buffer_id].path.clone();

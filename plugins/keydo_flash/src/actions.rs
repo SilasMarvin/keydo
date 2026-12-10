@@ -107,7 +107,7 @@ impl Session {
             return ClaimFlow::Release;
         };
         // The words are not where they were once the text has changed.
-        let moved = editor.document.buffer.read().history.mutation_epoch() != self.epoch;
+        let moved = editor.document.buffer.read().history().mutation_epoch() != self.epoch;
         if moved || !chord.modifiers.is_empty() {
             return ClaimFlow::Release;
         }

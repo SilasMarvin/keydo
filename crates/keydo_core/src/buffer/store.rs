@@ -228,8 +228,10 @@ impl Default for BufferStore {
 #[non_exhaustive]
 pub enum RemoveBufferError {
     #[snafu(display("buffer {buffer_id} is not open"))]
+    #[non_exhaustive]
     NotOpen { buffer_id: BufferId },
     #[snafu(display("buffer {buffer_id} is still held by {handles} handles"))]
+    #[non_exhaustive]
     InUse { buffer_id: BufferId, handles: usize },
 }
 

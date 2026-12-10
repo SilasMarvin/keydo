@@ -90,7 +90,7 @@ fn save_selection(
 
 /// Moves within the editor's own buffer; shows another buffer otherwise.
 fn go(editor: &mut Editor, ctx: &mut CtxMut<'_, InWindow>, to: Location) -> anyhow::Result<()> {
-    if editor.document.buffer.read().id == to.buffer {
+    if editor.document.buffer.read().id() == to.buffer {
         editor.set_selection(to.selection);
         editor.align_view(ViewAlign::Center);
         return Ok(());

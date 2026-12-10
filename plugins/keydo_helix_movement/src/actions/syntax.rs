@@ -68,10 +68,10 @@ fn expand_selection(editor: &mut Editor) {
     let current = editor.document.selection().clone();
     let expanded = {
         let buffer = editor.document.buffer.read();
-        let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {
+        let Some(syntax) = buffer.language().and_then(|state| state.syntax.as_ref()) else {
             return;
         };
-        object::expand_selection(syntax, buffer.rope.slice(..), current.clone())
+        object::expand_selection(syntax, buffer.rope().slice(..), current.clone())
     };
 
     if expanded != current {
@@ -105,10 +105,10 @@ fn shrink_selection(editor: &mut Editor) {
 
     let shrunk = {
         let buffer = editor.document.buffer.read();
-        let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {
+        let Some(syntax) = buffer.language().and_then(|state| state.syntax.as_ref()) else {
             return;
         };
-        object::shrink_selection(syntax, buffer.rope.slice(..), current)
+        object::shrink_selection(syntax, buffer.rope().slice(..), current)
     };
     editor.set_selection(shrunk);
 }
@@ -119,10 +119,10 @@ fn select_sibling(editor: &mut Editor, forward: bool) {
     let current = editor.document.selection().clone();
     let sibling = {
         let buffer = editor.document.buffer.read();
-        let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {
+        let Some(syntax) = buffer.language().and_then(|state| state.syntax.as_ref()) else {
             return;
         };
-        let slice = buffer.rope.slice(..);
+        let slice = buffer.rope().slice(..);
         if forward {
             object::select_next_sibling(syntax, slice, current)
         } else {

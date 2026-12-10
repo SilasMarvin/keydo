@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use ahash::AHashMap;
@@ -137,14 +138,13 @@ impl ModeRegistry {
 /// Every mode id two linked modes share.
 #[doc(hidden)]
 pub fn duplicate_modes() -> Vec<ModeId> {
-    let mut seen = std::collections::HashSet::new();
-    let mut duplicates: Vec<ModeId> = inventory::iter::<ModeRegistration>
+    let mut seen = HashSet::new();
+    let duplicates: HashSet<ModeId> = inventory::iter::<ModeRegistration>
         .into_iter()
         .map(|registration| registration.metadata.id)
         .filter(|id| !seen.insert(*id))
         .collect();
-    duplicates.dedup();
-    duplicates
+    duplicates.into_iter().collect()
 }
 
 static MODE_REGISTRY: OnceLock<ModeRegistry> = OnceLock::new();
@@ -161,7 +161,9 @@ fn report_missing_mode(id: ModeId) {
 #[macro_export]
 macro_rules! register_mode {
     ($mode:ty) => {
-        impl $crate::keymap::BindingScope for $mode {
+        impl $crate::keymap::BindingScope for $mode {}
+
+        impl $crate::keymap::ScopeOf for $mode {
             fn key_scope() -> $crate::keymap::KeyScope {
                 $crate::mode::ModeId::scope_of::<$mode>()
             }

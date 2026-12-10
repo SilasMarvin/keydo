@@ -515,7 +515,7 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
             return Ok(());
         };
-        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history().mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(());
         };

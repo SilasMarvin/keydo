@@ -70,10 +70,11 @@ pub struct SoftWrapConfigOverride {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum SyntaxError {
     #[snafu(display("Failed to create new syntax"))]
+    #[non_exhaustive]
     Syntax {
         error: String,
         #[snafu(implicit)]
@@ -81,6 +82,7 @@ pub enum SyntaxError {
     },
 
     #[snafu(display("Failed to update syntax"))]
+    #[non_exhaustive]
     Update {
         error: String,
         #[snafu(implicit)]
@@ -228,10 +230,11 @@ pub struct Loader {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum SyntaxLoaderError {
     #[snafu(display("Failed to load languages configuration"))]
+    #[non_exhaustive]
     UserLangConfig {
         #[snafu(source(from(keydo_loader::config::ConfigError, Box::new)))]
         source: Box<keydo_loader::config::ConfigError>,
@@ -240,6 +243,7 @@ pub enum SyntaxLoaderError {
     },
 
     #[snafu(display("Failed to build language glob matcher"))]
+    #[non_exhaustive]
     Globset {
         #[snafu(source(from(globset::Error, Box::new)))]
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -249,10 +253,11 @@ pub enum SyntaxLoaderError {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum SyntaxConfigError {
     #[snafu(display("Failed to load grammar"))]
+    #[non_exhaustive]
     LoadGrammar {
         source: keydo_loader::grammar::runtime::GrammarRuntimeError,
         #[snafu(implicit)]
@@ -260,6 +265,7 @@ pub enum SyntaxConfigError {
     },
 
     #[snafu(display("Failed to compile highlights for '{name}'"))]
+    #[non_exhaustive]
     CompileSyntax {
         name: String,
         error: String,

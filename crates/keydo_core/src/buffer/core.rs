@@ -49,6 +49,7 @@ use crate::window::WindowId;
 #[non_exhaustive]
 pub enum BufferBuilderError {
     #[snafu(display("Path must be a regular file: {path:?}"))]
+    #[non_exhaustive]
     IrregularFile {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -56,9 +57,11 @@ pub enum BufferBuilderError {
     },
 
     #[snafu(transparent)]
+    #[non_exhaustive]
     ReadingFile { source: FileReadError },
 
     #[snafu(display("Error converting URL: {url:?} to a local file path"))]
+    #[non_exhaustive]
     ConvertingURLToFilePath {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -70,10 +73,12 @@ pub enum BufferBuilderError {
 #[non_exhaustive]
 pub enum BufferRefreshError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     ReadingFile { source: FileReadError },
 
     #[snafu(display("Could not apply what changed on disk: {source}"))]
     #[snafu(context(suffix(Refresh)))]
+    #[non_exhaustive]
     Applying {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -104,23 +109,23 @@ pub(crate) struct HistoryStep {
 }
 
 pub struct Buffer {
-    pub id: BufferId,
-    pub source: BufferSource,
-    pub rope: Rope,
-    pub line_ending: LineEnding,
-    pub exists: bool,
+    pub(crate) id: BufferId,
+    pub(crate) source: BufferSource,
+    pub(crate) rope: Rope,
+    pub(crate) line_ending: LineEnding,
+    pub(crate) exists: bool,
     // TODO: Move saved_stamp to be under BufferSource::File ?
     /// The file as it stood when the buffer last loaded or saved it.
-    pub saved_stamp: Option<FileStamp>,
-    pub encoding: &'static encoding::Encoding,
-    pub has_bom: bool,
-    pub language: Option<LanguageState>,
-    pub tags: HashSet<&'static str>,
-    pub history: History,
+    pub(crate) saved_stamp: Option<FileStamp>,
+    pub(crate) encoding: &'static encoding::Encoding,
+    pub(crate) has_bom: bool,
+    pub(crate) language: Option<LanguageState>,
+    pub(crate) tags: HashSet<&'static str>,
+    pub(crate) history: History,
     /// Positions and ranges that track the text. Spliced in the same borrow as `rope`.
-    pub marks: MarkStore,
+    pub(crate) marks: MarkStore,
     extensions: Extensions,
-    /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
+    /// Edits applied since the last drain, awaiting broadcast as `BufferEdited` events.
     pending_edits: Vec<super::events::BufferEdit>,
     lifetime: BufferLifetime,
     /// Held across a save; holds the ticket of the newest save written, so an older one is
@@ -152,6 +157,7 @@ impl Extensible for Buffer {
     }
 }
 
+#[non_exhaustive]
 pub struct LanguageState {
     pub language: Language,
     pub config: Arc<LanguageConfiguration>,
@@ -370,6 +376,48 @@ impl<'a> BufferBuilder<'a, MemorySource> {
 }
 
 impl Buffer {
+    pub fn id(&self) -> BufferId {
+        self.id
+    }
+
+    pub fn source(&self) -> &BufferSource {
+        &self.source
+    }
+
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    /// Whether the buffer's file is on disk.
+    pub fn exists(&self) -> bool {
+        self.exists
+    }
+
+    #[doc(hidden)]
+    pub fn set_exists(&mut self, exists: bool) {
+        self.exists = exists;
+    }
+
+    pub fn language(&self) -> Option<&LanguageState> {
+        self.language.as_ref()
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    pub fn marks(&self) -> &MarkStore {
+        &self.marks
+    }
+
+    pub fn marks_mut(&mut self) -> &mut MarkStore {
+        &mut self.marks
+    }
+
     pub fn builder<'a>() -> BufferBuilder<'a, UnsetSource> {
         BufferBuilder::new()
     }
@@ -445,7 +493,7 @@ impl Buffer {
     }
 
     /// Applies `changes`, measured at `base_epoch`, as its own undo step that no window made.
-    /// Returns the epoch the edit produced; exactly one `EditedBuffer` carries that version.
+    /// Returns the epoch the edit produced; exactly one `BufferEdited` carries that version.
     ///
     /// Editors showing this buffer keep a selection for the old text until the runner moves
     /// them, at the next settle or the end of the unit of work. Code in the same handler must
@@ -582,11 +630,13 @@ impl Buffer {
     }
 
     /// Drain and return the queued edits, oldest first.
+    #[doc(hidden)]
     pub fn take_pending_edits(&mut self) -> Vec<super::events::BufferEdit> {
         std::mem::take(&mut self.pending_edits)
     }
 
     /// Whether the buffer is now modified, when that differs from what was last announced.
+    #[doc(hidden)]
     pub fn take_modified_change(&mut self) -> Option<bool> {
         let modified = self.is_modified();
         (modified != self.announced_modified).then(|| {

@@ -13,22 +13,25 @@ use crate::theme::ThemeManager;
 use crate::theme::ThemeManagerError;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum GlobalRuntimeError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     ThemeManager {
         #[snafu(source(from(ThemeManagerError, Box::new)))]
         source: Box<ThemeManagerError>,
     },
 
     #[snafu(transparent)]
+    #[non_exhaustive]
     SyntaxLoader {
         #[snafu(source(from(SyntaxLoaderError, Box::new)))]
         source: Box<SyntaxLoaderError>,
     },
 
     #[snafu(display("languages.toml does not match the language schema"))]
+    #[non_exhaustive]
     LanguageConfig {
         #[snafu(source(from(toml::de::Error, Box::new)))]
         source: Box<dyn std::error::Error + Send + Sync>,

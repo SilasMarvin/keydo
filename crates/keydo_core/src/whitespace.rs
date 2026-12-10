@@ -1,18 +1,3 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WhitespaceConfig {
-    pub render: WhitespaceRender,
-    pub characters: WhitespaceCharacters,
-}
-
-impl Default for WhitespaceConfig {
-    fn default() -> Self {
-        Self {
-            render: WhitespaceRender::Basic(WhitespaceRenderValue::None),
-            characters: WhitespaceCharacters::default(),
-        }
-    }
-}
-
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum WhitespaceRender {
     Basic(WhitespaceRenderValue),

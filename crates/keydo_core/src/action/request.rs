@@ -14,18 +14,23 @@ use crate::action::registry::ActionRegistryError;
 #[non_exhaustive]
 pub enum ActionRequestError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     Registry { source: ActionRegistryError },
 
     #[snafu(display("Unknown action: {action}"))]
+    #[non_exhaustive]
     UnknownAction { action: String },
 
     #[snafu(display("Action resolved to missing registration: {action:?}"))]
+    #[non_exhaustive]
     MissingRegistration { action: crate::action::ActionId },
 
     #[snafu(display("Failed to encode params for action {action}: {source}"))]
+    #[non_exhaustive]
     EncodeParams { action: String, source: serde_json::Error },
 
     #[snafu(display("Failed to decode params for action {action}: {source}"))]
+    #[non_exhaustive]
     DecodeParams { action: String, source: ActionParamsError },
 }
 
@@ -56,7 +61,6 @@ impl ActionRequest {
     pub fn typed<A>(params: impl Into<A::Params>) -> Result<Self, ActionRequestError>
     where
         A: Action,
-        A::Params: Serialize,
     {
         let params = serde_json::to_value(params.into())
             .context(EncodeParamsSnafu { action: A::ID.to_string() })?;
@@ -92,5 +96,87 @@ impl ActionRequest {
 
         invocation.set_dispatch(registered.dispatch);
         Ok(Some(invocation))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use serde::Deserialize;
+    use serde::Serialize;
+
+    use super::*;
+    use crate::action::ActionId;
+    use crate::action::ClapParams;
+    use crate::action::PluginTarget;
+    use crate::action::registry::ActionRegistryBuilder;
+    use crate::keymap::ParamsSource;
+    use crate::plugin::Plugin;
+
+    struct Owner;
+    impl Plugin for Owner {}
+
+    #[derive(Debug, Default, Parser, Serialize, Deserialize)]
+    struct GoArgs {
+        line: u32,
+    }
+
+    struct Go;
+    impl Action for Go {
+        const ID: &'static str = "test.request.go";
+        const TITLE: &'static str = "Go";
+        const DESCRIPTION: &'static str = "Goes to a line.";
+        const CATEGORY: &'static str = "test";
+        type Params = ClapParams<GoArgs>;
+        type Target = PluginTarget<Owner>;
+    }
+
+    struct Unregistered;
+    impl Action for Unregistered {
+        const ID: &'static str = "test.request.unregistered";
+        const TITLE: &'static str = "Unregistered";
+        const DESCRIPTION: &'static str = "Never registered.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<Owner>;
+    }
+
+    fn registry() -> ActionRegistry {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_plugin_action::<Go>().expect("registers");
+        builder.finish().expect("finishes")
+    }
+
+    #[test]
+    fn a_typed_request_arrives_with_the_params_it_was_given() {
+        let request = ActionRequest::typed::<Go>(GoArgs { line: 7 }).expect("encodes");
+
+        let invocation = request.resolve(&registry()).expect("resolves").expect("an invocation");
+
+        assert_eq!(invocation.action(), ActionId::of::<Go>());
+        let ParamsSource::Static(params) = invocation.params() else { panic!("static params") };
+        let params = params.downcast_ref::<ClapParams<GoArgs>>().expect("Go's params");
+        assert_eq!(params.line, 7);
+    }
+
+    #[test]
+    fn a_typed_request_for_an_unregistered_action_is_refused() {
+        let request = ActionRequest::typed::<Unregistered>(()).expect("encodes");
+
+        let refused = request.resolve(&registry());
+
+        assert!(matches!(refused, Err(ActionRequestError::UnknownAction { .. })), "{refused:?}");
+    }
+
+    #[test]
+    fn params_that_do_not_fit_the_action_are_refused() {
+        let request = ActionRequest::Typed(TypedRequest {
+            action: Go::ID.to_string(),
+            params: serde_json::json!({ "line": "seven" }),
+        });
+
+        let refused = request.resolve(&registry());
+
+        assert!(matches!(refused, Err(ActionRequestError::DecodeParams { .. })), "{refused:?}");
     }
 }

@@ -143,6 +143,7 @@ fn replace_ranges(doc: &Rope, selection: &Selection, text: Option<Tendril>) -> T
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct TextInputConfig {
     /// Whether Tab should be translated into a text intent. Widgets like the
     /// command palette may want to reserve Tab for focus traversal.
@@ -153,6 +154,13 @@ pub struct TextInputConfig {
     /// Predicate to decide if a character is allowed. Defaults to accepting
     /// everything printable.
     pub allow_char: Arc<dyn Fn(char) -> bool + Send + Sync>,
+}
+
+impl TextInputConfig {
+    /// One line of text: no Tab, no Enter.
+    pub fn single_line() -> Self {
+        Self { allow_tab: false, allow_enter: false, ..Self::default() }
+    }
 }
 
 impl Default for TextInputConfig {

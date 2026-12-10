@@ -318,17 +318,17 @@ fn apply_edits(
     // Planned under a read lock and applied after it drops: `apply_change` takes a write lock.
     let planned = {
         let guard = editor.document.buffer.read();
-        let path = match &guard.source {
+        let path = match &guard.source() {
             BufferSource::File { path, .. } => Some(path.as_path()),
             BufferSource::Memory { .. } => None,
         };
         let target = Target {
-            id: guard.id,
+            id: guard.id(),
             path,
-            epoch: guard.history.mutation_epoch(),
-            rope: &guard.rope,
-            line_ending: guard.line_ending,
-            cursor: editor.document.selection().primary().cursor(guard.rope.slice(..)),
+            epoch: guard.history().mutation_epoch(),
+            rope: guard.rope(),
+            line_ending: guard.line_ending(),
+            cursor: editor.document.selection().primary().cursor(guard.rope().slice(..)),
         };
         plan(target, payload)
     };
@@ -495,23 +495,24 @@ impl LspPlugin {
                             None => resolved
                                 .origin
                                 .filter(|origin| origin.buffer_id == buffer_id)
-                                .map_or(buffer.history.mutation_epoch(), |origin| origin.epoch),
+                                .map_or(buffer.history().mutation_epoch(), |origin| origin.epoch),
                         };
                         // Before the ranges are read: against moved text they may not fit, and
                         // "changed" is the truer thing to say. `apply` refuses it either way.
-                        if buffer.history.mutation_epoch() != base_epoch {
+                        if buffer.history().mutation_epoch() != base_epoch {
                             failed.push(stale(path));
                             continue;
                         }
                         let Some(ranges) =
-                            self::changes(buffer.rope.slice(..), buffer.line_ending, edits)
+                            self::changes(buffer.rope().slice(..), buffer.line_ending(), edits)
                         else {
                             failed
                                 .push(format!("the server's edits do not fit {}", path.display()));
                             continue;
                         };
-                        let changeset =
-                            Transaction::change(&buffer.rope, ranges.into_iter()).changes().clone();
+                        let changeset = Transaction::change(buffer.rope(), ranges.into_iter())
+                            .changes()
+                            .clone();
                         match buffer.apply(&changeset, base_epoch, loader) {
                             Ok(epoch) => {
                                 produced.insert(buffer_id, epoch);
@@ -593,7 +594,7 @@ impl LspPlugin {
         holding.sort_unstable();
         holding.dedup();
         for buffer_id in holding {
-            // A removed buffer is closed with the servers when its `ClosedBuffer` arrives.
+            // A removed buffer is closed with the servers when its `BufferClosed` arrives.
             if let Err(err) = ctx.remove_buffer(buffer_id) {
                 tracing::debug!(buffer_id, "deleted file's buffer kept: {err}");
                 if let Err(err) = self.on_buffer_closed(&buffer_id) {
@@ -637,7 +638,7 @@ impl LspPlugin {
                 Some(held) => (held.version, held.text.clone()),
                 None => {
                     let buffer = buffer.read();
-                    (document_version(buffer.history.mutation_epoch()), buffer.rope.clone())
+                    (document_version(buffer.history().mutation_epoch()), buffer.rope().clone())
                 }
             };
             let new_uri = tracked.uri.clone();
@@ -1030,7 +1031,7 @@ mod tests {
     fn apply_through(stage: &mut Stage, edits: &[TextEdit], snippet: bool) -> (usize, usize) {
         let buffer_id = stage.buffer().id();
         let base_epoch =
-            stage.env().buffers().get_from_handle(stage.buffer()).read().history.mutation_epoch();
+            stage.env().buffers().get_from_handle(stage.buffer()).read().history().mutation_epoch();
         let edits = serde_json::to_string(edits).expect("json");
         let args = ApplyEditsArgs { buffer_id, base_epoch, edits, snippet };
         stage.act_on(stage.main::<Editor>(), |editor, ctx| {
@@ -1042,7 +1043,7 @@ mod tests {
     }
 
     fn staged_text(stage: &Stage) -> String {
-        stage.env().buffers().get_from_handle(stage.buffer()).read().rope.to_string()
+        stage.env().buffers().get_from_handle(stage.buffer()).read().rope().to_string()
     }
 
     #[test]
@@ -1367,17 +1368,17 @@ mod tests {
                 Rope::from_str("let count = 1;\n"),
                 None,
             );
-            let id = buffer.id;
+            let id = buffer.id();
             self.buffers().insert(buffer);
             id
         }
 
         fn text(&self, buffer_id: BufferId) -> String {
-            self.buffers().get(buffer_id).expect("open").read().rope.to_string()
+            self.buffers().get(buffer_id).expect("open").read().rope().to_string()
         }
 
         fn epoch(&self, buffer_id: BufferId) -> u64 {
-            self.buffers().get(buffer_id).expect("open").read().history.mutation_epoch()
+            self.buffers().get(buffer_id).expect("open").read().history().mutation_epoch()
         }
 
         fn reported(&self) -> Vec<String> {
@@ -1594,7 +1595,7 @@ mod tests {
         });
 
         assert!(!bench.buffers().contains(gone_id));
-        assert!(plugin.tracked.contains_key(&gone_id), "left for its `ClosedBuffer` to close");
+        assert!(plugin.tracked.contains_key(&gone_id), "left for its `BufferClosed` to close");
         assert!(bench.buffers().contains(shown_id), "a window still shows it");
         assert!(!plugin.tracked.contains_key(&shown_id), "so it is closed here");
     }
@@ -1799,7 +1800,7 @@ mod tests {
             Rope::from_str("let count = 1;\n"),
             None,
         );
-        let preview_id = preview.id;
+        let preview_id = preview.id();
         bench.buffers().insert(preview);
 
         let answers = answers(

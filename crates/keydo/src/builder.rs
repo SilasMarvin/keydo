@@ -147,13 +147,11 @@ mod tests {
 
     use keydo_core::action::Action;
     use keydo_core::action::PluginTarget;
-    use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
-    use keydo_core::config::ThemeConfig;
-    use keydo_core::keymap::default_leader_sequence;
     use keydo_core::multiplexer::CommandTemplate;
     use keydo_core::multiplexer::MultiplexerConfig;
     use keydo_core::plugin::Plugin;
+    use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
     use crate::Error;
     use crate::Keydo;
@@ -184,13 +182,7 @@ mod tests {
             CommandTemplate { program: "true", args: &["{script}"] },
         )
         .expect("multiplexer config");
-        GlobalConfig {
-            editor_movement: Arc::new(keydo_core::tui::widget::editor::NoopEditorMovementFactory),
-            editor: EditorConfig::default(),
-            leader: default_leader_sequence(),
-            multiplexer,
-            theme: ThemeConfig::default(),
-        }
+        GlobalConfig::new(Arc::new(NoopEditorMovementFactory), multiplexer)
     }
 
     #[test]

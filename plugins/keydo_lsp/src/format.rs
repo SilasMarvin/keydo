@@ -103,7 +103,7 @@ impl LspPlugin {
             return Ok(());
         };
         let options = options_of(&ctx.config().editor);
-        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history().mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(());
         };
@@ -265,19 +265,18 @@ mod tests {
 
     #[test]
     fn a_tab_indented_editor_asks_the_server_for_tabs() {
-        let editor =
-            EditorConfig { indent_style: IndentStyle::Tabs, indent_width: 8, ..Default::default() };
+        let mut editor = EditorConfig::default();
+        editor.indent_style = IndentStyle::Tabs;
+        editor.indent_width = 8;
 
         assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 8, "insertSpaces": false }));
     }
 
     #[test]
     fn a_space_indented_editor_asks_the_server_for_spaces() {
-        let editor = EditorConfig {
-            indent_style: IndentStyle::Spaces(2),
-            indent_width: 2,
-            ..Default::default()
-        };
+        let mut editor = EditorConfig::default();
+        editor.indent_style = IndentStyle::Spaces(2);
+        editor.indent_width = 2;
 
         assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 2, "insertSpaces": true }));
     }

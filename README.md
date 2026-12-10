@@ -26,13 +26,9 @@ Its `src/main.rs` is your config: it picks a movement system, adds plugins, and 
 ```rust
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let config = GlobalConfig {
-        editor_movement: Arc::new(HelixMovementFactory),
-        editor: EditorConfig::default(),
-        leader: KeySequence::char(' '),
-        multiplexer: detect_multiplexer()?, // see docs/guides/multiplexers.md
-        theme: ThemeConfig::default(),
-    };
+    // detect_multiplexer: see docs/guides/multiplexers.md
+    let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), detect_multiplexer()?);
+    config.leader = KeySequence::char(' ');
 
     let mut builder = Keydo::builder(config, LoggingConfig::from_env());
     builder.add_plugin(CoreActionsPlugin::new())?;

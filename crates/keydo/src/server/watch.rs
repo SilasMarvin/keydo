@@ -19,7 +19,7 @@ use keydo_core::buffer::disk::DiskChange;
 use keydo_core::buffer::disk::DiskCheck;
 use keydo_core::buffer::disk::FileStamp;
 use keydo_core::buffer::disk::check_disk;
-use keydo_core::buffer::events::RefreshedBuffer;
+use keydo_core::buffer::events::BufferRefreshed;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::buffer::store::canonical;
 use keydo_core::dispatch::DispatchBus;
@@ -121,9 +121,9 @@ impl BufferWatcher {
         for buffer in buffers.values() {
             let (id, path) = {
                 let buffer = buffer.read();
-                match &buffer.source {
+                match &buffer.source() {
                     BufferSource::File { path, load: FileLoad::Complete } => {
-                        (buffer.id, path.clone())
+                        (buffer.id(), path.clone())
                     }
                     _ => continue,
                 }
@@ -193,7 +193,7 @@ impl BufferWatcher {
                         Ok(changed) => {
                             self.told.remove(&buffer_id);
                             if changed {
-                                dispatch.dispatch_event::<RefreshedBuffer>(buffer_id);
+                                dispatch.dispatch_event::<BufferRefreshed>(buffer_id);
                             }
                         }
                         Err(err) => tracing::error!(buffer_id, "reload not applied: {err}"),
@@ -202,7 +202,7 @@ impl BufferWatcher {
                 }
                 DiskChange::Conflicted { stamp } => Some(stamp),
                 DiskChange::Missing => {
-                    guard.exists = false;
+                    guard.set_exists(false);
                     drop(guard);
                     // Back already, if it was renamed away and back before this settled.
                     self.ask(Look::At(buffer_id));
@@ -280,7 +280,7 @@ impl Checker {
             // Every buffer holding a whole file, watched yet or not.
             held.extend(self.buffers.values().iter().filter_map(|buffer| {
                 let buffer = buffer.read();
-                buffer.holds_whole_file().then_some(buffer.id)
+                buffer.holds_whole_file().then_some(buffer.id())
             }));
         }
         self.check(held);

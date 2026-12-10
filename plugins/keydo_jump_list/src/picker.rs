@@ -99,7 +99,7 @@ pub(crate) fn items(
         let location = jump.resolve(buffers)?;
         let buffer = buffers.get(location.buffer)?;
         let guard = buffer.read();
-        let text = guard.rope.slice(..);
+        let text = guard.rope().slice(..);
         let cursor = location.selection.primary().cursor(text);
         let line = text.char_to_line(cursor);
         Some(JumpListItem {
@@ -117,7 +117,7 @@ pub(crate) fn items(
 
 /// A file's path relative to `root` when it is inside it, or a memory buffer's name.
 fn name(buffer: &Buffer, root: &Path) -> String {
-    match &buffer.source {
+    match &buffer.source() {
         BufferSource::File { path, .. } => {
             path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned()
         }

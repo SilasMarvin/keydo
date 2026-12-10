@@ -9,10 +9,7 @@ use std::sync::Arc;
 use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_buffer_search::BufferSearchPlugin;
-use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
-use keydo_core::config::ThemeConfig;
-use keydo_core::keymap::default_leader_sequence;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_helix_movement::HelixMovementFactory;
@@ -28,13 +25,7 @@ fn plugin_registers_and_builds() {
     )
     .expect("multiplexer config");
 
-    let config = GlobalConfig {
-        editor_movement: Arc::new(HelixMovementFactory),
-        editor: EditorConfig::default(),
-        leader: default_leader_sequence(),
-        multiplexer,
-        theme: ThemeConfig::default(),
-    };
+    let config = GlobalConfig::new(Arc::new(HelixMovementFactory), multiplexer);
 
     let mut builder = Keydo::builder(config, LoggingConfig::from_env());
     builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");

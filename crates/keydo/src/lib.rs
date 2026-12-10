@@ -7,15 +7,18 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
+use keydo_core::action::registry::ActionRegistry;
 use keydo_core::action::registry::ActionRegistryError;
 use keydo_core::action::registry::KeymapValidationError;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::GlobalConfig;
 use keydo_core::extensions::GlobalExtensions;
+use keydo_core::keymap::KeymapRegistry;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
+use keydo_core::plugin::dispatcher::PluginRegistry;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::watch::FileWatcher;
@@ -96,7 +99,7 @@ pub enum Error {
         missing: Vec<MissingPluginOwner>,
     },
 
-    #[snafu(display("Could not register the widget and attachment actions"))]
+    #[snafu(display("Could not register the widget and attachment actions: {source:#}"))]
     LinkedActions {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -227,10 +230,10 @@ impl Drop for ConnectionGuard {
 }
 
 pub struct Keydo {
-    plugins: keydo_core::plugin::dispatcher::PluginRegistry,
+    plugins: PluginRegistry,
     config: Arc<GlobalConfig>,
-    actions: Arc<keydo_core::action::registry::ActionRegistry>,
-    keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
+    actions: Arc<ActionRegistry>,
+    keymaps: Arc<KeymapRegistry>,
     logging: LoggingInfo,
     splash_factory: Option<SplashFactory>,
     gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,

@@ -335,7 +335,7 @@ mod tests {
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::buffer::events::BufferEdit;
-    use crate::buffer::events::EditedBuffer;
+    use crate::buffer::events::BufferEdited;
     use crate::buffer::shared::SharedBuffer;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
@@ -405,7 +405,7 @@ mod tests {
         stage.settle();
         let events = recorder.take();
         let edited =
-            events.iter().position(|event| event.event_type == TypeId::of::<EditedBuffer>());
+            events.iter().position(|event| event.event_type == TypeId::of::<BufferEdited>());
         assert_eq!(edited, Some(0), "the edit is announced before the move it made");
         assert_eq!(moves(events), [(Selection::point(3), 2)], "and the editor followed it");
     }

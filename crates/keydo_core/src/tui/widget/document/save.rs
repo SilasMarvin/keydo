@@ -7,7 +7,7 @@ use snafu::Snafu;
 
 use crate::buffer::core::BufferSource;
 use crate::buffer::disk::FileStamp;
-use crate::buffer::events::SavedBuffer;
+use crate::buffer::events::BufferSaved;
 use crate::buffer::shared::SharedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::notification::Notification;
@@ -16,10 +16,11 @@ use crate::notification::UserNotification;
 const BUF_SIZE: usize = 8192;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum SaveBufferError {
     #[snafu(display("Parent directory does not exist for {path:?}"))]
+    #[non_exhaustive]
     ParentDirMissing {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -27,6 +28,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to create parent directory for {path:?}"))]
+    #[non_exhaustive]
     CreateParentDir {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -35,6 +37,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("File modified by an external process: {path:?}"))]
+    #[non_exhaustive]
     ModifiedExternally {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -42,6 +45,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Path is read only: {path:?}"))]
+    #[non_exhaustive]
     ReadOnly {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -49,6 +53,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to check read-only status for {path:?}"))]
+    #[non_exhaustive]
     ReadOnlyCheck {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -57,6 +62,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to create backup for {path:?}"))]
+    #[non_exhaustive]
     BackupCreate {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -65,6 +71,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to persist backup for {path:?}"))]
+    #[non_exhaustive]
     BackupPersist {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -73,6 +80,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to create backup file for {path:?}"))]
+    #[non_exhaustive]
     BackupTempfile {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -81,6 +89,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Backup task failed for {path:?}"))]
+    #[non_exhaustive]
     BackupTask {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -89,6 +98,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to create file {path:?}"))]
+    #[non_exhaustive]
     CreateFile {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -97,6 +107,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to write file {path:?}"))]
+    #[non_exhaustive]
     WriteFile {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -105,6 +116,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to sync file {path:?}"))]
+    #[non_exhaustive]
     SyncFile {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -113,6 +125,7 @@ pub enum SaveBufferError {
     },
 
     #[snafu(display("Failed to restore backup for {path:?}"))]
+    #[non_exhaustive]
     RestoreBackup {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -161,7 +174,7 @@ pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
                 guard.exists = true;
                 guard.saved_stamp = stamp;
                 guard.history.mark_saved(revision);
-                dispatch.dispatch_event::<SavedBuffer>(buffer_id);
+                dispatch.dispatch_event::<BufferSaved>(buffer_id);
             }
             Err(err) => {
                 tracing::error!("Failed to save buffer {buffer_id}: {err:#}");

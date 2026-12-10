@@ -616,7 +616,7 @@ impl LspPlugin {
             move |_, result| {
                 let buffer = buffers.get(buffer_id)?;
                 let buffer = buffer.read();
-                Some(in_document(result, &path, buffer.rope.slice(..)))
+                Some(in_document(result, &path, buffer.rope().slice(..)))
             },
             move |gathered| {
                 dispatch.dispatch_in::<DocumentSymbolsResolved>(

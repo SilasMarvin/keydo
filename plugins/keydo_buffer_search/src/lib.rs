@@ -155,9 +155,9 @@ impl SearchPrompt {
         origin_view: ViewPosition,
         mode: PromptMode,
     ) -> Self {
-        let input = InputLine::new().with_prefix(mode.prefix()).with_mapper(TextInputMapper::new(
-            TextInputConfig { allow_tab: false, allow_enter: false, ..Default::default() },
-        ));
+        let input = InputLine::new()
+            .with_prefix(mode.prefix())
+            .with_mapper(TextInputMapper::new(TextInputConfig::single_line()));
         Self {
             input,
             editor,
@@ -193,7 +193,7 @@ impl SearchPrompt {
 
         let (selection, status) = {
             let guard = buffer.read();
-            let slice = guard.rope.slice(..);
+            let slice = guard.rope().slice(..);
             match self.mode {
                 PromptMode::Search(direction) => {
                     let from = self.origin_selection.primary().cursor(slice);
@@ -352,7 +352,7 @@ fn open(
     };
     let origin_selection = editor.document.selection().clone();
     let origin_view = editor.document.laid(area, Some(ctx.mode()), ctx.in_window()).view();
-    let buffer_id = editor.document.buffer.read().id;
+    let buffer_id = editor.document.buffer.read().id();
 
     let widget = SearchPrompt::new(ctx.handle(), buffer_id, origin_selection, origin_view, mode);
     let handle =
@@ -374,7 +374,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     let Some(re) = build_regex(&last.pattern) else {
         return;
     };
-    let slice = guard.rope.slice(..);
+    let slice = guard.rope().slice(..);
     let search_dir = if key_forward { last.direction } else { last.direction.reverse() };
     let primary = editor.document.selection().primary();
     let from = match search_dir {
@@ -421,7 +421,7 @@ fn search_selection(editor: &mut Editor, word_boundary: bool) {
     let buffer = editor.document.buffer.clone();
     let pattern = {
         let guard = buffer.read();
-        let slice = guard.rope.slice(..);
+        let slice = guard.rope().slice(..);
         let mut pieces = Vec::new();
         for range in editor.document.selection().iter() {
             if range.is_empty() {

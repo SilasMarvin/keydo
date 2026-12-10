@@ -115,7 +115,10 @@ impl Action for GrepCancel {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_action!(GrepCancel, in GrepPickerMode, PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::cancel
+register_action!(
+    GrepCancel,
+    in GrepPickerMode,
+    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::cancel
 );
 
 pub struct GrepNext;
@@ -128,7 +131,10 @@ impl Action for GrepNext {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_action!(GrepNext, in GrepPickerMode, PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_next
+register_action!(
+    GrepNext,
+    in GrepPickerMode,
+    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_next
 );
 
 pub struct GrepPrev;
@@ -141,7 +147,10 @@ impl Action for GrepPrev {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_action!(GrepPrev, in GrepPickerMode, PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_prev
+register_action!(
+    GrepPrev,
+    in GrepPickerMode,
+    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_prev
 );
 
 // ── GrepItem ────────────────────────────────────────────────────────────────

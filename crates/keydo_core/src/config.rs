@@ -2,18 +2,21 @@ use std::sync::Arc;
 
 use crate::indent::IndentStyle;
 use crate::keymap::KeySequence;
+use crate::keymap::default_leader_sequence;
 use crate::multiplexer::MultiplexerConfig;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::whitespace::WhitespaceCharacters;
 use crate::whitespace::WhitespaceRender;
 
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct WhitespaceConfig {
     pub render: WhitespaceRender,
     pub characters: WhitespaceCharacters,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IndentGuidesConfig {
     pub render: bool,
     pub character: char,
@@ -27,6 +30,7 @@ impl Default for IndentGuidesConfig {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EditorConfig {
     /// Minimum number of lines kept visible above and below the cursor.
     pub scrolloff: u16,
@@ -59,6 +63,7 @@ impl Default for EditorConfig {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SoftWrapConfig {
     /// Whether to soft-wrap lines that exceed the viewport width.
     pub enable: bool,
@@ -85,6 +90,7 @@ impl Default for SoftWrapConfig {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct GlobalConfig {
     pub editor_movement: Arc<dyn EditorMovementFactory>,
     pub editor: EditorConfig,
@@ -93,7 +99,24 @@ pub struct GlobalConfig {
     pub theme: ThemeConfig,
 }
 
+impl GlobalConfig {
+    /// `editor_movement` and `multiplexer`, with every other setting at its default.
+    pub fn new(
+        editor_movement: Arc<dyn EditorMovementFactory>,
+        multiplexer: MultiplexerConfig,
+    ) -> Self {
+        Self {
+            editor_movement,
+            editor: EditorConfig::default(),
+            leader: default_leader_sequence(),
+            multiplexer,
+            theme: ThemeConfig::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ThemeConfig {
     pub name: String,
 }

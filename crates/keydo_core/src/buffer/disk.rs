@@ -24,6 +24,7 @@ use crate::transaction::ChangeSet;
 #[non_exhaustive]
 pub enum FileReadError {
     #[snafu(display("Error reading file: {path:?} - {source:?}"))]
+    #[non_exhaustive]
     Reading {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -32,6 +33,7 @@ pub enum FileReadError {
     },
 
     #[snafu(display("Refusing to read binary file: {path:?}"))]
+    #[non_exhaustive]
     Binary {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -57,7 +59,7 @@ impl FileStamp {
 pub struct OnDisk {
     pub exists: bool,
     pub rope: Rope,
-    pub encoding: &'static encoding::Encoding,
+    pub(crate) encoding: &'static encoding::Encoding,
     pub has_bom: bool,
     pub stamp: Option<FileStamp>,
 }

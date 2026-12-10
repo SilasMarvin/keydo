@@ -165,7 +165,7 @@ editor_action!(
         // without crossing the start of the line.
         let selection = {
             let buffer_guard = editor.document.buffer.read();
-            let slice = buffer_guard.rope.slice(..);
+            let slice = buffer_guard.rope().slice(..);
             editor.document.selection().clone().transform(|range| {
                 let pos = range.cursor(slice);
                 let line_start = slice.line_to_char(slice.char_to_line(pos));

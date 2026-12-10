@@ -63,7 +63,7 @@ impl Session {
             if targets.is_empty() {
                 return None;
             }
-            let epoch = laid.buffer().history.mutation_epoch();
+            let epoch = laid.buffer().history().mutation_epoch();
             Arc::new(Self { epoch, targets, first: OnceLock::new() })
         };
         editor.document.extensions_mut().insert(Labels(Arc::downgrade(&session)));

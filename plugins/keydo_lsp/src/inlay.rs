@@ -140,7 +140,7 @@ impl LspPlugin {
         };
         let (rope, asked_at) = {
             let buffer = buffer_arc.read();
-            (buffer.rope.clone(), buffer.history.mutation_epoch())
+            (buffer.rope().clone(), buffer.history().mutation_epoch())
         };
         // An edit the servers have not been told of yet; telling them marks this due again.
         if !self.servers_hold(&tracked.path, &rope) {
@@ -212,10 +212,10 @@ impl LspPlugin {
         };
         let mut buffer = buffer_arc.write();
         // Stale: the next settle asks again, and a wrong hint is worse than none.
-        if buffer.history.mutation_epoch() != resolved.asked_at {
+        if buffer.history().mutation_epoch() != resolved.asked_at {
             return Ok(());
         }
-        let rope = buffer.rope.clone();
+        let rope = buffer.rope().clone();
         let text = rope.slice(..);
         let mut anchored = Vec::with_capacity(hints.len());
         for hint in hints {
@@ -228,7 +228,7 @@ impl LspPlugin {
                 Anchored { text: hint.text.as_str().into(), server: resolved.server.clone() },
             ));
         }
-        let tree = buffer.marks.get_mut::<Hints>();
+        let tree = buffer.marks_mut().get_mut::<Hints>();
         tree.retain(|_, hint| hint.server != resolved.server);
         tree.extend_with(anchored);
         Ok(())
@@ -242,7 +242,7 @@ impl LspPlugin {
             }
             if let Some(buffer_arc) = buffers.get(*buffer_id) {
                 let mut buffer = buffer_arc.write();
-                buffer.marks.get_mut::<Hints>().retain(|_, hint| hint.server != *attached);
+                buffer.marks_mut().get_mut::<Hints>().retain(|_, hint| hint.server != *attached);
             }
         }
     }
@@ -355,7 +355,7 @@ mod tests {
             .from_rope("test", Rope::from_str("let total = f(1);\n"))
             .build()
             .expect("buffer");
-        let buffer_id = buffer.id;
+        let buffer_id = buffer.id();
         let buffers = crate::tests::reads_holding(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.rs", servers.to_vec());
@@ -370,7 +370,7 @@ mod tests {
 
     impl Fixture {
         fn epoch(&self) -> u64 {
-            self.buffers.get(self.buffer_id).expect("open").read().history.mutation_epoch()
+            self.buffers.get(self.buffer_id).expect("open").read().history().mutation_epoch()
         }
 
         fn asking(&mut self, server: &ServerKey, id: i64) {
@@ -403,8 +403,8 @@ mod tests {
         fn shown(&self) -> Vec<(usize, String)> {
             let buffer = self.buffers.get(self.buffer_id).expect("open");
             let guard = buffer.read();
-            let Some(tree) = guard.marks.get::<Hints>() else { return Vec::new() };
-            let everywhere = Range { start: 0, end: guard.rope.len_chars() + 1 };
+            let Some(tree) = guard.marks().get::<Hints>() else { return Vec::new() };
+            let everywhere = Range { start: 0, end: guard.rope().len_chars() + 1 };
             let mut shown: Vec<(usize, String)> = tree
                 .overlapping_with(everywhere)
                 .map(|(mark, hint)| (mark.range.start, hint.text.to_string()))

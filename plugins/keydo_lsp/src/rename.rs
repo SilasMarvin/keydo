@@ -80,11 +80,8 @@ pub(crate) struct RenamePrompt {
 
 impl RenamePrompt {
     fn new(buffer_id: BufferId, uri: String, position: Position, current: String) -> Self {
-        let mut input = InputLine::new().with_mapper(TextInputMapper::new(TextInputConfig {
-            allow_tab: false,
-            allow_enter: false,
-            ..Default::default()
-        }));
+        let mut input =
+            InputLine::new().with_mapper(TextInputMapper::new(TextInputConfig::single_line()));
         input.set_text(&current);
         Self { input, buffer_id, uri, position, current }
     }
@@ -281,7 +278,7 @@ impl LspPlugin {
         let current = match ctx.buffers().get(buffer_id) {
             Some(buffer_arc) => {
                 let buffer = buffer_arc.read();
-                let text = buffer.rope.slice(..);
+                let text = buffer.rope().slice(..);
                 text.slice(chars::word_at(text, at.offset)).to_string()
             }
             None => String::new(),
@@ -303,7 +300,7 @@ impl LspPlugin {
         };
         let origin = Origin {
             buffer_id: request.buffer_id,
-            epoch: buffer_arc.read().history.mutation_epoch(),
+            epoch: buffer_arc.read().history().mutation_epoch(),
         };
         let Some(tracked) = self.tracked.get(&request.buffer_id) else {
             return Ok(());

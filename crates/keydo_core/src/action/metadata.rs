@@ -26,10 +26,11 @@ impl ActionMetadata {
 }
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ActionParamsError {
     #[snafu(display("Failed to parse action params: {source}"))]
+    #[non_exhaustive]
     Parse {
         #[snafu(implicit)]
         location: Location,
@@ -38,6 +39,7 @@ pub enum ActionParamsError {
     },
 
     #[snafu(display("Failed to decode action params: {source}"))]
+    #[non_exhaustive]
     Decode {
         #[snafu(implicit)]
         location: Location,

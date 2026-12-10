@@ -7,22 +7,22 @@ use crate::mode::ModeId;
 use crate::transaction::ChangeSet;
 use crate::window::WindowId;
 
-pub struct OpenedBuffer;
+pub struct BufferOpened;
 
-impl Event for OpenedBuffer {
+impl Event for BufferOpened {
     type Payload = BufferId;
     type Scope = Global;
 }
 
 /// A buffer left the store: removed, or a while-held buffer's last handle dropped.
-pub struct ClosedBuffer;
+pub struct BufferClosed;
 
-impl Event for ClosedBuffer {
+impl Event for BufferClosed {
     type Payload = BufferId;
     type Scope = Global;
 }
 
-/// A buffer pointed at a new path, carried by [`RetargetedBuffer`].
+/// A buffer pointed at a new path, carried by [`BufferRetargeted`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Retarget {
@@ -42,37 +42,37 @@ impl Retarget {
 }
 
 /// A buffer now holds a different path: its file, or a directory above it, was renamed.
-pub struct RetargetedBuffer;
+pub struct BufferRetargeted;
 
-impl Event for RetargetedBuffer {
+impl Event for BufferRetargeted {
     type Payload = Retarget;
     type Scope = Global;
 }
 
-pub struct FocusedBuffer;
+pub struct BufferFocused;
 
-impl Event for FocusedBuffer {
+impl Event for BufferFocused {
     type Payload = BufferId;
     type Scope = Global;
 }
 
-pub struct UnfocusedBuffer;
+pub struct BufferUnfocused;
 
-impl Event for UnfocusedBuffer {
+impl Event for BufferUnfocused {
     type Payload = BufferId;
     type Scope = Global;
 }
 
-pub struct SavedBuffer;
+pub struct BufferSaved;
 
-impl Event for SavedBuffer {
+impl Event for BufferSaved {
     type Payload = BufferId;
     type Scope = Global;
 }
 
-pub struct RefreshedBuffer;
+pub struct BufferRefreshed;
 
-impl Event for RefreshedBuffer {
+impl Event for BufferRefreshed {
     type Payload = BufferId;
     type Scope = Global;
 }
@@ -101,7 +101,7 @@ impl Event for ModifiedChanged {
     type Scope = Global;
 }
 
-/// One applied transaction, carried by [`EditedBuffer`].
+/// One applied transaction, carried by [`BufferEdited`].
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct BufferEdit {
@@ -133,9 +133,9 @@ impl BufferEdit {
 }
 
 /// Fired once per applied transaction, including undo/redo.
-pub struct EditedBuffer;
+pub struct BufferEdited;
 
-impl Event for EditedBuffer {
+impl Event for BufferEdited {
     type Payload = BufferEdit;
     type Scope = Global;
 }

@@ -95,10 +95,10 @@ fn insert(stage: &Stage, pos: usize, text: &str) {
     let buffer = stage.env().buffers().get(stage.buffer().id()).expect("the shown buffer");
     let mut guard = buffer.write();
     let changes =
-        Transaction::change(&guard.rope, [(pos, pos, Some(Tendril::from(text)))].into_iter())
+        Transaction::change(guard.rope(), [(pos, pos, Some(Tendril::from(text)))].into_iter())
             .changes()
             .clone();
-    let epoch = guard.history.mutation_epoch();
+    let epoch = guard.history().mutation_epoch();
     guard
         .apply(&changes, epoch, stage.env().live_config().load().runtime.syntax_loader())
         .expect("the edit fits");

@@ -6,10 +6,7 @@ use std::sync::Arc;
 
 use keydo::Keydo;
 use keydo::LoggingConfig;
-use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
-use keydo_core::config::ThemeConfig;
-use keydo_core::keymap::default_leader_sequence;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_helix_movement::HelixMovementFactory;
@@ -24,13 +21,7 @@ fn config() -> GlobalConfig {
     )
     .expect("multiplexer config");
 
-    GlobalConfig {
-        editor_movement: Arc::new(HelixMovementFactory),
-        editor: EditorConfig::default(),
-        leader: default_leader_sequence(),
-        multiplexer,
-        theme: ThemeConfig::default(),
-    }
+    GlobalConfig::new(Arc::new(HelixMovementFactory), multiplexer)
 }
 
 #[test]

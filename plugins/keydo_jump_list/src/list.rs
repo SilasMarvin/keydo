@@ -69,7 +69,7 @@ impl Jump {
     pub fn resolve(&self, buffers: &BufferReads) -> Option<Location> {
         let buffer = buffers.get(self.buffer)?;
         let guard = buffer.read();
-        let tree = guard.marks.get::<Jumps>()?;
+        let tree = guard.marks().get::<Jumps>()?;
         let ranges = self
             .ranges
             .iter()

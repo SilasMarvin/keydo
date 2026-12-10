@@ -25,10 +25,11 @@ use tantivy::tokenizer::TextAnalyzer;
 use crate::action::registry::RegisteredAction;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ActionSearchError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     Tantivy { source: tantivy::TantivyError },
 }
 
@@ -386,10 +387,7 @@ mod tests {
         builder.finish().unwrap()
     }
 
-    fn top_id<'a>(
-        registry: &'a crate::action::registry::ActionRegistry,
-        query: &str,
-    ) -> Option<&'a str> {
+    fn top_id<'a>(registry: &'a ActionRegistry, query: &str) -> Option<&'a str> {
         match registry.search_actions(query, 1) {
             Ok(mut r) => r.pop().map(|r| r.action.id.0),
             Err(e) => {

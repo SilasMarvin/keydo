@@ -161,16 +161,16 @@ We accept these tradeoffs because they preserve modularity and keep feature code
 Everything reaches the server's main loop as a message on one channel: keys and other terminal
 input, `kdc --action` requests, what the file watcher finds, and what code sends with
 `DispatchBus`. Code that handles one message often sends more: picking a completion sends the
-edit, `j k` sends leaving insert mode and then a save, an edit sends `EditedBuffer`.
+edit, `j k` sends leaving insert mode and then a save, an edit sends `BufferEdited`.
 
 What the bus sends is one of two kinds, and the kind decides the order. An **event** reports what
-has happened (`EditedBuffer`, `SavedBuffer`; a redraw is ordered as one). An **action** asks for
+has happened (`BufferEdited`, `BufferSaved`; a redraw is ordered as one). An **action** asks for
 something to be done: an action for a window, a server action, a setting change.
 
 **Guarantees** (enforced in `ServerRunner::run_batch` and `RunnerDispatchSink`), for what code on
 the loop sends — a handler, a settle, a widget's `Drop`, the runner announcing edits:
 
-- Events are handled in the order sent. Edits reach `EditedBuffer` handlers in the order they
+- Events are handled in the order sent. Edits reach `BufferEdited` handlers in the order they
   were made.
 - Every event is handled before the next action starts, so no action runs while a handler has
   yet to hear what the last one did. A handler that edits and sends an action has the edit

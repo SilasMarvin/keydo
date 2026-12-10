@@ -20,11 +20,13 @@ use crate::action::ErasedWidgetActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetActionOutcome;
 use crate::action::WidgetTargetOf;
+use crate::action::invocation::ActionInvocation;
 use crate::action::metadata::ActionMetadata;
 use crate::action::metadata::ActionParamsError;
 use crate::action::metadata::decode_params_for_action;
 use crate::action::metadata::parse_params_for_action;
 use crate::action::registration::WidgetOf;
+use crate::action::registration::register_linked;
 use crate::action::search::ActionSearch;
 use crate::action::search::ActionSearchError;
 use crate::action::search::ActionSearchResult;
@@ -56,16 +58,18 @@ use crate::tui::widget::Focus;
 use crate::window::FocusId;
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum RegisterActionError {
     #[snafu(display("ActionId already exists: {action_id:?}"))]
+    #[non_exhaustive]
     DuplicateActionId {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
     },
     #[snafu(display("Duplicate widget binding for {action_id:?} in mode {mode:?}"))]
+    #[non_exhaustive]
     DuplicateWidgetBinding {
         #[snafu(implicit)]
         location: Location,
@@ -75,13 +79,15 @@ pub enum RegisterActionError {
 }
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ActionRegistryError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     Register { source: RegisterActionError },
 
     #[snafu(display("Invalid command line: {input}"))]
+    #[non_exhaustive]
     InvalidCommandLine {
         #[snafu(implicit)]
         location: Location,
@@ -89,6 +95,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Unknown action: {action}"))]
+    #[non_exhaustive]
     UnknownAction {
         #[snafu(implicit)]
         location: Location,
@@ -96,6 +103,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Action resolved to missing registration: {action:?}"))]
+    #[non_exhaustive]
     MissingRegistration {
         #[snafu(implicit)]
         location: Location,
@@ -103,6 +111,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Failed to parse action params: {source}"))]
+    #[non_exhaustive]
     ParseParams {
         #[snafu(implicit)]
         location: Location,
@@ -110,6 +119,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Failed to build action search index: {source}"))]
+    #[non_exhaustive]
     BuildSearch {
         #[snafu(implicit)]
         location: Location,
@@ -117,20 +127,23 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(transparent)]
+    #[non_exhaustive]
     Search { source: ActionSearchError },
 }
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum KeymapValidationError {
     #[snafu(display("Keybinding references unknown action: {action_id:?}"))]
+    #[non_exhaustive]
     UnknownActionId {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
     },
     #[snafu(display("Action {action_id:?} bound in {scope:?} but not registered there"))]
+    #[non_exhaustive]
     UnregisteredWidgetBinding {
         #[snafu(implicit)]
         location: Location,
@@ -284,9 +297,9 @@ impl ActionRegistryBuilder {
         Self { actions: AHashMap::new(), default_widget_dispatch: WidgetDispatch::Focused }
     }
 
-    /// `A` as it is registered, before its kind is known.
+    /// `A` registered as `kind`.
     fn registered<A: Action>(&self, kind: ActionKind) -> RegisteredAction {
-        let widget = matches!(kind, ActionKind::Widget(_) | ActionKind::Attachment { .. });
+        let widget = kind.is_widget();
         RegisteredAction {
             action_type: TypeId::of::<A>(),
             id: ActionId::of::<A>(),
@@ -359,7 +372,11 @@ impl ActionRegistryBuilder {
         };
         let error = match &mut existing.kind {
             ActionKind::Widget(handlers) if existing.action_type == TypeId::of::<A>() => {
-                if handlers.by_mode.iter().any(|(registered, _)| *registered == mode) {
+                // An any-mode handler overlaps every mode.
+                let overlaps = |registered: &Option<ModeId>| {
+                    registered.is_none() || mode.is_none() || *registered == mode
+                };
+                if handlers.by_mode.iter().any(|(registered, _)| overlaps(registered)) {
                     DuplicateWidgetBindingSnafu { action_id: id, mode }.build()
                 } else {
                     handlers.by_mode.push((mode, erased));
@@ -408,7 +425,7 @@ impl ActionRegistryBuilder {
     /// Registers every widget and attachment action linked into the binary.
     #[doc(hidden)]
     pub fn register_linked(&mut self) -> anyhow::Result<()> {
-        crate::action::registration::register_linked(self)
+        register_linked(self)
     }
 
     pub fn finish(self) -> Result<ActionRegistry, ActionRegistryError> {
@@ -450,7 +467,7 @@ impl ActionRegistry {
     pub fn parse_command_line(
         &self,
         input: &str,
-    ) -> Result<Option<crate::action::invocation::ActionInvocation>, ActionRegistryError> {
+    ) -> Result<Option<ActionInvocation>, ActionRegistryError> {
         let mut trimmed = input.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -476,11 +493,7 @@ impl ActionRegistry {
         };
 
         let params = (registered.parse_params)(argv).context(ParseParamsSnafu)?;
-        Ok(Some(crate::action::invocation::ActionInvocation::new(
-            action_id,
-            params,
-            registered.dispatch,
-        )))
+        Ok(Some(ActionInvocation::new(action_id, params, registered.dispatch)))
     }
 
     pub fn args_help(&self, id: &ActionId) -> Option<&ActionParamsHelp> {
@@ -521,13 +534,13 @@ impl ActionRegistry {
                 }
 
                 if let crate::keymap::BindingInvocation::Action(invocation) = &binding.invocation {
-                    let action_id = &invocation.action();
-                    if !self.actions.contains_key(action_id) {
-                        return UnknownActionIdSnafu { action_id: *action_id }.fail();
+                    let action_id = invocation.action();
+                    if !self.actions.contains_key(&action_id) {
+                        return UnknownActionIdSnafu { action_id }.fail();
                     }
 
                     let found =
-                        match (self.actions.get(action_id).map(|it| &it.kind), binding.scope) {
+                        match (self.actions.get(&action_id).map(|it| &it.kind), binding.scope) {
                             (
                                 Some(ActionKind::Widget(handlers)),
                                 KeyScope::Mode { widget_type, mode },
@@ -542,11 +555,8 @@ impl ActionRegistry {
                             }
                         };
                     if !found {
-                        return UnregisteredWidgetBindingSnafu {
-                            action_id: *action_id,
-                            scope: binding.scope,
-                        }
-                        .fail();
+                        return UnregisteredWidgetBindingSnafu { action_id, scope: binding.scope }
+                            .fail();
                     }
                 }
             }
@@ -648,11 +658,11 @@ mod tests {
 
     impl crate::action::WidgetActionIn<TestMode> for TestAction {}
 
+    type Outcome = anyhow::Result<WidgetActionOutcome<TestWidget>>;
+
     fn done(_: &mut TestWidget, _: &(), _: &mut CtxMut<'_, Of<TestWidget>>) -> Outcome {
         Ok(WidgetActionOutcome::done())
     }
-
-    type Outcome = anyhow::Result<WidgetActionOutcome<TestWidget>>;
 
     fn widget_handlers(registry: &ActionRegistry) -> &WidgetHandlers {
         match &registry.get(&ActionId::of::<TestAction>()).expect("registered").kind {
@@ -700,6 +710,25 @@ mod tests {
         builder.register_widget_action::<TestAction>(mode, done).unwrap();
 
         let again = builder.register_widget_action::<TestAction>(mode, done);
+
+        assert!(
+            matches!(
+                again,
+                Err(ActionRegistryError::Register {
+                    source: RegisterActionError::DuplicateWidgetBinding { .. },
+                })
+            ),
+            "got {again:?}"
+        );
+    }
+
+    #[test]
+    fn an_action_cannot_run_in_any_mode_and_in_one_mode_too() {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_widget_action::<TestAction>(None, done).unwrap();
+
+        let again =
+            builder.register_widget_action::<TestAction>(Some(ModeId::of::<TestMode>()), done);
 
         assert!(
             matches!(

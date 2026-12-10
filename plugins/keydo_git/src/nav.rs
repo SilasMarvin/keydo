@@ -38,7 +38,7 @@ fn hunk_at(hunks: &[DiffHunk], line: usize) -> Option<&DiffHunk> {
 fn hunks_and_cursor(editor: &Editor) -> (Vec<DiffHunk>, usize) {
     let guard = editor.document.buffer.read();
     let hunks = guard.extensions().get::<GitState>().map(|s| s.hunks.clone()).unwrap_or_default();
-    let slice = guard.rope.slice(..);
+    let slice = guard.rope().slice(..);
     let cursor_line = slice.char_to_line(editor.document.selection().primary().cursor(slice));
     (hunks, cursor_line)
 }
@@ -139,15 +139,15 @@ fn reset_hunk(
         let guard = editor.document.buffer.read();
         let hunks =
             guard.extensions().get::<GitState>().map(|s| s.hunks.clone()).unwrap_or_default();
-        let slice = guard.rope.slice(..);
+        let slice = guard.rope().slice(..);
         let cursor = slice.char_to_line(editor.document.selection().primary().cursor(slice));
         match hunk_at(&hunks, cursor) {
             None => None,
             Some(hunk) => {
-                let len_lines = guard.rope.len_lines();
-                let start = guard.rope.line_to_char(hunk.new_lines.start.min(len_lines));
-                let end = guard.rope.line_to_char(hunk.new_lines.end.min(len_lines));
-                let line_ending = guard.line_ending.as_str();
+                let len_lines = guard.rope().len_lines();
+                let start = guard.rope().line_to_char(hunk.new_lines.start.min(len_lines));
+                let end = guard.rope().line_to_char(hunk.new_lines.end.min(len_lines));
+                let line_ending = guard.line_ending().as_str();
                 let replacement: String =
                     hunk.removed.iter().map(|line| format!("{line}{line_ending}")).collect();
                 let change = (
@@ -155,7 +155,7 @@ fn reset_hunk(
                     end,
                     (!replacement.is_empty()).then(|| Tendril::from(replacement.as_str())),
                 );
-                Some(Transaction::change(&guard.rope, std::iter::once(change)))
+                Some(Transaction::change(guard.rope(), std::iter::once(change)))
             }
         }
     };

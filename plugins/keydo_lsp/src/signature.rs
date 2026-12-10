@@ -223,7 +223,8 @@ impl LspPlugin {
     ) -> anyhow::Result<()> {
         let (window_id, buffer_id) = (ctx.window_id(), change.buffer_id);
         // Typing asks with each key, about the text and cursor as they are now.
-        let now = ctx.buffers().get(buffer_id).map(|buffer| buffer.read().history.mutation_epoch());
+        let now =
+            ctx.buffers().get(buffer_id).map(|buffer| buffer.read().history().mutation_epoch());
         let cursor = self.selected(buffer_id, ctx.read_only()).map(|at| at.offset);
         if let (Some(now), Some(cursor)) = (now, cursor)
             && self.signature_asked_at.get(&window_id) == Some(&(buffer_id, now, cursor))
@@ -287,7 +288,7 @@ impl LspPlugin {
         let (buffer_id, typed_in) = (resolved.buffer_id, resolved.typed_in);
         let language = ctx.buffers().get(buffer_id).and_then(|buffer| {
             let buffer = buffer.read();
-            buffer.language.as_ref().map(|language| language.config.name.clone())
+            buffer.language().map(|language| language.config.name.clone())
         });
         let signature =
             resolved.signature.clone().map(|signature| Signature { language, ..signature });
@@ -316,7 +317,7 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
-    use keydo_core::buffer::events::OpenedBuffer;
+    use keydo_core::buffer::events::BufferOpened;
     use keydo_core::selection::Selection;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::window::WindowOpened;
@@ -609,7 +610,7 @@ mod tests {
         let caps = Capabilities { signature_help: true, ..Capabilities::default() };
         serving.plugged.plugin().capabilities.insert(serving.server.clone(), caps);
         let window_id = serving.stage.window().id;
-        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<BufferOpened>(serving.buffer_id());
         serving.deliver::<WindowOpened>(());
         move_to(&mut serving, at);
         if shown {

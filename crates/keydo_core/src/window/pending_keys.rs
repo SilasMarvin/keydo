@@ -79,7 +79,8 @@ pub enum KeyOutcome {
 /// normalization (it drops the press/repeat kind, keyboard state, and the
 /// SHIFT modifier on chars) — replay must be byte-faithful.
 struct BufferedKey {
-    chord: KeyChord,
+    /// `None` for a key keydo has no name for, which no binding matches.
+    chord: Option<KeyChord>,
     event: CrosstermEvent,
 }
 
@@ -104,7 +105,7 @@ impl PendingKeys {
             return in_flight.clone();
         }
         PendingKeysSnapshot {
-            keys: self.buffer.iter().map(|key| key.chord.clone()).collect(),
+            keys: self.buffer.iter().filter_map(|key| key.chord.clone()).collect(),
             count: NonZeroUsize::new(self.count as usize),
         }
     }
@@ -126,7 +127,7 @@ impl PendingKeys {
     /// that fired it plus the accumulated count, which is consumed here.
     fn take_snapshot(&mut self, matched: usize) -> PendingKeysSnapshot {
         PendingKeysSnapshot {
-            keys: self.buffer[..matched].iter().map(|key| key.chord.clone()).collect(),
+            keys: self.buffer[..matched].iter().filter_map(|key| key.chord.clone()).collect(),
             count: NonZeroUsize::new(std::mem::take(&mut self.count) as usize),
         }
     }
@@ -154,7 +155,9 @@ impl PendingKeys {
         if !counts {
             return;
         }
-        while let Some(digit) = self.buffer.first().and_then(|key| self.count_digit(&key.chord)) {
+        while let Some(digit) =
+            self.buffer.first().and_then(|key| key.chord.as_ref()).and_then(|c| self.count_digit(c))
+        {
             self.accumulate_count(digit);
             self.buffer.remove(0);
         }
@@ -174,7 +177,7 @@ impl PendingKeys {
     /// empty result means the key was buffered awaiting more input.
     pub fn on_key(
         &mut self,
-        chord: KeyChord,
+        chord: Option<KeyChord>,
         event: CrosstermEvent,
         trie: &KeymapTrie,
         mode: ModeId,
@@ -184,7 +187,7 @@ impl PendingKeys {
 
         if counts
             && self.buffer.is_empty()
-            && let Some(digit) = self.count_digit(&chord)
+            && let Some(digit) = chord.as_ref().and_then(|chord| self.count_digit(chord))
         {
             self.accumulate_count(digit);
             return Vec::new();
@@ -194,8 +197,14 @@ impl PendingKeys {
         self.buffer.push(BufferedKey { chord, event });
 
         while !self.buffer.is_empty() {
-            let chords: Vec<KeyChord> = self.buffer.iter().map(|key| key.chord.clone()).collect();
-            match trie.r#match(&chords) {
+            let chords: Vec<KeyChord> =
+                self.buffer.iter().map_while(|key| key.chord.clone()).collect();
+            let found = if chords.len() == self.buffer.len() {
+                trie.r#match(&chords)
+            } else {
+                KeymapMatch::NoMatch
+            };
+            match found {
                 // Wait for the next key to extend or resolve the sequence.
                 KeymapMatch::Prefix | KeymapMatch::ExactAndPrefix { .. } => break,
                 KeymapMatch::Exact { invocation } => {
@@ -213,13 +222,16 @@ impl PendingKeys {
                     // re-matched remainder it can also be a plain Exact
                     // leaf, which would have fired on its own had the keys
                     // been typed fresh.
-                    let held = (1..chords.len()).rev().find_map(|len| {
-                        match trie.r#match(&chords[..len]) {
-                            KeymapMatch::ExactAndPrefix { invocation }
-                            | KeymapMatch::Exact { invocation } => Some((len, invocation.clone())),
-                            _ => None,
-                        }
-                    });
+                    let held =
+                        (1..=chords.len().min(self.buffer.len() - 1)).rev().find_map(|len| {
+                            match trie.r#match(&chords[..len]) {
+                                KeymapMatch::ExactAndPrefix { invocation }
+                                | KeymapMatch::Exact { invocation } => {
+                                    Some((len, invocation.clone()))
+                                }
+                                _ => None,
+                            }
+                        });
                     if let Some((len, invocation)) = held {
                         let pending_keys = self.take_snapshot(len);
                         outcomes.push(KeyOutcome::Invoke { invocation, pending_keys });
@@ -295,8 +307,25 @@ mod test {
         counts: bool,
     ) -> Vec<String> {
         let event = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Char(c)));
+        feed(pending, trie, Some(chord(c)), event, mode, counts)
+    }
+
+    /// A key keydo has no name for, such as Menu.
+    fn press_unnamed(pending: &mut PendingKeys, trie: &KeymapTrie) -> Vec<String> {
+        let event = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Menu));
+        feed(pending, trie, None, event, MODE, true)
+    }
+
+    fn feed(
+        pending: &mut PendingKeys,
+        trie: &KeymapTrie,
+        chord: Option<KeyChord>,
+        event: CrosstermEvent,
+        mode: ModeId,
+        counts: bool,
+    ) -> Vec<String> {
         pending
-            .on_key(chord(c), event, trie, mode, counts)
+            .on_key(chord, event, trie, mode, counts)
             .into_iter()
             .map(|outcome| match outcome {
                 KeyOutcome::Replay(CrosstermEvent::Key(key)) => match key.code {
@@ -339,7 +368,7 @@ mod test {
 
         assert_eq!(press_counted(&mut pending, &trie, '3', true), Vec::<String>::new());
         let event = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Char('d')));
-        let outcomes = pending.on_key(chord('d'), event, &trie, MODE, true);
+        let outcomes = pending.on_key(Some(chord('d')), event, &trie, MODE, true);
         let [KeyOutcome::Invoke { pending_keys, .. }] = outcomes.as_slice() else {
             panic!("the binding fired");
         };
@@ -537,11 +566,31 @@ mod test {
         let mut pending = PendingKeys::default();
         press_counted(&mut pending, &trie, 'g', true);
         let event = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Char('g')));
-        let outcomes = pending.on_key(chord('g'), event, &trie, MODE, true);
+        let outcomes = pending.on_key(Some(chord('g')), event, &trie, MODE, true);
         let [KeyOutcome::Invoke { pending_keys, .. }] = outcomes.as_slice() else {
             panic!("expected a single invoke");
         };
         assert_eq!(pending_keys.keys, vec![chord('g'), chord('g')]);
+    }
+
+    #[test]
+    fn an_unnamed_key_breaks_the_sequence_and_its_count() {
+        let trie = trie(&[("gg", "file_start")]);
+        let mut pending = PendingKeys::default();
+        press_counted(&mut pending, &trie, '3', true);
+        press_counted(&mut pending, &trie, 'g', true);
+        assert_eq!(press_unnamed(&mut pending, &trie), ["replay:g", "replay:Menu"]);
+        assert_eq!(press_counted(&mut pending, &trie, 'g', true), Vec::<String>::new());
+        assert_eq!(press_counted(&mut pending, &trie, 'g', true), ["invoke:file_start"]);
+    }
+
+    #[test]
+    fn an_unnamed_key_fires_the_binding_it_cut_short() {
+        let trie = trie(&[("j", "down"), ("jk", "escape")]);
+        let mut pending = PendingKeys::default();
+        press_counted(&mut pending, &trie, 'j', true);
+        assert_eq!(press_unnamed(&mut pending, &trie), ["invoke:down", "replay:Menu"]);
+        assert!(pending.snapshot().is_empty());
     }
 
     #[test]

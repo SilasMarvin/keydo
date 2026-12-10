@@ -184,7 +184,7 @@ pub mod panel {
             let host = ctx.host()?.typed::<Editor>()?;
             let document = &ctx.read(host.handle())?.document;
             let guard = document.buffer.read();
-            Some((guard.id, document.selection().primary().cursor(guard.rope.slice(..))))
+            Some((guard.id(), document.selection().primary().cursor(guard.rope().slice(..))))
         }
 
         /// Over the cursor's line, clear of the code it describes, its text from the cursor's

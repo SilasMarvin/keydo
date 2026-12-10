@@ -232,7 +232,20 @@ pub struct PluginTarget<P: crate::plugin::Plugin>(std::marker::PhantomData<P>);
 /// An action run on a widget of type `W`, in the modes it is registered for.
 pub struct WidgetTarget<W: crate::tui::widget::Focusable>(std::marker::PhantomData<W>);
 
-pub trait PluginTargetOf {
+pub(crate) mod sealed {
+    /// Implemented by the three action targets only.
+    pub trait TargetSealed {}
+}
+
+impl<P: crate::plugin::Plugin> sealed::TargetSealed for PluginTarget<P> {}
+impl<W: crate::tui::widget::Focusable> sealed::TargetSealed for WidgetTarget<W> {}
+impl<A: crate::attachment::Attachment> sealed::TargetSealed
+    for crate::attachment::AttachmentTarget<A>
+{
+}
+
+#[doc(hidden)]
+pub trait PluginTargetOf: sealed::TargetSealed {
     type Plugin: crate::plugin::Plugin;
 }
 
@@ -240,7 +253,8 @@ impl<P: crate::plugin::Plugin> PluginTargetOf for PluginTarget<P> {
     type Plugin = P;
 }
 
-pub trait WidgetTargetOf {
+#[doc(hidden)]
+pub trait WidgetTargetOf: sealed::TargetSealed {
     type Widget: crate::tui::widget::Focusable;
 }
 

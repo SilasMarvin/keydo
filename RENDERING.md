@@ -262,7 +262,7 @@ tree, and nothing above `Window::layout` changes. A new scope is one sealed impl
 `Document::laid(area, mode, ctx) -> Laid`:
 1. Read-lock the buffer.
 2. Ask the gutters how wide they are, which fixes the text area.
-3. `Document::layout_at` runs the layout providers and lowers them into a `ViewLayout`: the
+3. `ViewLayout::collect` runs the layout providers and lowers them into a `ViewLayout`: the
    `TextFormat` plus every piece of inline text and every block of virtual lines (section 5).
    `ViewLayout::annotations` turns it into the `TextAnnotations` the formatter walks.
 4. Work out the view (scrolloff, anchor, offsets) with `resolved_view` (section 2).
@@ -639,7 +639,7 @@ positions computed from `DocumentFormatter`.
 ## 10) Rendering sequence summary (step-by-step)
 
 1. `Editor::render` -> `Document::laid` -> `Laid::paint`.
-2. The gutter width is computed, then `Document::layout_at` runs the layout providers and lowers
+2. The gutter width is computed, then `ViewLayout::collect` runs the layout providers and lowers
    them into a `ViewLayout`; its reservation is added to `TextAnnotations` as a line annotation.
 3. `resolved_view` gives the view position, from the saved one, an alignment asked for,
    `visual_offset_from_anchor` and scrolloff. Nothing stores it: the last settle already did.

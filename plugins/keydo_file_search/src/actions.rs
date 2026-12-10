@@ -1,7 +1,9 @@
 use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
+use keydo_core::action::WidgetTarget;
 use keydo_core::mode::Mode;
+use keydo_core::register_action;
 use keydo_core::register_mode;
 
 use crate::plugin::FileSearchPlugin;
@@ -57,10 +59,13 @@ impl Action for OpenFileSearchSelection {
         "Open the selected file search entry in the current window or a new pane.";
     const CATEGORY: &'static str = "File Search";
     type Params = ClapParams<OpenFileSearchSelectionArgs>;
-    type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
+    type Target = WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_action!(OpenFileSearchSelection, in FileSearchPickerMode, crate::widget::open_selected
+register_action!(
+    OpenFileSearchSelection,
+    in FileSearchPickerMode,
+    crate::widget::open_selected
 );
 
 pub struct NextFileSearchMatch;
@@ -71,10 +76,13 @@ impl Action for NextFileSearchMatch {
     const DESCRIPTION: &'static str = "Move selection to the next file search match.";
     const CATEGORY: &'static str = "File Search";
     type Params = ();
-    type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
+    type Target = WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_action!(NextFileSearchMatch, in FileSearchPickerMode, FileSearchPickerWidget::select_next
+register_action!(
+    NextFileSearchMatch,
+    in FileSearchPickerMode,
+    FileSearchPickerWidget::select_next
 );
 
 pub struct PrevFileSearchMatch;
@@ -85,10 +93,13 @@ impl Action for PrevFileSearchMatch {
     const DESCRIPTION: &'static str = "Move selection to the previous file search match.";
     const CATEGORY: &'static str = "File Search";
     type Params = ();
-    type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
+    type Target = WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_action!(PrevFileSearchMatch, in FileSearchPickerMode, FileSearchPickerWidget::select_prev
+register_action!(
+    PrevFileSearchMatch,
+    in FileSearchPickerMode,
+    FileSearchPickerWidget::select_prev
 );
 
 pub struct CancelFileSearch;
@@ -100,8 +111,11 @@ impl Action for CancelFileSearch {
     const CATEGORY: &'static str = "File Search";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
+    type Target = WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_action!(CancelFileSearch, in FileSearchPickerMode, FileSearchPickerWidget::cancel
+register_action!(
+    CancelFileSearch,
+    in FileSearchPickerMode,
+    FileSearchPickerWidget::cancel
 );

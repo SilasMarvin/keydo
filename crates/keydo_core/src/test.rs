@@ -202,12 +202,12 @@ pub mod runtime {
     use crate::attachment::AttachmentFlow;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
+    use crate::buffer::events::BufferClosed;
     use crate::buffer::events::BufferEdit;
-    use crate::buffer::events::ClosedBuffer;
-    use crate::buffer::events::EditedBuffer;
+    use crate::buffer::events::BufferEdited;
+    use crate::buffer::events::BufferRetargeted;
     use crate::buffer::events::ModifiedChange;
     use crate::buffer::events::ModifiedChanged;
-    use crate::buffer::events::RetargetedBuffer;
     use crate::buffer::store::BufferHandle;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
@@ -806,17 +806,17 @@ pub mod runtime {
             }
             for retarget in self.env.buffers().take_retargeted() {
                 self.window.follow_retarget(&retarget, &self.env);
-                self.dispatch.dispatch_event::<RetargetedBuffer>(retarget);
+                self.dispatch.dispatch_event::<BufferRetargeted>(retarget);
             }
             for buffer_id in self.env.buffers().take_closed() {
-                self.dispatch.dispatch_event::<ClosedBuffer>(buffer_id);
+                self.dispatch.dispatch_event::<BufferClosed>(buffer_id);
             }
         }
 
         fn announce_edits(&mut self) {
             self.follow_edits();
             for edit in self.unannounced.drain(..) {
-                self.dispatch.dispatch_event::<EditedBuffer>(edit);
+                self.dispatch.dispatch_event::<BufferEdited>(edit);
             }
         }
 

@@ -34,8 +34,6 @@ serde = "1.0.228"
 serde_json = "1.0.145"
 rand = "0.9.2"
 ratatui = "0.30.2"
-# Pin to 0.3.0: 0.3.1 added a Shadow effect to Block holding an Arc<dyn CellEffect>
-# that is neither Send nor Sync, which breaks our `Renderable: Send + Sync` widgets.
 # Pinned: 0.3.1 made `Block` neither Send nor Sync, which `Renderable` widgets must be.
 ratatui-widgets = "=0.3.2"
 pulldown-cmark = { version = "0.13.3", default-features = false }

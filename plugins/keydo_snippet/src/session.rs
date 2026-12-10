@@ -142,7 +142,7 @@ impl SnippetSession {
     /// Gives tabstop `number`'s marks the gravity of the one being filled in, and the rest theirs.
     fn activate(&self, number: u32) {
         let mut buffer = self.buffer.write();
-        let tree = buffer.marks.get_mut::<Tabstops>();
+        let tree = buffer.marks_mut().get_mut::<Tabstops>();
         let ours: Vec<(MarkId, u32)> = tree
             .iter()
             .filter_map(|mark| {
@@ -158,7 +158,7 @@ impl SnippetSession {
     /// Every range tabstop `number` covers now, as a selection.
     fn selection_of(&self, number: u32) -> Option<Selection> {
         let buffer = self.buffer.read();
-        let tree = buffer.marks.get::<Tabstops>()?;
+        let tree = buffer.marks().get::<Tabstops>()?;
         let mut spans = tree
             .iter()
             .filter(|mark| mark.is_valid())
@@ -175,10 +175,10 @@ impl SnippetSession {
     /// Whether `cursor` is against one of this session's tabstops, the snippet still in.
     fn holds(&self, cursor: usize) -> bool {
         let buffer = self.buffer.read();
-        if !buffer.history.descends_from(self.inserted) {
+        if !buffer.history().descends_from(self.inserted) {
             return false;
         }
-        let Some(tree) = buffer.marks.get::<Tabstops>() else { return false };
+        let Some(tree) = buffer.marks().get::<Tabstops>() else { return false };
         tree.iter().any(|mark| {
             mark.is_valid()
                 && tree.payload(mark.id).is_some_and(|it| it.session == self.id)
@@ -194,10 +194,10 @@ impl Attachment for SnippetSession {
 
     /// Ends once the cursor leaves its tabstops, the snippet is undone, or its buffer is not shown.
     fn settle(&mut self, editor: &mut Editor, _: &mut CtxMut<'_, Of<Editor>>) -> AttachmentFlow {
-        let buffer_id = self.buffer.read().id;
+        let buffer_id = self.buffer.read().id();
         let shown = editor.document.buffer.read();
-        let cursor = (shown.id == buffer_id)
-            .then(|| editor.document.selection().primary().cursor(shown.rope.slice(..)));
+        let cursor = (shown.id() == buffer_id)
+            .then(|| editor.document.selection().primary().cursor(shown.rope().slice(..)));
         drop(shown);
         if cursor.is_some_and(|cursor| self.holds(cursor)) {
             return AttachmentFlow::Keep;
@@ -207,7 +207,11 @@ impl Attachment for SnippetSession {
 
     /// Takes the session's tabstops out of the buffer.
     fn detached(self, _: &mut CtxMut<'_, InWindow>) {
-        self.buffer.write().marks.get_mut::<Tabstops>().retain(|_, mark| mark.session != self.id);
+        self.buffer
+            .write()
+            .marks_mut()
+            .get_mut::<Tabstops>()
+            .retain(|_, mark| mark.session != self.id);
     }
 }
 
@@ -221,14 +225,14 @@ pub fn insert(
 ) -> bool {
     let (transaction, expansion, landed) = {
         let buffer = editor.document.buffer.read();
-        let len = buffer.rope.len_chars();
+        let len = buffer.rope().len_chars();
         let apart = changes.windows(2).all(|pair| pair[0].1 <= pair[1].0);
         let fits = changes.iter().all(|&(from, to, _)| from <= to && to <= len);
         let Some(&(start, _, _)) = changes.get(at).filter(|_| apart && fits) else {
             return false;
         };
         let replaced = editor.document.selection().primary();
-        let selected = buffer.rope.slice(replaced.from()..replaced.to()).to_string();
+        let selected = buffer.rope().slice(replaced.from()..replaced.to()).to_string();
         let expansion = expand_at(snippet, &buffer, start, &selected);
         changes[at].2 =
             (!expansion.text.is_empty()).then(|| Tendril::from(expansion.text.as_str()));
@@ -237,7 +241,7 @@ pub fn insert(
             let inserted = text.as_ref().map_or(0, |text| text.chars().count());
             landed + inserted - (to - from)
         });
-        (Transaction::change(&buffer.rope, changes.into_iter()), expansion, landed)
+        (Transaction::change(buffer.rope(), changes.into_iter()), expansion, landed)
     };
     if !editor.apply_change(transaction, ctx.runtime()) {
         return false;
@@ -279,8 +283,8 @@ pub fn insert(
             let options = if number == order[0] { ACTIVE } else { WAITING };
             (span, options, TabstopMark { session: id, number })
         });
-        buffer.marks.get_mut::<Tabstops>().extend_with(marks);
-        buffer.history.current_revision()
+        buffer.marks_mut().get_mut::<Tabstops>().extend_with(marks);
+        buffer.history().current_revision()
     };
     let session =
         SnippetSession { id, buffer: editor.document.buffer.clone(), inserted, order, current: 0 };
@@ -296,15 +300,15 @@ fn selection(spans: impl Iterator<Item = keydo_stdx::range::Range>) -> Selection
 
 /// `snippet` expanded for the line `start` is on in `buffer`, with `selected` selected.
 fn expand_at(snippet: &Snippet, buffer: &Buffer, start: usize, selected: &str) -> Expansion {
-    let rope = &buffer.rope;
+    let rope = &buffer.rope();
     let line = rope.char_to_line(start);
     let indent: String =
         rope.line(line).chars().take_while(|char| *char == ' ' || *char == '\t').collect();
-    let path = match &buffer.source {
+    let path = match &buffer.source() {
         BufferSource::File { path, .. } => Some(path.as_path()),
         BufferSource::Memory { .. } => None,
     };
-    snippet.expand(&indent, buffer.line_ending.as_str(), |name| {
+    snippet.expand(&indent, buffer.line_ending().as_str(), |name| {
         variable(name, rope, path, line, selected)
     })
 }

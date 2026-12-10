@@ -62,7 +62,7 @@ pub(crate) fn listed(buffers: Vec<SharedBuffer>, root: &Path) -> Vec<BufferListI
         .filter_map(|buffer| {
             let buffer = buffer.read();
             (buffer.lifetime() == BufferLifetime::UntilRemoved).then(|| BufferListItem {
-                buffer_id: buffer.id,
+                buffer_id: buffer.id(),
                 name: name(&buffer, root),
                 modified: buffer.is_modified(),
             })
@@ -78,7 +78,7 @@ pub(crate) fn open_buffers(ctx: Ctx<'_, InWindow>) -> Vec<BufferListItem> {
 
 /// A file's path relative to `root` when it is inside it, or a memory buffer's name.
 fn name(buffer: &Buffer, root: &Path) -> String {
-    match &buffer.source {
+    match &buffer.source() {
         BufferSource::File { path, .. } => {
             path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned()
         }
@@ -154,7 +154,7 @@ pub fn save_selected(
     let Some(buffer) = ctx.buffers().get(item.buffer_id) else {
         return Ok(WidgetActionOutcome::done());
     };
-    if matches!(buffer.read().source, BufferSource::Memory { .. }) {
+    if matches!(buffer.read().source(), BufferSource::Memory { .. }) {
         notify_error(ctx.dispatch(), format!("{} has no file to save to", item.name));
         return Ok(WidgetActionOutcome::done());
     }
