@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::action::ActionInvocation;
+use crate::action::invocation::ActionInvocation;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::event::AnyEvent;

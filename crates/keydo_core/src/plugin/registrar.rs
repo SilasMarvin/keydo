@@ -13,7 +13,7 @@ use snafu::location;
 
 use crate::action::Action;
 use crate::action::ActionId;
-use crate::action::ActionRegistryBuilder;
+use crate::action::registry::ActionRegistryBuilder;
 use crate::config::GlobalConfig;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
@@ -34,7 +34,7 @@ use crate::tui::widget::document::layout::LayoutProvider;
 
 /// Chains registration for an event via `registrar.on::<E>().call(handler)`.
 pub struct EventBinder<'r, 's, P, E> {
-    pub registrar: &'r mut PluginRegistrar<'s, P>,
+    registrar: &'r mut PluginRegistrar<'s, P>,
     _marker: PhantomData<E>,
 }
 
@@ -64,6 +64,7 @@ pub struct PluginRegistrar<'a, P> {
 }
 
 /// A plugin's action handlers, by action.
+#[doc(hidden)]
 pub struct PluginHandlers<P> {
     handlers: HashMap<ActionId, ActionHandlerFn<P>>,
 }
@@ -87,7 +88,7 @@ impl<P: Plugin> PluginHandlers<P> {
         + Sync
         + 'static,
     ) -> Result<(), PluginDispatchError> {
-        let action_id = ActionId::new(A::ID);
+        let action_id = ActionId::of::<A>();
         let trampoline: ActionHandlerFn<P> = Box::new(move |plugin, payload, ctx| {
             let Some(payload) = payload.downcast_ref::<A::Params>() else {
                 return Err(PluginDispatchError::ActionPayloadMismatch {
@@ -116,6 +117,7 @@ impl<P: Plugin> PluginHandlers<P> {
 }
 
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {
+    #[doc(hidden)]
     pub fn new(
         config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
@@ -219,11 +221,11 @@ mod tests {
     use super::PluginHandlers;
     use crate::action::Action;
     use crate::action::ActionId;
-    use crate::action::ActionKind;
-    use crate::action::ActionRegistry;
-    use crate::action::ActionRegistryBuilder;
     use crate::action::PluginTarget;
     use crate::action::registration::register;
+    use crate::action::registry::ActionKind;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
     use crate::context::CtxMut;
     use crate::context::InWindow;
     use crate::plugin::Plugin;
@@ -251,7 +253,7 @@ mod tests {
     fn register_counting_into(builder: &mut ActionRegistryBuilder) {
         let mut handlers = PluginHandlers::<CountingPlugin>::default();
         register::<CountingAction>(builder, &mut handlers, count).expect("counting registers");
-        assert!(handlers.get(&ActionId::new(CountingAction::ID)).is_some(), "with its handler");
+        assert!(handlers.get(&ActionId::of::<CountingAction>()).is_some(), "with its handler");
     }
 
     #[test]
@@ -262,7 +264,7 @@ mod tests {
         let result = register::<CountingAction>(&mut builder, &mut handlers, count);
 
         assert!(result.is_err(), "another plugin's handlers cannot take it");
-        assert!(builder.finish().unwrap().get(&ActionId::new(CountingAction::ID)).is_none());
+        assert!(builder.finish().unwrap().get(&ActionId::of::<CountingAction>()).is_none());
     }
 
     #[test]
@@ -297,8 +299,8 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(crate::action::ActionRegistryError::Register {
-                    source: crate::action::RegisterActionError::DuplicateActionId { .. },
+                Err(crate::action::registry::ActionRegistryError::Register {
+                    source: crate::action::registry::RegisterActionError::DuplicateActionId { .. },
                 })
             ),
             "second register_plugin_action for the same id should fail with DuplicateActionId, got {result:?}",

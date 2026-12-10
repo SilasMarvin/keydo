@@ -22,16 +22,17 @@ use gen_lsp_types::WorkspaceSymbolLocation;
 use gen_lsp_types::WorkspaceSymbolParams;
 use gen_lsp_types::WorkspaceSymbolRequest;
 use keydo_core::action::Action;
-use keydo_core::action::ActionRegistry;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::registry::ActionRegistry;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
+use keydo_core::mode::Mode;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -294,14 +295,14 @@ pub(crate) type SymbolsWidget = PickerWidget<NucleoMatcher<Symbol>, Symbol>;
 
 pub(crate) struct SymbolsMode;
 
-register_mode! {
-    SymbolsMode {
-        const ID: &'static str = "keydo_lsp.symbols";
-        const TITLE: &'static str = "Symbols";
-        const DESCRIPTION: &'static str = "Pick a symbol to jump to.";
-        type Widget = SymbolsWidget;
-    }
+impl Mode for SymbolsMode {
+    const ID: &'static str = "keydo_lsp.symbols";
+    const TITLE: &'static str = "Symbols";
+    const DESCRIPTION: &'static str = "Pick a symbol to jump to.";
+    type Widget = SymbolsWidget;
 }
+
+register_mode!(SymbolsMode);
 
 /// Where the open project searches are putting their results, keyed by batch.
 pub(crate) type Results = Arc<Mutex<HashMap<u64, Search>>>;
@@ -760,7 +761,7 @@ impl LspPlugin {
 #[cfg(test)]
 mod tests {
     use keydo_core::action::ActionId;
-    use keydo_core::action::ActionRegistryBuilder;
+    use keydo_core::action::registry::ActionRegistryBuilder;
     use keydo_core::keymap::ParamsSource;
     use keydo_core::test::runtime::Recorder;
     use ropey::Rope;
@@ -774,7 +775,7 @@ mod tests {
             .take_actions()
             .into_iter()
             .map(|invocation| {
-                assert_eq!(invocation.action(), ActionId::new(SearchWorkspaceSymbols::ID));
+                assert_eq!(invocation.action(), ActionId::of::<SearchWorkspaceSymbols>());
                 let ParamsSource::Static(params) = invocation.params() else {
                     panic!("a search carries its query");
                 };

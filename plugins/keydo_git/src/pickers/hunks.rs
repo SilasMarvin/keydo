@@ -9,14 +9,15 @@ use std::any::Any;
 use std::path::PathBuf;
 
 use keydo_core::action::Action;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
+use keydo_core::mode::Mode;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -99,14 +100,14 @@ pub type HunksWidget = PickerWidget<NucleoMatcher<GitHunkItem>, GitHunkItem>;
 
 pub struct HunksMode;
 
-register_mode! {
-    HunksMode {
-        const ID: &'static str = "keydo_git.hunks";
-        const TITLE: &'static str = "Hunks";
-        const DESCRIPTION: &'static str = "Git hunks picker.";
-        type Widget = HunksWidget;
-    }
+impl Mode for HunksMode {
+    const ID: &'static str = "keydo_git.hunks";
+    const TITLE: &'static str = "Hunks";
+    const DESCRIPTION: &'static str = "Git hunks picker.";
+    type Widget = HunksWidget;
 }
+
+register_mode!(HunksMode);
 
 fn show(ctx: &mut CtxMut<'_, InWindow>, base: DiffBase) {
     let preview_base = base.clone();

@@ -214,7 +214,7 @@ pub struct FocusEntry {
 impl FocusEntry {
     /// `widget`, in mode `M`.
     pub fn new<M: Mode>(widget: M::Widget) -> Self {
-        Self { widget: Box::new(Typed(widget)), modes: ModeStack::new(ModeId::new(M::ID)) }
+        Self { widget: Box::new(Typed(widget)), modes: ModeStack::new(ModeId::of::<M>()) }
     }
 
     /// `widget` in `mode`, which the caller has checked is a mode of its type.
@@ -252,7 +252,7 @@ impl FloatingFocusEntry {
     where
         M::Widget: Floatable,
     {
-        Self { widget: Box::new(Typed(widget)), modes: ModeStack::new(ModeId::new(M::ID)) }
+        Self { widget: Box::new(Typed(widget)), modes: ModeStack::new(ModeId::of::<M>()) }
     }
 }
 

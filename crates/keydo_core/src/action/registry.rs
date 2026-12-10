@@ -11,6 +11,7 @@ use snafu::Snafu;
 use tracing::warn;
 
 use crate::action::Action;
+use crate::action::ActionId;
 use crate::action::ActionParams;
 use crate::action::ActionParamsDecoder;
 use crate::action::ActionParamsHelp;
@@ -19,10 +20,9 @@ use crate::action::ErasedWidgetActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetActionOutcome;
 use crate::action::WidgetTargetOf;
-use crate::action::decode_params_for_action;
-use crate::action::metadata::ActionId;
 use crate::action::metadata::ActionMetadata;
 use crate::action::metadata::ActionParamsError;
+use crate::action::metadata::decode_params_for_action;
 use crate::action::metadata::parse_params_for_action;
 use crate::action::registration::WidgetOf;
 use crate::action::search::ActionSearch;
@@ -285,7 +285,7 @@ impl ActionRegistryBuilder {
         let widget = matches!(kind, ActionKind::Widget(_) | ActionKind::Attachment { .. });
         RegisteredAction {
             action_type: TypeId::of::<A>(),
-            id: ActionId::new(A::ID),
+            id: ActionId::of::<A>(),
             metadata: ActionMetadata::from_action::<A>(),
             params_type: TypeId::of::<A::Params>(),
             parse_params: parse_params_for_action::<A>,
@@ -347,7 +347,7 @@ impl ActionRegistryBuilder {
                 .ok_or_else(|| anyhow::anyhow!("Widget type mismatch for {}", A::ID))?;
             Ok(outcome?.erase())
         }));
-        let id = ActionId::new(A::ID);
+        let id = ActionId::of::<A>();
         let widget_type = TypeId::of::<WidgetOf<A>>();
         let Some(existing) = self.actions.get_mut(&id) else {
             let handlers = WidgetHandlers { widget_type, by_mode: vec![(mode, erased)] };
@@ -446,7 +446,7 @@ impl ActionRegistry {
     pub fn parse_command_line(
         &self,
         input: &str,
-    ) -> Result<Option<crate::action::ActionInvocation>, ActionRegistryError> {
+    ) -> Result<Option<crate::action::invocation::ActionInvocation>, ActionRegistryError> {
         let mut trimmed = input.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -472,7 +472,11 @@ impl ActionRegistry {
         };
 
         let params = (registered.parse_params)(argv).context(ParseParamsSnafu)?;
-        Ok(Some(crate::action::ActionInvocation::new(action_id, params, registered.dispatch)))
+        Ok(Some(crate::action::invocation::ActionInvocation::new(
+            action_id,
+            params,
+            registered.dispatch,
+        )))
     }
 
     pub fn args_help(&self, id: &ActionId) -> Option<&ActionParamsHelp> {
@@ -561,15 +565,15 @@ mod tests {
 
     use crate::action::Action;
     use crate::action::ActionId;
-    use crate::action::ActionKind;
-    use crate::action::ActionRegistry;
-    use crate::action::ActionRegistryBuilder;
-    use crate::action::ActionRegistryError;
     use crate::action::PluginTarget;
-    use crate::action::RegisterActionError;
     use crate::action::WidgetActionOutcome;
-    use crate::action::WidgetHandlers;
     use crate::action::WidgetTarget;
+    use crate::action::registry::ActionKind;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
+    use crate::action::registry::ActionRegistryError;
+    use crate::action::registry::RegisterActionError;
+    use crate::action::registry::WidgetHandlers;
     use crate::context::Ctx;
     use crate::context::CtxMut;
     use crate::context::Of;
@@ -577,8 +581,8 @@ mod tests {
     use crate::keymap::LayerId;
     use crate::mode::Mode;
     use crate::mode::ModeId;
-    use crate::mode::register_mode;
     use crate::plugin::Plugin;
+    use crate::register_mode;
     use crate::tui::widget::Focus;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::Renderable;
@@ -596,14 +600,14 @@ mod tests {
 
     struct TestMode;
 
-    register_mode! {
-        TestMode {
-            const ID: &'static str = "test.mode";
-            const TITLE: &'static str = "Test Mode";
-            const DESCRIPTION: &'static str = "Test mode for any-mode bindings.";
-            type Widget = TestWidget;
-        }
+    impl Mode for TestMode {
+        const ID: &'static str = "test.mode";
+        const TITLE: &'static str = "Test Mode";
+        const DESCRIPTION: &'static str = "Test mode for any-mode bindings.";
+        type Widget = TestWidget;
     }
+
+    register_mode!(TestMode);
 
     struct TestAction;
 
@@ -618,25 +622,25 @@ mod tests {
 
     struct OtherMode;
 
-    register_mode! {
-        OtherMode {
-            const ID: &'static str = "test.other_mode";
-            const TITLE: &'static str = "Other Test Mode";
-            const DESCRIPTION: &'static str = "A second mode of the test widget.";
-            type Widget = TestWidget;
-        }
+    impl Mode for OtherMode {
+        const ID: &'static str = "test.other_mode";
+        const TITLE: &'static str = "Other Test Mode";
+        const DESCRIPTION: &'static str = "A second mode of the test widget.";
+        type Widget = TestWidget;
     }
+
+    register_mode!(OtherMode);
 
     struct ThirdMode;
 
-    register_mode! {
-        ThirdMode {
-            const ID: &'static str = "test.third_mode";
-            const TITLE: &'static str = "Third Test Mode";
-            const DESCRIPTION: &'static str = "A mode the test action is not registered in.";
-            type Widget = TestWidget;
-        }
+    impl Mode for ThirdMode {
+        const ID: &'static str = "test.third_mode";
+        const TITLE: &'static str = "Third Test Mode";
+        const DESCRIPTION: &'static str = "A mode the test action is not registered in.";
+        type Widget = TestWidget;
     }
+
+    register_mode!(ThirdMode);
 
     impl crate::action::WidgetActionIn<TestMode> for TestAction {}
 
@@ -647,7 +651,7 @@ mod tests {
     type Outcome = anyhow::Result<WidgetActionOutcome<TestWidget>>;
 
     fn widget_handlers(registry: &ActionRegistry) -> &WidgetHandlers {
-        match &registry.get(&ActionId::new(TestAction::ID)).expect("registered").kind {
+        match &registry.get(&ActionId::of::<TestAction>()).expect("registered").kind {
             ActionKind::Widget(handlers) => handlers,
             other => panic!("expected a widget action, got {other:?}"),
         }
@@ -672,25 +676,23 @@ mod tests {
     #[test]
     fn an_action_registered_in_two_modes_runs_in_both_and_no_other() {
         let mut builder = ActionRegistryBuilder::new();
+        builder.register_widget_action::<TestAction>(Some(ModeId::of::<TestMode>()), done).unwrap();
         builder
-            .register_widget_action::<TestAction>(Some(ModeId::new(TestMode::ID)), done)
-            .unwrap();
-        builder
-            .register_widget_action::<TestAction>(Some(ModeId::new(OtherMode::ID)), done)
+            .register_widget_action::<TestAction>(Some(ModeId::of::<OtherMode>()), done)
             .unwrap();
         let registry = builder.finish().unwrap();
 
         let handlers = widget_handlers(&registry);
         let widget = TypeId::of::<TestWidget>();
-        assert!(handlers.runs_in(widget, ModeId::new(TestMode::ID)));
-        assert!(handlers.runs_in(widget, ModeId::new(OtherMode::ID)));
-        assert!(!handlers.runs_in(widget, ModeId::new(ThirdMode::ID)));
+        assert!(handlers.runs_in(widget, ModeId::of::<TestMode>()));
+        assert!(handlers.runs_in(widget, ModeId::of::<OtherMode>()));
+        assert!(!handlers.runs_in(widget, ModeId::of::<ThirdMode>()));
     }
 
     #[test]
     fn an_action_registered_twice_in_one_mode_is_refused() {
         let mut builder = ActionRegistryBuilder::new();
-        let mode = Some(ModeId::new(TestMode::ID));
+        let mode = Some(ModeId::of::<TestMode>());
         builder.register_widget_action::<TestAction>(mode, done).unwrap();
 
         let again = builder.register_widget_action::<TestAction>(mode, done);

@@ -8,9 +8,9 @@ use ahash::HashMap;
 use ahash::HashMapExt;
 
 use crate::action::ActionId;
-use crate::action::ActionKind;
-use crate::action::ActionRegistry;
-use crate::plugin::RunnablePlugin;
+use crate::action::registry::ActionKind;
+use crate::action::registry::ActionRegistry;
+use crate::plugin::wrapper::RunnablePlugin;
 
 /// One offending entry returned by [`PluginRegistry::new`] when a registered
 /// `ActionKind::Plugin` action's owner plugin isn't in the loaded set.
@@ -23,6 +23,7 @@ pub struct MissingPluginOwner {
 
 /// The set of loaded plugins paired with a dispatch table that resolves every
 /// registered `ActionKind::Plugin` action to its owner plugin slot.
+#[doc(hidden)]
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     action_to_plugin: HashMap<ActionId, usize>,
@@ -108,10 +109,10 @@ pub(crate) mod tests {
 
     use crate::action::Action;
     use crate::action::ActionId;
-    use crate::action::ActionRegistry;
-    use crate::action::ActionRegistryBuilder;
     use crate::action::PluginTarget;
     use crate::action::WidgetActionOutcome;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
     use crate::context::Ctx;
     use crate::context::CtxMut;
     use crate::context::EventCtx;
@@ -119,7 +120,7 @@ pub(crate) mod tests {
     use crate::context::Of;
     use crate::plugin::Plugin;
     use crate::plugin::PluginDispatchError;
-    use crate::plugin::PluginRegistry;
+    use crate::plugin::dispatcher::PluginRegistry;
     use crate::plugin::wrapper::RunnablePlugin;
     use crate::tui::widget;
     use crate::tui::widget::Focus;

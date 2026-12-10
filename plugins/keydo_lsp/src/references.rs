@@ -12,14 +12,15 @@ use gen_lsp_types::ReferenceParams;
 use gen_lsp_types::ReferencesRequest;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::event::Event;
+use keydo_core::mode::Mode;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
@@ -103,14 +104,14 @@ pub(crate) type ReferencesWidget = PickerWidget<NucleoMatcher<Reference>, Refere
 
 pub(crate) struct ReferencesMode;
 
-register_mode! {
-    ReferencesMode {
-        const ID: &'static str = "keydo_lsp.references";
-        const TITLE: &'static str = "References";
-        const DESCRIPTION: &'static str = "Pick from the places a symbol is used.";
-        type Widget = ReferencesWidget;
-    }
+impl Mode for ReferencesMode {
+    const ID: &'static str = "keydo_lsp.references";
+    const TITLE: &'static str = "References";
+    const DESCRIPTION: &'static str = "Pick from the places a symbol is used.";
+    type Widget = ReferencesWidget;
 }
+
+register_mode!(ReferencesMode);
 
 /// Builds the picker and mounts it as this window's main focus.
 pub(crate) fn mount(ctx: &mut CtxMut<'_, InWindow>, title: &str, targets: Vec<Target>) {

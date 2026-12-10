@@ -1,5 +1,5 @@
 use crate::action::ActionId;
-use crate::action::WidgetDispatch;
+use crate::action::registry::WidgetDispatch;
 use crate::keymap::ParamsSource;
 
 /// A resolved request to run an action: its id, its params, and the widget it targets.

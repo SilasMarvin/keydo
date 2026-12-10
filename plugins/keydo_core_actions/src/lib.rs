@@ -12,7 +12,7 @@ pub use buffers::OpenFileArgs;
 pub use buffers::ShowBuffer;
 pub use buffers::ShowBufferArgs;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::registrar::PluginRegistrar;
 pub use redo::Redo;
 pub use refresh::RefreshAll;
 pub use refresh::RefreshBuffer;

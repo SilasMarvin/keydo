@@ -7,11 +7,11 @@ use gen_lsp_types::TextDocumentPositionParams;
 use gen_lsp_types::Uri;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::chars;
 use keydo_core::context::Ctx;
@@ -23,6 +23,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
+use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::clap;
@@ -58,14 +59,14 @@ const HEIGHT: u16 = 1 + PopupFrame::CHROME.height;
 
 pub(crate) struct RenameMode;
 
-register_mode! {
-    RenameMode {
-        const ID: &'static str = "keydo_lsp.rename";
-        const TITLE: &'static str = "Rename";
-        const DESCRIPTION: &'static str = "Type the new name for the symbol under the cursor.";
-        type Widget = RenamePrompt;
-    }
+impl Mode for RenameMode {
+    const ID: &'static str = "keydo_lsp.rename";
+    const TITLE: &'static str = "Rename";
+    const DESCRIPTION: &'static str = "Type the new name for the symbol under the cursor.";
+    type Widget = RenamePrompt;
 }
+
+register_mode!(RenameMode);
 
 /// The prompt, holding what asking the server will need once a name is typed.
 pub(crate) struct RenamePrompt {
@@ -429,7 +430,7 @@ mod tests {
             .filter_map(|message| match message {
                 DispatchMessage::Action { window_id, invocation }
                     if *window_id == window
-                        && invocation.action() == ActionId::new(RequestRename::ID) =>
+                        && invocation.action() == ActionId::of::<RequestRename>() =>
                 {
                     let ParamsSource::Static(params) = &invocation.params() else { return None };
                     params.downcast_ref::<ClapParams<RenameArgs>>()

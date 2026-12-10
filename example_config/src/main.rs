@@ -9,7 +9,7 @@ use keydo::LoggingConfig;
 use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
-use keydo_core::action::ActionRequest;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::SavedBuffer;
@@ -24,19 +24,18 @@ use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
-use keydo_core::mode::Mode;
+use keydo_core::mode::ModeId;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core::multiplexer::MultiplexerResult;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core_actions::CloseWindowArgs;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
 use keydo_core_actions::settings::SetSoftWrap;
@@ -124,12 +123,9 @@ fn build_editor() -> Result<Keydo, Error> {
 
     let line_numbers = LineNumberPlugin::new(LineNumberConfig::Hybrid {
         relative: RelativeConfig {
-            // TODO: Should ModeId just be a TypeAlias so we don't have to call .into()
-            // Is there an even better way to do this?
-            //
             // Relative numbers everywhere except while inserting.
             enabled_modes: Vec::new(),
-            disabled_modes: vec![EditorInsert::ID.into()],
+            disabled_modes: vec![ModeId::of::<EditorInsert>()],
             current_line: RelativeCurrentLine::Absolute,
         },
         show_on_virtual: false,
@@ -165,7 +161,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<Splash>().action::<keydo_file_search::OpenFileSearch>().keys("f");
     layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("/");
     layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
-    layer.bind::<Splash>().action_with::<OpenChangedFiles>(BaseArgs::default()).keys("s");
+    layer.bind::<Splash>().action::<OpenChangedFiles>().keys("s");
     layer
         .bind::<Splash>()
         .func(|ctx| {
@@ -175,10 +171,7 @@ fn build_editor() -> Result<Keydo, Error> {
             Ok(())
         })
         .keys("e");
-    layer
-        .bind::<Splash>()
-        .action_with::<keydo_core_actions::CloseWindow>(CloseWindowArgs { window_id: None })
-        .keys("q");
+    layer.bind::<Splash>().action::<keydo_core_actions::CloseWindow>().keys("q");
 
     //////////////////////////////////////////////////////////
     // Save
@@ -195,12 +188,7 @@ fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Close
     //////////////////////////////////////////////////////////
-    //
-    // TODO: Allow .action when the payload implements Default
-    layer
-        .bind::<EditorNormal>()
-        .action_with::<keydo_core_actions::CloseWindow>(CloseWindowArgs { window_id: None })
-        .keys("Ctrl+q");
+    layer.bind::<EditorNormal>().action::<keydo_core_actions::CloseWindow>().keys("Ctrl+q");
 
     //////////////////////////////////////////////////////////
     // Keymaps: Editor UI

@@ -26,7 +26,7 @@ impl SettingChange {
     pub fn new<A: SettingAction>(params: impl Into<A::Params>) -> Self {
         let params = params.into();
         Self {
-            action: ActionId::new(A::ID),
+            action: ActionId::of::<A>(),
             apply: Arc::new(move |config| A::apply(&params, config)),
         }
     }

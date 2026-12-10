@@ -330,9 +330,9 @@ impl ActionSearch {
 #[cfg(test)]
 mod tests {
     use crate::action::Action;
-    use crate::action::ActionRegistry;
-    use crate::action::ActionRegistryBuilder;
     use crate::action::PluginTarget;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
     use crate::plugin::Plugin;
 
     struct TestPlugin;
@@ -385,7 +385,10 @@ mod tests {
         builder.finish().unwrap()
     }
 
-    fn top_id<'a>(registry: &'a crate::action::ActionRegistry, query: &str) -> Option<&'a str> {
+    fn top_id<'a>(
+        registry: &'a crate::action::registry::ActionRegistry,
+        query: &str,
+    ) -> Option<&'a str> {
         match registry.search_actions(query, 1) {
             Ok(mut r) => r.pop().map(|r| r.action.id.0),
             Err(e) => {

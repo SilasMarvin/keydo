@@ -11,11 +11,12 @@ use snafu::Snafu;
 use tracing::warn;
 
 use crate::Tendril;
+use crate::action::Action;
 use crate::action::ActionId;
-use crate::action::ActionInvocation;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
-use crate::action::WidgetDispatch;
+use crate::action::invocation::ActionInvocation;
+use crate::action::registry::WidgetDispatch;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentTarget;
 use crate::context::CtxMut;
@@ -577,26 +578,25 @@ pub struct KeyBindingBuilder<'a, M: BindingScope> {
 }
 
 impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
+    /// Binds `A` with its default params.
     pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
     where
-        A::Target: PushBinding<M, A>,
-        A: crate::action::Action<Params = ()>,
+        A: Action,
+        A::Params: Default,
+        A::Target: BindsIn<M, A>,
     {
-        KeyBindingActionBuilder { layer: self.layer, _marker: std::marker::PhantomData }
+        self.action_with::<A>(A::Params::default())
     }
 
-    pub fn action_with<A>(
-        self,
-        params: impl Into<A::Params>,
-    ) -> KeyBindingActionBuilderWithParams<'a, M, A>
+    /// Binds `A` with `params`.
+    pub fn action_with<A>(self, params: impl Into<A::Params>) -> KeyBindingActionBuilder<'a, M, A>
     where
-        A: crate::action::Action,
-        A::Params: Send + Sync + 'static,
-        A::Target: PushBindingWithPayload<M, A>,
+        A: Action,
+        A::Target: BindsIn<M, A>,
     {
-        KeyBindingActionBuilderWithParams {
+        KeyBindingActionBuilder {
             layer: self.layer,
-            params: ParamsSource::Static(Arc::new(params.into())),
+            params: ParamsSource::static_value(params.into()),
             _marker: std::marker::PhantomData,
         }
     }
@@ -613,27 +613,30 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
     }
 }
 
-pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: crate::action::Action<Params = ()>> {
+pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: Action> {
     layer: &'a mut KeymapLayer,
+    params: ParamsSource,
     _marker: std::marker::PhantomData<(M, A)>,
 }
 
 impl<'a, M, A> KeyBindingActionBuilder<'a, M, A>
 where
     M: BindingScope,
-    A::Target: PushBinding<M, A>,
-    A: crate::action::Action<Params = ()>,
+    A: Action,
+    A::Target: BindsIn<M, A>,
 {
     pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
-        <A::Target as PushBinding<M, A>>::push(self.layer, sequence.into());
+        self.layer.bindings.push(Binding {
+            scope: M::key_scope(),
+            sequence: sequence.into(),
+            invocation: BindingInvocation::Action(ActionInvocation::new(
+                ActionId::of::<A>(),
+                self.params,
+                Some(WidgetDispatch::Focused),
+            )),
+        });
         self.layer
     }
-}
-
-pub struct KeyBindingActionBuilderWithParams<'a, M: BindingScope, A: crate::action::Action> {
-    layer: &'a mut KeymapLayer,
-    params: ParamsSource,
-    _marker: std::marker::PhantomData<(M, A)>,
 }
 
 pub struct KeyBindingFnBuilder<'a, M: BindingScope> {
@@ -653,112 +656,38 @@ impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
     }
 }
 
-impl<'a, M, A> KeyBindingActionBuilderWithParams<'a, M, A>
-where
-    M: BindingScope,
-    A: crate::action::Action,
-    A::Params: Send + Sync + 'static,
-    A::Target: PushBindingWithPayload<M, A>,
-{
-    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
-        <A::Target as PushBindingWithPayload<M, A>>::push(self.layer, sequence.into(), self.params);
-        self.layer
-    }
+mod sealed {
+    pub trait Sealed {}
 }
 
-pub trait PushBinding<M: BindingScope, A: crate::action::Action<Params = ()>> {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence);
-}
+impl<P: crate::plugin::Plugin> sealed::Sealed for PluginTarget<P> {}
+impl<W: crate::tui::widget::Focusable> sealed::Sealed for crate::action::WidgetTarget<W> {}
+impl<T: Attachment> sealed::Sealed for AttachmentTarget<T> {}
 
-pub trait PushBindingWithPayload<M: BindingScope, A: crate::action::Action> {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource);
-}
+/// An action target whose actions can be bound in scope `M`: a plugin action anywhere, a widget
+/// action in a mode it is registered in, an attachment action on its attachment.
+pub trait BindsIn<M: BindingScope, A: Action>: sealed::Sealed {}
 
-impl<M, A, P> PushBinding<M, A> for PluginTarget<P>
+impl<M, A, P> BindsIn<M, A> for PluginTarget<P>
 where
     M: BindingScope,
     P: crate::plugin::Plugin,
-    A: crate::action::Action<Params = (), Target = PluginTarget<P>>,
+    A: Action<Target = PluginTarget<P>>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
-    }
 }
 
-impl<M, A, P> PushBindingWithPayload<M, A> for PluginTarget<P>
-where
-    M: BindingScope,
-    P: crate::plugin::Plugin,
-    A: crate::action::Action<Target = PluginTarget<P>>,
-{
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation::new(
-                ActionId::new(A::ID),
-                params,
-                Some(WidgetDispatch::Focused),
-            )),
-        });
-    }
-}
-
-impl<M, A> PushBinding<M, A> for crate::action::WidgetTarget<M::Widget>
+impl<M, A> BindsIn<M, A> for crate::action::WidgetTarget<M::Widget>
 where
     M: Mode + BindingScope,
-    A: crate::action::Action<Params = (), Target = crate::action::WidgetTarget<M::Widget>>
-        + WidgetActionIn<M>,
+    A: Action<Target = crate::action::WidgetTarget<M::Widget>> + WidgetActionIn<M>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
-    }
 }
 
-impl<M, A> PushBindingWithPayload<M, A> for crate::action::WidgetTarget<M::Widget>
-where
-    M: Mode + BindingScope,
-    A: crate::action::Action<Target = crate::action::WidgetTarget<M::Widget>> + WidgetActionIn<M>,
-{
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation::new(
-                ActionId::new(A::ID),
-                params,
-                Some(WidgetDispatch::Focused),
-            )),
-        });
-    }
-}
-
-impl<T, A> PushBinding<T, A> for AttachmentTarget<T>
+impl<T, A> BindsIn<T, A> for AttachmentTarget<T>
 where
     T: Attachment,
-    A: crate::action::Action<Params = (), Target = AttachmentTarget<T>>,
+    A: Action<Target = AttachmentTarget<T>>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<T, A>>::push(layer, sequence, ParamsSource::Unit);
-    }
-}
-
-impl<T, A> PushBindingWithPayload<T, A> for AttachmentTarget<T>
-where
-    T: Attachment,
-    A: crate::action::Action<Target = AttachmentTarget<T>>,
-{
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: T::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation::new(
-                ActionId::new(A::ID),
-                params,
-                Some(WidgetDispatch::Focused),
-            )),
-        });
-    }
 }
 
 impl KeymapLayer {

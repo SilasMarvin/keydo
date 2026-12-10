@@ -26,9 +26,9 @@ use crate::context::RuntimeEnv;
 use crate::graphemes::next_grapheme_boundary;
 use crate::mode::Mode;
 use crate::mode::ModeId;
-use crate::mode::register_mode;
 use crate::movement::Direction;
 use crate::movement::Movement;
+use crate::register_mode;
 use crate::selection::Selection;
 use crate::test::runtime;
 use crate::test::runtime::NoopDispatchSink;
@@ -313,14 +313,14 @@ impl Renderable for Placed {
 impl Focusable for Placed {}
 
 struct PlacedMode;
-register_mode! {
-    PlacedMode {
-        const ID: &'static str = "test.placed";
-        const TITLE: &'static str = "Placed";
-        const DESCRIPTION: &'static str = "Filler.";
-        type Widget = Placed;
-    }
+impl Mode for PlacedMode {
+    const ID: &'static str = "test.placed";
+    const TITLE: &'static str = "Placed";
+    const DESCRIPTION: &'static str = "Filler.";
+    type Widget = Placed;
 }
+
+register_mode!(PlacedMode);
 
 impl Floatable for Placed {
     fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
@@ -968,14 +968,14 @@ impl Renderable for Nowhere {
 impl Focusable for Nowhere {}
 
 struct NowhereMode;
-register_mode! {
-    NowhereMode {
-        const ID: &'static str = "test.nowhere";
-        const TITLE: &'static str = "Nowhere";
-        const DESCRIPTION: &'static str = "Filler.";
-        type Widget = Nowhere;
-    }
+impl Mode for NowhereMode {
+    const ID: &'static str = "test.nowhere";
+    const TITLE: &'static str = "Nowhere";
+    const DESCRIPTION: &'static str = "Filler.";
+    type Widget = Nowhere;
 }
+
+register_mode!(NowhereMode);
 
 impl Floatable for Nowhere {
     fn place(&self, _ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
@@ -1527,14 +1527,14 @@ impl Floatable for HostTold {
 }
 
 struct PushedOverEditor;
-register_mode! {
-    PushedOverEditor {
-        const ID: &'static str = "test.pushed_over_editor";
-        const TITLE: &'static str = "Pushed";
-        const DESCRIPTION: &'static str = "Filler.";
-        type Widget = Editor;
-    }
+impl Mode for PushedOverEditor {
+    const ID: &'static str = "test.pushed_over_editor";
+    const TITLE: &'static str = "Pushed";
+    const DESCRIPTION: &'static str = "Filler.";
+    type Widget = Editor;
 }
+
+register_mode!(PushedOverEditor);
 
 #[test]
 fn an_attached_float_reads_its_host_in_the_mode_it_is_in_now() {
@@ -1559,5 +1559,5 @@ fn an_attached_float_reads_its_host_in_the_mode_it_is_in_now() {
     stage.draw();
     let (_, now) = attached.lock().expect("it is still attached");
     assert_ne!(now, first);
-    assert_eq!(now, ModeId::new(PushedOverEditor::ID));
+    assert_eq!(now, ModeId::of::<PushedOverEditor>());
 }

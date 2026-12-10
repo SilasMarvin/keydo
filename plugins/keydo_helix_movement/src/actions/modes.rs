@@ -5,6 +5,7 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::mode::Mode;
+use keydo_core::mode::ModeId;
 use keydo_core::movement::Movement;
 use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
@@ -23,7 +24,7 @@ fn set_editor_mode<M: Mode<Widget = Editor>>(ctx: &mut CtxMut<'_, Of<Editor>>) {
 /// Drop back to normal mode if the focused editor is in select mode.
 /// Like helix, edits such as deleting the selection leave select mode.
 pub(crate) fn exit_select_mode_if_active(ctx: &mut CtxMut<'_, Of<Editor>>) {
-    if ctx.mode() == EditorSelect::ID.into() {
+    if ctx.mode() == ModeId::of::<EditorSelect>() {
         set_editor_mode::<EditorNormal>(ctx);
     }
 }

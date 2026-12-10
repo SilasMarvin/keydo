@@ -30,14 +30,15 @@ use keydo_core::extensions::Extensible;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::LayerId;
-use keydo_core::mode::register_mode;
+use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
+use keydo_core::register_mode;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::selection::keep_or_remove_matches;
@@ -112,14 +113,14 @@ impl PromptMode {
 
 struct SearchMode;
 
-register_mode! {
-    SearchMode {
-        const ID: &'static str = "keydo_buffer_search.search";
-        const TITLE: &'static str = "Search";
-        const DESCRIPTION: &'static str = "Incremental buffer search / regex prompt.";
-        type Widget = SearchPrompt;
-    }
+impl Mode for SearchMode {
+    const ID: &'static str = "keydo_buffer_search.search";
+    const TITLE: &'static str = "Search";
+    const DESCRIPTION: &'static str = "Incremental buffer search / regex prompt.";
+    type Widget = SearchPrompt;
 }
+
+register_mode!(SearchMode);
 
 enum PromptStatus {
     Empty,

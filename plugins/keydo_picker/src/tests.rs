@@ -14,6 +14,7 @@ use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
+use keydo_core::mode::Mode;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer as Cells;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::register_mode;
@@ -71,14 +72,14 @@ type Picker = PickerWidget<NucleoMatcher<Item>, Item>;
 
 struct Picking;
 
-register_mode! {
-    Picking {
-        const ID: &'static str = "keydo_picker.tests.picking";
-        const TITLE: &'static str = "Picking";
-        const DESCRIPTION: &'static str = "A picker under test";
-        type Widget = Picker;
-    }
+impl Mode for Picking {
+    const ID: &'static str = "keydo_picker.tests.picking";
+    const TITLE: &'static str = "Picking";
+    const DESCRIPTION: &'static str = "A picker under test";
+    type Widget = Picker;
 }
+
+register_mode!(Picking);
 
 fn config() -> PickerConfig<Item> {
     PickerConfig {
@@ -399,14 +400,14 @@ type Asking = PickerWidget<NoOpMatcher<Item>, Item>;
 
 struct AskingMode;
 
-register_mode! {
-    AskingMode {
-        const ID: &'static str = "keydo_picker.tests.asking";
-        const TITLE: &'static str = "Asking";
-        const DESCRIPTION: &'static str = "A picker under test that asks for each query";
-        type Widget = Asking;
-    }
+impl Mode for AskingMode {
+    const ID: &'static str = "keydo_picker.tests.asking";
+    const TITLE: &'static str = "Asking";
+    const DESCRIPTION: &'static str = "A picker under test that asks for each query";
+    type Widget = Asking;
 }
+
+register_mode!(AskingMode);
 
 /// The queries a picker has handed over, oldest first.
 type HandedOver = Arc<Mutex<Vec<String>>>;

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use keydo_core::action::ActionRequest;
+use keydo_core::action::request::ActionRequest;
 use serde::Deserialize;
 use serde::Serialize;
 

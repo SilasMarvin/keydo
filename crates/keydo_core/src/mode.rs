@@ -2,14 +2,13 @@ use std::any::TypeId;
 use std::sync::OnceLock;
 
 use ahash::AHashMap;
-pub use inventory as __inventory;
 use nonempty::NonEmpty;
 use tracing::error;
 
 use crate::tui::widget::Focusable;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ModeId(pub &'static str);
+pub struct ModeId(&'static str);
 
 impl std::fmt::Display for ModeId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -20,6 +19,18 @@ impl std::fmt::Display for ModeId {
 impl ModeId {
     pub const fn new(id: &'static str) -> Self {
         Self(id)
+    }
+
+    pub const fn of<M: Mode>() -> Self {
+        Self(M::ID)
+    }
+
+    #[doc(hidden)]
+    pub fn scope_of<M: Mode>() -> crate::keymap::KeyScope {
+        crate::keymap::KeyScope::Mode {
+            widget_type: std::any::TypeId::of::<M::Widget>(),
+            mode: Self::of::<M>(),
+        }
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -55,12 +66,6 @@ impl ModeId {
     }
 }
 
-impl From<&'static str> for ModeId {
-    fn from(value: &'static str) -> Self {
-        ModeId::new(value)
-    }
-}
-
 /// A mode is always tied to a specific widget type.
 pub trait Mode: Send + Sync + 'static {
     const ID: &'static str;
@@ -91,7 +96,7 @@ impl ModeRegistration {
     pub const fn new<M: Mode>() -> Self {
         Self {
             metadata: ModeMetadata {
-                id: ModeId::new(M::ID),
+                id: ModeId::of::<M>(),
                 title: M::TITLE,
                 description: M::DESCRIPTION,
                 counts: M::COUNTS,
@@ -101,7 +106,7 @@ impl ModeRegistration {
     }
 }
 
-__inventory::collect!(ModeRegistration);
+inventory::collect!(ModeRegistration);
 
 pub struct ModeRegistry {
     modes: AHashMap<ModeId, ModeMetadata>,
@@ -110,7 +115,7 @@ pub struct ModeRegistry {
 impl ModeRegistry {
     fn from_inventory() -> Self {
         let mut modes = AHashMap::new();
-        for registration in __inventory::iter::<ModeRegistration> {
+        for registration in inventory::iter::<ModeRegistration> {
             if modes.contains_key(&registration.metadata.id) {
                 error!(mode_id = registration.metadata.id.as_str(), "Duplicate mode id registered",);
                 continue;
@@ -133,7 +138,7 @@ impl ModeRegistry {
 #[doc(hidden)]
 pub fn duplicate_modes() -> Vec<ModeId> {
     let mut seen = std::collections::HashSet::new();
-    let mut duplicates: Vec<ModeId> = __inventory::iter::<ModeRegistration>
+    let mut duplicates: Vec<ModeId> = inventory::iter::<ModeRegistration>
         .into_iter()
         .map(|registration| registration.metadata.id)
         .filter(|id| !seen.insert(*id))
@@ -152,44 +157,21 @@ fn report_missing_mode(id: ModeId) {
     error!(mode_id = id.as_str(), "ModeId missing registration");
 }
 
-/// Declares a `Mode` implementation and registers its metadata in the global mode registry.
-///
-/// This macro expands to a normal `impl Mode` block plus an `inventory::submit!` registration.
+/// Registers a [`Mode`] implementation: `impl Mode for M { .. }` then `register_mode!(M);`.
 #[macro_export]
 macro_rules! register_mode {
-    (
-        $mode:ty {
-            const ID: $id_ty:ty = $id:expr;
-            const TITLE: $title_ty:ty = $title:expr;
-            const DESCRIPTION: $desc_ty:ty = $desc:expr;
-            $(const COUNTS: $counts_ty:ty = $counts:expr;)?
-            type Widget = $widget:ty;
-        }
-    ) => {
-        impl $crate::mode::Mode for $mode {
-            const ID: $id_ty = $id;
-            const TITLE: $title_ty = $title;
-            const DESCRIPTION: $desc_ty = $desc;
-            $(const COUNTS: $counts_ty = $counts;)?
-            type Widget = $widget;
-        }
-
+    ($mode:ty) => {
         impl $crate::keymap::BindingScope for $mode {
             fn key_scope() -> $crate::keymap::KeyScope {
-                $crate::keymap::KeyScope::Mode {
-                    widget_type: ::std::any::TypeId::of::<$widget>(),
-                    mode: $crate::mode::ModeId::new($id),
-                }
+                $crate::mode::ModeId::scope_of::<$mode>()
             }
         }
 
-        $crate::mode::__inventory::submit! {
+        $crate::__private::inventory::submit! {
             $crate::mode::ModeRegistration::new::<$mode>()
         }
     };
 }
-
-pub use crate::register_mode;
 
 #[derive(Debug, Clone)]
 pub struct ModeStack {

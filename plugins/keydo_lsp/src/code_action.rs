@@ -17,11 +17,11 @@ use gen_lsp_types::ExecuteCommandRequest;
 use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
@@ -31,6 +31,7 @@ use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
+use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::clap;
@@ -304,14 +305,14 @@ pub(crate) type CodeActionsWidget = PickerWidget<NucleoMatcher<Choice>, Choice>;
 
 pub(crate) struct CodeActionsMode;
 
-register_mode! {
-    CodeActionsMode {
-        const ID: &'static str = "keydo_lsp.code_actions";
-        const TITLE: &'static str = "Code Actions";
-        const DESCRIPTION: &'static str = "Pick something for the server to do here.";
-        type Widget = CodeActionsWidget;
-    }
+impl Mode for CodeActionsMode {
+    const ID: &'static str = "keydo_lsp.code_actions";
+    const TITLE: &'static str = "Code Actions";
+    const DESCRIPTION: &'static str = "Pick something for the server to do here.";
+    type Widget = CodeActionsWidget;
 }
+
+register_mode!(CodeActionsMode);
 
 /// Builds the picker and mounts it as this window's main focus.
 pub(crate) fn mount(ctx: &mut CtxMut<'_, InWindow>, choices: Vec<Choice>) {

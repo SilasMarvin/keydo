@@ -195,9 +195,9 @@ pub mod runtime {
     use ratatui::buffer::Buffer as Cells;
     use ropey::Rope;
 
-    use crate::action::ActionInvocation;
-    use crate::action::ActionRegistry;
-    use crate::action::ActionRegistryBuilder;
+    use crate::action::invocation::ActionInvocation;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
     use crate::attachment::Attachment;
     use crate::attachment::AttachmentFlow;
     use crate::buffer::core::Buffer;
@@ -237,9 +237,9 @@ pub mod runtime {
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
     use crate::plugin::Plugin;
-    use crate::plugin::PluginRegistrar;
-    use crate::plugin::PluginWrapper;
-    use crate::plugin::RunnablePlugin;
+    use crate::plugin::registrar::PluginRegistrar;
+    use crate::plugin::wrapper::PluginWrapper;
+    use crate::plugin::wrapper::RunnablePlugin;
     use crate::runtime::GlobalRuntime;
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;

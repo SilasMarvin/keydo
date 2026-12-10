@@ -5,11 +5,11 @@ use std::any::Any;
 use std::any::TypeId;
 
 use crate::action::Action;
-use crate::action::ActionRegistryBuilder;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
 use crate::action::WidgetActionOutcome;
 use crate::action::WidgetTargetOf;
+use crate::action::registry::ActionRegistryBuilder;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentTarget;
@@ -19,7 +19,7 @@ use crate::context::Of;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::plugin::Plugin;
-use crate::plugin::PluginHandlers;
+use crate::plugin::registrar::PluginHandlers;
 
 type RegisterFn = fn(&mut ActionRegistryBuilder, &mut dyn Any) -> anyhow::Result<()>;
 
@@ -165,7 +165,7 @@ where
     A::Target: WidgetTargetOf,
     M: Mode<Widget = WidgetOf<A>>,
 {
-    actions.register_widget_action::<A>(Some(ModeId::new(M::ID)), handler)?;
+    actions.register_widget_action::<A>(Some(ModeId::of::<M>()), handler)?;
     Ok(())
 }
 

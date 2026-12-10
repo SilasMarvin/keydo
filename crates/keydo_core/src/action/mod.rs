@@ -1,24 +1,4 @@
-pub use anyhow as __anyhow;
 use clap::Parser;
-pub use inventory as __inventory;
-pub use invocation::ActionInvocation;
-pub use metadata::ActionId;
-pub use metadata::ActionMetadata;
-pub use metadata::decode_params_for_action;
-pub use metadata::parse_params_for_action;
-pub use registry::ActionKind;
-pub use registry::ActionRegistry;
-pub use registry::ActionRegistryBuilder;
-pub use registry::ActionRegistryError;
-pub use registry::KeymapValidationError;
-pub use registry::RegisterActionError;
-pub use registry::RegisteredAction;
-pub use registry::WidgetActionHandler;
-pub use registry::WidgetDispatch;
-pub use registry::WidgetHandlers;
-pub use request::ActionRequest;
-pub use request::ActionRequestError;
-pub use search::ActionSearchResult;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -29,10 +9,33 @@ use crate::context::Of;
 use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
-pub use crate::register_action;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
+
+/// An action's id, its [`Action::ID`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ActionId(&'static str);
+
+impl ActionId {
+    pub const fn new(id: &'static str) -> Self {
+        Self(id)
+    }
+
+    pub const fn of<A: Action>() -> Self {
+        Self(A::ID)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for ActionId {
+    fn borrow(&self) -> &str {
+        self.0
+    }
+}
 
 type KeyClaimHandler<W> =
     Box<dyn FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send>;
@@ -83,13 +86,13 @@ pub enum ErasedWidgetActionOutcome {
     ClaimKeys(KeyClaim),
 }
 
-mod invocation;
+pub mod invocation;
 mod macros;
-mod metadata;
+pub mod metadata;
 pub(crate) mod registration;
-mod registry;
-mod request;
-mod search;
+pub mod registry;
+pub mod request;
+pub mod search;
 
 #[derive(Debug, Clone)]
 pub struct ActionParamsHelp {
@@ -147,7 +150,7 @@ impl ActionParams for String {
 }
 
 /// Params parsed by clap from an action's command line. Derefs to `T`.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 #[serde(bound(serialize = "T: Serialize", deserialize = "T: DeserializeOwned"))]
 pub struct ClapParams<T: Parser + Send + Sync + 'static>(T);

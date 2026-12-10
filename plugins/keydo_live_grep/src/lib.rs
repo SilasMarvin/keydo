@@ -12,21 +12,22 @@ use grep_searcher::sinks::UTF8;
 use ignore::WalkBuilder;
 use ignore::WalkState;
 use keydo_core::action::Action;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::mode::register_mode;
+use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
+use keydo_core::register_mode;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -46,14 +47,14 @@ use parking_lot::Mutex;
 
 pub struct GrepPickerMode;
 
-register_mode! {
-     GrepPickerMode {
-        const ID: &'static str = "keydo_picker.grep";
-        const TITLE: &'static str = "Live Grep";
-        const DESCRIPTION: &'static str = "Live grep picker modal context.";
-        type Widget = PickerWidget<NoOpMatcher<GrepItem>, GrepItem>;
-    }
+impl Mode for GrepPickerMode {
+    const ID: &'static str = "keydo_picker.grep";
+    const TITLE: &'static str = "Live Grep";
+    const DESCRIPTION: &'static str = "Live grep picker modal context.";
+    type Widget = PickerWidget<NoOpMatcher<GrepItem>, GrepItem>;
 }
+
+register_mode!(GrepPickerMode);
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 

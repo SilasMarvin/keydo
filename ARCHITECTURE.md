@@ -227,7 +227,7 @@ session only. Each part of `GlobalConfig` that can change has an action in
 params:
 
 ```rust
-layer.bind::<EditorNormal>().action_with_payload::<SetSoftWrap, _>(Switch::Toggle);
+layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle);
 ```
 
 From the palette or `kdc --action` the same action reads its params as typed:

@@ -11,9 +11,10 @@ use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::event::Event;
-use keydo_core::mode::register_mode;
+use keydo_core::mode::Mode;
 use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
+use keydo_core::register_mode;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::handle::ActiveHandle;
 use serde_json::Value;
@@ -74,14 +75,14 @@ register_action!(Hover, crate::LspPlugin::hover);
 /// The hover panel's own mode, whose bindings lie over the editor's while the panel is up.
 pub struct HoverPopup;
 
-register_mode! {
-    HoverPopup {
-        const ID: &'static str = "keydo_lsp.hover_popup";
-        const TITLE: &'static str = "Hover";
-        const DESCRIPTION: &'static str = "Reading what a server says about a symbol.";
-        type Widget = panel::HoverPanel;
-    }
+impl Mode for HoverPopup {
+    const ID: &'static str = "keydo_lsp.hover_popup";
+    const TITLE: &'static str = "Hover";
+    const DESCRIPTION: &'static str = "Reading what a server says about a symbol.";
+    type Widget = panel::HoverPanel;
 }
+
+register_mode!(HoverPopup);
 
 pub struct ScrollHoverDown;
 

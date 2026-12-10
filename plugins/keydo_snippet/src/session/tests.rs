@@ -3,9 +3,10 @@ use std::sync::Arc;
 use keydo_core::config::EditorConfig;
 use keydo_core::context::Ctx;
 use keydo_core::input::TextIntent;
-use keydo_core::mode::register_mode;
+use keydo_core::mode::Mode;
 use keydo_core::plugin::deps::ratatui;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
 use keydo_core::test::runtime::Stage;
@@ -19,14 +20,14 @@ use super::*;
 
 struct Elsewhere;
 
-register_mode! {
-    Elsewhere {
-        const ID: &'static str = "test.snippet.elsewhere";
-        const TITLE: &'static str = "Elsewhere";
-        const DESCRIPTION: &'static str = "An editor mode other than the one a snippet goes in in.";
-        type Widget = Editor;
-    }
+impl Mode for Elsewhere {
+    const ID: &'static str = "test.snippet.elsewhere";
+    const TITLE: &'static str = "Elsewhere";
+    const DESCRIPTION: &'static str = "An editor mode other than the one a snippet goes in in.";
+    type Widget = Editor;
 }
+
+register_mode!(Elsewhere);
 
 /// A floating widget that takes focus from the editor.
 struct Aside;
@@ -47,14 +48,14 @@ impl Floatable for Aside {
 
 struct AsideMode;
 
-register_mode! {
-    AsideMode {
-        const ID: &'static str = "test.snippet.aside";
-        const TITLE: &'static str = "Aside";
-        const DESCRIPTION: &'static str = "A widget focused instead of the editor.";
-        type Widget = Aside;
-    }
+impl Mode for AsideMode {
+    const ID: &'static str = "test.snippet.aside";
+    const TITLE: &'static str = "Aside";
+    const DESCRIPTION: &'static str = "A widget focused instead of the editor.";
+    type Widget = Aside;
 }
+
+register_mode!(AsideMode);
 
 fn stage(text: &str) -> Stage {
     let buffer = Buffer::from_rope_with_source(

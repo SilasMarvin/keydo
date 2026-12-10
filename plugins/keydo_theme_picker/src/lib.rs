@@ -17,13 +17,14 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::keymap::LayerId;
+use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::layout::Size;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::theme;
@@ -46,14 +47,14 @@ const MAX_HEIGHT: u16 = 15;
 
 pub struct ThemePickerMode;
 
-register_mode! {
-    ThemePickerMode {
-        const ID: &'static str = "keydo_theme_picker.theme_picker";
-        const TITLE: &'static str = "Theme Picker";
-        const DESCRIPTION: &'static str = "Theme picker modal context.";
-        type Widget = ThemePicker;
-    }
+impl Mode for ThemePickerMode {
+    const ID: &'static str = "keydo_theme_picker.theme_picker";
+    const TITLE: &'static str = "Theme Picker";
+    const DESCRIPTION: &'static str = "Theme picker modal context.";
+    type Widget = ThemePicker;
 }
+
+register_mode!(ThemePickerMode);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeItem {

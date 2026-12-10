@@ -1,6 +1,7 @@
 use keydo_core::context::Ctx;
 use keydo_core::context::Of;
 use keydo_core::keymap::BindingInvocation;
+use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -33,14 +34,14 @@ const POSITIVE_TEXT: &str = "[ build something awesome ]";
 pub const SPLASH_MODE_ID: &str = "keydo_splash.splash";
 
 pub struct Splash;
-register_mode! {
-    Splash {
-        const ID: &'static str = SPLASH_MODE_ID;
-        const TITLE: &'static str = "Splash";
-        const DESCRIPTION: &'static str = "Initial splash screen.";
-        type Widget = SplashWidget;
-    }
+impl Mode for Splash {
+    const ID: &'static str = SPLASH_MODE_ID;
+    const TITLE: &'static str = "Splash";
+    const DESCRIPTION: &'static str = "Initial splash screen.";
+    type Widget = SplashWidget;
 }
+
+register_mode!(Splash);
 
 pub struct SplashWidget {}
 

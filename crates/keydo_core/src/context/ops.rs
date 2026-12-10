@@ -168,7 +168,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         let host_id = FocusId::new(host.handle.id());
         let attached = Attached::floating(host_id, host.mode, lifetime, widget_id);
         self.queue(WindowOp::AttachFloating { attached, widget: entry.into(), z_index });
-        ActiveHandle::new(Handle::new(widget_id), ModeId::new(M::ID))
+        ActiveHandle::new(Handle::new(widget_id), ModeId::of::<M>())
     }
 
     /// Mounts `widget`, which takes no keys, over `host` for `lifetime`, on the terms of
@@ -226,13 +226,13 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
     /// Replaces the widget's mode stack with `M`. A widget gone by then is logged and skipped.
     pub fn set_mode<M: Mode>(&mut self, handle: Handle<M::Widget>) {
         let focus_id = FocusId::new(handle.id());
-        self.queue(WindowOp::SetMode { focus_id, mode: ModeId::new(M::ID) });
+        self.queue(WindowOp::SetMode { focus_id, mode: ModeId::of::<M>() });
     }
 
     /// A widget gone by then is logged and skipped.
     pub fn push_mode<M: Mode>(&mut self, handle: Handle<M::Widget>) {
         let focus_id = FocusId::new(handle.id());
-        self.queue(WindowOp::PushMode { focus_id, mode: ModeId::new(M::ID) });
+        self.queue(WindowOp::PushMode { focus_id, mode: ModeId::of::<M>() });
     }
 
     /// Popping the last mode, or a widget gone by then, is logged and skipped.

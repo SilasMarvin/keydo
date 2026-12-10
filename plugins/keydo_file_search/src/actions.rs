@@ -1,6 +1,7 @@
 use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
+use keydo_core::mode::Mode;
 use keydo_core::register_mode;
 
 use crate::plugin::FileSearchPlugin;
@@ -11,14 +12,14 @@ pub const FILE_SEARCH_MODE: &str = "keydo_file_search.file_search";
 
 pub struct FileSearchPickerMode;
 
-register_mode! {
-    FileSearchPickerMode {
-        const ID: &'static str = FILE_SEARCH_MODE;
-        const TITLE: &'static str = "File Search";
-        const DESCRIPTION: &'static str = "File search picker modal context.";
-        type Widget = FileSearchPickerWidget;
-    }
+impl Mode for FileSearchPickerMode {
+    const ID: &'static str = FILE_SEARCH_MODE;
+    const TITLE: &'static str = "File Search";
+    const DESCRIPTION: &'static str = "File search picker modal context.";
+    type Widget = FileSearchPickerWidget;
 }
+
+register_mode!(FileSearchPickerMode);
 
 pub struct OpenFileSearch;
 

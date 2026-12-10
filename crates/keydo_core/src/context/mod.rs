@@ -49,9 +49,9 @@ use parking_lot::RwLockWriteGuard;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 
-use crate::action::ActionRegistry;
-use crate::action::ActionRequest;
-use crate::action::ActionRequestError;
+use crate::action::registry::ActionRegistry;
+use crate::action::request::ActionRequest;
+use crate::action::request::ActionRequestError;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentHandle;
 use crate::buffer::BufferId;

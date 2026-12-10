@@ -16,7 +16,7 @@ use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowClosed;

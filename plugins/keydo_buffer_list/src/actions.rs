@@ -2,6 +2,7 @@ use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
+use keydo_core::mode::Mode;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 
@@ -14,14 +15,14 @@ pub const BUFFER_LIST_MODE: &str = "keydo_buffer_list.buffer_list";
 
 pub struct BufferListMode;
 
-register_mode! {
-    BufferListMode {
-        const ID: &'static str = BUFFER_LIST_MODE;
-        const TITLE: &'static str = "Buffer List";
-        const DESCRIPTION: &'static str = "Buffer list picker modal context.";
-        type Widget = BufferListPicker;
-    }
+impl Mode for BufferListMode {
+    const ID: &'static str = BUFFER_LIST_MODE;
+    const TITLE: &'static str = "Buffer List";
+    const DESCRIPTION: &'static str = "Buffer list picker modal context.";
+    type Widget = BufferListPicker;
 }
+
+register_mode!(BufferListMode);
 
 pub struct OpenBufferList;
 

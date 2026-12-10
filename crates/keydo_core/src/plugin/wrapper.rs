@@ -13,10 +13,11 @@ use crate::context::EventCtx;
 use crate::context::InWindow;
 use crate::plugin::EventListenerFn;
 use crate::plugin::PluginDispatchError;
-use crate::plugin::PluginHandlers;
-use crate::plugin::PluginRegistrar;
+use crate::plugin::registrar::PluginHandlers;
+use crate::plugin::registrar::PluginRegistrar;
 
 /// A trait-object-safe interface for the engine to hold plugins.
+#[doc(hidden)]
 pub trait RunnablePlugin: Send + Sync + 'static {
     /// Returns `TypeId::of::<P>()` for the wrapped plugin type `P`.
     fn type_id(&self) -> TypeId;
@@ -41,10 +42,11 @@ pub trait RunnablePlugin: Send + Sync + 'static {
 
 /// Wraps a concrete plugin instance and its listeners/action handlers.
 /// Bridges the typed world (`P`) and the type-erased world (`RunnablePlugin`).
+#[doc(hidden)]
 pub struct PluginWrapper<P: crate::plugin::Plugin> {
-    pub instance: P,
-    pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
-    pub action_handlers: PluginHandlers<P>,
+    pub(crate) instance: P,
+    listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
+    action_handlers: PluginHandlers<P>,
 }
 
 impl<P: crate::plugin::Plugin> PluginWrapper<P> {

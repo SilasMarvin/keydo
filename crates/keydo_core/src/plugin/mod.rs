@@ -1,14 +1,6 @@
-mod dispatcher;
-mod registrar;
-mod wrapper;
-
-pub use dispatcher::MissingPluginOwner;
-pub use dispatcher::PluginRegistry;
-pub use registrar::EventBinder;
-pub use registrar::PluginHandlers;
-pub use registrar::PluginRegistrar;
-pub use wrapper::PluginWrapper;
-pub use wrapper::RunnablePlugin;
+pub mod dispatcher;
+pub mod registrar;
+pub mod wrapper;
 
 /// Re-exports of dependencies that must stay in sync
 pub mod deps {
@@ -27,7 +19,7 @@ use snafu::Location;
 use snafu::Snafu;
 
 use crate::action::ActionId;
-use crate::action::ActionRegistryError;
+use crate::action::registry::ActionRegistryError;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
 use crate::context::InWindow;

@@ -4,7 +4,7 @@ use parking_lot::Mutex;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 
-use crate::action::ActionRequest;
+use crate::action::request::ActionRequest;
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
 use crate::context::Ctx;

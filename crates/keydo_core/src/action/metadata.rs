@@ -8,25 +8,6 @@ use snafu::Snafu;
 use crate::Tendril;
 use crate::action::ActionParams;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ActionId(pub &'static str);
-
-impl ActionId {
-    pub const fn new(id: &'static str) -> Self {
-        Self(id)
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
-}
-
-impl std::borrow::Borrow<str> for ActionId {
-    fn borrow(&self) -> &str {
-        self.0
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct ActionMetadata {
     pub title: Tendril,

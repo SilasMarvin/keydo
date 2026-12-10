@@ -29,7 +29,7 @@ use keydo_core::event::Event;
 use keydo_core::extensions::Extensible;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_helix_movement::EditorNormal;
 
 // ── Public surface (used by editor configs and later phases) ────────────────

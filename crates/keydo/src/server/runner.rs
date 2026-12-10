@@ -10,10 +10,10 @@ use std::sync::atomic::Ordering;
 use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
 use keydo_core::action::ActionId;
-use keydo_core::action::ActionInvocation;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::ClaimFlow;
-use keydo_core::action::WidgetDispatch;
+use keydo_core::action::invocation::ActionInvocation;
+use keydo_core::action::registry::WidgetDispatch;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
 use keydo_core::buffer::core::BufferBuilderError;
@@ -41,7 +41,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
-use keydo_core::plugin::PluginRegistry;
+use keydo_core::plugin::dispatcher::PluginRegistry;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::server::ServerAction;
 use keydo_core::settings::SettingChange;
@@ -1125,7 +1125,7 @@ impl ServerRunner {
         );
 
         match &registered.kind {
-            keydo_core::action::ActionKind::Plugin { .. } => {
+            keydo_core::action::registry::ActionKind::Plugin { .. } => {
                 // Resolved before the context opens: nothing has been queued yet,
                 // so failing here has nothing to apply.
                 let plugin =
@@ -1163,7 +1163,7 @@ impl ServerRunner {
 
                 Ok(())
             }
-            keydo_core::action::ActionKind::Widget(handlers) => {
+            keydo_core::action::registry::ActionKind::Widget(handlers) => {
                 let widget_dispatch = invocation
                     .dispatch()
                     .context(MissingDispatchSnafu { action: invocation.action() })?;
@@ -1200,7 +1200,7 @@ impl ServerRunner {
 
                 Ok(())
             }
-            keydo_core::action::ActionKind::Attachment { handler, attachment_type } => {
+            keydo_core::action::registry::ActionKind::Attachment { handler, attachment_type } => {
                 let widget_dispatch = invocation
                     .dispatch()
                     .context(MissingDispatchSnafu { action: invocation.action() })?;
@@ -1742,11 +1742,11 @@ mod tests {
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyModifiers;
     use keydo_core::action::Action;
-    use keydo_core::action::ActionRegistry;
-    use keydo_core::action::ActionRegistryBuilder;
     use keydo_core::action::WidgetActionIn;
     use keydo_core::action::WidgetActionOutcome;
     use keydo_core::action::WidgetTarget;
+    use keydo_core::action::registry::ActionRegistry;
+    use keydo_core::action::registry::ActionRegistryBuilder;
     use keydo_core::attachment::Attachment;
     use keydo_core::attachment::AttachmentFlow;
     use keydo_core::attachment::AttachmentHandle;
@@ -1779,6 +1779,7 @@ mod tests {
     use keydo_core::keymap::LayerId;
     use keydo_core::keymap::ParamsSource;
     use keydo_core::live_config::LiveConfig;
+    use keydo_core::mode::Mode;
     use keydo_core::register_mode;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::settings::SettingAction;
@@ -2005,14 +2006,14 @@ mod tests {
     }
 
     struct FloatingMode;
-    register_mode! {
-        FloatingMode {
-            const ID: &'static str = FLOATING_MODE;
-            const TITLE: &'static str = "Floating";
-            const DESCRIPTION: &'static str = "Mode for the floating probe.";
-            type Widget = FloatingProbe;
-        }
+    impl Mode for FloatingMode {
+        const ID: &'static str = FLOATING_MODE;
+        const TITLE: &'static str = "Floating";
+        const DESCRIPTION: &'static str = "Mode for the floating probe.";
+        type Widget = FloatingProbe;
     }
+
+    register_mode!(FloatingMode);
 
     /// Counts a hit on the probe.
     struct Poke;
@@ -2100,14 +2101,14 @@ mod tests {
 
     /// Another mode for the editor to leave its own for.
     struct ElsewhereMode;
-    register_mode! {
-        ElsewhereMode {
-            const ID: &'static str = ELSEWHERE_MODE;
-            const TITLE: &'static str = "Elsewhere";
-            const DESCRIPTION: &'static str = "A mode for the editor that is not its first.";
-            type Widget = Editor;
-        }
+    impl Mode for ElsewhereMode {
+        const ID: &'static str = ELSEWHERE_MODE;
+        const TITLE: &'static str = "Elsewhere";
+        const DESCRIPTION: &'static str = "A mode for the editor that is not its first.";
+        type Widget = Editor;
     }
+
+    register_mode!(ElsewhereMode);
 
     /// A window whose editor counts each of `editor_keys` into its counter, where a floating
     /// probe's `g` pokes it and its `c` claims the next key, and where a tally attached to the
@@ -2175,7 +2176,7 @@ mod tests {
 
     fn note(name: &str) -> ActionInvocation {
         ActionInvocation::new(
-            ActionId::new(Note::ID),
+            ActionId::of::<Note>(),
             ParamsSource::static_value(name.to_string()),
             Some(WidgetDispatch::Focused),
         )
@@ -2773,7 +2774,7 @@ mod tests {
         let newer = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
 
         let count = ActionInvocation::new(
-            ActionId::new(Count::ID),
+            ActionId::of::<Count>(),
             ParamsSource::Unit,
             Some(WidgetDispatch::Focused),
         );
@@ -2792,7 +2793,7 @@ mod tests {
         apply_modes(&mut runner, window_id, vec![push]);
 
         let count = ActionInvocation::new(
-            ActionId::new(Count::ID),
+            ActionId::of::<Count>(),
             ParamsSource::Unit,
             Some(WidgetDispatch::Focused),
         );
@@ -2813,7 +2814,7 @@ mod tests {
         });
 
         let count = ActionInvocation::new(
-            ActionId::new(Count::ID),
+            ActionId::of::<Count>(),
             ParamsSource::Unit,
             Some(WidgetDispatch::Attachment(handle.id())),
         );
@@ -2863,7 +2864,7 @@ mod tests {
         let (mut runner, window_id) = attachment_runner(&[]);
 
         let count = ActionInvocation::new(
-            ActionId::new(Count::ID),
+            ActionId::of::<Count>(),
             ParamsSource::Unit,
             Some(WidgetDispatch::Focused),
         );

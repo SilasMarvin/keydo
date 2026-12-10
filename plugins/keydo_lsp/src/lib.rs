@@ -56,7 +56,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
 use keydo_core::window::WindowClosed;
@@ -1568,7 +1568,7 @@ mod tests {
 mod sync_tests {
     use std::fs;
 
-    use keydo_core::action::ActionInvocation;
+    use keydo_core::action::invocation::ActionInvocation;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::RuntimeEnv;

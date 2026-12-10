@@ -7,15 +7,15 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
-use keydo_core::action::ActionRegistryError;
-use keydo_core::action::KeymapValidationError;
+use keydo_core::action::registry::ActionRegistryError;
+use keydo_core::action::registry::KeymapValidationError;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::GlobalConfig;
 use keydo_core::extensions::GlobalExtensions;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
-use keydo_core::plugin::MissingPluginOwner;
+use keydo_core::plugin::dispatcher::MissingPluginOwner;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::watch::FileWatcher;
@@ -227,9 +227,9 @@ impl Drop for ConnectionGuard {
 }
 
 pub struct Keydo {
-    plugins: keydo_core::plugin::PluginRegistry,
+    plugins: keydo_core::plugin::dispatcher::PluginRegistry,
     config: Arc<GlobalConfig>,
-    actions: Arc<keydo_core::action::ActionRegistry>,
+    actions: Arc<keydo_core::action::registry::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
     logging: LoggingInfo,
     splash_factory: Option<SplashFactory>,

@@ -5,9 +5,9 @@ use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::action::Action;
-use crate::action::ActionInvocation;
-use crate::action::ActionRegistry;
+use crate::action::invocation::ActionInvocation;
 use crate::action::metadata::ActionParamsError;
+use crate::action::registry::ActionRegistry;
 use crate::action::registry::ActionRegistryError;
 
 #[derive(Debug, Snafu)]

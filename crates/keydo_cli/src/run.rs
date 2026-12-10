@@ -13,7 +13,7 @@ use crossterm::event::read;
 use crossterm::execute;
 use crossterm::style::Print;
 use futures::StreamExt;
-use keydo_core::action::ActionRequest;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;

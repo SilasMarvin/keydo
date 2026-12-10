@@ -28,7 +28,7 @@ use snafu::location;
 use super::pending_keys::KeyOutcome;
 use super::pending_keys::PendingKeys;
 use super::pending_keys::PendingKeysSnapshot;
-use crate::action::WidgetDispatch;
+use crate::action::registry::WidgetDispatch;
 use crate::attachment::AnyAttachment;
 use crate::attachment::Attached;
 use crate::attachment::Attachment;
@@ -1698,7 +1698,7 @@ mod tests {
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
     use crate::live_config::LiveConfig;
-    use crate::mode::register_mode;
+    use crate::register_mode;
     use crate::runtime::GlobalRuntime;
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
@@ -1731,24 +1731,24 @@ mod tests {
     impl Focusable for OtherWidget {}
 
     struct OtherWidgetMode;
-    register_mode! {
-        OtherWidgetMode {
-            const ID: &'static str = OTHER_WIDGET_MODE_ID;
-            const TITLE: &'static str = "Other";
-            const DESCRIPTION: &'static str = "Mode tied to a different widget type.";
-            type Widget = OtherWidget;
-        }
+    impl crate::mode::Mode for OtherWidgetMode {
+        const ID: &'static str = OTHER_WIDGET_MODE_ID;
+        const TITLE: &'static str = "Other";
+        const DESCRIPTION: &'static str = "Mode tied to a different widget type.";
+        type Widget = OtherWidget;
     }
 
+    register_mode!(OtherWidgetMode);
+
     struct OtherWidgetAltMode;
-    register_mode! {
-        OtherWidgetAltMode {
-            const ID: &'static str = OTHER_WIDGET_ALT_MODE_ID;
-            const TITLE: &'static str = "Other";
-            const DESCRIPTION: &'static str = "Mode tied to a different widget type.";
-            type Widget = OtherWidget;
-        }
+    impl crate::mode::Mode for OtherWidgetAltMode {
+        const ID: &'static str = OTHER_WIDGET_ALT_MODE_ID;
+        const TITLE: &'static str = "Other";
+        const DESCRIPTION: &'static str = "Mode tied to a different widget type.";
+        type Widget = OtherWidget;
     }
+
+    register_mode!(OtherWidgetAltMode);
 
     #[derive(Default)]
     struct Widget2;
@@ -1770,14 +1770,14 @@ mod tests {
     const WIDGET2_MODE: &str = "test.widget2.mode";
 
     struct Widget2Mode;
-    register_mode! {
-        Widget2Mode {
-            const ID: &'static str = WIDGET2_MODE;
-            const TITLE: &'static str = "Other";
-            const DESCRIPTION: &'static str = "Filler.";
-            type Widget = Widget2;
-        }
+    impl crate::mode::Mode for Widget2Mode {
+        const ID: &'static str = WIDGET2_MODE;
+        const TITLE: &'static str = "Other";
+        const DESCRIPTION: &'static str = "Filler.";
+        type Widget = Widget2;
     }
+
+    register_mode!(Widget2Mode);
 
     /// Stands in for the runtime, which is what applies a handler's queued writes.
     fn apply_own(
@@ -1941,7 +1941,7 @@ mod tests {
         Window::new(
             100,
             40,
-            FocusEntry::in_mode(editor, OTHER_WIDGET_MODE_ID.into()),
+            FocusEntry::in_mode(editor, ModeId::new(OTHER_WIDGET_MODE_ID)),
             Arc::new(NoopDispatchSink),
             None,
             None,
@@ -2331,14 +2331,14 @@ mod tests {
     }
 
     struct FocusProbeMode;
-    register_mode! {
-        FocusProbeMode {
-            const ID: &'static str = "test.window.focus_probe.mode";
-            const TITLE: &'static str = "Probe";
-            const DESCRIPTION: &'static str = "Filler.";
-            type Widget = FocusProbe;
-        }
+    impl crate::mode::Mode for FocusProbeMode {
+        const ID: &'static str = "test.window.focus_probe.mode";
+        const TITLE: &'static str = "Probe";
+        const DESCRIPTION: &'static str = "Filler.";
+        type Widget = FocusProbe;
     }
+
+    register_mode!(FocusProbeMode);
 
     /// A main widget that counts how often it is asked where its cursor is.
     struct CursorAsked(Arc<AtomicUsize>);
@@ -2375,7 +2375,7 @@ mod tests {
     #[test]
     fn placing_a_floating_widget_finds_the_cursor_only_if_one_beneath_it_asks() {
         let asked = Arc::new(AtomicUsize::new(0));
-        let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), "test.cursor".into());
+        let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), ModeId::new("test.cursor"));
         let mut window =
             Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None, test_env());
         let probe = || {
@@ -2399,7 +2399,7 @@ mod tests {
     #[test]
     fn a_call_lays_its_window_out_once_however_often_it_asks() {
         let asked = Arc::new(AtomicUsize::new(0));
-        let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), "test.cursor".into());
+        let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), ModeId::new("test.cursor"));
         let mut window =
             Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None, test_env());
         let at_the_cursor = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(AtTheCursor));
@@ -2497,7 +2497,10 @@ mod tests {
         let widget_id = attach_render_only(&mut window, &Told::default());
 
         let focus_id = window.main_focus_id();
-        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::SetMode { focus_id, mode: ModeId::new(OTHER_WIDGET_ALT_MODE_ID) },
+        );
 
         assert!(!window.floating_widgets.contains_key(&widget_id));
         assert!(window.attachments.is_empty());
@@ -2533,7 +2536,7 @@ mod tests {
     ) -> (WidgetId, ToldArea, bool) {
         let told = ToldArea::default();
         let widget_id = WidgetId::fresh();
-        let attached = Attached::floating(host, WIDGET2_MODE.into(), lifetime, widget_id);
+        let attached = Attached::floating(host, ModeId::new(WIDGET2_MODE), lifetime, widget_id);
         let probe = HostArea { host: host.widget_id(), told: Arc::clone(&told) };
         let entry = FloatingRenderOnlyEntry::new(probe);
         let mounted = window.attach_floating(attached, FloatingEntry::RenderOnly(entry), z_index);
@@ -2584,7 +2587,7 @@ mod tests {
         let host = mount_floating(&mut window);
         let widget_id = WidgetId::fresh();
         let attached =
-            Attached::floating(host, WIDGET2_MODE.into(), Lifetime::UntilDetached, widget_id);
+            Attached::floating(host, ModeId::new(WIDGET2_MODE), Lifetime::UntilDetached, widget_id);
         let entry = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
 
         assert!(!window.attach_floating(attached, entry.into(), 11));
@@ -2598,7 +2601,10 @@ mod tests {
         let (child, _, _) = attach_to_float(&mut window, host, 11, Lifetime::UntilDetached);
 
         let focus_id = window.main_focus_id();
-        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::SetMode { focus_id, mode: ModeId::new(OTHER_WIDGET_ALT_MODE_ID) },
+        );
 
         assert!(!is_mounted(&window, host));
         assert!(!window.floating_widgets.contains_key(&child));
@@ -2691,7 +2697,10 @@ mod tests {
         let floating = mount_floating(&mut window);
         let focus_id = window.main_focus_id();
 
-        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::PushMode { focus_id, mode: ModeId::new(OTHER_WIDGET_ALT_MODE_ID) },
+        );
         assert!(is_mounted(&window, floating));
         assert!(live_floating_ids(&window).is_empty());
 
@@ -2705,7 +2714,10 @@ mod tests {
         let floating = mount_floating(&mut window);
 
         let focus_id = window.main_focus_id();
-        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::SetMode { focus_id, mode: ModeId::new(OTHER_WIDGET_ALT_MODE_ID) },
+        );
 
         assert!(!is_mounted(&window, floating));
         assert!(!window.is_attached_widget(floating));
@@ -2777,7 +2789,7 @@ mod tests {
         let attached = Attached::state(
             AttachmentId::next(),
             floating,
-            WIDGET2_MODE.into(),
+            ModeId::new(WIDGET2_MODE),
             Lifetime::UntilDetached,
             Tally(0),
         );
@@ -2852,10 +2864,16 @@ mod tests {
     fn a_state_attached_in_a_mode_survives_a_push_and_comes_off_when_its_mode_is_popped() {
         let mut window = make_window();
         let focus_id = window.main_focus_id();
-        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::PushMode { focus_id, mode: ModeId::new(OTHER_WIDGET_ALT_MODE_ID) },
+        );
         let id = attach_tally(&mut window, Lifetime::WhileInMode);
 
-        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::PushMode { focus_id, mode: ModeId::new(OTHER_WIDGET_MODE_ID) },
+        );
         assert!(is_attached(&window, id), "a pushed mode quiets it");
         assert!(live_ids(&window).is_empty());
 
@@ -2872,13 +2890,16 @@ mod tests {
         let mut window = make_window();
         let focus_id = window.main_focus_id();
         let paused = attach_tally(&mut window, Lifetime::WhileInMode);
-        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::PushMode { focus_id, mode: ModeId::new(OTHER_WIDGET_ALT_MODE_ID) },
+        );
 
-        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_MODE_ID.into() });
+        apply(&mut window, WindowOp::SetMode { focus_id, mode: ModeId::new(OTHER_WIDGET_MODE_ID) });
         assert!(!is_attached(&window, paused), "a set back to its mode does not revive it");
 
         let live = attach_tally(&mut window, Lifetime::WhileInMode);
-        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_MODE_ID.into() });
+        apply(&mut window, WindowOp::SetMode { focus_id, mode: ModeId::new(OTHER_WIDGET_MODE_ID) });
         assert!(!is_attached(&window, live));
         assert_eq!(window.detached_states.len(), 2);
     }
@@ -2912,7 +2933,10 @@ mod tests {
         assert!(window.attach(attached));
 
         let focus_id = host.id;
-        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(
+            &mut window,
+            WindowOp::SetMode { focus_id, mode: ModeId::new(OTHER_WIDGET_ALT_MODE_ID) },
+        );
         assert_eq!(live_ids(&window), vec![id]);
 
         apply(&mut window, WindowOp::RemoveWidget { widget_id: docked });
@@ -2924,7 +2948,7 @@ mod tests {
     fn only_a_mode_bound_attachment_is_dropped_for_a_host_that_has_changed_mode() {
         let mut window = make_window();
         let host = window.main_widget_info();
-        window.set_mode_for(host.id, OTHER_WIDGET_ALT_MODE_ID.into()).unwrap();
+        window.set_mode_for(host.id, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
 
         let attach = |lifetime| {
             Attached::state(AttachmentId::next(), host.id, host.mode, lifetime, Tally(0))
@@ -3022,14 +3046,14 @@ mod tests {
     const QUEUEING_MODE: &str = "test.window.queueing.mode";
 
     struct QueueingWidgetMode;
-    register_mode! {
-        QueueingWidgetMode {
-            const ID: &'static str = QUEUEING_MODE;
-            const TITLE: &'static str = "Queueing";
-            const DESCRIPTION: &'static str = "Mode for the op-queueing test widget.";
-            type Widget = QueueingWidget;
-        }
+    impl crate::mode::Mode for QueueingWidgetMode {
+        const ID: &'static str = QUEUEING_MODE;
+        const TITLE: &'static str = "Queueing";
+        const DESCRIPTION: &'static str = "Mode for the op-queueing test widget.";
+        type Widget = QueueingWidget;
     }
+
+    register_mode!(QueueingWidgetMode);
 
     /// A listener that always fails, standing in for any handler that returns
     /// `Err` after the input phase has already queued its ops.

@@ -251,7 +251,7 @@ mod test {
 
     use super::*;
     use crate::action::ActionId;
-    use crate::action::ActionInvocation;
+    use crate::action::invocation::ActionInvocation;
     use crate::keymap::ParamsSource;
 
     fn chord(c: char) -> KeyChord {

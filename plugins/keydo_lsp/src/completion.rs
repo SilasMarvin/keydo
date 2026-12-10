@@ -27,9 +27,9 @@ use gen_lsp_types::Range;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
@@ -38,11 +38,12 @@ use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
+use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
-use keydo_core::mode::register_mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
+use keydo_core::register_mode;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use keydo_core::window::handle::ActiveHandle;
@@ -71,14 +72,14 @@ use crate::wire::position::char_to_position;
 /// The list's own mode, whose few bindings lie over the editor's while the list is up.
 pub struct CompletionList;
 
-register_mode! {
-    CompletionList {
-        const ID: &'static str = "keydo_lsp.completion_list";
-        const TITLE: &'static str = "Completing";
-        const DESCRIPTION: &'static str = "Choosing from a completion list.";
-        type Widget = panel::CompletionPanel;
-    }
+impl Mode for CompletionList {
+    const ID: &'static str = "keydo_lsp.completion_list";
+    const TITLE: &'static str = "Completing";
+    const DESCRIPTION: &'static str = "Choosing from a completion list.";
+    type Widget = panel::CompletionPanel;
 }
+
+register_mode!(CompletionList);
 
 /// The list chose an item whose documentation its server sends on request.
 pub(crate) struct CompletionDocsWanted;
