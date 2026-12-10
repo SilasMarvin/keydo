@@ -33,7 +33,7 @@ pub fn build_regex(pattern: &str) -> Option<RopeRegex> {
         return None;
     }
     let smart_case = !pattern.chars().any(|c| c.is_uppercase());
-    let options = RegexOptions { case_insensitive: smart_case, ..RegexOptions::default() };
+    let options = RegexOptions::default().case_insensitive(smart_case);
     RopeRegex::with_options(pattern, options).ok()
 }
 

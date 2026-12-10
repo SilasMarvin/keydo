@@ -45,7 +45,13 @@ pub enum LaunchMode {
     NewPane,
 }
 
-pub trait CommandExt {
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for Command {}
+
+pub trait CommandExt: sealed::Sealed {
     /// Injects Keydo runtime context into the command's environment.
     ///
     /// This always overwrites `KEYDO_SERVER_ID`, `KEYDO_WINDOW_ID`, `KEYDO_ORIGIN_WINDOW_ID`,

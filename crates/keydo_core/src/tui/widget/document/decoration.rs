@@ -3,9 +3,10 @@
 //!
 //! A provider is registered once (mirroring [`GlobalGutterRegistry`]) and called
 //! synchronously while a frame is painted, told where the view sits. It reads state from
-//! per-scope [`Extensions`] bags and emits declarative items into a [`DecorationSink`], in
-//! **buffer coordinates** (doc line / char index). Decorations only paint: anything that takes
-//! room on screen is a [`LayoutProvider`](super::layout::LayoutProvider) instead.
+//! per-scope [`Extensions`](crate::extensions::Extensions) bags and emits declarative items into a
+//! [`DecorationSink`], in **buffer coordinates** (doc line / char index). Decorations only paint:
+//! anything that takes room on screen is a [`LayoutProvider`](super::layout::LayoutProvider)
+//! instead.
 //!
 //! Providers only add; none reads another's output. Overlaps resolve by `priority` at
 //! lowering.

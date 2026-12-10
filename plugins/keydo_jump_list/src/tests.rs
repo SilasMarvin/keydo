@@ -82,7 +82,7 @@ fn go_to(stage: &mut Stage, here: Location, id: JumpId) -> Option<Location> {
 }
 
 fn selection(stage: &mut Stage) -> Selection {
-    stage.act(|editor: &mut Editor, _| editor.document.selection().clone())
+    stage.act(|editor: &mut Editor, _| editor.document().selection().clone())
 }
 
 fn insert(stage: &Stage, buffer: BufferId, pos: usize, text: &str) {
@@ -242,7 +242,7 @@ fn a_closed_window_leaves_no_marks_behind() {
     let mut stage = stage("one\ntwo\n");
     let shown = stage.buffer().id();
     push(&mut stage, at(shown, 4));
-    let window = stage.window().id;
+    let window = stage.window().id();
 
     stage
         .handle_windowless(|ctx: &mut CtxMut<'_, Global>| {
@@ -433,6 +433,6 @@ fn picking_a_jump_in_another_buffer_shows_it() {
 
     stage.handle(|ctx| JumpListPlugin.go_to_jump(&params, ctx)).expect("the jump goes");
 
-    assert_eq!(stage.window().active_buffer_id, Some(other));
+    assert_eq!(stage.window().active_buffer_id(), Some(other));
     assert_eq!(selection(&mut stage), Selection::point(6));
 }

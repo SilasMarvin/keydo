@@ -110,7 +110,7 @@ pub struct Syntax {
 
 const PARSE_TIMEOUT: Duration = Duration::from_millis(500); // half a second is pretty generous
 
-pub(crate) type Highlighter<'a> = highlighter::Highlighter<'a, 'a, Loader>;
+pub(crate) type Highlighter<'a> = highlighter::Highlighter<'a, 'a, Languages>;
 
 impl Syntax {
     pub fn new(
@@ -118,7 +118,7 @@ impl Syntax {
         language: Language,
         loader: &Loader,
     ) -> Result<Self, SyntaxError> {
-        let inner = tree_house::Syntax::new(source, language.0, PARSE_TIMEOUT, loader)
+        let inner = tree_house::Syntax::new(source, language.0, PARSE_TIMEOUT, &loader.0)
             .map_err(|e| SyntaxError::Syntax { error: e.to_string(), location: location!() })?;
         Ok(Self { inner })
     }
@@ -129,7 +129,7 @@ impl Syntax {
         loader: &'a Loader,
         range: impl RangeBounds<u32>,
     ) -> Highlighter<'a> {
-        Highlighter::new(&self.inner, source, loader, range)
+        Highlighter::new(&self.inner, source, &loader.0, range)
     }
 
     pub(crate) fn update(
@@ -139,7 +139,7 @@ impl Syntax {
         loader: &Loader,
     ) -> Result<(), SyntaxError> {
         self.inner
-            .update(new_text, PARSE_TIMEOUT, edits, loader)
+            .update(new_text, PARSE_TIMEOUT, edits, &loader.0)
             .map_err(|e| SyntaxError::Update { error: e.to_string(), location: location!() })
     }
 
@@ -222,7 +222,8 @@ impl LanguageData {
 }
 
 #[derive(Debug, Default)]
-pub struct Loader {
+/// The configured languages, as tree-house loads them.
+pub(crate) struct Languages {
     languages: Vec<LanguageData>,
     languages_by_extension: HashMap<String, Language>,
     languages_by_shebang: HashMap<String, Language>,
@@ -274,8 +275,37 @@ pub enum SyntaxConfigError {
     },
 }
 
+#[derive(Debug, Default)]
+pub struct Loader(Languages);
+
 impl Loader {
     pub fn new(config: Configuration) -> Result<Self, SyntaxLoaderError> {
+        Languages::new(config).map(Self)
+    }
+
+    pub fn language(&self, lang: Language) -> &LanguageData {
+        self.0.language(lang)
+    }
+
+    pub fn language_for_name(&self, name: impl PartialEq<String>) -> Option<Language> {
+        self.0.language_for_name(name)
+    }
+
+    pub fn language_for_match(&self, text: RopeSlice) -> Option<Language> {
+        self.0.language_for_match(text)
+    }
+
+    pub fn language_for_filename(&self, path: &Path) -> Option<Language> {
+        self.0.language_for_filename(path)
+    }
+
+    pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
+        self.0.language_for_shebang(text)
+    }
+}
+
+impl Languages {
+    fn new(config: Configuration) -> Result<Self, SyntaxLoaderError> {
         let mut languages = Vec::with_capacity(config.language.len());
         let mut languages_by_extension = HashMap::new();
         let mut languages_by_shebang = HashMap::new();
@@ -376,7 +406,7 @@ impl Loader {
     }
 }
 
-impl LanguageLoader for Loader {
+impl LanguageLoader for Languages {
     fn language_for_marker(&self, marker: InjectionLanguageMarker) -> Option<tree_house::Language> {
         let language = match marker {
             InjectionLanguageMarker::Name(name) => self.language_for_name(name),

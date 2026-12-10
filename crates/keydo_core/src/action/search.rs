@@ -1,4 +1,5 @@
 use ahash::AHashMap;
+use snafu::ResultExt;
 use snafu::Snafu;
 use tantivy::Index;
 use tantivy::ReloadPolicy;
@@ -28,9 +29,16 @@ use crate::action::registry::RegisteredAction;
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ActionSearchError {
-    #[snafu(transparent)]
+    #[snafu(display("The action search index failed"))]
     #[non_exhaustive]
-    Tantivy { source: tantivy::TantivyError },
+    Index {
+        #[snafu(source(from(tantivy::TantivyError, boxed)))]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+}
+
+fn boxed(error: tantivy::TantivyError) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(error)
 }
 
 const ID_LEN_FIELD_NAME: &str = "id_len";
@@ -41,6 +49,7 @@ const BOOST_ID_SHORT_RAW_FUZZY: f32 = 6.0;
 const BOOST_ID_TOKEN_PREFIX: f32 = 12.0;
 const BOOST_CONTENT: f32 = 1.0;
 
+#[non_exhaustive]
 pub struct ActionSearchResult<'a> {
     pub action: &'a RegisteredAction,
     pub score: f32,
@@ -145,7 +154,7 @@ impl ActionSearch {
             .filter(LowerCaser)
             .build(),
         );
-        let mut writer = index.writer(15_000_000)?;
+        let mut writer = index.writer(15_000_000).context(IndexSnafu)?;
 
         for action in actions.values() {
             if !action.searchable {
@@ -158,24 +167,30 @@ impl ActionSearch {
             let full_help: &str = action.args_help.full.as_deref().unwrap_or("");
             let short_id = action.id.0.rsplit('.').next().unwrap_or(action.id.0);
 
-            writer.add_document(doc!(
-                id_text_field => action.id.0,
-                id_raw_field => action.id.0,
-                id_short_raw_field => short_id,
-                id_short_ngram_field => short_id,
-                id_len_field => action.id.0.len() as u64,
-                title_field => title,
-                desc_field => description,
-                category_field => category,
-                usage_field => usage,
-                full_help_field => full_help,
-            ))?;
+            writer
+                .add_document(doc!(
+                    id_text_field => action.id.0,
+                    id_raw_field => action.id.0,
+                    id_short_raw_field => short_id,
+                    id_short_ngram_field => short_id,
+                    id_len_field => action.id.0.len() as u64,
+                    title_field => title,
+                    desc_field => description,
+                    category_field => category,
+                    usage_field => usage,
+                    full_help_field => full_help,
+                ))
+                .context(IndexSnafu)?;
         }
 
-        writer.commit()?;
+        writer.commit().context(IndexSnafu)?;
 
-        let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        reader.reload()?;
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .context(IndexSnafu)?;
+        reader.reload().context(IndexSnafu)?;
 
         let mut query_parser = tantivy::query::QueryParser::for_index(
             &index,
@@ -293,28 +308,30 @@ impl ActionSearch {
         let query_l = query.to_lowercase();
         let query_dismax = self.build_query(&query_l);
 
-        let top_docs = searcher.search(
-            &query_dismax,
-            &TopDocs::with_limit(limit.max(10)).tweak_score(
-                move |segment: &tantivy::SegmentReader| {
-                    let len_reader = segment
-                        .fast_fields()
-                        .u64(ID_LEN_FIELD_NAME)
-                        .expect("id_len fast field must exist")
-                        .first_or_default_col(0);
-                    move |doc: tantivy::DocId, score: f32| {
-                        // Shorter ids get a tiny bonus to break near-ties deterministically.
-                        let len = len_reader.get_val(doc);
-                        score + 1.0 / (1.0 + len as f32)
-                    }
-                },
-            ),
-        )?;
+        let top_docs = searcher
+            .search(
+                &query_dismax,
+                &TopDocs::with_limit(limit.max(10)).tweak_score(
+                    move |segment: &tantivy::SegmentReader| {
+                        let len_reader = segment
+                            .fast_fields()
+                            .u64(ID_LEN_FIELD_NAME)
+                            .expect("id_len fast field must exist")
+                            .first_or_default_col(0);
+                        move |doc: tantivy::DocId, score: f32| {
+                            // Shorter ids get a tiny bonus to break near-ties deterministically.
+                            let len = len_reader.get_val(doc);
+                            score + 1.0 / (1.0 + len as f32)
+                        }
+                    },
+                ),
+            )
+            .context(IndexSnafu)?;
 
         let mut results = Vec::with_capacity(top_docs.len());
 
         for (score, addr) in top_docs {
-            let doc: tantivy::TantivyDocument = searcher.doc(addr)?;
+            let doc: tantivy::TantivyDocument = searcher.doc(addr).context(IndexSnafu)?;
             let Some(id_value) = doc.get_first(self.id_raw_field) else { continue };
             let Some(id_text) = id_value.as_str() else { continue };
 

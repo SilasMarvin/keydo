@@ -25,7 +25,7 @@ pub trait MarkNamespace: Any + Send + Sync {
     }
 }
 
-/// Identifies a namespace within one [`MarkStore`], for attribution and caps.
+/// Identifies a namespace within one [`MarkStore`](store::MarkStore), for attribution and caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NamespaceId(u16);
 
@@ -87,6 +87,7 @@ impl MarkFlags {
 
 /// What every positional query yields: owned, so no borrow escapes into tree storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Mark {
     pub id: MarkId,
     pub range: Range,
@@ -131,6 +132,7 @@ impl Default for MarkOptions {
 /// Pre-edit position of a mark whose mapping through an edit was lossy, captured so undo and
 /// redo can put it back exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SalvageEntry {
     pub id: MarkId,
     pub range: Range,
@@ -142,6 +144,7 @@ pub struct SalvageEntry {
 /// Salvage for one revision. Two-sided because undo is itself an edit: the inversion's
 /// deletions destroy positions exactly as the forward transaction's do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RevisionSalvage {
     /// Captured applying the forward transaction; replayed on undo.
     pub undo: Vec<SalvageEntry>,

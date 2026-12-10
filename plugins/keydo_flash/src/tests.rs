@@ -86,7 +86,7 @@ fn jump(stage: &mut Stage, label: &str, behaviour: Movement) {
 
 fn selection(stage: &mut Stage) -> (usize, usize) {
     stage.act(|editor: &mut Editor, _| {
-        let primary = editor.document.selection().primary();
+        let primary = editor.document().selection().primary();
         (primary.anchor, primary.head)
     })
 }

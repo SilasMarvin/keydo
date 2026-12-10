@@ -649,7 +649,7 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     }
 
     pub fn active_buffer_id(self) -> Option<BufferId> {
-        self.window().active_buffer_id
+        self.window().active_buffer_id()
     }
 
     /// This window's workspace root: its file's, or [`Ctx::cwd`] when it shows none.

@@ -91,7 +91,7 @@ impl Session {
     ) -> ClaimFlow {
         let flow = self.read(editor, ctx, chord, behaviour);
         if flow == ClaimFlow::Release {
-            editor.document.extensions_mut().remove::<Labels>();
+            editor.document_mut().extensions_mut().remove::<Labels>();
         }
         flow
     }
@@ -107,7 +107,7 @@ impl Session {
             return ClaimFlow::Release;
         };
         // The words are not where they were once the text has changed.
-        let moved = editor.document.buffer.read().history().mutation_epoch() != self.epoch;
+        let moved = editor.document().buffer().read().history().mutation_epoch() != self.epoch;
         if moved || !chord.modifiers.is_empty() {
             return ClaimFlow::Release;
         }
@@ -137,7 +137,7 @@ fn go_to(
     let selection = match behaviour {
         Movement::Move => Selection::single(word.start, word.end),
         Movement::Extend => {
-            let primary = editor.document.selection().primary();
+            let primary = editor.document().selection().primary();
             if word.start >= primary.from() {
                 Selection::single(primary.from(), word.end)
             } else {

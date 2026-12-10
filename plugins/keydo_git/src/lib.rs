@@ -13,11 +13,11 @@ mod state;
 mod statusline;
 mod toggle;
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::thread;
 
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::BufferEdited;
 use keydo_core::buffer::events::BufferFocused;
@@ -135,10 +135,8 @@ impl GitPlugin {
         };
         let path = {
             let buffer = buffer_arc.read();
-            match buffer.source() {
-                BufferSource::File { path, .. } => path.clone(),
-                BufferSource::Memory { .. } => return Ok(()),
-            }
+            let Some(path) = buffer.source().path() else { return Ok(()) };
+            path.to_path_buf()
         };
 
         let branch_id = *buffer_id;
@@ -249,10 +247,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     };
     let (path, rope) = {
         let mut buffer = buffer_arc.write();
-        let path = match buffer.source() {
-            BufferSource::File { path, .. } => path.clone(),
-            BufferSource::Memory { .. } => return,
-        };
+        let Some(path) = buffer.source().path().map(Path::to_path_buf) else { return };
         let job = buffer.extensions_mut().get_or_default::<DiffJob>();
         if job.in_flight {
             job.dirty = true;
@@ -292,10 +287,7 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     };
     let path = {
         let mut buffer = buffer_arc.write();
-        let path = match buffer.source() {
-            BufferSource::File { path, .. } => path.clone(),
-            BufferSource::Memory { .. } => return,
-        };
+        let Some(path) = buffer.source().path().map(Path::to_path_buf) else { return };
         let job = buffer.extensions_mut().get_or_default::<BlameJob>();
         if job.in_flight {
             job.dirty = true;

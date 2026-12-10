@@ -56,9 +56,9 @@ impl Session {
         ctx: Ctx<'_, InWindow>,
     ) -> Option<Arc<Self>> {
         let session = {
-            let laid = editor.document.laid(area, Some(mode), ctx);
+            let laid = editor.document().laid(area, Some(mode), ctx);
             let text = laid.text();
-            let cursor = editor.document.selection().primary().cursor(text);
+            let cursor = editor.document().selection().primary().cursor(text);
             let targets = labels::targets(text, &laid.shown(), cursor);
             if targets.is_empty() {
                 return None;
@@ -66,7 +66,7 @@ impl Session {
             let epoch = laid.buffer().history().mutation_epoch();
             Arc::new(Self { epoch, targets, first: OnceLock::new() })
         };
-        editor.document.extensions_mut().insert(Labels(Arc::downgrade(&session)));
+        editor.document_mut().extensions_mut().insert(Labels(Arc::downgrade(&session)));
         Some(session)
     }
 

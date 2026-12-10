@@ -842,8 +842,8 @@ impl LspPlugin {
 
     /// The buffer `editor` shows, and where its primary selection is in it.
     fn selected_in(editor: &Editor) -> (BufferId, Selected) {
-        let selection = editor.document.selection();
-        let buffer = editor.document.buffer.read();
+        let selection = editor.document().selection();
+        let buffer = editor.document().buffer().read();
         let text = buffer.rope().slice(..);
         let primary = selection.primary();
         let offset = primary.cursor(text);
@@ -1537,9 +1537,9 @@ mod tests {
         let moving = buffers.under(Path::new("/work/src"));
         stage.handle_windowless(|ctx| plugin.reopen_renamed(Path::new("/work/lib"), &moving, ctx));
 
-        let path_of = |buffer_id| match &buffers.get(buffer_id).expect("open").read().source() {
-            BufferSource::File { path, .. } => path.clone(),
-            BufferSource::Memory { .. } => unreachable!("a file buffer"),
+        let path_of = |buffer_id| {
+            let buffer = buffers.get(buffer_id).expect("open");
+            buffer.read().source().path().expect("a file buffer").to_path_buf()
         };
         assert_eq!(path_of(code.id()), PathBuf::from("/work/lib/main.rs"));
         assert_eq!(path_of(notes.id()), PathBuf::from("/work/lib/docs/notes.txt"), "no server");

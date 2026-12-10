@@ -1031,16 +1031,10 @@ mod test {
         let r = Rope::from_str("This\nString\n\ncontains multiple\nlines");
         let s = r.slice(..);
 
-        let start_of_line = RopeRegex::with_options(
-            r"^",
-            RegexOptions { multi_line: true, ..RegexOptions::default() },
-        )
-        .unwrap();
-        let end_of_line = RopeRegex::with_options(
-            r"$",
-            RegexOptions { multi_line: true, ..RegexOptions::default() },
-        )
-        .unwrap();
+        let start_of_line =
+            RopeRegex::with_options(r"^", RegexOptions::default().multi_line(true)).unwrap();
+        let end_of_line =
+            RopeRegex::with_options(r"$", RegexOptions::default().multi_line(true)).unwrap();
 
         // line without ending
         assert_eq!(
@@ -1072,11 +1066,8 @@ mod test {
             select_on_matches(
                 s,
                 &Selection::single(0, s.len_chars()),
-                &RopeRegex::with_options(
-                    r"^[a-z ]*$",
-                    RegexOptions { multi_line: true, ..RegexOptions::default() }
-                )
-                .unwrap()
+                &RopeRegex::with_options(r"^[a-z ]*$", RegexOptions::default().multi_line(true))
+                    .unwrap()
             ),
             Some(Selection::new(
                 smallvec![Range::point(12), Range::new(13, 30), Range::new(31, 36)],

@@ -9,7 +9,7 @@
 //! Instead the `DocumentFormatter` starts at the last "checkpoint" (usually a linebreak)
 //! called a "block" and the caller must advance it as needed.
 //!
-//! This is pretty much a 1:1 copy of https://github.com/helix-editor/helix/blob/master/helix-core/src/doc_formatter.rs
+//! This is pretty much a 1:1 copy of <https://github.com/helix-editor/helix/blob/master/helix-core/src/doc_formatter.rs>
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -64,6 +64,7 @@ impl GraphemeSource {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FormattedGrapheme<'a> {
     pub raw: Grapheme<'a>,
     pub source: GraphemeSource,

@@ -584,11 +584,11 @@ mod test {
         install_default_keymap(&mut keymaps);
 
         let layer = &keymaps.layers()[0];
-        assert_eq!(layer.priority, DEFAULT_LAYER_PRIORITY);
-        assert!(!layer.bindings.is_empty());
+        assert_eq!(layer.priority(), DEFAULT_LAYER_PRIORITY);
+        assert!(!layer.bindings().is_empty());
 
         let mut seen = std::collections::HashSet::new();
-        for binding in &layer.bindings {
+        for binding in layer.bindings() {
             assert!(
                 seen.insert((binding.scope, format!("{:?}", binding.sequence))),
                 "duplicate binding for {:?} in {:?}",

@@ -16,6 +16,7 @@ pub mod input;
 pub mod keymap;
 pub mod line_ending;
 pub mod live_config;
+#[doc(hidden)]
 pub mod logging;
 pub mod mark;
 pub mod mode;

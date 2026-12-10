@@ -19,7 +19,7 @@ use crate::window::WindowId;
 /// all reads are O(1) and there is no separate id→index map to maintain.
 ///
 /// Outside the crate it only names a revision to compare against; edits are stamped with
-/// [`EditorView::prepare`].
+/// [`EditorView::prepare`](crate::tui::widget::editor::movement::EditorView::prepare).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RevisionId(usize);
 

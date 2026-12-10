@@ -209,12 +209,8 @@ fn build_editor() -> Result<Keydo, Error> {
             let buffer_id = ctx.active_buffer_id().context("Getting active buffer id")?;
             let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
             let buffer = buffer_arc.read();
-            let name = match buffer.source() {
-                BufferSource::File { path, .. } => {
-                    path.to_str().context("Invalid path")?.to_string()
-                }
-                BufferSource::Memory { .. } => return Ok(()),
-            };
+            let Some(path) = buffer.source().path() else { return Ok(()) };
+            let name = path.to_str().context("Invalid path")?.to_string();
             keydo_clipboard::write_to_system_clipboard(
                 name,
                 ctx,

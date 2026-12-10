@@ -58,8 +58,8 @@ impl EditorMovement for NoopEditorMovement {
 }
 
 pub struct Editor {
-    pub document: Document,
-    pub movement: Box<dyn EditorMovement>,
+    pub(crate) document: Document,
+    pub(crate) movement: Box<dyn EditorMovement>,
     coalesce_state: Option<CoalesceState>,
     /// The window this editor is in, named on every edit it applies.
     window: WindowId,
@@ -80,6 +80,22 @@ struct CoalesceState {
 }
 
 impl Editor {
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.document
+    }
+
+    pub fn movement(&self) -> &dyn EditorMovement {
+        self.movement.as_ref()
+    }
+
+    pub fn movement_mut(&mut self) -> &mut dyn EditorMovement {
+        self.movement.as_mut()
+    }
+
     /// The name of the language its buffer is written in, as languages are configured.
     pub fn language_name(&self) -> Option<String> {
         let buffer = self.document.buffer.read();

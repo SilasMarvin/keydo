@@ -339,7 +339,7 @@ fn a_picker_asks_for_nothing_until_it_is_shown_and_then_asks_its_own_window() {
     let (dispatch, Sent { refreshes, .. }) = sending();
     let (mut picker, _) = Picker::new(config(), None, None, dispatch);
     let mut stage = stage();
-    let window = stage.window().id;
+    let window = stage.window().id();
 
     picker.replace_items(items(&[(1, "a"), (2, "b")]), |item| item.id);
     assert!(refreshes.try_recv().is_err(), "it is not shown yet");

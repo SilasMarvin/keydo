@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
 use keydo_core::context::Ctx;
 use keydo_core::input::TextIntent;
@@ -96,7 +97,7 @@ fn text(stage: &Stage) -> String {
 /// The editor's selection, as `(anchor, head)` pairs.
 fn selected(stage: &mut Stage) -> Vec<(usize, usize)> {
     on_editor(stage, |editor, _| {
-        editor.document.selection().iter().map(|range| (range.anchor, range.head)).collect()
+        editor.document().selection().iter().map(|range| (range.anchor, range.head)).collect()
     })
 }
 

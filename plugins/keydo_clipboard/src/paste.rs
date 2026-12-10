@@ -237,10 +237,10 @@ fn paste(
     runtime: &GlobalRuntime,
 ) {
     let transaction = {
-        let buffer = editor.document.buffer.read();
+        let buffer = editor.document().buffer().read();
         plan(
             buffer.rope(),
-            editor.document.selection(),
+            editor.document().selection(),
             values,
             linewise,
             placement,

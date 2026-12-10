@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -84,8 +83,8 @@ pub struct CursorReadout {
 /// describes the window's document, so the readout should hold steady while a
 /// picker or palette has focus.
 pub fn cursor_readout(ctx: Ctx<'_, InWindow>) -> Option<CursorReadout> {
-    let location = ctx.read_main::<Editor>()?.document.cursor_location();
-    let CursorLocation { coords, last_content_line } = location;
+    let location = ctx.read_main::<Editor>()?.document().cursor_location();
+    let CursorLocation { coords, last_content_line, .. } = location;
 
     Some(CursorReadout {
         row: coords.row + 1,
@@ -115,12 +114,9 @@ pub fn file_name_text(ctx: Ctx<'_, InWindow>) -> Option<String> {
     let buffer_id = ctx.active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
-    let name = match buffer.source() {
-        BufferSource::File { path, .. } => {
-            let root = ctx.active_root();
-            path.strip_prefix(root).unwrap_or(path).display().to_string()
-        }
-        BufferSource::Memory { name } => name.clone(),
+    let name = match buffer.source().path() {
+        Some(path) => path.strip_prefix(ctx.active_root()).unwrap_or(path).display().to_string(),
+        None => buffer.source().display_name().into_owned(),
     };
     Some(name)
 }

@@ -15,6 +15,7 @@ use crate::plugin::wrapper::RunnablePlugin;
 /// One offending entry returned by [`PluginRegistry::new`] when a registered
 /// `ActionKind::Plugin` action's owner plugin isn't in the loaded set.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct MissingPluginOwner {
     pub action_id: ActionId,
     pub type_id: TypeId,

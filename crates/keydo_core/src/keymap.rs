@@ -52,7 +52,7 @@ pub struct KeyChord {
     pub modifiers: KeyModifiers,
 }
 
-/// The inverse of [`parse_key_chord`]: `Ctrl+Alt+x`, `PageUp`, `g`.
+/// The inverse of parsing a chord: `Ctrl+Alt+x`, `PageUp`, `g`.
 impl std::fmt::Display for KeyChord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (modifier, name) in [
@@ -410,10 +410,18 @@ impl<A: Attachment> ScopeOf for A {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Binding {
     pub scope: KeyScope,
     pub sequence: KeySequence,
     pub invocation: BindingInvocation,
+}
+
+impl Binding {
+    #[doc(hidden)]
+    pub fn new(scope: KeyScope, sequence: KeySequence, invocation: BindingInvocation) -> Self {
+        Self { scope, sequence, invocation }
+    }
 }
 
 #[derive(Clone)]
@@ -469,13 +477,14 @@ impl ParamsSource {
 
 #[derive(Debug, Clone)]
 pub struct KeymapLayer {
-    pub id: LayerId,
-    pub priority: i32,
+    pub(crate) id: LayerId,
+    pub(crate) priority: i32,
     pub(crate) ordinal: u64,
-    pub bindings: Vec<Binding>,
+    pub(crate) bindings: Vec<Binding>,
 }
 
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum KeymapMatch<'a> {
     NoMatch,
     Prefix,
@@ -667,6 +676,23 @@ where
 }
 
 impl KeymapLayer {
+    pub fn id(&self) -> &LayerId {
+        &self.id
+    }
+
+    pub fn priority(&self) -> i32 {
+        self.priority
+    }
+
+    pub fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    #[doc(hidden)]
+    pub fn push_binding(&mut self, binding: Binding) {
+        self.bindings.push(binding);
+    }
+
     pub fn bind<M: BindingScope>(&mut self) -> KeyBindingBuilder<'_, M> {
         KeyBindingBuilder { layer: self, _marker: std::marker::PhantomData }
     }

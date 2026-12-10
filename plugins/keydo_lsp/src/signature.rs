@@ -609,7 +609,7 @@ mod tests {
         let mut serving = Serving::new(text);
         let caps = Capabilities { signature_help: true, ..Capabilities::default() };
         serving.plugged.plugin().capabilities.insert(serving.server.clone(), caps);
-        let window_id = serving.stage.window().id;
+        let window_id = serving.stage.window().id();
         serving.deliver::<BufferOpened>(serving.buffer_id());
         serving.deliver::<WindowOpened>(());
         move_to(&mut serving, at);
@@ -786,8 +786,8 @@ pub mod panel {
                 let main = ctx.main_widget();
                 let area = ctx.area_of(main.id())?;
                 let editor = ctx.read_main::<Editor>()?;
-                let laid = editor.document.laid(area, Some(main.mode()), ctx);
-                let cursor = editor.document.selection().primary().cursor(laid.text());
+                let laid = editor.document().laid(area, Some(main.mode()), ctx);
+                let cursor = editor.document().selection().primary().cursor(laid.text());
                 let row = |char_idx| laid.cell_of(char_idx).map(|cell| cell.y);
                 let held = self.anchor.as_ref().is_some_and(|(held, at)| {
                     held == label && row(*at).is_some_and(|at| Some(at) == row(cursor))
@@ -806,7 +806,7 @@ pub mod panel {
             let (_, at) = self.anchor.as_ref()?;
             let editor = ctx.read_main::<Editor>()?;
             let mode = Some(ctx.main_widget().mode());
-            editor.document.laid(ctx.main_area(), mode, ctx).cell_of(*at)
+            editor.document().laid(ctx.main_area(), mode, ctx).cell_of(*at)
         }
 
         /// Over the line being typed within `main`, clear of `avoid`, its text from where the

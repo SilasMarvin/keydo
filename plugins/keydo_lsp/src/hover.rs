@@ -182,8 +182,8 @@ pub mod panel {
         /// The buffer and cursor offset of the editor it is attached to, now.
         fn cursor(ctx: Ctx<'_, Of<Self>>) -> Option<(BufferId, usize)> {
             let host = ctx.host()?.typed::<Editor>()?;
-            let document = &ctx.read(host.handle())?.document;
-            let guard = document.buffer.read();
+            let document = &ctx.read(host.handle())?.document();
+            let guard = document.buffer().read();
             Some((guard.id(), document.selection().primary().cursor(guard.rope().slice(..))))
         }
 

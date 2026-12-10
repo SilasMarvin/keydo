@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -90,12 +91,14 @@ pub enum BufferRefreshError {
 const COALESCE_WINDOW: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Snafu, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EditRejected {
     /// The changes change nothing.
     #[snafu(display("the edit changes nothing"))]
     Empty,
     /// The buffer moved past the epoch the changes were measured at.
     #[snafu(display("the edit was made against epoch {base_epoch}, but the buffer is at {epoch}"))]
+    #[non_exhaustive]
     Stale { base_epoch: u64, epoch: u64 },
     /// The changes do not fit the rope.
     #[snafu(display("the edit does not fit the buffer's text"))]
@@ -165,12 +168,32 @@ pub struct LanguageState {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum BufferSource {
     File { path: PathBuf, load: FileLoad },
     Memory { name: String },
 }
 
+impl BufferSource {
+    /// The file it holds, if it holds one.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::File { path, .. } => Some(path),
+            Self::Memory { .. } => None,
+        }
+    }
+
+    /// Its file's path, or a memory buffer's name.
+    pub fn display_name(&self) -> Cow<'_, str> {
+        match self {
+            Self::File { path, .. } => path.to_string_lossy(),
+            Self::Memory { name } => Cow::Borrowed(name),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum FileLoad {
     Complete,
     Partial { line_range: Range<usize>, truncated: bool },

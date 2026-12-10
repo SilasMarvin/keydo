@@ -7,8 +7,8 @@
 //!
 //! The bag is a *mechanism*, not a single scope. Plugin state has several natural lifetimes, and
 //! the bag is co-located on the owner of each: a per-view widget
-//! ([`Document`](crate::tui::widget::document::Document)), the shared per-buffer
-//! [`Buffer`](crate::buffer::core::Buffer), and the per-window [`Window`](crate::window::Window).
+//! ([`Document`]), the shared per-buffer
+//! [`Buffer`], and the per-window [`Window`](crate::window::Window).
 //! Co-locating ties the state's lifetime to its owner (it drops when the owner drops). Document
 //! and buffer implement [`Extensible`]; a window's bag sits behind a lock, since handlers only
 //! ever hold `&Window`.
@@ -21,6 +21,9 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use parking_lot::RwLockReadGuard;
 use parking_lot::RwLockWriteGuard;
+
+use crate::buffer::core::Buffer;
+use crate::tui::widget::document::Document;
 
 /// A per-owner, type-keyed store of plugin-owned state. See the [module docs](self).
 #[derive(Default)]
@@ -71,9 +74,16 @@ impl std::fmt::Debug for Extensions {
     }
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for Document {}
+impl sealed::Sealed for Buffer {}
+
 /// An owner that carries an [`Extensions`] bag at its scope. Plugins reach the bag of whichever
 /// scope fits their state's lifetime.
-pub trait Extensible {
+pub trait Extensible: sealed::Sealed {
     fn extensions(&self) -> &Extensions;
     fn extensions_mut(&mut self) -> &mut Extensions;
 }

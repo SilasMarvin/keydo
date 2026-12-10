@@ -11,7 +11,6 @@ use keydo_core::attachment::AttachmentFlow;
 use keydo_core::attachment::AttachmentTarget;
 use keydo_core::attachment::Lifetime;
 use keydo_core::buffer::core::Buffer;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -195,9 +194,9 @@ impl Attachment for SnippetSession {
     /// Ends once the cursor leaves its tabstops, the snippet is undone, or its buffer is not shown.
     fn settle(&mut self, editor: &mut Editor, _: &mut CtxMut<'_, Of<Editor>>) -> AttachmentFlow {
         let buffer_id = self.buffer.read().id();
-        let shown = editor.document.buffer.read();
+        let shown = editor.document().buffer().read();
         let cursor = (shown.id() == buffer_id)
-            .then(|| editor.document.selection().primary().cursor(shown.rope().slice(..)));
+            .then(|| editor.document().selection().primary().cursor(shown.rope().slice(..)));
         drop(shown);
         if cursor.is_some_and(|cursor| self.holds(cursor)) {
             return AttachmentFlow::Keep;
@@ -224,14 +223,14 @@ pub fn insert(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> bool {
     let (transaction, expansion, landed) = {
-        let buffer = editor.document.buffer.read();
+        let buffer = editor.document().buffer().read();
         let len = buffer.rope().len_chars();
         let apart = changes.windows(2).all(|pair| pair[0].1 <= pair[1].0);
         let fits = changes.iter().all(|&(from, to, _)| from <= to && to <= len);
         let Some(&(start, _, _)) = changes.get(at).filter(|_| apart && fits) else {
             return false;
         };
-        let replaced = editor.document.selection().primary();
+        let replaced = editor.document().selection().primary();
         let selected = buffer.rope().slice(replaced.from()..replaced.to()).to_string();
         let expansion = expand_at(snippet, &buffer, start, &selected);
         changes[at].2 =
@@ -278,7 +277,7 @@ pub fn insert(
 
     let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let inserted = {
-        let mut buffer = editor.document.buffer.write();
+        let mut buffer = editor.document().buffer().write();
         let marks = spans.into_iter().map(|(number, span)| {
             let options = if number == order[0] { ACTIVE } else { WAITING };
             (span, options, TabstopMark { session: id, number })
@@ -286,8 +285,13 @@ pub fn insert(
         buffer.marks_mut().get_mut::<Tabstops>().extend_with(marks);
         buffer.history().current_revision()
     };
-    let session =
-        SnippetSession { id, buffer: editor.document.buffer.clone(), inserted, order, current: 0 };
+    let session = SnippetSession {
+        id,
+        buffer: editor.document().buffer().clone(),
+        inserted,
+        order,
+        current: 0,
+    };
     ctx.attach(anchor, session, Lifetime::WhileInMode);
     true
 }
@@ -304,10 +308,7 @@ fn expand_at(snippet: &Snippet, buffer: &Buffer, start: usize, selected: &str) -
     let line = rope.char_to_line(start);
     let indent: String =
         rope.line(line).chars().take_while(|char| *char == ' ' || *char == '\t').collect();
-    let path = match buffer.source() {
-        BufferSource::File { path, .. } => Some(path.as_path()),
-        BufferSource::Memory { .. } => None,
-    };
+    let path = buffer.source().path();
     snippet.expand(&indent, buffer.line_ending().as_str(), |name| {
         variable(name, rope, path, line, selected)
     })

@@ -42,7 +42,7 @@ fn save_buffer(
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    editor.document.save_buffer(ctx.dispatch().clone());
+    editor.document().save_buffer(ctx.dispatch().clone());
     Ok(WidgetActionOutcome::done())
 }
 

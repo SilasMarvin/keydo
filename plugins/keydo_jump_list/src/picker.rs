@@ -12,7 +12,6 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::core::Buffer;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -117,11 +116,9 @@ pub(crate) fn items(
 
 /// A file's path relative to `root` when it is inside it, or a memory buffer's name.
 fn name(buffer: &Buffer, root: &Path) -> String {
-    match buffer.source() {
-        BufferSource::File { path, .. } => {
-            path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned()
-        }
-        BufferSource::Memory { name } => name.clone(),
+    match buffer.source().path() {
+        Some(path) => path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned(),
+        None => buffer.source().display_name().into_owned(),
     }
 }
 

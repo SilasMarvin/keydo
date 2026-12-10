@@ -296,7 +296,7 @@ impl SearchPrompt {
         let view = self.origin_view;
         ctx.reach(self.editor, move |e| {
             e.set_selection(selection);
-            e.document.set_view(view);
+            e.document_mut().set_view(view);
         });
         ctx.remove();
         Ok(WidgetActionOutcome::done())
@@ -350,9 +350,9 @@ fn open(
     let Some(area) = ctx.area() else {
         return Ok(WidgetActionOutcome::done());
     };
-    let origin_selection = editor.document.selection().clone();
-    let origin_view = editor.document.laid(area, Some(ctx.mode()), ctx.in_window()).view();
-    let buffer_id = editor.document.buffer.read().id();
+    let origin_selection = editor.document().selection().clone();
+    let origin_view = editor.document().laid(area, Some(ctx.mode()), ctx.in_window()).view();
+    let buffer_id = editor.document().buffer().read().id();
 
     let widget = SearchPrompt::new(ctx.handle(), buffer_id, origin_selection, origin_view, mode);
     let handle =
@@ -366,7 +366,7 @@ fn open(
 /// search direction folds in the original `/` vs `?` direction so `n` always
 /// repeats the original direction and `N` reverses it.
 fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
-    let buffer = editor.document.buffer.clone();
+    let buffer = editor.document().buffer().clone();
     let guard = buffer.read();
     let Some(last) = guard.extensions().get::<LastSearch>().cloned() else {
         return;
@@ -376,7 +376,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     };
     let slice = guard.rope().slice(..);
     let search_dir = if key_forward { last.direction } else { last.direction.reverse() };
-    let primary = editor.document.selection().primary();
+    let primary = editor.document().selection().primary();
     let from = match search_dir {
         Direction::Forward => primary.to(),
         Direction::Backward => primary.from(),
@@ -388,7 +388,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
         return;
     };
     editor.set_selection(if extend {
-        editor.document.selection().clone().push(Range::new(range.start, range.end))
+        editor.document().selection().clone().push(Range::new(range.start, range.end))
     } else {
         Selection::single(range.start, range.end)
     });
@@ -418,12 +418,12 @@ fn word_bounded(escaped: &str, raw: &str) -> String {
 ///
 /// Empty ranges are skipped, and if that leaves nothing this is a no-op.
 fn search_selection(editor: &mut Editor, word_boundary: bool) {
-    let buffer = editor.document.buffer.clone();
+    let buffer = editor.document().buffer().clone();
     let pattern = {
         let guard = buffer.read();
         let slice = guard.rope().slice(..);
         let mut pieces = Vec::new();
-        for range in editor.document.selection().iter() {
+        for range in editor.document().selection().iter() {
             if range.is_empty() {
                 continue;
             }

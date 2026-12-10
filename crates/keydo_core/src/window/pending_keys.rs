@@ -36,11 +36,19 @@ use crate::term::KeyCode;
 
 /// A copy of the pending-key state at the moment it was taken.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PendingKeysSnapshot {
     /// The chord sequence that resolved; for a fired keybind, the keys that matched it.
     pub keys: Vec<KeyChord>,
     /// The count prefix typed before the sequence (`3w`).
     pub count: Option<NonZeroUsize>,
+}
+
+impl PendingKeysSnapshot {
+    #[doc(hidden)]
+    pub fn new(keys: Vec<KeyChord>, count: Option<NonZeroUsize>) -> Self {
+        Self { keys, count }
+    }
 }
 
 impl PendingKeysSnapshot {

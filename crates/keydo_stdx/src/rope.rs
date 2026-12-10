@@ -17,10 +17,23 @@ pub struct RopeRegex(meta::Regex);
 
 /// How a [`RopeRegex`] reads its pattern.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RegexOptions {
     pub case_insensitive: bool,
     /// `^` and `$` match at line starts and ends, not only the text's.
     pub multi_line: bool,
+}
+
+impl RegexOptions {
+    pub fn case_insensitive(mut self, case_insensitive: bool) -> Self {
+        self.case_insensitive = case_insensitive;
+        self
+    }
+
+    pub fn multi_line(mut self, multi_line: bool) -> Self {
+        self.multi_line = multi_line;
+        self
+    }
 }
 
 /// A pattern that is not a regular expression.
@@ -74,8 +87,14 @@ fn input(text: RopeSlice<'_>, byte_range: Range<usize>) -> RegexInput<RopeyCurso
     RegexInput::new(RopeyCursor::at(text, byte_range.start)).range(byte_range)
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl<'a> sealed::Sealed for RopeSlice<'a> {}
+
 /// Additional utility functions for [RopeSlice]
-pub trait RopeSliceExt<'a>: Sized {
+pub trait RopeSliceExt<'a>: sealed::Sealed + Sized {
     fn ends_with(self, text: &str) -> bool;
     fn starts_with(self, text: &str) -> bool;
     fn first_non_whitespace_char(self) -> Option<usize>;
@@ -802,7 +821,7 @@ mod tests {
     #[test]
     fn multi_line_anchors_match_at_each_line() {
         let text = ropey::Rope::from_str("a\nb\n");
-        let options = RegexOptions { multi_line: true, ..RegexOptions::default() };
+        let options = RegexOptions::default().multi_line(true);
         let start = RopeRegex::with_options("^", options).unwrap();
 
         let found: Vec<_> = start.find_iter(text.slice(..), 0..text.len_bytes()).collect();
@@ -813,7 +832,7 @@ mod tests {
     #[test]
     fn case_insensitive_matches_either_case() {
         let text = ropey::Rope::from_str("Hello");
-        let options = RegexOptions { case_insensitive: true, ..RegexOptions::default() };
+        let options = RegexOptions::default().case_insensitive(true);
 
         assert!(RopeRegex::with_options("hello", options).unwrap().is_match(text.slice(..), 0..5));
         assert!(!RopeRegex::new("hello").unwrap().is_match(text.slice(..), 0..5));

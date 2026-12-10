@@ -728,7 +728,7 @@ impl ServerRunner {
             )
         };
 
-        let window_id = window.id;
+        let window_id = window.id();
         self.windows.insert(
             window_id,
             WindowState { window, client, last_buffer: None, active_claim: None },
@@ -868,8 +868,7 @@ impl ServerRunner {
         if let CrosstermEvent::Resize(width, height) = term_event {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
-            window_state.window.width = width;
-            window_state.window.height = height;
+            window_state.window.set_size(width, height);
             self.process_event(
                 window_id,
                 &AnyEvent::new_in::<TerminalEvent>(
@@ -1942,7 +1941,7 @@ mod tests {
             None,
             &runner.env,
         );
-        let window_id = window.id;
+        let window_id = window.id();
         runner.windows.insert(
             window_id,
             WindowState { window, client, last_buffer: None, active_claim: None },
@@ -1973,7 +1972,7 @@ mod tests {
     async fn keys_that_fired_a_keybind_are_in_effect_until_it_returns() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let keys = PendingKeysSnapshot { keys: Vec::new(), count: NonZeroUsize::new(3) };
+        let keys = PendingKeysSnapshot::new(Vec::new(), NonZeroUsize::new(3));
 
         let mut observed = None;
         let outcome: Result<(), ()> = runner.with_keys_in_flight(window_id, keys, |runner| {
@@ -2139,11 +2138,11 @@ mod tests {
         let mut keymaps = KeymapRegistry::default();
         let layer = keymaps.push_layer(LayerId::new("test"), 0);
         for (keys, counter) in editor_keys {
-            layer.bindings.push(Binding {
-                scope: KeyScope::Mode { widget_type: editor.widget_type(), mode: editor.mode() },
-                sequence: KeySequence::new(keys.chars().map(chord).collect::<Vec<_>>()),
-                invocation: counting(counter),
-            });
+            layer.push_binding(Binding::new(
+                KeyScope::Mode { widget_type: editor.widget_type(), mode: editor.mode() },
+                KeySequence::new(keys.chars().map(chord).collect::<Vec<_>>()),
+                counting(counter),
+            ));
         }
         layer.bind::<FloatingMode>().action::<Poke>().keys("g");
         layer.bind::<FloatingMode>().action::<Grab>().keys("c");
@@ -2287,11 +2286,11 @@ mod tests {
         let mut keymaps = KeymapRegistry::default();
         let layer = keymaps.push_layer(LayerId::new("test"), 0);
         for (key, _) in then.iter().filter(|(name, _)| name.len() == 1) {
-            layer.bindings.push(Binding {
-                scope: KeyScope::Mode { widget_type: editor.widget_type(), mode: editor.mode() },
-                sequence: KeySequence::new(key.chars().map(chord).collect::<Vec<_>>()),
-                invocation: BindingInvocation::Action(note(key)),
-            });
+            layer.push_binding(Binding::new(
+                KeyScope::Mode { widget_type: editor.widget_type(), mode: editor.mode() },
+                KeySequence::new(key.chars().map(chord).collect::<Vec<_>>()),
+                BindingInvocation::Action(note(key)),
+            ));
         }
 
         let log = Log::default();
@@ -2983,8 +2982,8 @@ mod tests {
     fn cursor(runner: &ServerRunner, window_id: WindowId) -> usize {
         reading(runner, window_id, |ctx| {
             let editor = ctx.read_main::<Editor>().expect("an editor");
-            let rope = editor.document.buffer.read().rope().clone();
-            editor.document.selection().primary().cursor(rope.slice(..))
+            let rope = editor.document().buffer().read().rope().clone();
+            editor.document().selection().primary().cursor(rope.slice(..))
         })
     }
 
@@ -3259,7 +3258,7 @@ mod tests {
     fn found(runner: &ServerRunner, handle: &BufferHandle, change: DiskChange) -> DiskCheck {
         let basis =
             Basis::of(&runner.env.buffers().get_from_handle(handle).read()).expect("a file");
-        DiskCheck { basis, change }
+        DiskCheck::new(basis, change)
     }
 
     #[tokio::test]
@@ -3681,8 +3680,8 @@ mod tests {
                       _: &(),
                       _: &mut CtxMut<'_, Of<Editor>>|
                       -> anyhow::Result<()> {
-                    let text = editor.document.buffer.read().rope().clone();
-                    let cursor = editor.document.selection().primary().cursor(text.slice(..));
+                    let text = editor.document().buffer().read().rope().clone();
+                    let cursor = editor.document().selection().primary().cursor(text.slice(..));
                     saw.store(cursor, Ordering::SeqCst);
                     Ok(())
                 },

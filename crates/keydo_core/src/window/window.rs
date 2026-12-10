@@ -88,6 +88,7 @@ use crate::window::listener::RunnableEventListener;
 pub type WindowId = u64;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OriginContext {
     pub window_id: WindowId,
     pub active_widget: Option<ActiveWidget>,
@@ -211,12 +212,10 @@ const EMPTY_SLOT_AT_INSERT: &str = "widget slot empty while inserting a widget";
 type EventListeners = AHashMap<TypeId, Vec<(WidgetId, Box<dyn RunnableEventListener>)>>;
 
 pub struct Window {
-    pub id: WindowId,
-    pub origin: OriginContext,
-    pub width: u16,
-    pub height: u16,
-    // TODO: Remove active_buffer_id and only keep active_buffer_handle
-    pub active_buffer_id: Option<BufferId>,
+    pub(crate) id: WindowId,
+    pub(crate) origin: OriginContext,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
     active_buffer_handle: Option<BufferHandle>,
     /// The workspace root of the file shown, or `cwd` when none is.
     pub(crate) active_root: PathBuf,
@@ -243,7 +242,7 @@ pub struct Window {
     detached_states: Vec<Box<dyn AnyAttachment>>,
 }
 
-/// Where everything in a window goes: what [`Window::layout`] works out and [`Window::paint`]
+/// Where everything in a window goes: what `Window::layout` works out and `Window::paint`
 /// draws.
 #[derive(Default, Clone)]
 pub struct WindowLayout {
@@ -278,6 +277,34 @@ impl WindowLayout {
 }
 
 impl Window {
+    pub fn id(&self) -> WindowId {
+        self.id
+    }
+
+    /// The window, and its focused widget, this window was opened from; itself when none.
+    pub fn origin(&self) -> OriginContext {
+        self.origin
+    }
+
+    pub fn width(&self) -> u16 {
+        self.width
+    }
+
+    pub fn height(&self) -> u16 {
+        self.height
+    }
+
+    #[doc(hidden)]
+    pub fn set_size(&mut self, width: u16, height: u16) {
+        self.width = width;
+        self.height = height;
+    }
+
+    /// The buffer the main editor shows, if one does.
+    pub fn active_buffer_id(&self) -> Option<BufferId> {
+        self.active_buffer_handle.as_ref().map(BufferHandle::id)
+    }
+
     #[cfg(any(feature = "runner", feature = "test-support", test))]
     pub fn new(
         width: u16,
@@ -296,7 +323,6 @@ impl Window {
             origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
             width,
             height,
-            active_buffer_id: None,
             active_buffer_handle: None,
             active_root: env.cwd.clone(),
             cwd: env.cwd.clone(),
@@ -344,7 +370,6 @@ impl Window {
             origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
             width,
             height,
-            active_buffer_id: Some(buffer_handle.id()),
             active_buffer_handle: Some(buffer_handle),
             active_root,
             cwd: env.cwd.clone(),
@@ -412,13 +437,14 @@ impl Window {
         self.listeners.entry(event_type).or_default().push((widget_id, listener));
     }
 
-    pub fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
+    pub(crate) fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
         if let Some(listeners) = self.listeners.get_mut(&event_type) {
             listeners.retain(|(id, _)| *id != widget_id);
         }
     }
 
     /// Hands `event` to this window's widgets; `Ok(true)` when one of them took it.
+    #[doc(hidden)]
     pub fn dispatch_widget_event(
         &mut self,
         event: &AnyEvent,
@@ -506,6 +532,7 @@ impl Window {
         Ok(heard)
     }
 
+    #[doc(hidden)]
     pub fn apply_window_ops(
         &mut self,
         ops: Vec<WindowOp>,
@@ -646,6 +673,7 @@ impl Window {
         if let Some(error) = error { Err(error) } else { Ok(()) }
     }
 
+    #[doc(hidden)]
     pub fn add_docked_widget_with_id(
         &mut self,
         widget_id: WidgetId,
@@ -750,6 +778,7 @@ impl Window {
     }
 
     /// Takes every attachment off, as the window closes.
+    #[doc(hidden)]
     pub fn detach_all(&mut self) {
         while !self.attachments.is_empty() {
             self.retire(self.attachments.len() - 1);
@@ -792,6 +821,7 @@ impl Window {
     }
 
     /// Whether keys reach `focus_id` now: it is focused, or a live floating attachment.
+    #[doc(hidden)]
     pub fn takes_keys(&self, widget: WidgetId) -> bool {
         let focus_id = FocusId::new(widget);
         self.focus_current() == focus_id
@@ -821,6 +851,7 @@ impl Window {
 
     /// The focused widget's keymap with each live attachment's pinned and laid over it, newest
     /// on top.
+    #[doc(hidden)]
     pub fn keymap(&self, keymaps: &KeymapRegistry) -> KeymapTrie {
         let focused = self.focused_widget();
         let mut trie = keymaps
@@ -877,6 +908,7 @@ impl Window {
     }
 
     /// `host`'s newest attachment of `attachment_type` whose bindings are live now.
+    #[doc(hidden)]
     pub fn newest_live_attachment(
         &self,
         host: WidgetId,
@@ -933,6 +965,7 @@ impl Window {
 
     /// Runs `detached` on every state taken off its widget since this last ran, returning what
     /// they queued.
+    #[doc(hidden)]
     pub fn run_detached(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
         let mut all_ops = Vec::new();
         while !self.detached_states.is_empty() {
@@ -1071,6 +1104,7 @@ impl Window {
     /// aren't. Each is detached for its own call so it can read the rest of the
     /// window without aliasing itself. Returns what the settles queued, for the caller to
     /// apply once they are all done.
+    #[doc(hidden)]
     pub fn settle_widgets(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
         // A float settles after the float it is attached to, as it is placed after it.
         let floats: SmallVec<[WidgetId; 4]> = self.floats_in_order().into_iter().collect();
@@ -1112,8 +1146,9 @@ impl Window {
 
     /// Moves this window's editor through an edit another window or no window made.
     /// Returns whether it moved.
+    #[doc(hidden)]
     pub fn follow_edit(&mut self, edit: &BufferEdit) -> bool {
-        if self.active_buffer_id != Some(edit.buffer_id) || edit.window == Some(self.id) {
+        if self.active_buffer_id() != Some(edit.buffer_id) || edit.window == Some(self.id) {
             return false;
         }
         let Some(editor) = self
@@ -1151,7 +1186,7 @@ impl Window {
         self.active_widget(self.focus_current())
     }
 
-    /// The keys in effect in this window. See [`PendingKeys::snapshot`].
+    /// The keys in effect in this window: what fired the running invocation, else what is typed.
     pub fn pending_keys(&self) -> PendingKeysSnapshot {
         self.pending_keys.snapshot()
     }
@@ -1195,6 +1230,7 @@ impl Window {
     }
 
     /// Returns what was in effect before, for the caller to put back.
+    #[doc(hidden)]
     pub fn set_keys_in_flight(
         &mut self,
         keys: Option<PendingKeysSnapshot>,
@@ -1269,7 +1305,7 @@ impl Window {
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
-        let previous = self.active_buffer_id;
+        let previous = self.active_buffer_id();
         let same_buffer = previous == Some(buffer_id);
         // A place in the buffer already shown is a jump within it, made the same way as a jump
         // to another buffer: a fresh main widget there.
@@ -1290,7 +1326,6 @@ impl Window {
         let focus_id = FocusId::new(widget_id);
         self.set_main_widget(focus_id, entry);
         self.set_focus_existing(focus_id)?;
-        self.active_buffer_id = Some(buffer_id);
         self.active_buffer_handle = Some(handle);
         self.active_root = active_root;
 
@@ -1308,7 +1343,6 @@ impl Window {
     // should be going through the set active buffer methods
     pub(crate) fn set_main_widget(&mut self, focus_id: FocusId, widget: FocusEntry) {
         let old_main_id = self.main_widget.0;
-        self.active_buffer_id = None;
         self.active_buffer_handle = None;
         self.active_root = self.cwd.clone();
         self.main_widget = (focus_id, Some(widget));
@@ -1316,12 +1350,13 @@ impl Window {
     }
 
     /// Roots the window again from its buffer, after the file it shows moved.
+    #[doc(hidden)]
     pub fn follow_retarget(
         &mut self,
         retarget: &crate::buffer::events::Retarget,
         env: &RuntimeEnv,
     ) {
-        if self.active_buffer_id != Some(retarget.buffer_id) {
+        if self.active_buffer_id() != Some(retarget.buffer_id) {
             return;
         }
         if let Some(buffer) = env.buffers.get(retarget.buffer_id) {

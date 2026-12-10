@@ -540,7 +540,7 @@ pub(crate) fn cursor_still_in_name(text: RopeSlice<'_>, anchor: usize, cursor: u
 /// The current window's active buffer and primary cursor.
 fn cursor_in_window(ctx: Ctx<'_, InWindow>) -> Option<(BufferId, usize)> {
     let buffer_id = ctx.active_buffer_id()?;
-    let selection = ctx.read_main::<Editor>()?.document.selection();
+    let selection = ctx.read_main::<Editor>()?.document().selection();
     let buffer = ctx.buffers().get(buffer_id)?;
     let guard = buffer.read();
     Some((buffer_id, selection.primary().cursor(guard.rope().slice(..))))
@@ -1048,7 +1048,7 @@ impl LspPlugin {
 /// Where the window's cursor is, and the name being typed at it as far back as it goes.
 fn name_at_cursor(ctx: Ctx<'_, InWindow>) -> Option<(usize, String)> {
     let buffer_arc = ctx.buffers().get(ctx.active_buffer_id()?)?;
-    let selection = ctx.read_main::<Editor>()?.document.selection();
+    let selection = ctx.read_main::<Editor>()?.document().selection();
     let buffer = buffer_arc.read();
     let text = buffer.rope().slice(..);
     let cursor = selection.primary().cursor(text);
@@ -2282,7 +2282,7 @@ pub mod panel {
             let host = ctx.host()?.typed::<Editor>()?;
             let editor = ctx.read(host.handle())?;
             let area = ctx.area_of(host.handle())?;
-            editor.document.laid(area, Some(host.mode()), ctx.in_window()).cell_of(self.start)
+            editor.document().laid(area, Some(host.mode()), ctx.in_window()).cell_of(self.start)
         }
 
         /// Under the name's line within `main`, clear of `avoid`, with its labels under the name.

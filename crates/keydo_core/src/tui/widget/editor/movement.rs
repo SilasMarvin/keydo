@@ -37,6 +37,7 @@ impl PreparedEdit {
     }
 }
 
+#[non_exhaustive]
 pub enum MovementOutcome {
     Edit(PreparedEdit),
     Move(Selection),

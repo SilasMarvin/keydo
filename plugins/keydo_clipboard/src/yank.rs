@@ -147,8 +147,8 @@ pub fn write_to_system_clipboard<T: ToString>(
 ///
 /// A bare cursor already covers its grapheme, so this reads the range as given.
 fn selection_values(editor: &Editor) -> Vec<String> {
-    let buffer = editor.document.buffer.read();
+    let buffer = editor.document().buffer().read();
     let slice = buffer.rope().slice(..);
 
-    editor.document.selection().iter().map(|range| range.fragment(slice).into_owned()).collect()
+    editor.document().selection().iter().map(|range| range.fragment(slice).into_owned()).collect()
 }

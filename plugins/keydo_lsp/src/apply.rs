@@ -12,7 +12,6 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::core::EditRejected;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::buffer::store::canonical;
@@ -317,18 +316,15 @@ fn apply_edits(
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     // Planned under a read lock and applied after it drops: `apply_change` takes a write lock.
     let planned = {
-        let guard = editor.document.buffer.read();
-        let path = match guard.source() {
-            BufferSource::File { path, .. } => Some(path.as_path()),
-            BufferSource::Memory { .. } => None,
-        };
+        let guard = editor.document().buffer().read();
+        let path = guard.source().path();
         let target = Target {
             id: guard.id(),
             path,
             epoch: guard.history().mutation_epoch(),
             rope: guard.rope(),
             line_ending: guard.line_ending(),
-            cursor: editor.document.selection().primary().cursor(guard.rope().slice(..)),
+            cursor: editor.document().selection().primary().cursor(guard.rope().slice(..)),
         };
         plan(target, payload)
     };
@@ -671,6 +667,7 @@ impl LspPlugin {
 mod tests {
     use gen_lsp_types::Position;
     use gen_lsp_types::Range;
+    use keydo_core::buffer::core::BufferSource;
     use keydo_core::config::EditorConfig;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
@@ -1037,7 +1034,7 @@ mod tests {
         stage.act_on(stage.main::<Editor>(), |editor, ctx| {
             let applied = apply_edits(editor, &ClapParams::new(args), ctx);
             assert!(applied.is_ok());
-            let primary = editor.document.selection().primary();
+            let primary = editor.document().selection().primary();
             (primary.anchor, primary.head)
         })
     }

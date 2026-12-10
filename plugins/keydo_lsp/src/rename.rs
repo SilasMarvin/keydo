@@ -485,7 +485,7 @@ mod tests {
         stage.act_on(prompt, |prompt, ctx| prompt.commit(&(), ctx)).expect("committed");
 
         assert_eq!(open_prompts(&stage), 0, "the prompt closed");
-        let [asked] = renames(&recorder, stage.window().id).try_into().expect("one rename");
+        let [asked] = renames(&recorder, stage.window().id()).try_into().expect("one rename");
         assert_eq!(asked.new_name, "calculate");
         assert_eq!((asked.buffer_id, asked.uri.as_str()), (7, "file:///w/a.rs"));
         assert_eq!((asked.line, asked.character), (3, 5), "where the prompt was opened");
@@ -501,7 +501,7 @@ mod tests {
 
         assert_eq!(open_prompts(&stage), 0, "the prompt closed");
         assert!(
-            renames(&recorder, stage.window().id).is_empty(),
+            renames(&recorder, stage.window().id()).is_empty(),
             "the prompt opens on the current name"
         );
     }
@@ -518,7 +518,7 @@ mod tests {
 
         assert_eq!(open_prompts(&stage), 0, "the prompt closed");
         assert!(
-            renames(&recorder, stage.window().id).is_empty(),
+            renames(&recorder, stage.window().id()).is_empty(),
             "nothing typed is nothing to rename to"
         );
     }

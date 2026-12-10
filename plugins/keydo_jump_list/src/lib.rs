@@ -42,8 +42,8 @@ pub struct Location {
 impl Location {
     pub fn of(editor: &Editor) -> Self {
         Self {
-            buffer: editor.document.buffer.read().id(),
-            selection: editor.document.selection().clone(),
+            buffer: editor.document().buffer().read().id(),
+            selection: editor.document().selection().clone(),
         }
     }
 

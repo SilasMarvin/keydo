@@ -106,6 +106,7 @@ impl BufferStore {
     }
 
     /// Points each file buffer at its new path and returns the ones that moved.
+    #[doc(hidden)]
     pub fn retarget(&self, moves: &[(BufferId, PathBuf)]) -> Vec<(Retarget, SharedBuffer)> {
         let buffers = self.buffers.read();
         let moved: Vec<_> = moves
@@ -186,6 +187,7 @@ impl BufferStore {
     }
 
     /// Takes the buffers closed since the last call.
+    #[doc(hidden)]
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
     }
@@ -200,6 +202,7 @@ impl BufferStore {
     }
 
     /// Takes the open buffers pointed at a new path since the last call, one move each.
+    #[doc(hidden)]
     pub fn take_retargeted(&self) -> Vec<Retarget> {
         let mut retargeted = std::mem::take(&mut *self.retargeted.write());
         let buffers = self.buffers.read();

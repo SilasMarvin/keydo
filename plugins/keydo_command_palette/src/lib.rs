@@ -384,7 +384,7 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
 fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<BindingInfo> {
     let mut out = Vec::new();
     for layer in keymaps.layers() {
-        for binding in &layer.bindings {
+        for binding in layer.bindings() {
             let BindingInvocation::Action(invocation) = &binding.invocation else {
                 continue;
             };
@@ -394,7 +394,7 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
             out.push(BindingInfo {
                 sequence: binding.sequence.to_string(),
                 mode: binding.scope.title().to_string(),
-                layer: layer.id.as_str().to_string(),
+                layer: layer.id().as_str().to_string(),
                 params_kind: params_kind(invocation.params()),
             });
         }

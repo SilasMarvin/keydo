@@ -44,7 +44,7 @@ fn refresh_buffer(
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    document::refresh::refresh_buffer(&editor.document.buffer, ctx.runtime(), ctx.dispatch());
+    document::refresh::refresh_buffer(editor.document().buffer(), ctx.runtime(), ctx.dispatch());
     Ok(WidgetActionOutcome::done())
 }
 

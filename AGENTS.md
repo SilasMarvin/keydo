@@ -63,6 +63,6 @@ Every decision we make will have massive impacts. Before writing any line of cod
 ## Public API Rules
 - A 0.x crate's types may appear in a public signature only when keydo cannot sensibly own the type; plugins then reach it through `keydo_core::plugin::deps`.
 - `__private` modules and `#[doc(hidden)]` items exist for macros and the runner; they are outside semver.
-- Mark public structs that keydo builds and plugins only read, and public enums that may grow (errors included), `#[non_exhaustive]`; give them a constructor when another crate must build one.
+- Mark public structs that keydo builds and plugins only read, and public enums that may grow (errors included), `#[non_exhaustive]`; give them a constructor when another crate must build one. Enums the runner must handle in full, which plugins only build, stay exhaustive.
 - The workspace `rust-version` is the MSRV; raise it deliberately, never as a side effect.
 

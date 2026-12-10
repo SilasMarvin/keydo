@@ -98,6 +98,7 @@ impl OnDisk {
 
 /// A file read and diffed against a buffer's text at `base_epoch`, for [`Buffer::reload`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Reload {
     pub on_disk: OnDisk,
     pub changes: ChangeSet,
@@ -123,6 +124,7 @@ pub enum DiskChange {
 
 /// What a look at a buffer's file went on: the buffer's file as the buffer last knew it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Basis {
     pub path: PathBuf,
     pub saved: Option<FileStamp>,
@@ -138,9 +140,17 @@ impl Basis {
 
 /// What a look at a buffer's file found, and what it went on; stale once that changes.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct DiskCheck {
     pub basis: Basis,
     pub change: DiskChange,
+}
+
+impl DiskCheck {
+    #[doc(hidden)]
+    pub fn new(basis: Basis, change: DiskChange) -> Self {
+        Self { basis, change }
+    }
 }
 
 /// What changed in a buffer's file since it was loaded or saved, read without its lock.

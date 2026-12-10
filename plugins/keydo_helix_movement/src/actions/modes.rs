@@ -37,7 +37,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.set_selection(
-            editor.document.selection().clone().transform(|range| Range::point(range.from())),
+            editor.document().selection().clone().transform(|range| Range::point(range.from())),
         );
         set_editor_mode::<EditorInsert>(ctx);
     }
@@ -51,7 +51,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         let selection =
-            editor.document.selection().clone().transform(|range| Range::point(range.to()));
+            editor.document().selection().clone().transform(|range| Range::point(range.to()));
         editor.set_selection(selection);
         set_editor_mode::<EditorInsert>(ctx);
     }
@@ -164,9 +164,9 @@ editor_action!(
         // Like helix, leaving insert mode moves the cursor one grapheme left,
         // without crossing the start of the line.
         let selection = {
-            let buffer_guard = editor.document.buffer.read();
+            let buffer_guard = editor.document().buffer().read();
             let slice = buffer_guard.rope().slice(..);
-            editor.document.selection().clone().transform(|range| {
+            editor.document().selection().clone().transform(|range| {
                 let pos = range.cursor(slice);
                 let line_start = slice.line_to_char(slice.char_to_line(pos));
                 Range::point(prev_grapheme_boundary(slice, pos).max(line_start))

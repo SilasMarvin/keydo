@@ -67,6 +67,7 @@ pub mod text_renderer;
 pub mod visible;
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
+#[non_exhaustive]
 pub struct LinePos {
     /// Indicates whether the given visual line
     /// is the first visual line of the given document line
@@ -81,6 +82,7 @@ pub struct LinePos {
 /// A consistent snapshot of the cursor's place in the document: both fields are
 /// read from the same revision of the rope. See [`Document::cursor_location`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CursorLocation {
     /// The primary cursor's 0-based `(row, col)`.
     pub coords: Position,
@@ -90,7 +92,7 @@ pub struct CursorLocation {
 }
 
 pub struct Document {
-    pub buffer: SharedBuffer,
+    pub(crate) buffer: SharedBuffer,
     selection: Selection,
     extensions: Extensions,
     layouts: Arc<GlobalLayoutRegistry>,
@@ -286,6 +288,10 @@ fn visible_doc_lines(doc: RopeSlice, view: ViewPosition, height: u16) -> std::op
 }
 
 impl Document {
+    pub fn buffer(&self) -> &SharedBuffer {
+        &self.buffer
+    }
+
     pub(super) fn new(buffer: SharedBuffer, layouts: Arc<GlobalLayoutRegistry>) -> Self {
         Self {
             buffer,

@@ -48,7 +48,7 @@ pub(crate) static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
 
 pub(crate) static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
     name: BASE16_DEFAULT.into(),
-    ..Theme::from(BASE16_DEFAULT_THEME_DATA.clone())
+    ..Theme::from_toml_logged(BASE16_DEFAULT_THEME_DATA.clone())
 });
 
 pub type ThemeResult<T> = std::result::Result<T, ThemeError>;
@@ -62,8 +62,8 @@ pub enum ThemeError {
     #[snafu(display("Failed to parse theme file {}", path.display()))]
     #[non_exhaustive]
     Toml {
-        #[snafu(source(from(toml::de::Error, Box::new)))]
-        source: Box<toml::de::Error>,
+        #[snafu(source(from(toml::de::Error, boxed)))]
+        source: Box<dyn std::error::Error + Send + Sync>,
         path: PathBuf,
     },
     #[snafu(display("Theme file not found for '{name}'"))]
@@ -75,6 +75,10 @@ pub enum ThemeError {
     #[snafu(display("{message}"))]
     #[non_exhaustive]
     InvalidTheme { message: String },
+}
+
+fn boxed(error: toml::de::Error) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(error)
 }
 
 #[derive(Debug, Snafu)]
@@ -354,8 +358,9 @@ impl ThemeManager {
     }
 }
 
-impl From<Value> for Theme {
-    fn from(value: Value) -> Self {
+impl Theme {
+    /// [`Theme::from_toml`], logging its warnings.
+    fn from_toml_logged(value: Value) -> Self {
         let (theme, warnings) = Theme::from_toml(value);
         for warning in warnings {
             tracing::warn!("{}", warning);
@@ -410,7 +415,7 @@ fn build_theme_values(mut values: Map<String, Value>) -> (HashMap<String, Style>
 impl Theme {
     /// The style of `highlight`, or none for a scope this theme does not style.
     #[inline]
-    pub fn highlight(&self, highlight: Highlight) -> Style {
+    pub(crate) fn highlight(&self, highlight: Highlight) -> Style {
         ScopeId::of(highlight).and_then(|scope| self.scope_style(scope)).unwrap_or_default()
     }
 
@@ -491,7 +496,7 @@ impl Theme {
     }
 }
 
-pub struct ThemePalette {
+pub(crate) struct ThemePalette {
     palette: HashMap<String, Color>,
 }
 

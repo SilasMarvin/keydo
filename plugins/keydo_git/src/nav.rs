@@ -36,10 +36,10 @@ fn hunk_at(hunks: &[DiffHunk], line: usize) -> Option<&DiffHunk> {
 
 /// Read the cached hunks and the cursor's document line in one lock.
 fn hunks_and_cursor(editor: &Editor) -> (Vec<DiffHunk>, usize) {
-    let guard = editor.document.buffer.read();
+    let guard = editor.document().buffer().read();
     let hunks = guard.extensions().get::<GitState>().map(|s| s.hunks.clone()).unwrap_or_default();
     let slice = guard.rope().slice(..);
-    let cursor_line = slice.char_to_line(editor.document.selection().primary().cursor(slice));
+    let cursor_line = slice.char_to_line(editor.document().selection().primary().cursor(slice));
     (hunks, cursor_line)
 }
 
@@ -136,11 +136,11 @@ fn reset_hunk(
     // lock (`apply_change` takes a write lock internally). `Transaction::change` owns its
     // changeset, so it outlives the borrow of the rope.
     let txn = {
-        let guard = editor.document.buffer.read();
+        let guard = editor.document().buffer().read();
         let hunks =
             guard.extensions().get::<GitState>().map(|s| s.hunks.clone()).unwrap_or_default();
         let slice = guard.rope().slice(..);
-        let cursor = slice.char_to_line(editor.document.selection().primary().cursor(slice));
+        let cursor = slice.char_to_line(editor.document().selection().primary().cursor(slice));
         match hunk_at(&hunks, cursor) {
             None => None,
             Some(hunk) => {
