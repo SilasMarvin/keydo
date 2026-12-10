@@ -8,8 +8,6 @@ use ahash::RandomState;
 use indexmap::IndexMap;
 use nonempty::NonEmpty;
 use parking_lot::RwLock;
-use parking_lot::RwLockReadGuard;
-use parking_lot::RwLockWriteGuard;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Constraint;
 use ratatui::layout::Direction;
@@ -40,6 +38,7 @@ use crate::buffer::BufferId;
 use crate::buffer::events::BufferEdit;
 use crate::buffer::events::FocusedBuffer;
 use crate::buffer::events::UnfocusedBuffer;
+use crate::buffer::shared::SharedBuffer;
 use crate::buffer::store::BufferHandle;
 use crate::context::Global;
 use crate::context::InWindow;
@@ -54,6 +53,8 @@ use crate::dispatch::DispatchSink;
 use crate::event::AnyEvent;
 use crate::event::Event;
 use crate::extensions::Extensions;
+use crate::extensions::ExtensionsMut;
+use crate::extensions::ExtensionsRef;
 use crate::keymap::KeyChord;
 use crate::keymap::KeyScope;
 use crate::keymap::KeymapRegistry;
@@ -308,7 +309,7 @@ impl Window {
     pub fn new_with_active_buffer(
         width: u16,
         height: u16,
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         buffer_handle: BufferHandle,
         dispatch_sink: Arc<dyn DispatchSink>,
         origin_window_id: Option<WindowId>,
@@ -1145,8 +1146,8 @@ impl Window {
     }
 
     /// The window's plugin state to read, or `None`, logged, while a writer holds it.
-    pub fn read_extensions(&self) -> Option<RwLockReadGuard<'_, Extensions>> {
-        let guard = self.extensions.try_read();
+    pub fn read_extensions(&self) -> Option<ExtensionsRef<'_>> {
+        let guard = self.extensions.try_read().map(ExtensionsRef);
         if guard.is_none() {
             tracing::error!(window = self.id, "window extensions are already locked for writing");
         }
@@ -1154,8 +1155,8 @@ impl Window {
     }
 
     /// The window's plugin state to write, or `None`, logged, while anyone else holds it.
-    pub fn write_extensions(&self) -> Option<RwLockWriteGuard<'_, Extensions>> {
-        let guard = self.extensions.try_write();
+    pub fn write_extensions(&self) -> Option<ExtensionsMut<'_>> {
+        let guard = self.extensions.try_write().map(ExtensionsMut);
         if guard.is_none() {
             tracing::error!(window = self.id, "window extensions are already locked");
         }
@@ -1228,7 +1229,7 @@ impl Window {
 
     pub(crate) fn set_active_buffer(
         &mut self,
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         handle: BufferHandle,
         dispatch: &DispatchBus,
         env: &RuntimeEnv,
@@ -1238,7 +1239,7 @@ impl Window {
 
     pub(crate) fn set_active_buffer_with_selection(
         &mut self,
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         handle: BufferHandle,
         selection: crate::selection::Selection,
         dispatch: &DispatchBus,
@@ -1249,7 +1250,7 @@ impl Window {
 
     fn set_active_buffer_inner(
         &mut self,
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         handle: BufferHandle,
         selection: Option<crate::selection::Selection>,
         dispatch: &DispatchBus,
@@ -1922,7 +1923,7 @@ mod tests {
             None,
         );
         let editor = Editor::new(
-            Arc::new(RwLock::new(buffer)),
+            SharedBuffer::new(buffer),
             crate::tui::widget::editor::movement::EditorMovementFactory::create(
                 &NoopEditorMovementFactory,
             ),
@@ -3365,7 +3366,7 @@ mod tests {
         assert_eq!(buffer.history.mutation_epoch(), epoch, "and its history");
     }
 
-    fn env_buffer(handle: &BufferHandle) -> Arc<RwLock<crate::buffer::core::Buffer>> {
+    fn env_buffer(handle: &BufferHandle) -> SharedBuffer {
         test_env().buffers().get_from_handle(handle)
     }
 
@@ -3382,7 +3383,7 @@ mod tests {
             Window::new_with_active_buffer(
                 80,
                 24,
-                Arc::clone(&buffer),
+                buffer.clone(),
                 handle,
                 Arc::new(NoopDispatchSink),
                 None,

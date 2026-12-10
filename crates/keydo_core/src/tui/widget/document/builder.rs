@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use parking_lot::RwLock;
-
+use crate::buffer::shared::SharedBuffer;
 use crate::selection::Selection;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::ViewAlign;
@@ -11,15 +10,12 @@ use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 pub struct DocumentBuilder {
     selection: Option<Selection>,
     center_on_selection: bool,
-    buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+    buffer: SharedBuffer,
     layouts: Arc<GlobalLayoutRegistry>,
 }
 
 impl DocumentBuilder {
-    pub fn new(
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
-        layouts: Arc<GlobalLayoutRegistry>,
-    ) -> Self {
+    pub fn new(buffer: SharedBuffer, layouts: Arc<GlobalLayoutRegistry>) -> Self {
         Self { selection: None, center_on_selection: false, buffer, layouts }
     }
 

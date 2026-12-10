@@ -43,9 +43,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use parking_lot::RwLock;
-use parking_lot::RwLockReadGuard;
-use parking_lot::RwLockWriteGuard;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 
@@ -58,6 +55,7 @@ use crate::buffer::BufferId;
 use crate::buffer::core::Buffer;
 use crate::buffer::events::OpenedBuffer;
 use crate::buffer::events::Retarget;
+use crate::buffer::shared::SharedBuffer;
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferReads;
 use crate::buffer::store::BufferStore;
@@ -65,7 +63,8 @@ use crate::buffer::store::RemoveBufferError;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::Event;
-use crate::extensions::Extensions;
+use crate::extensions::ExtensionsMut;
+use crate::extensions::ExtensionsRef;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
 use crate::live_config::ConfigSnapshot;
@@ -526,7 +525,7 @@ impl<'a, S: CtxScope> Ctx<'a, S> {
     }
 
     /// The process-wide plugin state; `None`, logged, while a writer holds it.
-    pub fn read_global_extensions(self) -> Option<RwLockReadGuard<'a, Extensions>> {
+    pub fn read_global_extensions(self) -> Option<ExtensionsRef<'a>> {
         self.rt.env().globals.try_read()
     }
 }
@@ -683,7 +682,7 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     }
 
     /// This window's plugin state; `None`, logged, while a writer holds it.
-    pub fn read_extensions(self) -> Option<RwLockReadGuard<'a, Extensions>> {
+    pub fn read_extensions(self) -> Option<ExtensionsRef<'a>> {
         self.window().read_extensions()
     }
 
@@ -785,7 +784,7 @@ impl<'a, S: CtxScope> CtxMut<'a, S> {
 
     /// The process-wide plugin state to write; lands at once. `None`, logged, while anyone else
     /// holds it.
-    pub fn write_global_extensions(&mut self) -> Option<RwLockWriteGuard<'_, Extensions>> {
+    pub fn write_global_extensions(&mut self) -> Option<ExtensionsMut<'_>> {
         self.ctx.rt.env().globals.try_write()
     }
 
@@ -807,7 +806,7 @@ impl<'a, S: CtxScope> CtxMut<'a, S> {
     pub fn retarget_buffers(
         &mut self,
         moves: &[(BufferId, PathBuf)],
-    ) -> Vec<(Retarget, Arc<RwLock<Buffer>>)> {
+    ) -> Vec<(Retarget, SharedBuffer)> {
         self.ctx.rt.env().buffers.0.retarget(moves)
     }
 }

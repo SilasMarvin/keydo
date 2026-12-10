@@ -1,7 +1,6 @@
 //! A snippet being filled in: its tabstops held as marks, Tab moving between them.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -13,6 +12,7 @@ use keydo_core::attachment::AttachmentTarget;
 use keydo_core::attachment::Lifetime;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
+use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
@@ -27,7 +27,6 @@ use keydo_core::transaction::Assoc;
 use keydo_core::transaction::Change;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
-use parking_lot::RwLock;
 use ropey::Rope;
 use smallvec::SmallVec;
 
@@ -99,7 +98,7 @@ const WAITING: MarkOptions = MarkOptions {
 /// Moves the editor it is attached to between one snippet's tabstops.
 pub struct SnippetSession {
     id: u64,
-    buffer: Arc<RwLock<Buffer>>,
+    buffer: SharedBuffer,
     /// The revision that inserted the snippet; undoing it ends the session.
     inserted: RevisionId,
     /// Tabstop numbers in the order Tab visits them, `$0` last.
@@ -283,13 +282,8 @@ pub fn insert(
         buffer.marks.get_mut::<Tabstops>().extend_with(marks);
         buffer.history.current_revision()
     };
-    let session = SnippetSession {
-        id,
-        buffer: Arc::clone(&editor.document.buffer),
-        inserted,
-        order,
-        current: 0,
-    };
+    let session =
+        SnippetSession { id, buffer: editor.document.buffer.clone(), inserted, order, current: 0 };
     ctx.attach(anchor, session, Lifetime::WhileInMode);
     true
 }

@@ -1759,6 +1759,7 @@ mod tests {
     use keydo_core::buffer::disk::check_disk;
     use keydo_core::buffer::events::RefreshedBuffer;
     use keydo_core::buffer::events::Retarget;
+    use keydo_core::buffer::shared::SharedBuffer;
     use keydo_core::buffer::store::BufferHandle;
     use keydo_core::buffer::store::canonical;
     use keydo_core::config::EditorConfig;
@@ -1799,7 +1800,6 @@ mod tests {
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChanged;
     use keydo_core::window::WindowOp;
-    use parking_lot::RwLock;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
     use ropey::Rope;
@@ -2214,7 +2214,7 @@ mod tests {
     struct Notes {
         log: Log,
         then: AHashMap<&'static str, Vec<Then>>,
-        buffer: Arc<RwLock<keydo_core::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
     }
 
     impl Notes {
@@ -3520,7 +3520,7 @@ mod tests {
 
     /// Types `x` into its buffer on its first settle.
     struct Typist {
-        buffer: Arc<RwLock<keydo_core::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         typed: bool,
     }
 

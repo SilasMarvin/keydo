@@ -2635,7 +2635,6 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_picker",
- "parking_lot",
  "serde",
 ]
 
@@ -2748,7 +2747,6 @@ dependencies = [
  "keydo_core_actions",
  "keydo_picker",
  "memchr",
- "parking_lot",
  "ropey",
  "serde",
  "shlex",
@@ -2921,7 +2919,6 @@ dependencies = [
  "anyhow",
  "keydo_core",
  "keydo_stdx",
- "parking_lot",
  "ropey",
  "smallvec",
 ]

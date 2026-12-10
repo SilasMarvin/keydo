@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::*;
+use crate::buffer::shared::SharedBuffer;
 use crate::syntax::Loader;
 use crate::transaction::Transaction;
 
@@ -13,32 +14,32 @@ fn write(path: &Path, text: &str, seconds: u64) {
     file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).expect("date");
 }
 
-fn opened(text: &str) -> (Arc<RwLock<Buffer>>, PathBuf, tempfile::TempDir) {
+fn opened(text: &str) -> (SharedBuffer, PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("watched.txt");
     write(&path, text, 1_000);
     let buffer = Buffer::builder().from_file(path.clone()).build().expect("load");
-    (Arc::new(RwLock::new(buffer)), path, dir)
+    (SharedBuffer::new(buffer), path, dir)
 }
 
-fn check(buffer: &Arc<RwLock<Buffer>>) -> Option<DiskChange> {
+fn check(buffer: &SharedBuffer) -> Option<DiskChange> {
     check_disk(buffer).expect("checked").map(|check| check.change)
 }
 
 /// Checks the file and reloads what changed, as the editor does, returning whether it did.
-fn follow(buffer: &Arc<RwLock<Buffer>>) -> bool {
+fn follow(buffer: &SharedBuffer) -> bool {
     let Some(DiskChange::Changed(reload)) = check(buffer) else { return false };
     buffer.write().reload(reload, &Loader::default()).expect("reloaded")
 }
 
-fn type_into(buffer: &Arc<RwLock<Buffer>>, text: &str) {
+fn type_into(buffer: &SharedBuffer, text: &str) {
     let mut guard = buffer.write();
     let txn = Transaction::change(&guard.rope, [(0, 0, Some(text.into()))].into_iter());
     let base = guard.history.mutation_epoch();
     guard.apply(txn.changes(), base, &Loader::default()).expect("edit");
 }
 
-fn text(buffer: &Arc<RwLock<Buffer>>) -> String {
+fn text(buffer: &SharedBuffer) -> String {
     buffer.read().rope.to_string()
 }
 
@@ -162,5 +163,5 @@ fn a_file_that_never_existed_is_not_reported_missing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let buffer = Buffer::builder().from_file(dir.path().join("new.txt")).build().expect("load");
 
-    assert!(check(&Arc::new(RwLock::new(buffer))).is_none());
+    assert!(check(&SharedBuffer::new(buffer)).is_none());
 }

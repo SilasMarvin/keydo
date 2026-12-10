@@ -942,7 +942,6 @@ enum OpenLine {
 mod test {
     use std::sync::Arc;
 
-    use parking_lot::RwLock;
     use ratatui::layout::Rect;
     use ropey::Rope;
     use smallvec::smallvec;
@@ -950,6 +949,7 @@ mod test {
     use super::*;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
+    use crate::buffer::shared::SharedBuffer;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
@@ -970,7 +970,7 @@ mod test {
             None,
         );
         Editor::new(
-            Arc::new(RwLock::new(buffer)),
+            SharedBuffer::new(buffer),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             1,

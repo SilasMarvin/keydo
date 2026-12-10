@@ -5,8 +5,6 @@
 use std::any::TypeId;
 use std::marker::PhantomData;
 
-use parking_lot::RwLockWriteGuard;
-
 use super::CtxMut;
 use super::Effects;
 use super::Global;
@@ -20,7 +18,7 @@ use crate::attachment::AttachmentId;
 use crate::attachment::Lifetime;
 use crate::buffer::store::BufferHandle;
 use crate::event::Event;
-use crate::extensions::Extensions;
+use crate::extensions::ExtensionsMut;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::selection::Selection;
@@ -71,7 +69,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
 
     /// This window's plugin state to write; lands at once. `None`, logged, while anyone else
     /// holds it.
-    pub fn write_extensions(&mut self) -> Option<RwLockWriteGuard<'_, Extensions>> {
+    pub fn write_extensions(&mut self) -> Option<ExtensionsMut<'_>> {
         self.ctx.window().write_extensions()
     }
 

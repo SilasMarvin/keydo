@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use parking_lot::RwLock;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
+use crate::buffer::shared::SharedBuffer;
 use crate::context::Ctx;
 use crate::context::CtxMut;
 use crate::context::InWindow;
@@ -87,7 +87,7 @@ impl Editor {
     }
 
     pub(crate) fn new(
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         movement: Box<dyn EditorMovement>,
         layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
@@ -103,7 +103,7 @@ impl Editor {
     }
 
     pub(crate) fn with_selection(
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         movement: Box<dyn EditorMovement>,
         selection: Selection,
         layouts: Arc<GlobalLayoutRegistry>,
@@ -328,7 +328,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::OnceLock;
 
-    use parking_lot::RwLock;
     use ropey::Rope;
     use smallvec::SmallVec;
 
@@ -337,6 +336,7 @@ mod tests {
     use crate::buffer::core::BufferSource;
     use crate::buffer::events::BufferEdit;
     use crate::buffer::events::EditedBuffer;
+    use crate::buffer::shared::SharedBuffer;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
@@ -436,7 +436,7 @@ mod tests {
             None,
         );
         Editor::new(
-            Arc::new(RwLock::new(buffer)),
+            SharedBuffer::new(buffer),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             WINDOW,
@@ -484,7 +484,7 @@ mod tests {
             None,
         );
         Editor::new(
-            Arc::new(RwLock::new(buffer)),
+            SharedBuffer::new(buffer),
             Box::new(BlockCursorMovement),
             Arc::default(),
             WINDOW,
@@ -493,17 +493,13 @@ mod tests {
 
     /// Two editors on one buffer, each in a window of its own.
     fn editor_pair_with(text: &str) -> (Editor, Editor) {
-        let buffer = Arc::new(RwLock::new(Buffer::from_rope_with_source(
+        let buffer = SharedBuffer::new(Buffer::from_rope_with_source(
             BufferSource::Memory { name: "undo-redo-shared-test".into() },
             Rope::from_str(text),
             None,
-        )));
-        let left = Editor::new(
-            Arc::clone(&buffer),
-            NoopEditorMovementFactory.create(),
-            Arc::default(),
-            WINDOW,
-        );
+        ));
+        let left =
+            Editor::new(buffer.clone(), NoopEditorMovementFactory.create(), Arc::default(), WINDOW);
         let right =
             Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default(), OTHER_WINDOW);
         (left, right)
@@ -1205,7 +1201,7 @@ mod tests {
         let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
         assert!(apply(&mut editor, txn));
         let mut replacement = Editor::new(
-            Arc::clone(&editor.document.buffer),
+            editor.document.buffer.clone(),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             WINDOW,
@@ -1227,7 +1223,7 @@ mod tests {
         let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
         assert!(apply(&mut editor, txn));
         let mut replacement = Editor::new(
-            Arc::clone(&editor.document.buffer),
+            editor.document.buffer.clone(),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             WINDOW,

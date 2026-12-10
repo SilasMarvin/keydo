@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use clap::Parser;
 use clap::ValueEnum;
@@ -11,6 +10,7 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferLifetime;
 use keydo_core::buffer::core::BufferSource;
+use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::buffer::store::RemoveBufferError;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -29,7 +29,6 @@ use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
-use parking_lot::RwLock;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -57,7 +56,7 @@ impl PickerItem for BufferListItem {
 }
 
 /// Those of `buffers` that stay open until closed, by name.
-pub(crate) fn listed(buffers: Vec<Arc<RwLock<Buffer>>>, root: &Path) -> Vec<BufferListItem> {
+pub(crate) fn listed(buffers: Vec<SharedBuffer>, root: &Path) -> Vec<BufferListItem> {
     let mut items: Vec<BufferListItem> = buffers
         .iter()
         .filter_map(|buffer| {

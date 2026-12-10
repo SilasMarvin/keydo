@@ -1,9 +1,5 @@
-use std::sync::Arc;
-
-use parking_lot::RwLock;
-
-use crate::buffer::core::Buffer;
 use crate::buffer::events::RefreshedBuffer;
+use crate::buffer::shared::SharedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
@@ -14,11 +10,7 @@ use crate::runtime::GlobalRuntime;
 /// On success, dispatches `RefreshedBuffer`. On failure, logs the error
 /// and dispatches a `UserNotification` toast so the user sees what went
 /// wrong. Memory buffers are a silent no-op.
-pub fn refresh_buffer(
-    buffer: &Arc<RwLock<Buffer>>,
-    runtime: &GlobalRuntime,
-    dispatch: &DispatchBus,
-) {
+pub fn refresh_buffer(buffer: &SharedBuffer, runtime: &GlobalRuntime, dispatch: &DispatchBus) {
     let buffer_id = buffer.read().id;
     let result = {
         let mut guard = buffer.write();

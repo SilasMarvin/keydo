@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
-use parking_lot::RwLock;
-use parking_lot::RwLockReadGuard;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ropey::RopeSlice;
 
 use crate::buffer::core::Buffer;
+use crate::buffer::shared::BufferMut;
+use crate::buffer::shared::BufferRef;
+use crate::buffer::shared::SharedBuffer;
 use crate::context::Ctx;
 use crate::context::Global;
 use crate::context::InWindow;
@@ -89,7 +90,7 @@ pub struct CursorLocation {
 }
 
 pub struct Document {
-    pub buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+    pub buffer: SharedBuffer,
     selection: Selection,
     extensions: Extensions,
     layouts: Arc<GlobalLayoutRegistry>,
@@ -120,7 +121,7 @@ pub enum ViewAlign {
 /// Holds the buffer's read lock: the caller must not write the buffer while this lives.
 pub struct Laid<'d> {
     document: &'d Document,
-    buffer: RwLockReadGuard<'d, Buffer>,
+    buffer: BufferRef<'d>,
     area: Rect,
     mode: Option<ModeId>,
     ctx: Ctx<'d, InWindow>,
@@ -285,10 +286,7 @@ fn visible_doc_lines(doc: RopeSlice, view: ViewPosition, height: u16) -> std::op
 }
 
 impl Document {
-    pub(super) fn new(
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
-        layouts: Arc<GlobalLayoutRegistry>,
-    ) -> Self {
+    pub(super) fn new(buffer: SharedBuffer, layouts: Arc<GlobalLayoutRegistry>) -> Self {
         Self {
             buffer,
             selection: Selection::point(0),
@@ -300,7 +298,7 @@ impl Document {
     }
 
     pub fn save_buffer(&self, dispatch: DispatchBus) {
-        save::save_buffer(Arc::clone(&self.buffer), dispatch);
+        save::save_buffer(self.buffer.clone(), dispatch);
     }
 
     /// This document as a frame drawn now in `area` shows it, for a widget in `mode` (`None` for
@@ -383,9 +381,7 @@ impl Document {
     /// triggering a borrow conflict. The selection reference borrows `self`
     /// mutably but holds no contention while the buffer is locked because the
     /// two targets are disjoint fields.
-    pub fn buffer_and_selection_mut(
-        &mut self,
-    ) -> (parking_lot::RwLockWriteGuard<'_, crate::buffer::core::Buffer>, &mut Selection) {
+    pub fn buffer_and_selection_mut(&mut self) -> (BufferMut<'_>, &mut Selection) {
         let buffer = self.buffer.write();
         let selection = &mut self.selection;
         (buffer, selection)
@@ -949,7 +945,6 @@ impl Extensible for Document {
 mod test {
     use std::sync::Arc;
 
-    use parking_lot::RwLock;
     use ropey::Rope;
     use smallvec::smallvec;
 
@@ -1033,7 +1028,7 @@ mod test {
             .from_rope("clamp-test", Rope::from_str(text))
             .build()
             .expect("memory buffer build");
-        let buffer = Arc::new(RwLock::new(buffer));
+        let buffer = SharedBuffer::new(buffer);
         let mut doc = Document::new(buffer, Arc::default());
         doc.selection = selection;
         doc
@@ -1080,7 +1075,7 @@ mod test {
         let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
         let view_after = |settle_between: bool| {
             let mut doc = doc_with_buffer(&text, Selection::point(0));
-            let buffer = Arc::clone(&doc.buffer);
+            let buffer = doc.buffer.clone();
             let line = |line| Selection::point(buffer.read().rope.line_to_char(line));
             doc.selection = line(60);
             if settle_between {

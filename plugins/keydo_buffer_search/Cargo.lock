@@ -1705,7 +1705,6 @@ dependencies = [
  "anyhow",
  "keydo_core",
  "keydo_stdx",
- "parking_lot",
  "ropey",
  "smallvec",
 ]

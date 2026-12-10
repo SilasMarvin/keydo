@@ -78,6 +78,34 @@ pub trait Extensible {
     fn extensions_mut(&mut self) -> &mut Extensions;
 }
 
+/// A read lock on an [`Extensions`] bag.
+pub struct ExtensionsRef<'a>(pub(crate) RwLockReadGuard<'a, Extensions>);
+
+impl std::ops::Deref for ExtensionsRef<'_> {
+    type Target = Extensions;
+
+    fn deref(&self) -> &Extensions {
+        &self.0
+    }
+}
+
+/// A write lock on an [`Extensions`] bag.
+pub struct ExtensionsMut<'a>(pub(crate) RwLockWriteGuard<'a, Extensions>);
+
+impl std::ops::Deref for ExtensionsMut<'_> {
+    type Target = Extensions;
+
+    fn deref(&self) -> &Extensions {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ExtensionsMut<'_> {
+    fn deref_mut(&mut self) -> &mut Extensions {
+        &mut self.0
+    }
+}
+
 /// The process-wide [`Extensions`] bag.
 #[derive(Clone, Default)]
 pub struct GlobalExtensions {
@@ -90,8 +118,8 @@ impl GlobalExtensions {
     }
 
     /// The bag to read, or `None`, logged, while a writer holds it.
-    pub fn try_read(&self) -> Option<RwLockReadGuard<'_, Extensions>> {
-        let guard = self.inner.try_read();
+    pub fn try_read(&self) -> Option<ExtensionsRef<'_>> {
+        let guard = self.inner.try_read().map(ExtensionsRef);
         if guard.is_none() {
             tracing::error!("global extensions are already locked for writing");
         }
@@ -99,8 +127,8 @@ impl GlobalExtensions {
     }
 
     /// The bag to write, or `None`, logged, while anyone else holds it.
-    pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, Extensions>> {
-        let guard = self.inner.try_write();
+    pub fn try_write(&self) -> Option<ExtensionsMut<'_>> {
+        let guard = self.inner.try_write().map(ExtensionsMut);
         if guard.is_none() {
             tracing::error!("global extensions are already locked");
         }

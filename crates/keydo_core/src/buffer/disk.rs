@@ -4,11 +4,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use encoding_rs as encoding;
-use parking_lot::RwLock;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -18,6 +16,7 @@ use super::core::Buffer;
 use super::core::BufferSource;
 use super::core::EncodingInfo;
 use super::core::from_reader;
+use crate::buffer::shared::SharedBuffer;
 use crate::diff;
 use crate::transaction::ChangeSet;
 
@@ -144,7 +143,7 @@ pub struct DiskCheck {
 /// What changed in a buffer's file since it was loaded or saved, read without its lock.
 ///
 /// Blocks while the buffer saves, so must not be called from async code.
-pub fn check_disk(buffer: &Arc<RwLock<Buffer>>) -> Result<Option<DiskCheck>, FileReadError> {
+pub fn check_disk(buffer: &SharedBuffer) -> Result<Option<DiskCheck>, FileReadError> {
     let saving = buffer.read().saving();
     let _saving = saving.blocking_lock();
     let Some(basis) = Basis::of(&buffer.read()) else { return Ok(None) };

@@ -1,16 +1,14 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use encoding_rs as encoding;
-use parking_lot::RwLock;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
 
-use crate::buffer::core::Buffer;
 use crate::buffer::core::BufferSource;
 use crate::buffer::disk::FileStamp;
 use crate::buffer::events::SavedBuffer;
+use crate::buffer::shared::SharedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
@@ -122,7 +120,7 @@ pub enum SaveBufferError {
     },
 }
 
-pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
+pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
     // The text is taken now, so an edit made after the save was asked for is not written.
     let (saving, ticket, buffer_id, path, text, revision, encoding, has_bom) = {
         let mut guard = buffer.write();
@@ -372,6 +370,7 @@ async fn to_writer<W: tokio::io::AsyncWriteExt + Unpin + ?Sized>(
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::sync::Arc;
 
     use super::*;
     use crate::buffer::core::Buffer;
@@ -413,11 +412,11 @@ mod tests {
         let base = buffer.history.mutation_epoch();
         buffer.apply(changes.changes(), base, &crate::syntax::Loader::default()).expect("edit");
         assert!(buffer.is_modified());
-        let buffer = Arc::new(RwLock::new(buffer));
+        let buffer = SharedBuffer::new(buffer);
         let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
 
         let saved = rt.block_on(async {
-            save_buffer(Arc::clone(&buffer), dispatch);
+            save_buffer(buffer.clone(), dispatch);
             let settled = async {
                 while buffer.read().is_modified() {
                     tokio::task::yield_now().await;
@@ -434,9 +433,9 @@ mod tests {
         let rt =
             tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let (buffer, path, _dir) = load(b"a\n");
-        let buffer = Arc::new(RwLock::new(buffer));
+        let buffer = SharedBuffer::new(buffer);
         let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
-        let edit = |buffer: &Arc<RwLock<Buffer>>, text: &str| {
+        let edit = |buffer: &SharedBuffer, text: &str| {
             let mut buffer = buffer.write();
             let txn = crate::transaction::Transaction::change(
                 &buffer.rope,
@@ -449,7 +448,7 @@ mod tests {
         rt.block_on(async {
             edit(&buffer, "b");
             let before = buffer.read().saved_stamp;
-            save_buffer(Arc::clone(&buffer), dispatch);
+            save_buffer(buffer.clone(), dispatch);
             edit(&buffer, "c");
             let written = async {
                 while buffer.read().saved_stamp == before {
@@ -476,11 +475,11 @@ mod tests {
         );
         let base = buffer.history.mutation_epoch();
         buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
-        let buffer = Arc::new(RwLock::new(buffer));
+        let buffer = SharedBuffer::new(buffer);
         let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
 
         rt.block_on(async {
-            save_buffer(Arc::clone(&buffer), dispatch);
+            save_buffer(buffer.clone(), dispatch);
             for _ in 0..100 {
                 tokio::task::yield_now().await;
             }
@@ -525,12 +524,12 @@ mod tests {
         let base = buffer.history.mutation_epoch();
         buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
         let saving = buffer.saving();
-        let buffer = Arc::new(RwLock::new(buffer));
+        let buffer = SharedBuffer::new(buffer);
         let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
 
         rt.block_on(async {
             let earlier = saving.lock().await;
-            save_buffer(Arc::clone(&buffer), dispatch);
+            save_buffer(buffer.clone(), dispatch);
             for _ in 0..100 {
                 tokio::task::yield_now().await;
             }

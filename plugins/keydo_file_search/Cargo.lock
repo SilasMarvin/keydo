@@ -1234,7 +1234,6 @@ dependencies = [
  "keydo_core_actions",
  "keydo_picker",
  "memchr",
- "parking_lot",
  "ropey",
  "serde",
  "shlex",
