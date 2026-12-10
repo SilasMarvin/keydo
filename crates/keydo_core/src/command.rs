@@ -15,6 +15,7 @@ use crate::context::InWindow;
 use crate::multiplexer::CommandTemplateVars;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum CommandError {
     #[snafu(display("{context} is not valid UTF-8: {input:?}"))]
     InvalidUtf8 {

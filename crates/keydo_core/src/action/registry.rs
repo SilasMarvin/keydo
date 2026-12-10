@@ -57,6 +57,7 @@ use crate::window::FocusId;
 
 #[derive(Snafu, Debug)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum RegisterActionError {
     #[snafu(display("ActionId already exists: {action_id:?}"))]
     DuplicateActionId {
@@ -75,6 +76,7 @@ pub enum RegisterActionError {
 
 #[derive(Snafu, Debug)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum ActionRegistryError {
     #[snafu(transparent)]
     Register { source: RegisterActionError },
@@ -120,6 +122,7 @@ pub enum ActionRegistryError {
 
 #[derive(Snafu, Debug)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum KeymapValidationError {
     #[snafu(display("Keybinding references unknown action: {action_id:?}"))]
     UnknownActionId {
@@ -190,6 +193,7 @@ impl WidgetHandlers {
     }
 }
 
+#[non_exhaustive]
 pub enum ActionKind {
     Plugin { owner: TypeId, owner_name: &'static str },
     Widget(WidgetHandlers),

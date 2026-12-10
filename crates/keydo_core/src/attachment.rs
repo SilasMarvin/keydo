@@ -49,6 +49,7 @@ pub trait Attachment: Send + Sync + 'static {
 
 /// Whether an attachment stays on its widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AttachmentFlow {
     Keep,
     Detach,
@@ -57,6 +58,7 @@ pub enum AttachmentFlow {
 /// How long an attachment stays on its widget. Every attachment also comes off when it detaches
 /// itself, is detached through its handle, or its widget goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Lifetime {
     /// While the widget stays in the mode it is in when attached. A mode pushed over that one
     /// quiets it until popped; setting any mode, that one included, ends it.

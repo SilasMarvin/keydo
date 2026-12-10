@@ -39,6 +39,7 @@ pub type ActionHandlerFn<P> = Box<
 /// Reasons a `PluginWrapper`'s dispatch trampoline might fail.
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum PluginDispatchError {
     #[snafu(display("Failed to register plugin action"))]
     ActionRegistry {

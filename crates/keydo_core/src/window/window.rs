@@ -114,6 +114,7 @@ impl FocusId {
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum WindowError {
     #[snafu(display("Cannot focus missing widget {widget_id:?}"))]
     MissingFocusWidget {
@@ -152,6 +153,7 @@ pub enum WindowError {
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum WindowCommandError {
     #[snafu(display("Failed to set active buffer {buffer_id:?}"))]
     SetActiveBuffer {
@@ -171,6 +173,7 @@ pub enum WindowCommandError {
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum WindowEventDispatchError {
     #[snafu(display("Widget event listener failed"))]
     Listener { source: EventListenerError },

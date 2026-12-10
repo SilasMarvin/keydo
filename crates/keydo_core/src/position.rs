@@ -183,6 +183,7 @@ pub fn softwrapped_dimensions(
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[non_exhaustive]
 pub enum VisualOffsetError {
     PosBeforeAnchorRow,
     PosAfterMaxRow,

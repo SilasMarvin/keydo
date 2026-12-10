@@ -9,6 +9,7 @@ pub enum NotificationLevel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Notification {
     pub level: NotificationLevel,
     pub message: String,

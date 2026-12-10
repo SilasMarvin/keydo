@@ -24,12 +24,21 @@ impl Event for ClosedBuffer {
 
 /// A buffer pointed at a new path, carried by [`RetargetedBuffer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Retarget {
     pub buffer_id: BufferId,
     /// As the buffer held it.
     pub from: PathBuf,
     /// As the move named it.
     pub to: PathBuf,
+}
+
+impl Retarget {
+    #[cfg(any(feature = "runner", feature = "test-support", test))]
+    #[doc(hidden)]
+    pub fn new(buffer_id: BufferId, from: PathBuf, to: PathBuf) -> Self {
+        Self { buffer_id, from, to }
+    }
 }
 
 /// A buffer now holds a different path: its file, or a directory above it, was renamed.
@@ -70,9 +79,18 @@ impl Event for RefreshedBuffer {
 
 /// A buffer gained or lost unsaved changes, carried by [`ModifiedChanged`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModifiedChange {
     pub buffer_id: BufferId,
     pub modified: bool,
+}
+
+impl ModifiedChange {
+    #[cfg(any(feature = "runner", feature = "test-support", test))]
+    #[doc(hidden)]
+    pub fn new(buffer_id: BufferId, modified: bool) -> Self {
+        Self { buffer_id, modified }
+    }
 }
 
 /// Fired when an edit, undo, save or reload changes whether a buffer is modified.
@@ -85,6 +103,7 @@ impl Event for ModifiedChanged {
 
 /// One applied transaction, carried by [`EditedBuffer`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct BufferEdit {
     pub buffer_id: BufferId,
     /// The applied changes, in char coordinates.
@@ -97,6 +116,20 @@ pub struct BufferEdit {
     /// For text the user typed, the mode it was typed in; `None` for a paste, a deletion, an
     /// undo or an action's edit. `Some` only when `window` is.
     pub typed_in: Option<ModeId>,
+}
+
+impl BufferEdit {
+    /// An edit as the editor in `window` would announce it, typed in `typed_in`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(
+        buffer_id: BufferId,
+        changes: ChangeSet,
+        version: u64,
+        window: Option<WindowId>,
+        typed_in: Option<ModeId>,
+    ) -> Self {
+        Self { buffer_id, changes, version, window, typed_in }
+    }
 }
 
 /// Fired once per applied transaction, including undo/redo.

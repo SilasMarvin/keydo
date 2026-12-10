@@ -17,6 +17,7 @@ const BUF_SIZE: usize = 8192;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum SaveBufferError {
     #[snafu(display("Parent directory does not exist for {path:?}"))]
     ParentDirMissing {

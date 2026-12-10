@@ -1315,13 +1315,13 @@ mod tests {
         plugin.sent.insert(PathBuf::from("/work/a.rs"), Held { text: start.clone(), version: 0 });
 
         for (version, changes) in [(1, first.changes()), (2, second.changes())] {
-            let edit = BufferEdit {
+            let edit = BufferEdit::for_test(
                 buffer_id,
-                changes: changes.clone(),
+                changes.clone(),
                 version,
-                window: Some(1),
-                typed_in: Some(ModeId::new("test.insert")),
-            };
+                Some(1),
+                Some(ModeId::new("test.insert")),
+            );
             stage.read_only(|ctx| plugin.describe_edit(&edit, ctx.buffers())).expect("describes");
         }
 
@@ -2560,13 +2560,13 @@ mod ask_tests {
     fn typing(buffer_id: BufferId, text: &str) -> BufferEdit {
         let start = Rope::from_str("max");
         let txn = Transaction::change(&start, [(3, 3, Some(text.into()))].into_iter());
-        BufferEdit {
+        BufferEdit::for_test(
             buffer_id,
-            changes: txn.changes().clone(),
-            version: 1,
-            window: Some(1),
-            typed_in: Some(ModeId::new("test.insert")),
-        }
+            txn.changes().clone(),
+            1,
+            Some(1),
+            Some(ModeId::new("test.insert")),
+        )
     }
 
     /// Asks `server` about the call being typed, as `ask_signature_help` does once it has a

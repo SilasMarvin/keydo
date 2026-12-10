@@ -225,6 +225,7 @@ impl Default for BufferStore {
 
 /// Why [`BufferStore::remove`] failed.
 #[derive(Debug, Snafu, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RemoveBufferError {
     #[snafu(display("buffer {buffer_id} is not open"))]
     NotOpen { buffer_id: BufferId },

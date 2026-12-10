@@ -46,6 +46,7 @@ use crate::transaction::Transaction;
 use crate::window::WindowId;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum BufferBuilderError {
     #[snafu(display("Path must be a regular file: {path:?}"))]
     IrregularFile {
@@ -66,6 +67,7 @@ pub enum BufferBuilderError {
 }
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum BufferRefreshError {
     #[snafu(transparent)]
     ReadingFile { source: FileReadError },

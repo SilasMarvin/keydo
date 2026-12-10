@@ -1113,18 +1113,13 @@ mod tests {
         let typed_in = typed.then(|| ModeId::new("test.insert"));
         let start = Rope::from_str("let tot\n");
         let txn = Transaction::change(&start, [(7, 7, Some("a".into()))].into_iter());
-        BufferEdit {
-            buffer_id,
-            changes: txn.changes().clone(),
-            version: 1,
-            window: Some(3),
-            typed_in,
-        }
+        BufferEdit::for_test(buffer_id, txn.changes().clone(), 1, Some(3), typed_in)
     }
 
     /// `edit` as made by `window` and producing `version`.
     fn authored(window: Option<WindowId>, version: u64) -> BufferEdit {
-        BufferEdit { window, version, typed_in: None, ..one_character(1, false) }
+        let edit = one_character(1, false);
+        BufferEdit::for_test(edit.buffer_id, edit.changes, version, window, None)
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::tui::widget::Renderable;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum EventListenerError {
     #[snafu(display("Widget type mismatch for event {event_type:?}"))]
     WidgetDowncast {

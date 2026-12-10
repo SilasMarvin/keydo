@@ -6,6 +6,7 @@ use crate::window::WindowId;
 
 /// Where an editor's selection now is, carried by [`SelectionChanged`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SelectionChange {
     pub window: WindowId,
     pub buffer_id: BufferId,

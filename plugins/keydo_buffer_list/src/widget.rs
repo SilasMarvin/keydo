@@ -196,7 +196,7 @@ pub(crate) fn close(
     }
     match ctx.remove_buffer(buffer_id) {
         Ok(()) | Err(RemoveBufferError::NotOpen { .. }) => Ok(()),
-        Err(RemoveBufferError::InUse { .. }) => Err(CloseRefused::Shown),
+        Err(_) => Err(CloseRefused::Shown),
     }
 }
 

@@ -188,6 +188,7 @@ impl From<&str> for KeySequence {
 }
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum ParseKeySequenceError {
     #[snafu(display("Invalid key chord: {token}"))]
     InvalidChord { token: String },

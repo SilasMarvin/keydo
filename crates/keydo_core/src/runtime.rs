@@ -14,6 +14,7 @@ use crate::theme::ThemeManagerError;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum GlobalRuntimeError {
     #[snafu(transparent)]
     ThemeManager {

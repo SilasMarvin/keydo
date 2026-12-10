@@ -54,6 +54,7 @@ pub(crate) static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme
 pub type ThemeResult<T> = std::result::Result<T, ThemeError>;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum ThemeError {
     #[snafu(display("Failed to read theme file {}", path.display()))]
     Io { source: std::io::Error, path: PathBuf },
@@ -73,6 +74,7 @@ pub enum ThemeError {
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum ThemeManagerError {
     #[snafu(display("Failed to load theme '{name}' (search dirs: [{search_dirs}])"))]
     LoadTheme {

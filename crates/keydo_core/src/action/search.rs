@@ -26,6 +26,7 @@ use crate::action::registry::RegisteredAction;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum ActionSearchError {
     #[snafu(transparent)]
     Tantivy { source: tantivy::TantivyError },

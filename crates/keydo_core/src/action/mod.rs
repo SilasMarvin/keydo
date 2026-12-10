@@ -42,6 +42,7 @@ type KeyClaimHandler<W> =
 
 /// Whether a key claim keeps the keystream after the key it was handed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ClaimFlow {
     /// Hand it the next key too.
     Continue,

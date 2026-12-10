@@ -112,6 +112,13 @@ enum RunnerError {
         location: Location,
     },
 
+    #[snafu(display("Action {action:?} is of a kind this runner cannot run"))]
+    UnsupportedActionKind {
+        action: ActionId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display("Unknown action {action:?}"))]
     UnknownAction {
         action: ActionId,
@@ -1238,6 +1245,7 @@ impl ServerRunner {
 
                 Ok(())
             }
+            _ => UnsupportedActionKindSnafu { action: invocation.action() }.fail(),
         }
     }
 
@@ -1466,10 +1474,7 @@ impl ServerRunner {
         for buffer in self.env.buffers().values() {
             let mut buffer = buffer.write();
             if let Some(modified) = buffer.take_modified_change() {
-                bus.dispatch_event::<ModifiedChanged>(ModifiedChange {
-                    buffer_id: buffer.id,
-                    modified,
-                });
+                bus.dispatch_event::<ModifiedChanged>(ModifiedChange::new(buffer.id, modified));
             }
         }
         for retarget in self.env.buffers().take_retargeted() {
@@ -3153,11 +3158,8 @@ mod tests {
         runner.flush_buffer_events();
         runner.flush_buffer_events();
 
-        let retarget = Retarget {
-            buffer_id: moved.id(),
-            from: PathBuf::from("/work/a.rs"),
-            to: PathBuf::from("/work/b.rs"),
-        };
+        let retarget =
+            Retarget::new(moved.id(), PathBuf::from("/work/a.rs"), PathBuf::from("/work/b.rs"));
         assert_eq!(announced::<RetargetedBuffer>(&mut dispatched), [retarget]);
     }
 
@@ -3443,7 +3445,7 @@ mod tests {
 
         assert_eq!(
             announced::<ModifiedChanged>(&mut dispatched),
-            [ModifiedChange { buffer_id: handle.id(), modified: true }]
+            [ModifiedChange::new(handle.id(), true)]
         );
     }
 

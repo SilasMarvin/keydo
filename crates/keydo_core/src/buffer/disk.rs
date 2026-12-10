@@ -21,6 +21,7 @@ use crate::diff;
 use crate::transaction::ChangeSet;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum FileReadError {
     #[snafu(display("Error reading file: {path:?} - {source:?}"))]
     Reading {

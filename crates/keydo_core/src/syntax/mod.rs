@@ -75,6 +75,7 @@ pub struct SoftWrapConfigOverride {
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum SyntaxError {
     #[snafu(display("Failed to create new syntax"))]
     Syntax {
@@ -313,6 +314,7 @@ pub struct Loader {
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum SyntaxLoaderError {
     #[snafu(display("Failed to load languages configuration"))]
     UserLangConfig {
@@ -333,6 +335,7 @@ pub enum SyntaxLoaderError {
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum SyntaxConfigError {
     #[snafu(display("Failed to load grammar"))]
     LoadGrammar {

@@ -11,6 +11,7 @@ use crate::action::registry::ActionRegistry;
 use crate::action::registry::ActionRegistryError;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum ActionRequestError {
     #[snafu(transparent)]
     Registry { source: ActionRegistryError },

@@ -27,6 +27,7 @@ impl ActionMetadata {
 
 #[derive(Snafu, Debug)]
 #[snafu(visibility(pub))]
+#[non_exhaustive]
 pub enum ActionParamsError {
     #[snafu(display("Failed to parse action params: {source}"))]
     Parse {

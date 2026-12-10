@@ -157,6 +157,7 @@ pub trait Floatable: Renderable {
 
 /// A widget placed in its window, and where.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Placed {
     pub id: WidgetId,
     pub area: Rect,

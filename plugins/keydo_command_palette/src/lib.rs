@@ -226,6 +226,7 @@ fn action_is_available(
         ActionKind::Widget(handlers) => origin_active
             .is_some_and(|active| handlers.runs_in(active.widget_type(), active.mode())),
         ActionKind::Attachment { attachment_type, .. } => attached.contains(attachment_type),
+        _ => false,
     }
 }
 
