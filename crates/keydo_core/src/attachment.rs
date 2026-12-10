@@ -23,7 +23,7 @@ use crate::window::FocusId;
 /// State attached to a widget, whose bindings lie over the widget's while it is attached.
 ///
 /// Bind its keys with `bind::<Self>()`; its actions, registered with
-/// [`register_attachment_action!`], take `&mut self` and `&mut Self::Widget` together.
+/// [`register_action!`](crate::register_action), take `&mut self` and `&mut Self::Widget` together.
 pub trait Attachment: Send + Sync + 'static {
     /// Names its bindings where they are listed.
     const TITLE: &'static str;
@@ -78,8 +78,34 @@ type AttachmentActionFn = Arc<
 >;
 
 /// An attachment action's handler with its types erased, given the attachment, then its widget.
+#[doc(hidden)]
 #[derive(Clone)]
-pub struct AttachmentActionHandler(pub AttachmentActionFn);
+pub struct AttachmentActionHandler(AttachmentActionFn);
+
+impl AttachmentActionHandler {
+    pub(crate) fn new(
+        handler: impl for<'t> Fn(
+            &mut dyn Any,
+            Target<'t, Focus>,
+            &(dyn Any + Send + Sync),
+        ) -> anyhow::Result<AttachmentFlow>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Arc::new(handler))
+    }
+
+    /// Runs the handler on `attachment` and its `widget`.
+    pub fn call(
+        &self,
+        attachment: &mut dyn Any,
+        widget: Target<'_, Focus>,
+        params: &(dyn Any + Send + Sync),
+    ) -> anyhow::Result<AttachmentFlow> {
+        (self.0)(attachment, widget, params)
+    }
+}
 
 impl std::fmt::Debug for AttachmentActionHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -274,49 +300,4 @@ impl Attached {
             _ => None,
         }
     }
-}
-
-/// Registers an attachment action, whose handler takes the attachment and its widget.
-#[macro_export]
-macro_rules! register_attachment_action {
-    ($action:ty, $handler:path) => {
-        #[allow(non_upper_case_globals)]
-        const _: () = {
-            type __Attachment = <<$action as $crate::action::Action>::Target as $crate::attachment::AttachmentTargetOf>::Attachment;
-            type __Widget = <__Attachment as $crate::attachment::Attachment>::Widget;
-
-            $crate::action::__inventory::submit! {
-                $crate::action::WidgetActionRegistration {
-                    register: |builder: &mut $crate::action::ActionRegistryBuilder| {
-                        let handler = $crate::attachment::AttachmentActionHandler(::std::sync::Arc::new(
-                            |attachment: &mut dyn ::std::any::Any,
-                             widget: $crate::context::Target<'_, $crate::tui::widget::Focus>,
-                             payload: &(dyn ::std::any::Any + Send + Sync)| {
-                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::Action>::Params>() else {
-                                    return Err($crate::action::__anyhow::anyhow!(
-                                        "Action payload type mismatch for {}",
-                                        <$action as $crate::action::Action>::ID
-                                    ));
-                                };
-                                let Some(attachment) = attachment.downcast_mut::<__Attachment>() else {
-                                    return Err($crate::action::__anyhow::anyhow!(
-                                        "Attachment type mismatch for {}",
-                                        <$action as $crate::action::Action>::ID
-                                    ));
-                                };
-                                let ran = widget.run::<__Widget, _>(|widget, ctx| {
-                                    $handler(attachment, widget, payload, ctx)
-                                });
-                                ran.unwrap_or_else(|| Err($crate::action::__anyhow::anyhow!(
-                                    "Widget type mismatch for {}",
-                                    <$action as $crate::action::Action>::ID
-                                )))
-                            },
-                        ));
-                        builder.register_attachment_action::<$action>(handler)
-                    },
-                }
-            }
-        };
-    };
 }

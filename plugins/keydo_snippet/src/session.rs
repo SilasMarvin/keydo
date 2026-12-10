@@ -20,7 +20,7 @@ use keydo_core::history::RevisionId;
 use keydo_core::mark::MarkId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::register_attachment_action;
+use keydo_core::register_action;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::Assoc;
@@ -62,7 +62,7 @@ impl Action for NextTabstop {
     type Target = AttachmentTarget<SnippetSession>;
 }
 
-register_attachment_action!(NextTabstop, SnippetSession::next);
+register_action!(NextTabstop, SnippetSession::next);
 
 pub struct PrevTabstop;
 
@@ -76,7 +76,7 @@ impl Action for PrevTabstop {
     type Target = AttachmentTarget<SnippetSession>;
 }
 
-register_attachment_action!(PrevTabstop, SnippetSession::prev);
+register_action!(PrevTabstop, SnippetSession::prev);
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 

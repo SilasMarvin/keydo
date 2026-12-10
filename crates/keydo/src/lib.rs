@@ -96,6 +96,21 @@ pub enum Error {
         missing: Vec<MissingPluginOwner>,
     },
 
+    #[snafu(display("Could not register the widget and attachment actions"))]
+    LinkedActions {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        #[snafu(source(false))]
+        source: anyhow::Error,
+    },
+
+    #[snafu(display("Mode ids registered more than once: {modes:?}"))]
+    DuplicateModes {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        modes: Vec<keydo_core::mode::ModeId>,
+    },
+
     #[snafu(transparent)]
     KeymapValidation { source: KeymapValidationError },
 

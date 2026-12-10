@@ -136,7 +136,11 @@ impl Action for ToggleBlame {
 
 register_action!(ToggleBlame, toggle_blame);
 
-fn toggle_blame(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
+fn toggle_blame(
+    _: &mut GitPlugin,
+    _payload: &(),
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
     let shared = shared();
     let now = !shared.blame_visible.load(Ordering::Relaxed);
     shared.blame_visible.store(now, Ordering::Relaxed);

@@ -26,7 +26,6 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::layout::Size;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core::theme;
 use keydo_core::tui::popup;
 use keydo_core::tui::popup::PROMPT_Z;
@@ -146,7 +145,7 @@ fn pick(
     }
     picker.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 impl Plugin for ThemePickerPlugin {
@@ -186,7 +185,7 @@ impl Action for PickTheme {
     type Target = WidgetTarget<ThemePicker>;
 }
 
-register_widget_action_in!(PickTheme, ThemePickerMode, pick);
+register_action!(PickTheme, in ThemePickerMode, pick);
 
 pub struct NextThemePickerMatch;
 
@@ -199,7 +198,7 @@ impl Action for NextThemePickerMatch {
     type Target = WidgetTarget<ThemePicker>;
 }
 
-register_widget_action_in!(NextThemePickerMatch, ThemePickerMode, ThemePicker::select_next);
+register_action!(NextThemePickerMatch, in ThemePickerMode, ThemePicker::select_next);
 
 pub struct PrevThemePickerMatch;
 
@@ -212,7 +211,7 @@ impl Action for PrevThemePickerMatch {
     type Target = WidgetTarget<ThemePicker>;
 }
 
-register_widget_action_in!(PrevThemePickerMatch, ThemePickerMode, ThemePicker::select_prev);
+register_action!(PrevThemePickerMatch, in ThemePickerMode, ThemePicker::select_prev);
 
 pub struct CancelThemePicker;
 
@@ -227,7 +226,7 @@ impl Action for CancelThemePicker {
     type Target = WidgetTarget<ThemePicker>;
 }
 
-register_widget_action_in!(CancelThemePicker, ThemePickerMode, ThemePicker::cancel);
+register_action!(CancelThemePicker, in ThemePickerMode, ThemePicker::cancel);
 
 #[cfg(test)]
 mod tests;

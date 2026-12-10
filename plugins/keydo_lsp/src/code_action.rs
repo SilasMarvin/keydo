@@ -37,7 +37,6 @@ use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
@@ -365,7 +364,7 @@ fn apply_selected(
     }
     picker.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -448,7 +447,7 @@ impl Action for ApplyCodeActionSelection {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(ApplyCodeActionSelection, CodeActionsMode, apply_selected);
+register_action!(ApplyCodeActionSelection, in CodeActionsMode, apply_selected);
 
 pub(crate) struct NextCodeAction;
 
@@ -462,7 +461,7 @@ impl Action for NextCodeAction {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(NextCodeAction, CodeActionsMode, CodeActionsWidget::select_next);
+register_action!(NextCodeAction, in CodeActionsMode, CodeActionsWidget::select_next);
 
 pub(crate) struct PrevCodeAction;
 
@@ -476,7 +475,7 @@ impl Action for PrevCodeAction {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(PrevCodeAction, CodeActionsMode, CodeActionsWidget::select_prev);
+register_action!(PrevCodeAction, in CodeActionsMode, CodeActionsWidget::select_prev);
 
 pub(crate) struct CancelCodeActions;
 
@@ -490,7 +489,7 @@ impl Action for CancelCodeActions {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(CancelCodeActions, CodeActionsMode, CodeActionsWidget::cancel);
+register_action!(CancelCodeActions, in CodeActionsMode, CodeActionsWidget::cancel);
 
 /// Every server's code actions, waiting for someone to choose from them.
 pub(crate) struct ParkedActions {

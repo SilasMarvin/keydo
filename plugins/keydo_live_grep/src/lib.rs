@@ -27,7 +27,6 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::register_action;
-use keydo_core::register_widget_action_in;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -91,7 +90,7 @@ impl Action for GrepOpenInCurrent {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(GrepOpenInCurrent, GrepPickerMode, open_in_current);
+register_action!(GrepOpenInCurrent, in GrepPickerMode, open_in_current);
 
 pub struct GrepOpenInNewPane;
 impl Action for GrepOpenInNewPane {
@@ -103,7 +102,7 @@ impl Action for GrepOpenInNewPane {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(GrepOpenInNewPane, GrepPickerMode, open_in_new_pane);
+register_action!(GrepOpenInNewPane, in GrepPickerMode, open_in_new_pane);
 
 pub struct GrepCancel;
 impl Action for GrepCancel {
@@ -115,10 +114,7 @@ impl Action for GrepCancel {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(
-    GrepCancel,
-    GrepPickerMode,
-    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::cancel
+register_action!(GrepCancel, in GrepPickerMode, PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::cancel
 );
 
 pub struct GrepNext;
@@ -131,10 +127,7 @@ impl Action for GrepNext {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(
-    GrepNext,
-    GrepPickerMode,
-    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_next
+register_action!(GrepNext, in GrepPickerMode, PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_next
 );
 
 pub struct GrepPrev;
@@ -147,10 +140,7 @@ impl Action for GrepPrev {
     type Params = ();
     type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(
-    GrepPrev,
-    GrepPickerMode,
-    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_prev
+register_action!(GrepPrev, in GrepPickerMode, PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_prev
 );
 
 // ── GrepItem ────────────────────────────────────────────────────────────────
@@ -430,7 +420,7 @@ pub fn open_in_current(
 
     picker_widget.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub fn open_in_new_pane(
@@ -449,5 +439,5 @@ pub fn open_in_new_pane(
 
     picker_widget.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }

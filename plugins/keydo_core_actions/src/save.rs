@@ -6,7 +6,6 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::register_action;
-use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::document::save;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -23,7 +22,7 @@ impl Action for SaveBuffer {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(SaveBuffer, *, save_buffer);
+register_action!(SaveBuffer, in *, save_buffer);
 
 pub struct SaveAll;
 
@@ -44,10 +43,14 @@ fn save_buffer(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     editor.document.save_buffer(ctx.dispatch().clone());
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-fn save_all(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
+fn save_all(
+    _: &mut CoreActionsPlugin,
+    _payload: &(),
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
     let dispatch = ctx.dispatch().clone();
     let buffers = ctx.buffers().values();
     for buffer in buffers {

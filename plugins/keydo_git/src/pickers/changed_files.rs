@@ -16,7 +16,6 @@ use keydo_core::context::Of;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::ColumnSpec;
@@ -123,7 +122,7 @@ fn open_selected(
     }
     picker.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -143,6 +142,7 @@ impl Action for OpenChangedFiles {
 register_action!(OpenChangedFiles, open_changed_files);
 
 fn open_changed_files(
+    _: &mut GitPlugin,
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
@@ -164,6 +164,7 @@ impl Action for ShowChangedFiles {
 register_action!(ShowChangedFiles, show_changed_files);
 
 fn show_changed_files(
+    _: &mut GitPlugin,
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
@@ -183,7 +184,7 @@ impl Action for OpenChangedFileSelection {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(OpenChangedFileSelection, ChangedFilesMode, open_selected);
+register_action!(OpenChangedFileSelection, in ChangedFilesMode, open_selected);
 
 pub struct NextChangedFile;
 
@@ -197,7 +198,7 @@ impl Action for NextChangedFile {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(NextChangedFile, ChangedFilesMode, ChangedFilesWidget::select_next);
+register_action!(NextChangedFile, in ChangedFilesMode, ChangedFilesWidget::select_next);
 
 pub struct PrevChangedFile;
 
@@ -211,7 +212,7 @@ impl Action for PrevChangedFile {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(PrevChangedFile, ChangedFilesMode, ChangedFilesWidget::select_prev);
+register_action!(PrevChangedFile, in ChangedFilesMode, ChangedFilesWidget::select_prev);
 
 pub struct CancelChangedFiles;
 
@@ -225,4 +226,4 @@ impl Action for CancelChangedFiles {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(CancelChangedFiles, ChangedFilesMode, ChangedFilesWidget::cancel);
+register_action!(CancelChangedFiles, in ChangedFilesMode, ChangedFilesWidget::cancel);

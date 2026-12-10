@@ -1164,7 +1164,7 @@ impl ServerRunner {
 
                 Ok(())
             }
-            keydo_core::action::ActionKind::Widget { handler, bindings } => {
+            keydo_core::action::ActionKind::Widget(handlers) => {
                 let widget_dispatch = invocation
                     .dispatch
                     .context(MissingDispatchSnafu { action: invocation.action })?;
@@ -1174,21 +1174,17 @@ impl ServerRunner {
                     invocation.action,
                 )?;
 
-                ensure!(
-                    bindings.iter().any(|ctx| {
-                        ctx.widget_type == target.widget_type()
-                            && (ctx.mode.is_none() || ctx.mode == Some(target.mode()))
-                    }),
+                let handler = handlers.handler(target.widget_type(), target.mode()).context(
                     WidgetActionWrongContextSnafu {
                         action: invocation.action,
                         mode: target.mode(),
                         widget_type: target.widget_type(),
-                    }
-                );
+                    },
+                )?;
 
                 let dispatched =
                     factory.with_focus_widget(&mut window_state.window, target.id(), |widget| {
-                        (handler)(widget, payload.as_ref())
+                        handler.call(widget, payload.as_ref())
                     });
                 let Some((result, ops)) = dispatched else {
                     return MissingWidgetForActionSnafu {
@@ -1230,7 +1226,7 @@ impl ServerRunner {
                     &mut window_state.window,
                     id,
                     *attachment_type,
-                    |attachment, widget| (handler.0)(attachment, widget, payload.as_ref()),
+                    |attachment, widget| handler.call(attachment, widget, payload.as_ref()),
                 );
                 let Some((result, ops)) = dispatched else {
                     // A key bound to an attachment that an earlier action of the same key took off.
@@ -1731,7 +1727,6 @@ impl DispatchSink for RunnerDispatchSink {
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::fs;
     use std::num::NonZeroUsize;
     use std::path::Path;
@@ -1750,13 +1745,10 @@ mod tests {
     use keydo_core::action::Action;
     use keydo_core::action::ActionRegistry;
     use keydo_core::action::ActionRegistryBuilder;
-    use keydo_core::action::ErasedWidgetActionOutcome;
-    use keydo_core::action::WidgetActionBinding;
-    use keydo_core::action::WidgetActionHandler;
     use keydo_core::action::WidgetActionIn;
+    use keydo_core::action::WidgetActionOutcome;
     use keydo_core::action::WidgetTarget;
     use keydo_core::attachment::Attachment;
-    use keydo_core::attachment::AttachmentActionHandler;
     use keydo_core::attachment::AttachmentFlow;
     use keydo_core::attachment::AttachmentHandle;
     use keydo_core::attachment::AttachmentTarget;
@@ -1778,7 +1770,6 @@ mod tests {
     use keydo_core::context::InWindow;
     use keydo_core::context::Of;
     use keydo_core::context::RuntimeParts;
-    use keydo_core::context::Target;
     use keydo_core::dispatch::Timer;
     use keydo_core::event::Event;
     use keydo_core::keymap::Binding;
@@ -1807,7 +1798,6 @@ mod tests {
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChanged;
-    use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
     use parking_lot::RwLock;
     use ratatui::buffer::Buffer;
@@ -2145,57 +2135,29 @@ mod tests {
         layer.bind::<Tally>().action::<Count>().keys("g");
         layer.bind::<Tally>().action::<Finish>().keys("d");
 
-        let on_probe =
-            || vec![WidgetActionBinding { widget_type: TypeId::of::<FloatingProbe>(), mode: None }];
         let mut actions = ActionRegistryBuilder::new();
         actions
-            .register_widget_action::<Poke>(
-                WidgetActionHandler(Arc::new(
-                    |target: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
-                        target
-                            .run::<FloatingProbe, _>(|probe, _| {
-                                probe.hits.poked.fetch_add(1, Ordering::SeqCst);
-                            })
-                            .expect("the binding reaches the probe");
-                        Ok(ErasedWidgetActionOutcome::Done)
-                    },
-                )),
-                on_probe(),
-            )
+            .register_widget_action::<Poke>(None, |probe, _, _| {
+                probe.hits.poked.fetch_add(1, Ordering::SeqCst);
+                Ok(WidgetActionOutcome::done())
+            })
             .expect("poke registers");
         actions
-            .register_widget_action::<Grab>(
-                WidgetActionHandler(Arc::new(
-                    |_: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
-                        Ok(ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<FloatingProbe>(
-                            |probe, _, _| {
-                                probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
-                                ClaimFlow::Release
-                            },
-                        )))
-                    },
-                )),
-                on_probe(),
-            )
+            .register_widget_action::<Grab>(None, |_, _, _| {
+                Ok(WidgetActionOutcome::claim(|probe: &mut FloatingProbe, _, _| {
+                    probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
+                    ClaimFlow::Release
+                }))
+            })
             .expect("grab registers");
         actions
-            .register_attachment_action::<Count>(AttachmentActionHandler(Arc::new(
-                |tally: &mut dyn Any, editor: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
-                    let beside = editor.run::<Editor, _>(|_, _| ());
-                    assert!(beside.is_some(), "with the editor beside it");
-                    let tally =
-                        tally.downcast_mut::<Tally>().expect("the binding reaches the tally");
-                    tally.hits.fetch_add(1, Ordering::SeqCst);
-                    Ok(AttachmentFlow::Keep)
-                },
-            )))
+            .register_attachment_action::<Count>(|tally, _editor, _, _| {
+                tally.hits.fetch_add(1, Ordering::SeqCst);
+                Ok(AttachmentFlow::Keep)
+            })
             .expect("count registers");
         actions
-            .register_attachment_action::<Finish>(AttachmentActionHandler(Arc::new(
-                |_: &mut dyn Any, _: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
-                    Ok(AttachmentFlow::Detach)
-                },
-            )))
+            .register_attachment_action::<Finish>(|_, _, _, _| Ok(AttachmentFlow::Detach))
             .expect("finish registers");
         let actions = actions.finish().expect("action registry");
         runner.env = reassembled(&runner.env, keymaps, actions);
@@ -2355,18 +2317,10 @@ mod tests {
 
         let mut actions = ActionRegistryBuilder::new();
         actions
-            .register_widget_action::<Note>(
-                WidgetActionHandler(Arc::new(
-                    move |target: Target<'_, Focus>, params: &(dyn Any + Send + Sync)| {
-                        let name = params.downcast_ref::<String>().expect("a name");
-                        target
-                            .run::<Editor, _>(|_, ctx| notes.note(name, &mut ctx.in_window_mut()))
-                            .expect("an editor");
-                        Ok(ErasedWidgetActionOutcome::Done)
-                    },
-                )),
-                vec![WidgetActionBinding { widget_type: TypeId::of::<Editor>(), mode: None }],
-            )
+            .register_widget_action::<Note>(None, move |_, name, ctx| {
+                notes.note(name, &mut ctx.in_window_mut());
+                Ok(WidgetActionOutcome::done())
+            })
             .expect("note registers");
         let actions = actions.finish().expect("action registry");
         runner.env = reassembled(&runner.env, keymaps, actions);

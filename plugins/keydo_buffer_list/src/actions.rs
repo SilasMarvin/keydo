@@ -4,7 +4,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 
 use crate::plugin::BufferListPlugin;
 use crate::widget::BufferListPicker;
@@ -63,7 +62,7 @@ impl Action for OpenBufferListSelection {
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_widget_action_in!(OpenBufferListSelection, BufferListMode, crate::widget::open_selected);
+register_action!(OpenBufferListSelection, in BufferListMode, crate::widget::open_selected);
 
 pub struct SaveBufferListSelection;
 
@@ -76,7 +75,7 @@ impl Action for SaveBufferListSelection {
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_widget_action_in!(SaveBufferListSelection, BufferListMode, crate::widget::save_selected);
+register_action!(SaveBufferListSelection, in BufferListMode, crate::widget::save_selected);
 
 pub struct CloseBufferListSelection;
 
@@ -90,7 +89,7 @@ impl Action for CloseBufferListSelection {
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_widget_action_in!(CloseBufferListSelection, BufferListMode, crate::widget::close_selected);
+register_action!(CloseBufferListSelection, in BufferListMode, crate::widget::close_selected);
 
 pub struct NextBufferListMatch;
 
@@ -103,7 +102,7 @@ impl Action for NextBufferListMatch {
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_widget_action_in!(NextBufferListMatch, BufferListMode, BufferListPicker::select_next);
+register_action!(NextBufferListMatch, in BufferListMode, BufferListPicker::select_next);
 
 pub struct PrevBufferListMatch;
 
@@ -116,7 +115,7 @@ impl Action for PrevBufferListMatch {
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_widget_action_in!(PrevBufferListMatch, BufferListMode, BufferListPicker::select_prev);
+register_action!(PrevBufferListMatch, in BufferListMode, BufferListPicker::select_prev);
 
 pub struct CancelBufferList;
 
@@ -130,4 +129,4 @@ impl Action for CancelBufferList {
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_widget_action_in!(CancelBufferList, BufferListMode, BufferListPicker::cancel);
+register_action!(CancelBufferList, in BufferListMode, BufferListPicker::cancel);

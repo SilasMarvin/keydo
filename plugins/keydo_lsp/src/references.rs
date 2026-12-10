@@ -24,7 +24,6 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
@@ -227,7 +226,7 @@ impl Action for OpenReferenceSelection {
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_widget_action_in!(OpenReferenceSelection, ReferencesMode, picker::open_selected);
+register_action!(OpenReferenceSelection, in ReferencesMode, picker::open_selected);
 
 pub(crate) struct NextReference;
 
@@ -241,7 +240,7 @@ impl Action for NextReference {
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_widget_action_in!(NextReference, ReferencesMode, ReferencesWidget::select_next);
+register_action!(NextReference, in ReferencesMode, ReferencesWidget::select_next);
 
 pub(crate) struct PrevReference;
 
@@ -255,7 +254,7 @@ impl Action for PrevReference {
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_widget_action_in!(PrevReference, ReferencesMode, ReferencesWidget::select_prev);
+register_action!(PrevReference, in ReferencesMode, ReferencesWidget::select_prev);
 
 pub(crate) struct CancelReferences;
 
@@ -269,7 +268,7 @@ impl Action for CancelReferences {
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_widget_action_in!(CancelReferences, ReferencesMode, ReferencesWidget::cancel);
+register_action!(CancelReferences, in ReferencesMode, ReferencesWidget::cancel);
 
 impl LspPlugin {
     /// Asks every attached server that offers it where the symbol under the cursor is used.

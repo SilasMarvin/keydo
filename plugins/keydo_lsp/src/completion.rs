@@ -42,7 +42,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::mode::register_mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use keydo_core::window::handle::ActiveHandle;
@@ -572,7 +572,7 @@ impl Action for NextCompletion {
     type Target = WidgetTarget<panel::CompletionPanel>;
 }
 
-register_widget_action_in!(NextCompletion, CompletionList, panel::CompletionPanel::select_next);
+register_action!(NextCompletion, in CompletionList, panel::CompletionPanel::select_next);
 
 pub struct PrevCompletion;
 
@@ -586,7 +586,7 @@ impl Action for PrevCompletion {
     type Target = WidgetTarget<panel::CompletionPanel>;
 }
 
-register_widget_action_in!(PrevCompletion, CompletionList, panel::CompletionPanel::select_prev);
+register_action!(PrevCompletion, in CompletionList, panel::CompletionPanel::select_prev);
 
 pub struct ScrollCompletionDocsDown;
 
@@ -601,10 +601,7 @@ impl Action for ScrollCompletionDocsDown {
     type Target = WidgetTarget<panel::CompletionPanel>;
 }
 
-register_widget_action_in!(
-    ScrollCompletionDocsDown,
-    CompletionList,
-    panel::CompletionPanel::scroll_documentation_down
+register_action!(ScrollCompletionDocsDown, in CompletionList, panel::CompletionPanel::scroll_documentation_down
 );
 
 pub struct ScrollCompletionDocsUp;
@@ -620,10 +617,7 @@ impl Action for ScrollCompletionDocsUp {
     type Target = WidgetTarget<panel::CompletionPanel>;
 }
 
-register_widget_action_in!(
-    ScrollCompletionDocsUp,
-    CompletionList,
-    panel::CompletionPanel::scroll_documentation_up
+register_action!(ScrollCompletionDocsUp, in CompletionList, panel::CompletionPanel::scroll_documentation_up
 );
 
 /// Closes the list without taking anything from it.
@@ -2203,7 +2197,7 @@ pub mod panel {
             _: &mut CtxMut<'_, Of<Self>>,
         ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.step(1);
-            Ok(WidgetActionOutcome::Done)
+            Ok(WidgetActionOutcome::done())
         }
 
         pub(crate) fn select_prev(
@@ -2212,7 +2206,7 @@ pub mod panel {
             _: &mut CtxMut<'_, Of<Self>>,
         ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.step(-1);
-            Ok(WidgetActionOutcome::Done)
+            Ok(WidgetActionOutcome::done())
         }
 
         /// Moves the selection, wrapping at either end.
@@ -2229,7 +2223,7 @@ pub mod panel {
             ctx: &mut CtxMut<'_, Of<Self>>,
         ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             scroll_documentation(self.docs, ScrollDirection::Down, ctx);
-            Ok(WidgetActionOutcome::Done)
+            Ok(WidgetActionOutcome::done())
         }
 
         pub(crate) fn scroll_documentation_up(
@@ -2238,7 +2232,7 @@ pub mod panel {
             ctx: &mut CtxMut<'_, Of<Self>>,
         ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             scroll_documentation(self.docs, ScrollDirection::Up, ctx);
-            Ok(WidgetActionOutcome::Done)
+            Ok(WidgetActionOutcome::done())
         }
 
         /// The rows `visible` holds, scrolled so the selection stays in view, and its index there.

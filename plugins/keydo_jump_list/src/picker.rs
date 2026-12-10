@@ -22,7 +22,6 @@ use keydo_core::context::Of;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::document::ViewAlign;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_picker::ColumnSpec;
@@ -228,7 +227,7 @@ fn pick(
     }
     picker.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct OpenJumpList;
@@ -283,7 +282,7 @@ impl Action for PickJump {
     type Target = WidgetTarget<JumpListPicker>;
 }
 
-register_widget_action_in!(PickJump, JumpListMode, pick);
+register_action!(PickJump, in JumpListMode, pick);
 
 pub struct NextJumpListMatch;
 
@@ -296,7 +295,7 @@ impl Action for NextJumpListMatch {
     type Target = WidgetTarget<JumpListPicker>;
 }
 
-register_widget_action_in!(NextJumpListMatch, JumpListMode, JumpListPicker::select_next);
+register_action!(NextJumpListMatch, in JumpListMode, JumpListPicker::select_next);
 
 pub struct PrevJumpListMatch;
 
@@ -309,7 +308,7 @@ impl Action for PrevJumpListMatch {
     type Target = WidgetTarget<JumpListPicker>;
 }
 
-register_widget_action_in!(PrevJumpListMatch, JumpListMode, JumpListPicker::select_prev);
+register_action!(PrevJumpListMatch, in JumpListMode, JumpListPicker::select_prev);
 
 pub struct CancelJumpList;
 
@@ -323,4 +322,4 @@ impl Action for CancelJumpList {
     type Target = WidgetTarget<JumpListPicker>;
 }
 
-register_widget_action_in!(CancelJumpList, JumpListMode, JumpListPicker::cancel);
+register_action!(CancelJumpList, in JumpListMode, JumpListPicker::cancel);

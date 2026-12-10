@@ -12,7 +12,7 @@ use keydo_core::extensions::Extensible;
 use keydo_core::keymap::KeyChord;
 use keydo_core::movement::Movement;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -32,7 +32,7 @@ impl Action for JumpToWord {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(JumpToWord, *, jump_to_word);
+register_action!(JumpToWord, in *, jump_to_word);
 
 fn jump_to_word(
     editor: &mut Editor,
@@ -54,7 +54,7 @@ impl Action for ExtendToWord {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(ExtendToWord, *, extend_to_word);
+register_action!(ExtendToWord, in *, extend_to_word);
 
 fn extend_to_word(
     editor: &mut Editor,
@@ -70,11 +70,11 @@ fn label_words(
     ctx: &mut CtxMut<'_, Of<Editor>>,
     behaviour: Movement,
 ) -> WidgetActionOutcome<Editor> {
-    let Some(area) = ctx.area() else { return WidgetActionOutcome::Done };
+    let Some(area) = ctx.area() else { return WidgetActionOutcome::done() };
     let Some(session) = Session::begin(editor, area, ctx.mode(), ctx.in_window()) else {
-        return WidgetActionOutcome::Done;
+        return WidgetActionOutcome::done();
     };
-    WidgetActionOutcome::claim(move |editor, ctx, chord| {
+    WidgetActionOutcome::claim(move |editor, chord, ctx| {
         session.key(editor, ctx, &chord, behaviour)
     })
 }

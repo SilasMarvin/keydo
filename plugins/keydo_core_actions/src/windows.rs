@@ -31,6 +31,7 @@ impl Action for CloseWindow {
 register_action!(CloseWindow, close_window);
 
 fn close_window(
+    _: &mut CoreActionsPlugin,
     params: &ParsedActionParams<CloseWindowArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {

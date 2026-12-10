@@ -39,7 +39,6 @@ use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core::window::WindowId;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
@@ -542,7 +541,7 @@ impl Action for OpenSymbolSelection {
     type Target = WidgetTarget<SymbolsWidget>;
 }
 
-register_widget_action_in!(OpenSymbolSelection, SymbolsMode, picker::open_selected);
+register_action!(OpenSymbolSelection, in SymbolsMode, picker::open_selected);
 
 pub(crate) struct NextSymbol;
 
@@ -556,7 +555,7 @@ impl Action for NextSymbol {
     type Target = WidgetTarget<SymbolsWidget>;
 }
 
-register_widget_action_in!(NextSymbol, SymbolsMode, SymbolsWidget::select_next);
+register_action!(NextSymbol, in SymbolsMode, SymbolsWidget::select_next);
 
 pub(crate) struct PrevSymbol;
 
@@ -570,7 +569,7 @@ impl Action for PrevSymbol {
     type Target = WidgetTarget<SymbolsWidget>;
 }
 
-register_widget_action_in!(PrevSymbol, SymbolsMode, SymbolsWidget::select_prev);
+register_action!(PrevSymbol, in SymbolsMode, SymbolsWidget::select_prev);
 
 pub(crate) struct CancelSymbols;
 
@@ -584,7 +583,7 @@ impl Action for CancelSymbols {
     type Target = WidgetTarget<SymbolsWidget>;
 }
 
-register_widget_action_in!(CancelSymbols, SymbolsMode, SymbolsWidget::cancel);
+register_action!(CancelSymbols, in SymbolsMode, SymbolsWidget::cancel);
 
 impl LspPlugin {
     /// Asks every attached server that offers it what is in this file.

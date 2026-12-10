@@ -9,7 +9,7 @@ use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::get_line_ending_of_str;
 use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::line_ending::rope_end_without_line_ending;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
@@ -65,10 +65,10 @@ macro_rules! paste_action {
                 ctx: &mut CtxMut<'_, Of<Editor>>,
             ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
                 paste_from(editor, ctx, $source, $placement);
-                Ok(WidgetActionOutcome::Done)
+                Ok(WidgetActionOutcome::done())
             }
 
-    register_widget_action_in!($action, *, handler);
+    register_action!($action, in *, handler);
         };
     };
 }

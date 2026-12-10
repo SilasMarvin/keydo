@@ -102,7 +102,6 @@ impl PluginRegistry {
 pub(crate) mod tests {
     use std::any::Any;
     use std::any::TypeId;
-    use std::sync::Arc;
 
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -112,8 +111,7 @@ pub(crate) mod tests {
     use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
     use crate::action::PluginTarget;
-    use crate::action::WidgetActionBinding;
-    use crate::action::WidgetActionHandler;
+    use crate::action::WidgetActionOutcome;
     use crate::context::Ctx;
     use crate::context::CtxMut;
     use crate::context::EventCtx;
@@ -279,16 +277,10 @@ pub(crate) mod tests {
             type Target = crate::action::WidgetTarget<DummyWidget>;
         }
 
-        let handler = WidgetActionHandler(Arc::new(|_, _| {
-            Ok(crate::action::ErasedWidgetActionOutcome::Done)
-        }));
         let mut builder = ActionRegistryBuilder::new();
         builder.register_plugin_action::<FakePluginAction>().expect("fake action registers");
         builder
-            .register_widget_action::<WidgetAction>(
-                handler,
-                vec![WidgetActionBinding { widget_type: TypeId::of::<DummyWidget>(), mode: None }],
-            )
+            .register_widget_action::<WidgetAction>(None, |_, _, _| Ok(WidgetActionOutcome::done()))
             .expect("widget action registers");
         let registry = builder.finish().expect("registry builds");
 

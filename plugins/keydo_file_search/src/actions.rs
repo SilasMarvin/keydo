@@ -59,10 +59,7 @@ impl Action for OpenFileSearchSelection {
     type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_widget_action_in!(
-    OpenFileSearchSelection,
-    FileSearchPickerMode,
-    crate::widget::open_selected
+keydo_core::register_action!(OpenFileSearchSelection, in FileSearchPickerMode, crate::widget::open_selected
 );
 
 pub struct NextFileSearchMatch;
@@ -76,10 +73,7 @@ impl Action for NextFileSearchMatch {
     type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_widget_action_in!(
-    NextFileSearchMatch,
-    FileSearchPickerMode,
-    FileSearchPickerWidget::select_next
+keydo_core::register_action!(NextFileSearchMatch, in FileSearchPickerMode, FileSearchPickerWidget::select_next
 );
 
 pub struct PrevFileSearchMatch;
@@ -93,10 +87,7 @@ impl Action for PrevFileSearchMatch {
     type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_widget_action_in!(
-    PrevFileSearchMatch,
-    FileSearchPickerMode,
-    FileSearchPickerWidget::select_prev
+keydo_core::register_action!(PrevFileSearchMatch, in FileSearchPickerMode, FileSearchPickerWidget::select_prev
 );
 
 pub struct CancelFileSearch;
@@ -111,8 +102,5 @@ impl Action for CancelFileSearch {
     type Target = keydo_core::action::WidgetTarget<FileSearchPickerWidget>;
 }
 
-keydo_core::register_widget_action_in!(
-    CancelFileSearch,
-    FileSearchPickerMode,
-    FileSearchPickerWidget::cancel
+keydo_core::register_action!(CancelFileSearch, in FileSearchPickerMode, FileSearchPickerWidget::cancel
 );

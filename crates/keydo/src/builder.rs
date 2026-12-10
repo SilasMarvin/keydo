@@ -34,6 +34,8 @@ pub struct KeydoBuilder {
     seen_plugin_types: HashSet<TypeId>,
     config: Arc<GlobalConfig>,
     actions: ActionRegistryBuilder,
+    /// Why the widget and attachment actions did not register, reported by `build`.
+    linked: Option<anyhow::Error>,
     keymaps: KeymapRegistry,
     logging: keydo_core::server::LoggingInfo,
     splash_factory: Option<crate::SplashFactory>,
@@ -47,11 +49,14 @@ impl KeydoBuilder {
         let logging = logging.install();
         let mut keymaps = KeymapRegistry::new();
         keymaps.set_leader(config.leader.clone());
+        let mut actions = ActionRegistryBuilder::new();
+        let linked = actions.register_linked().err();
         Self {
             plugins: Vec::new(),
             seen_plugin_types: HashSet::new(),
             config: Arc::new(config),
-            actions: ActionRegistryBuilder::new(),
+            actions,
+            linked,
             keymaps,
             logging,
             splash_factory: None,
@@ -63,10 +68,19 @@ impl KeydoBuilder {
 
     /// # Errors
     ///
+    /// - [`Error::LinkedActions`] if a widget or attachment action failed to register.
+    /// - [`Error::DuplicateModes`] if two modes share an id.
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
     pub fn build(self) -> Result<Keydo, Error> {
+        if let Some(source) = self.linked {
+            return Err(Error::LinkedActions { source, location: snafu::location!() });
+        }
+        let modes = keydo_core::mode::duplicate_modes();
+        if !modes.is_empty() {
+            return Err(Error::DuplicateModes { modes, location: snafu::location!() });
+        }
         let actions = self.actions.finish()?;
 
         actions.validate_keymaps(&self.keymaps)?;
@@ -88,10 +102,6 @@ impl KeydoBuilder {
         })
     }
 
-    pub fn actions_mut(&mut self) -> &mut ActionRegistryBuilder {
-        &mut self.actions
-    }
-
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         &mut self.keymaps
     }
@@ -103,14 +113,6 @@ impl KeydoBuilder {
         if !self.seen_plugin_types.insert(type_id) {
             return Err(Error::DuplicatePluginType { type_id, location: snafu::location!() });
         }
-
-        // Ensure inventory-driven widget actions are registered once before any plugins configure
-        // keymaps.
-        self.actions
-            .register_inventory_widget_actions()
-            // TODO: Make this return a result -- why do we have registration functions that return
-            // different result types
-            .expect("failed to register inventory widget actions");
 
         let plugin_name = std::any::type_name::<P>();
 
@@ -208,10 +210,7 @@ mod tests {
         let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
         builder.add_plugin(NoopPlugin).expect("noop plugin registers");
 
-        builder
-            .actions_mut()
-            .register_plugin_action::<GhostAction>()
-            .expect("ghost action registers");
+        builder.actions.register_plugin_action::<GhostAction>().expect("ghost action registers");
 
         let Err(Error::MissingPluginForAction { missing, .. }) = builder.build() else {
             panic!(

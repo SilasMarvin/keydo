@@ -472,7 +472,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         }
         self.refresh.close();
         ctx.remove();
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     pub fn select_next(
@@ -482,11 +482,11 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
-            return Ok(WidgetActionOutcome::Done);
+            return Ok(WidgetActionOutcome::done());
         }
         self.selected_index = (self.selected_index + 1).min(max.saturating_sub(1));
         self.update_preview();
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     pub fn select_prev(
@@ -498,7 +498,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             self.selected_index -= 1;
         }
         self.update_preview();
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn on_refresh(&mut self, _: &()) -> anyhow::Result<()> {

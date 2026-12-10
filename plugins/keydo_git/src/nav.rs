@@ -10,7 +10,7 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::extensions::Extensible;
 use keydo_core::movement::Movement;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::document::ViewAlign;
 use keydo_core::tui::widget::editor::Editor;
@@ -60,7 +60,7 @@ impl Action for NextHunk {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(NextHunk, *, next_hunk);
+register_action!(NextHunk, in *, next_hunk);
 
 fn next_hunk(
     editor: &mut Editor,
@@ -78,7 +78,7 @@ fn next_hunk(
     if let Some(line) = target {
         keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| jump_to(editor, line));
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct PrevHunk;
@@ -92,7 +92,7 @@ impl Action for PrevHunk {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(PrevHunk, *, prev_hunk);
+register_action!(PrevHunk, in *, prev_hunk);
 
 fn prev_hunk(
     editor: &mut Editor,
@@ -110,7 +110,7 @@ fn prev_hunk(
     if let Some(line) = target {
         keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| jump_to(editor, line));
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct ResetHunk;
@@ -125,7 +125,7 @@ impl Action for ResetHunk {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(ResetHunk, *, reset_hunk);
+register_action!(ResetHunk, in *, reset_hunk);
 
 fn reset_hunk(
     editor: &mut Editor,
@@ -160,8 +160,8 @@ fn reset_hunk(
         }
     };
     let Some(txn) = txn else {
-        return Ok(WidgetActionOutcome::Done);
+        return Ok(WidgetActionOutcome::done());
     };
     editor.apply_change(txn, ctx.runtime());
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }

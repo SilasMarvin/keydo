@@ -27,7 +27,11 @@ impl Action for ToggleInlineDiff {
 
 register_action!(ToggleInlineDiff, toggle_inline_diff);
 
-fn toggle_inline_diff(_payload: &(), _ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
+fn toggle_inline_diff(
+    _: &mut GitPlugin,
+    _payload: &(),
+    _ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
     let shared = shared();
     let now = !shared.inline_visible.load(Ordering::Relaxed);
     shared.inline_visible.store(now, Ordering::Relaxed);

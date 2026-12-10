@@ -129,6 +129,19 @@ impl ModeRegistry {
     }
 }
 
+/// Every mode id two linked modes share.
+#[doc(hidden)]
+pub fn duplicate_modes() -> Vec<ModeId> {
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicates: Vec<ModeId> = __inventory::iter::<ModeRegistration>
+        .into_iter()
+        .map(|registration| registration.metadata.id)
+        .filter(|id| !seen.insert(*id))
+        .collect();
+    duplicates.dedup();
+    duplicates
+}
+
 static MODE_REGISTRY: OnceLock<ModeRegistry> = OnceLock::new();
 
 pub fn mode_registry() -> &'static ModeRegistry {

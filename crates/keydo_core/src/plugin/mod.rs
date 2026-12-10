@@ -1,11 +1,11 @@
 mod dispatcher;
-mod handler;
 mod registrar;
 mod wrapper;
 
 pub use dispatcher::MissingPluginOwner;
 pub use dispatcher::PluginRegistry;
 pub use registrar::EventBinder;
+pub use registrar::PluginHandlers;
 pub use registrar::PluginRegistrar;
 pub use wrapper::PluginWrapper;
 pub use wrapper::RunnablePlugin;
@@ -48,17 +48,6 @@ pub type ActionHandlerFn<P> = Box<
         + Send
         + Sync,
 >;
-
-/// Submitted by `register_action!` invocations across the workspace; the
-/// `PluginRegistrar` walks this collector at startup to wire in handler
-/// trampolines for the matching plugin type.
-pub struct PluginActionRegistration {
-    pub plugin: TypeId,
-    pub register: fn(*mut ()) -> anyhow::Result<()>,
-}
-
-inventory::collect!(PluginActionRegistration);
-pub use inventory as __inventory;
 
 /// Reasons a `PluginWrapper`'s dispatch trampoline might fail.
 #[derive(Debug, Snafu)]

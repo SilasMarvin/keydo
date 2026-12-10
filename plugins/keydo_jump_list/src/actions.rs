@@ -8,7 +8,7 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::tui::widget::document::ViewAlign;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -25,7 +25,7 @@ impl Action for JumpBackward {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(JumpBackward, *, jump_backward);
+register_action!(JumpBackward, in *, jump_backward);
 
 fn jump_backward(
     editor: &mut Editor,
@@ -37,7 +37,7 @@ fn jump_backward(
     if let Some(to) = crate::backward(ctx, Location::of(editor), count) {
         go(editor, ctx, to)?;
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct JumpForward;
@@ -51,7 +51,7 @@ impl Action for JumpForward {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(JumpForward, *, jump_forward);
+register_action!(JumpForward, in *, jump_forward);
 
 fn jump_forward(
     editor: &mut Editor,
@@ -63,7 +63,7 @@ fn jump_forward(
     if let Some(to) = crate::forward(ctx, count) {
         go(editor, ctx, to)?;
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct SaveSelection;
@@ -77,7 +77,7 @@ impl Action for SaveSelection {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(SaveSelection, *, save_selection);
+register_action!(SaveSelection, in *, save_selection);
 
 fn save_selection(
     editor: &mut Editor,
@@ -85,7 +85,7 @@ fn save_selection(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     crate::push(&mut ctx.in_window_mut(), Location::of(editor));
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 /// Moves within the editor's own buffer; shows another buffer otherwise.

@@ -37,7 +37,7 @@ use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::selection::keep_or_remove_matches;
@@ -283,7 +283,7 @@ impl SearchPrompt {
             }
         }
         ctx.remove();
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn cancel(
@@ -298,7 +298,7 @@ impl SearchPrompt {
             e.document.set_view(view);
         });
         ctx.remove();
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 }
 
@@ -347,7 +347,7 @@ fn open(
     mode: PromptMode,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let Some(area) = ctx.area() else {
-        return Ok(WidgetActionOutcome::Done);
+        return Ok(WidgetActionOutcome::done());
     };
     let origin_selection = editor.document.selection().clone();
     let origin_view = editor.document.laid(area, Some(ctx.mode()), ctx.in_window()).view();
@@ -357,7 +357,7 @@ fn open(
     let handle =
         ctx.add_docked_focus::<SearchMode>(widget, DockPosition::Bottom, 1, SEARCH_DOCK_PRIORITY);
     ctx.set_focus(handle);
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 /// Move (or extend) to the next/previous match of the buffer's last search.
@@ -454,7 +454,7 @@ macro_rules! editor_search_action {
             type Target = WidgetTarget<Editor>;
         }
 
-        register_widget_action_in!($action, *, $handler);
+        register_action!($action, in *, $handler);
     };
 }
 
@@ -479,12 +479,12 @@ editor_handler!(fn split_selection(editor, ctx) { open(editor, ctx, PromptMode::
 editor_handler!(fn keep_selections(editor, ctx) { open(editor, ctx, PromptMode::Keep { remove: false }) });
 editor_handler!(fn remove_selections(editor, ctx) { open(editor, ctx, PromptMode::Keep { remove: true }) });
 
-editor_handler!(fn search_selection_bounded(editor, _ctx) { search_selection(editor, true); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn search_selection_plain(editor, _ctx) { search_selection(editor, false); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn search_next(editor, _ctx) { search_move(editor, true, false); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn search_prev(editor, _ctx) { search_move(editor, false, false); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn extend_search_next(editor, _ctx) { search_move(editor, true, true); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn extend_search_prev(editor, _ctx) { search_move(editor, false, true); Ok(WidgetActionOutcome::Done) });
+editor_handler!(fn search_selection_bounded(editor, _ctx) { search_selection(editor, true); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn search_selection_plain(editor, _ctx) { search_selection(editor, false); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn search_next(editor, _ctx) { search_move(editor, true, false); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn search_prev(editor, _ctx) { search_move(editor, false, false); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn extend_search_next(editor, _ctx) { search_move(editor, true, true); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn extend_search_prev(editor, _ctx) { search_move(editor, false, true); Ok(WidgetActionOutcome::done()) });
 
 editor_search_action!(
     OpenSearch,
@@ -585,7 +585,7 @@ impl Action for CommitSearch {
     type Params = ();
     type Target = WidgetTarget<SearchPrompt>;
 }
-register_widget_action_in!(CommitSearch, SearchMode, SearchPrompt::commit);
+register_action!(CommitSearch, in SearchMode, SearchPrompt::commit);
 
 struct CancelSearch;
 impl Action for CancelSearch {
@@ -597,7 +597,7 @@ impl Action for CancelSearch {
     type Params = ();
     type Target = WidgetTarget<SearchPrompt>;
 }
-register_widget_action_in!(CancelSearch, SearchMode, SearchPrompt::cancel);
+register_action!(CancelSearch, in SearchMode, SearchPrompt::cancel);
 
 // ---------------------------------------------------------------------------
 // Plugin

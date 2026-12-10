@@ -13,20 +13,15 @@ pub use registry::ActionRegistryError;
 pub use registry::KeymapValidationError;
 pub use registry::RegisterActionError;
 pub use registry::RegisteredAction;
-pub use registry::WidgetActionBinding;
 pub use registry::WidgetActionHandler;
-pub use registry::WidgetActionRegistration;
 pub use registry::WidgetDispatch;
+pub use registry::WidgetHandlers;
 pub use request::ActionRequest;
 pub use request::ActionRequestError;
 pub use search::ActionSearchResult;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use snafu::Location;
-use snafu::OptionExt;
-use snafu::Snafu;
-use snafu::ensure;
 
 use crate::Tendril;
 use crate::context::CtxMut;
@@ -35,13 +30,12 @@ use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 pub use crate::register_action;
-pub use crate::register_widget_action_in;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
 
 type KeyClaimHandler<W> =
-    Box<dyn FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> ClaimFlow + Send>;
+    Box<dyn FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send>;
 
 /// Whether a key claim keeps the keystream after the key it was handed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -52,47 +46,47 @@ pub enum ClaimFlow {
     Release,
 }
 
-/// What a successful **widget** action handler tells the runner to do next.
-pub enum WidgetActionOutcome<W: Focusable> {
-    /// The handler finished; nothing more to do.
+/// What a widget action's handler asks for once it has run.
+pub struct WidgetActionOutcome<W: Focusable>(Outcome<W>);
+
+enum Outcome<W: Focusable> {
     Done,
-    /// Claim the keystream: the closure is handed each subsequent key (with the
-    /// focused `&mut W`) until it returns [`ClaimFlow::Release`]. Build it with
-    /// [`claim`](Self::claim).
-    ClaimKeys(KeyClaimHandler<W>),
+    Claim(KeyClaimHandler<W>),
 }
 
 impl<W: Focusable> WidgetActionOutcome<W> {
-    /// Claim the keystream with a closure operating on the focused `&mut W`.
-    /// Releases automatically (with [`ClaimFlow::Release`]) if focus moves to a
-    /// different widget type before the next key.
-    pub fn claim(
-        f: impl FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> ClaimFlow + Send + 'static,
-    ) -> Self {
-        Self::ClaimKeys(Box::new(f))
+    /// Nothing more.
+    pub fn done() -> Self {
+        Self(Outcome::Done)
     }
 
-    /// Erase the widget type for the runner. The downcast that the developer
-    pub fn erase(self) -> ErasedWidgetActionOutcome {
-        match self {
-            Self::Done => ErasedWidgetActionOutcome::Done,
-            Self::ClaimKeys(f) => ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<W>(f)),
+    /// Hand `f` each key that follows, with the widget, until it returns [`ClaimFlow::Release`].
+    /// The claim releases on its own if focus moves to a widget that is not a `W`.
+    pub fn claim(
+        f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
+    ) -> Self {
+        Self(Outcome::Claim(Box::new(f)))
+    }
+
+    pub(crate) fn erase(self) -> ErasedWidgetActionOutcome {
+        match self.0 {
+            Outcome::Done => ErasedWidgetActionOutcome::Done,
+            Outcome::Claim(f) => ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<W>(f)),
         }
     }
 }
 
-/// Type-erased [`WidgetActionOutcome`] as stored and applied by the runner,
-/// which is agnostic to the concrete widget type.
+/// A [`WidgetActionOutcome`] with its widget type erased, as the runner applies it.
+#[doc(hidden)]
 pub enum ErasedWidgetActionOutcome {
-    /// The handler finished; nothing more to do.
     Done,
-    /// Claim the keystream with this handler until it returns [`ClaimFlow::Release`].
     ClaimKeys(KeyClaim),
 }
 
 mod invocation;
 mod macros;
 mod metadata;
+pub(crate) mod registration;
 mod registry;
 mod request;
 mod search;
@@ -221,33 +215,11 @@ pub trait Action: Send + Sync + 'static {
     }
 }
 
+/// An action run by plugin `P`.
 pub struct PluginTarget<P: crate::plugin::Plugin>(std::marker::PhantomData<P>);
 
-impl<P: crate::plugin::Plugin> Default for PluginTarget<P> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<P: crate::plugin::Plugin> PluginTarget<P> {
-    pub const fn new() -> Self {
-        Self(std::marker::PhantomData)
-    }
-}
-
+/// An action run on a widget of type `W`, in the modes it is registered for.
 pub struct WidgetTarget<W: crate::tui::widget::Focusable>(std::marker::PhantomData<W>);
-
-impl<W: crate::tui::widget::Focusable> Default for WidgetTarget<W> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<W: crate::tui::widget::Focusable> WidgetTarget<W> {
-    pub const fn new() -> Self {
-        Self(std::marker::PhantomData)
-    }
-}
 
 pub trait PluginTargetOf {
     type Plugin: crate::plugin::Plugin;
@@ -266,37 +238,3 @@ impl<W: crate::tui::widget::Focusable> WidgetTargetOf for WidgetTarget<W> {
 }
 
 pub trait WidgetActionIn<M: Mode>: Action {}
-
-#[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
-pub enum ActionDispatchError {
-    #[snafu(display("Dispatch override invalid for plugin action"))]
-    InvalidPluginOverride {
-        #[snafu(implicit)]
-        location: Location,
-    },
-
-    #[snafu(display("Missing default dispatch for widget action"))]
-    MissingDefaultDispatch {
-        #[snafu(implicit)]
-        location: Location,
-    },
-}
-
-// TODO: Inline this as its only unsed once and is not a general purpose function
-pub fn resolve_dispatch(
-    kind: &ActionKind,
-    registered_default: Option<WidgetDispatch>,
-    override_dispatch: Option<WidgetDispatch>,
-) -> Result<Option<WidgetDispatch>, ActionDispatchError> {
-    match kind {
-        ActionKind::Plugin { .. } => {
-            ensure!(override_dispatch.is_none(), InvalidPluginOverrideSnafu);
-            Ok(None)
-        }
-        ActionKind::Widget { .. } | ActionKind::Attachment { .. } => {
-            let default_dispatch = registered_default.context(MissingDefaultDispatchSnafu)?;
-            Ok(Some(override_dispatch.unwrap_or(default_dispatch)))
-        }
-    }
-}

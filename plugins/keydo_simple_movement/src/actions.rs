@@ -6,7 +6,7 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::movement::Movement;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 use serde::Deserialize;
 use serde::Serialize;
@@ -36,7 +36,7 @@ impl Action for MoveLineDown {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveLineDown, EditorNormal, move_line_down);
+register_action!(MoveLineDown, in EditorNormal, move_line_down);
 
 pub fn move_line_down(
     editor: &mut Editor,
@@ -47,7 +47,7 @@ pub fn move_line_down(
         let mode = Some(ctx.mode());
         editor.move_line_down(payload.params.count, Movement::Move, area, mode, ctx.in_window());
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct MoveLineUp;
@@ -73,7 +73,7 @@ impl Action for MoveLineUp {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveLineUp, EditorNormal, move_line_up);
+register_action!(MoveLineUp, in EditorNormal, move_line_up);
 
 pub fn move_line_up(
     editor: &mut Editor,
@@ -84,7 +84,7 @@ pub fn move_line_up(
         let mode = Some(ctx.mode());
         editor.move_line_up(payload.params.count, Movement::Move, area, mode, ctx.in_window());
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct MoveCharLeft;
@@ -110,7 +110,7 @@ impl Action for MoveCharLeft {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveCharLeft, EditorNormal, move_char_left);
+register_action!(MoveCharLeft, in EditorNormal, move_char_left);
 
 pub fn move_char_left(
     editor: &mut Editor,
@@ -118,7 +118,7 @@ pub fn move_char_left(
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     editor.move_char_left(payload.params.count, Movement::Move);
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct MoveCharRight;
@@ -132,7 +132,7 @@ impl Action for MoveCharRight {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveCharRight, EditorNormal, move_char_right);
+register_action!(MoveCharRight, in EditorNormal, move_char_right);
 
 pub fn move_char_right(
     editor: &mut Editor,
@@ -140,5 +140,5 @@ pub fn move_char_right(
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     editor.move_char_right(payload.params.count, Movement::Move);
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }

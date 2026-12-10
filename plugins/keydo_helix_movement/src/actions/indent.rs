@@ -8,7 +8,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -36,10 +36,10 @@ fn indent_handler(
     if editor.indent(amount, &ctx.config().editor, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(IndentSelection, *, indent_handler);
+register_action!(IndentSelection, in *, indent_handler);
 
 /// Unindent every selected line by the count prefix.
 pub struct UnindentSelection;
@@ -63,7 +63,7 @@ fn unindent_handler(
     if editor.unindent(amount, &ctx.config().editor, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(UnindentSelection, *, unindent_handler);
+register_action!(UnindentSelection, in *, unindent_handler);

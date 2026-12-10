@@ -10,7 +10,6 @@ use crate::action::ActionRegistry;
 use crate::action::WidgetTargetOf;
 use crate::action::metadata::ActionParamsError;
 use crate::action::registry::ActionRegistryError;
-use crate::action::resolve_dispatch;
 
 #[derive(Debug, Snafu)]
 pub enum ActionRequestError {
@@ -31,9 +30,6 @@ pub enum ActionRequestError {
 
     #[snafu(display("Failed to decode params for action {action}: {source}"))]
     DecodeParams { action: String, source: ActionParamsError },
-
-    #[snafu(display("Failed to resolve dispatch: {source}"))]
-    ResolveDispatch { source: crate::action::ActionDispatchError },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,8 +134,7 @@ impl ActionRequest {
             }
         };
 
-        invocation.dispatch = resolve_dispatch(&registered.kind, registered.dispatch, None)
-            .context(ResolveDispatchSnafu)?;
+        invocation.dispatch = registered.dispatch;
         Ok(Some(invocation))
     }
 }

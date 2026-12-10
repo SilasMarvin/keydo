@@ -56,15 +56,17 @@ impl std::fmt::Display for WidgetId {
 /// returns a [`ClaimFlow`] verdict.
 ///
 /// Build one with [`widget_claim`] to operate on a concrete widget type.
+#[doc(hidden)]
 pub type KeyClaim = Box<dyn for<'a> FnMut(Target<'a, Focus>, KeyChord) -> ClaimFlow + Send>;
 
 /// Build a [`KeyClaim`] that operates on the claiming widget as a `W`, mirroring a widget action
 /// handler. The claim releases with [`ClaimFlow::Release`] if the widget is not a `W`.
+#[doc(hidden)]
 pub fn widget_claim<W: Focusable>(
-    mut f: impl FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> ClaimFlow + Send + 'static,
+    mut f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
 ) -> KeyClaim {
     Box::new(move |target, chord| {
-        target.run::<W, _>(|w, ctx| f(w, ctx, chord)).unwrap_or(ClaimFlow::Release)
+        target.run::<W, _>(|w, ctx| f(w, chord, ctx)).unwrap_or(ClaimFlow::Release)
     })
 }
 

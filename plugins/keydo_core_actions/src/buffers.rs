@@ -79,6 +79,7 @@ impl Action for OpenFile {
 register_action!(OpenFile, open_file);
 
 fn open_file(
+    _: &mut CoreActionsPlugin,
     params: &ParsedActionParams<OpenFileArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
@@ -123,6 +124,7 @@ impl Action for ShowBuffer {
 register_action!(ShowBuffer, show_buffer);
 
 fn show_buffer(
+    _: &mut CoreActionsPlugin,
     params: &ParsedActionParams<ShowBufferArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
@@ -167,7 +169,9 @@ mod tests {
     /// Shows `buffer_id` in a stage, returning how many jumps that made.
     fn jumps_after_showing(stage: &mut Stage, buffer_id: BufferId) -> usize {
         let params = ParsedActionParams::new(ShowBufferArgs { buffer_id });
-        stage.handle(|ctx| show_buffer(&params, ctx)).expect("the buffer shows");
+        stage
+            .handle(|ctx| show_buffer(&mut CoreActionsPlugin, &params, ctx))
+            .expect("the buffer shows");
         let extensions = stage.window().read_extensions().expect("unlocked");
         extensions.get::<JumpList>().map_or(0, JumpList::len)
     }

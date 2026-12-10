@@ -14,7 +14,6 @@ use keydo_core::event::Event;
 use keydo_core::mode::register_mode;
 use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
-use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::handle::ActiveHandle;
 use serde_json::Value;
@@ -96,7 +95,7 @@ impl Action for ScrollHoverDown {
     type Target = WidgetTarget<panel::HoverPanel>;
 }
 
-register_widget_action_in!(ScrollHoverDown, HoverPopup, panel::HoverPanel::scroll_down);
+register_action!(ScrollHoverDown, in HoverPopup, panel::HoverPanel::scroll_down);
 
 pub struct ScrollHoverUp;
 
@@ -110,7 +109,7 @@ impl Action for ScrollHoverUp {
     type Target = WidgetTarget<panel::HoverPanel>;
 }
 
-register_widget_action_in!(ScrollHoverUp, HoverPopup, panel::HoverPanel::scroll_up);
+register_action!(ScrollHoverUp, in HoverPopup, panel::HoverPanel::scroll_up);
 
 /// The panel the answer is shown in.
 pub mod panel {
@@ -162,7 +161,7 @@ pub mod panel {
             _: &mut CtxMut<'_, Of<Self>>,
         ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.scroll_by_half(ScrollDirection::Down);
-            Ok(WidgetActionOutcome::Done)
+            Ok(WidgetActionOutcome::done())
         }
 
         pub(crate) fn scroll_up(
@@ -171,7 +170,7 @@ pub mod panel {
             _: &mut CtxMut<'_, Of<Self>>,
         ) -> anyhow::Result<WidgetActionOutcome<Self>> {
             self.scroll_by_half(ScrollDirection::Up);
-            Ok(WidgetActionOutcome::Done)
+            Ok(WidgetActionOutcome::done())
         }
 
         /// Asks for the text to move half the height it is shown at.

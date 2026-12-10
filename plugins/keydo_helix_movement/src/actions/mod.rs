@@ -36,7 +36,7 @@ pub use view::*;
 /// Define a unit-payload editor action, register it for all editor modes,
 /// and handle it with the inline body. The handler returns `Ok(())` after
 /// the body runs, so fallible calls in the body use `?`.
-#[rustfmt::skip] // rustfmt mis-indents the `register_widget_action_in!` statement.
+#[rustfmt::skip] // rustfmt mis-indents the `register_action!` statement.
 macro_rules! editor_action {
     // Two more names take where the editor is drawn and its mode; drawn nowhere, it does nothing.
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
@@ -72,9 +72,9 @@ macro_rules! editor_action {
                 >,
             ) -> ::anyhow::Result<::keydo_core::action::WidgetActionOutcome<::keydo_core::tui::widget::editor::Editor>> {
                 $body;
-                Ok(::keydo_core::action::WidgetActionOutcome::Done)
+                Ok(::keydo_core::action::WidgetActionOutcome::done())
             }
-            ::keydo_core::register_widget_action_in!($action, *, handler);
+            ::keydo_core::register_action!($action, in *, handler);
         };
     };
 }

@@ -94,5 +94,5 @@ pub fn open_selected(
 
     picker_widget.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }

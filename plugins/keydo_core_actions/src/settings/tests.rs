@@ -30,7 +30,7 @@ where
         None,
     );
     let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, recorder.clone());
-    stage.handle(|ctx| set::<A>(&params, ctx)).expect("the action runs");
+    stage.handle(|ctx| set::<A>(&mut CoreActionsPlugin, &params, ctx)).expect("the action runs");
     recorder.take_configures()
 }
 

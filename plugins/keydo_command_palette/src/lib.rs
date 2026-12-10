@@ -46,7 +46,6 @@ use keydo_core::plugin::deps::ratatui::widgets::TableState;
 use keydo_core::plugin::deps::tracing;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
@@ -108,7 +107,7 @@ impl Action for AcceptCommandPalette {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(AcceptCommandPalette, CommandPaletteMode, CommandPaletteWidget::accept);
+register_action!(AcceptCommandPalette, in CommandPaletteMode, CommandPaletteWidget::accept);
 
 struct CompleteCommandPalette;
 
@@ -122,10 +121,7 @@ impl Action for CompleteCommandPalette {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(
-    CompleteCommandPalette,
-    CommandPaletteMode,
-    CommandPaletteWidget::complete
+register_action!(CompleteCommandPalette, in CommandPaletteMode, CommandPaletteWidget::complete
 );
 
 struct NextCommandPaletteMatch;
@@ -140,10 +136,7 @@ impl Action for NextCommandPaletteMatch {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(
-    NextCommandPaletteMatch,
-    CommandPaletteMode,
-    CommandPaletteWidget::select_next
+register_action!(NextCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_next
 );
 
 struct PrevCommandPaletteMatch;
@@ -158,10 +151,7 @@ impl Action for PrevCommandPaletteMatch {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(
-    PrevCommandPaletteMatch,
-    CommandPaletteMode,
-    CommandPaletteWidget::select_prev
+register_action!(PrevCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_prev
 );
 
 struct CommandPaletteWidget {
@@ -233,15 +223,8 @@ fn action_is_available(
 ) -> bool {
     match &action.kind {
         ActionKind::Plugin { .. } => true,
-        ActionKind::Widget { bindings, .. } => {
-            let Some(active) = origin_active else {
-                return false;
-            };
-            bindings.iter().any(|binding| {
-                binding.widget_type == active.widget_type()
-                    && (binding.mode.is_none() || binding.mode == Some(active.mode()))
-            })
-        }
+        ActionKind::Widget(handlers) => origin_active
+            .is_some_and(|active| handlers.runs_in(active.widget_type(), active.mode())),
         ActionKind::Attachment { attachment_type, .. } => attached.contains(attachment_type),
     }
 }
@@ -255,7 +238,7 @@ impl CommandPaletteWidget {
         let Some(action_id) = self.selected_action_id() else {
             ctx.dispatch()
                 .dispatch_event::<UserNotification>(Notification::error("No command to run."));
-            return Ok(WidgetActionOutcome::Done);
+            return Ok(WidgetActionOutcome::done());
         };
 
         let command_line = self.command_line_for_action(&action_id);
@@ -271,7 +254,7 @@ impl CommandPaletteWidget {
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
             }
         }
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn select_next(
@@ -281,10 +264,10 @@ impl CommandPaletteWidget {
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let max = self.matches.len();
         if max == 0 {
-            return Ok(WidgetActionOutcome::Done);
+            return Ok(WidgetActionOutcome::done());
         }
         self.selected = (self.selected + 1).min(max.saturating_sub(1));
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn select_prev(
@@ -295,7 +278,7 @@ impl CommandPaletteWidget {
         if self.selected > 0 {
             self.selected -= 1;
         }
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn complete(
@@ -307,7 +290,7 @@ impl CommandPaletteWidget {
             self.update_matches(ctx.actions());
             self.selected = 0;
         }
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn selected_action(&self) -> Option<&ActionEntry> {

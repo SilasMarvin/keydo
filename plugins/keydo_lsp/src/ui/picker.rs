@@ -120,7 +120,7 @@ where
             )));
             picker.close();
             ctx.remove();
-            return Ok(WidgetActionOutcome::Done);
+            return Ok(WidgetActionOutcome::done());
         }
         let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
             path: item.path().to_path_buf(),
@@ -132,7 +132,7 @@ where
     }
     picker.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 /// A path as a picker row shows it: relative to the project root when it is inside one.

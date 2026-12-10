@@ -6,7 +6,7 @@ use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::server::ServerAction;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -29,7 +29,7 @@ impl Action for Yank {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(Yank, *, yank_to_register);
+register_action!(Yank, in *, yank_to_register);
 
 pub struct YankToSystemClipboard;
 
@@ -42,7 +42,7 @@ impl Action for YankToSystemClipboard {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(YankToSystemClipboard, *, yank_to_system_clipboard);
+register_action!(YankToSystemClipboard, in *, yank_to_system_clipboard);
 
 pub struct YankToSystemPrimary;
 
@@ -56,7 +56,7 @@ impl Action for YankToSystemPrimary {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(YankToSystemPrimary, *, yank_to_system_primary);
+register_action!(YankToSystemPrimary, in *, yank_to_system_primary);
 
 fn yank_to_register(
     editor: &mut Editor,
@@ -64,7 +64,7 @@ fn yank_to_register(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     yank_into_register(editor, &mut ctx.global_mut());
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 fn yank_to_system_clipboard(
@@ -73,7 +73,7 @@ fn yank_to_system_clipboard(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     yank_to_system(editor, ctx, ClipboardTarget::System);
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 fn yank_to_system_primary(
@@ -82,7 +82,7 @@ fn yank_to_system_primary(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     yank_to_system(editor, ctx, ClipboardTarget::Primary);
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 /// Copy the selection into the yank register, one value per range.

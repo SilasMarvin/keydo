@@ -145,7 +145,7 @@ pub fn open_selected(
 
     picker.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub fn save_selected(
@@ -153,16 +153,16 @@ pub fn save_selected(
     _payload: &(),
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
-    let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::Done) };
+    let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::done()) };
     let Some(buffer) = ctx.buffers().get(item.buffer_id) else {
-        return Ok(WidgetActionOutcome::Done);
+        return Ok(WidgetActionOutcome::done());
     };
     if matches!(buffer.read().source, BufferSource::Memory { .. }) {
         notify_error(ctx.dispatch(), format!("{} has no file to save to", item.name));
-        return Ok(WidgetActionOutcome::Done);
+        return Ok(WidgetActionOutcome::done());
     }
     save::save_buffer(buffer, ctx.dispatch().clone());
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 pub fn close_selected(
@@ -170,7 +170,7 @@ pub fn close_selected(
     payload: &ParsedActionParams<CloseBufferListSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
-    let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::Done) };
+    let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::done()) };
     if let Err(refused) = close(&mut ctx.global_mut(), item.buffer_id, payload.params.force) {
         let reason = match refused {
             CloseRefused::Unsaved => "has unsaved changes",
@@ -178,7 +178,7 @@ pub fn close_selected(
         };
         notify_error(ctx.dispatch(), format!("{} {reason}", item.name));
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 #[derive(Debug, PartialEq, Eq)]

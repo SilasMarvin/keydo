@@ -111,15 +111,18 @@ Keydo uses the Rust `inventory` crate to collect registrations at compile time.
 
 In keydo:
 
-- Widget actions use `register_widget_action_in!` to submit bindings into inventory.
-- Plugin actions use `register_plugin_action!` to submit plugin actions into inventory.
+- Every action registers with `register_action!`: `register_action!(A, handler)` for a plugin
+  or attachment action, `register_action!(A, in Mode, handler)` or `register_action!(A, in *,
+  handler)` for a widget action. An action may be registered in several modes, each with its own
+  handler.
 
 This keeps registrations local to the feature code while still producing a centralized,
 validated registry at runtime.
 
 Registration flow:
 
-1. Register all widget actions collected via inventory before plugins configure keymaps.
+1. `KeydoBuilder::new` registers every widget and attachment action collected via inventory; an
+   error is reported by `build`.
 2. For each plugin, register inventory‑provided plugin actions.
 3. Let the plugin set up listeners, actions, and keymaps.
 

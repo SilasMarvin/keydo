@@ -6,7 +6,6 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::register_action;
-use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::document;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -24,7 +23,7 @@ impl Action for RefreshBuffer {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(RefreshBuffer, *, refresh_buffer);
+register_action!(RefreshBuffer, in *, refresh_buffer);
 
 pub struct RefreshAll;
 
@@ -46,10 +45,14 @@ fn refresh_buffer(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     document::refresh::refresh_buffer(&editor.document.buffer, ctx.runtime(), ctx.dispatch());
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-fn refresh_all(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
+fn refresh_all(
+    _: &mut CoreActionsPlugin,
+    _payload: &(),
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
     let dispatch = ctx.dispatch();
     let runtime = ctx.runtime();
     for buffer in ctx.buffers().values() {

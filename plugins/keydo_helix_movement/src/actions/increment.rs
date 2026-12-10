@@ -11,7 +11,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -39,10 +39,10 @@ fn increment_handler(
     if editor.increment_number(amount, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(IncrementNumber, *, increment_handler);
+register_action!(IncrementNumber, in *, increment_handler);
 
 /// Subtract the count prefix from the integer in every selected range.
 pub struct DecrementNumber;
@@ -66,7 +66,7 @@ fn decrement_handler(
     if editor.increment_number(amount, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(DecrementNumber, *, decrement_handler);
+register_action!(DecrementNumber, in *, decrement_handler);

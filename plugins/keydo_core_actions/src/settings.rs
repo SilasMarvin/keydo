@@ -65,7 +65,11 @@ fn replace<T: PartialEq>(field: &mut T, value: T) -> bool {
 }
 
 /// Sends the change `A` makes with `params` to the runner.
-fn set<A: SettingAction>(params: &A::Params, ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()>
+fn set<A: SettingAction>(
+    _: &mut CoreActionsPlugin,
+    params: &A::Params,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()>
 where
     A::Params: Clone,
 {

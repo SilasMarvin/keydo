@@ -197,7 +197,7 @@ impl Action for ApplyEdits {
     type Target = WidgetTarget<Editor>;
 }
 
-keydo_core::register_widget_action_in!(ApplyEdits, *, apply_edits);
+keydo_core::register_action!(ApplyEdits, in *, apply_edits);
 
 /// The buffer a set of edits is being offered to.
 struct Target<'a> {
@@ -350,7 +350,7 @@ fn apply_edits(
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(message));
         }
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 /// Creates a file the server asked for. An existing file is left alone unless `overwrite`.

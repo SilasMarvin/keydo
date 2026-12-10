@@ -2,7 +2,7 @@
 //!
 //! Each motion is a single **trigger** action (e.g. [`FindNextChar`]) bound to
 //! the key. The runner runs it synchronously the instant its binding resolves,
-//! and it returns [`WidgetActionOutcome::ClaimKeys`] to claim the keystream: the next
+//! and it returns [`WidgetActionOutcome::claim`] to claim the keystream: the next
 //! key becomes the target char. The claim mirrors a widget action handler — it
 //! receives `&mut Editor` and performs the motion directly, synchronously, in
 //! input order (the runner runs it like any other key-derived effect, so it
@@ -27,7 +27,7 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::movement::Movement;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -55,7 +55,7 @@ macro_rules! find_char_action {
                 ctx: &mut CtxMut<'_, Of<Editor>>,
             ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
                 let count = count(ctx.read_only());
-                Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
+                Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, _ctx| {
                     if let KeyCode::Char(ch) = chord.code
                         && chord.modifiers.is_empty()
                     {
@@ -64,7 +64,7 @@ macro_rules! find_char_action {
                     ClaimFlow::Release
                 }))
             }
-    register_widget_action_in!($action, *, handler);
+    register_action!($action, in *, handler);
         };
     };
 }

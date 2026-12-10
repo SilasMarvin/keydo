@@ -20,7 +20,6 @@ use keydo_core::context::Of;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -180,7 +179,7 @@ fn open_selected(
     }
     picker.close();
     ctx.remove();
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -200,6 +199,7 @@ impl Action for OpenHunks {
 register_action!(OpenHunks, open_hunks);
 
 fn open_hunks(
+    _: &mut GitPlugin,
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
@@ -221,6 +221,7 @@ impl Action for ShowHunks {
 register_action!(ShowHunks, show_hunks);
 
 fn show_hunks(
+    _: &mut GitPlugin,
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
@@ -240,7 +241,7 @@ impl Action for OpenHunkSelection {
     type Target = WidgetTarget<HunksWidget>;
 }
 
-register_widget_action_in!(OpenHunkSelection, HunksMode, open_selected);
+register_action!(OpenHunkSelection, in HunksMode, open_selected);
 
 pub struct NextHunkItem;
 
@@ -254,7 +255,7 @@ impl Action for NextHunkItem {
     type Target = WidgetTarget<HunksWidget>;
 }
 
-register_widget_action_in!(NextHunkItem, HunksMode, HunksWidget::select_next);
+register_action!(NextHunkItem, in HunksMode, HunksWidget::select_next);
 
 pub struct PrevHunkItem;
 
@@ -268,7 +269,7 @@ impl Action for PrevHunkItem {
     type Target = WidgetTarget<HunksWidget>;
 }
 
-register_widget_action_in!(PrevHunkItem, HunksMode, HunksWidget::select_prev);
+register_action!(PrevHunkItem, in HunksMode, HunksWidget::select_prev);
 
 pub struct CancelHunks;
 
@@ -282,7 +283,7 @@ impl Action for CancelHunks {
     type Target = WidgetTarget<HunksWidget>;
 }
 
-register_widget_action_in!(CancelHunks, HunksMode, HunksWidget::cancel);
+register_action!(CancelHunks, in HunksMode, HunksWidget::cancel);
 
 #[cfg(test)]
 mod tests {

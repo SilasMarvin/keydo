@@ -414,7 +414,7 @@ pub mod runtime {
     /// The widget actions the binary declares, registered as the editor registers them.
     fn widget_actions() -> ActionRegistry {
         let mut actions = ActionRegistryBuilder::new();
-        actions.register_inventory_widget_actions().expect("the widget actions register");
+        actions.register_linked().expect("the widget actions register");
         actions.finish().expect("an action registry")
     }
 
@@ -444,7 +444,7 @@ pub mod runtime {
     impl<P: Plugin> Plugged<P> {
         pub fn new(plugin: P, env: &RuntimeEnv) -> Self {
             let mut actions = ActionRegistryBuilder::new();
-            actions.register_inventory_widget_actions().expect("the widget actions register");
+            actions.register_linked().expect("the widget actions register");
             let mut keymaps = KeymapRegistry::default();
             let configured = env.live_config.load();
             let registrar = PluginRegistrar::<P>::new(
@@ -520,7 +520,7 @@ pub mod runtime {
         /// Registers actions into the stage's runtime, beside the widget actions.
         pub fn register_actions(&mut self, register: impl FnOnce(&mut ActionRegistryBuilder)) {
             let mut actions = ActionRegistryBuilder::new();
-            actions.register_inventory_widget_actions().expect("the widget actions register");
+            actions.register_linked().expect("the widget actions register");
             register(&mut actions);
             self.env.actions = Arc::new(actions.finish().expect("an action registry"));
         }

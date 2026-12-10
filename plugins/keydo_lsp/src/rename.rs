@@ -33,7 +33,6 @@ use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::popup::PROMPT_Z;
 use keydo_core::tui::popup::PopupFrame;
@@ -98,7 +97,7 @@ impl RenamePrompt {
         let new_name = self.input.text();
         ctx.remove();
         if new_name.is_empty() || new_name == self.current {
-            return Ok(WidgetActionOutcome::Done);
+            return Ok(WidgetActionOutcome::done());
         }
         let request = ActionRequest::typed_plugin::<RequestRename, _>(RenameArgs {
             buffer_id: self.buffer_id,
@@ -108,7 +107,7 @@ impl RenamePrompt {
             new_name,
         })?;
         ctx.dispatch_action_here(request)?;
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn cancel(
@@ -117,7 +116,7 @@ impl RenamePrompt {
         ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         ctx.remove();
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 }
 
@@ -238,7 +237,7 @@ impl Action for CommitRename {
     type Target = WidgetTarget<RenamePrompt>;
 }
 
-register_widget_action_in!(CommitRename, RenameMode, RenamePrompt::commit);
+register_action!(CommitRename, in RenameMode, RenamePrompt::commit);
 
 pub(crate) struct CancelRename;
 
@@ -252,7 +251,7 @@ impl Action for CancelRename {
     type Target = WidgetTarget<RenamePrompt>;
 }
 
-register_widget_action_in!(CancelRename, RenameMode, RenamePrompt::cancel);
+register_action!(CancelRename, in RenameMode, RenamePrompt::cancel);
 
 impl LspPlugin {
     /// Opens the rename prompt over the symbol under the cursor.
