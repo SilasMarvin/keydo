@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::io::Read;
@@ -7,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ahash::AHashSet;
 use encoding_rs as encoding;
 use memchr::memchr;
 use memchr::memchr_iter;
@@ -113,7 +113,7 @@ pub struct Buffer {
     pub encoding: &'static encoding::Encoding,
     pub has_bom: bool,
     pub language: Option<LanguageState>,
-    pub tags: AHashSet<&'static str>,
+    pub tags: HashSet<&'static str>,
     pub history: History,
     /// Positions and ranges that track the text. Spliced in the same borrow as `rope`.
     pub marks: MarkStore,
@@ -185,7 +185,7 @@ pub struct MemorySource {
 
 pub struct BufferBuilder<'a, S> {
     loader: Option<&'a Loader>,
-    tags: AHashSet<&'static str>,
+    tags: HashSet<&'static str>,
     lifetime: BufferLifetime,
     source: S,
 }
@@ -200,7 +200,7 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
     pub fn new() -> Self {
         Self {
             loader: None,
-            tags: AHashSet::new(),
+            tags: HashSet::new(),
             lifetime: BufferLifetime::default(),
             source: UnsetSource,
         }
@@ -430,7 +430,7 @@ impl Buffer {
             encoding: encoding::UTF_8,
             has_bom: false,
             language,
-            tags: AHashSet::new(),
+            tags: HashSet::new(),
             history: History::default(),
             extensions: Extensions::new(),
             marks: MarkStore::new(),

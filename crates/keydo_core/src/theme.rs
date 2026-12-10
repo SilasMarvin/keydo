@@ -24,7 +24,7 @@ use crate::config::ThemeConfig;
 use crate::syntax::Highlight;
 use crate::syntax::scope::ScopeId;
 
-pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
+pub(crate) static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/base16.toml");
     toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse base 16 default theme")
 });
@@ -41,12 +41,12 @@ const BASE16: &str = "base16";
 /// The themes [`Loader::load`] finds with no theme directory.
 const BUILT_IN: [&str; 2] = [BASE16, NOCTIS_BORDO];
 
-pub static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
+pub(crate) static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/noctis_bordo.toml");
     toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse noctis_bordo theme")
 });
 
-pub static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
+pub(crate) static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
     name: BASE16_DEFAULT.into(),
     ..Theme::from(BASE16_DEFAULT_THEME_DATA.clone())
 });
@@ -466,7 +466,7 @@ impl Theme {
         })
     }
 
-    pub fn from_toml(value: Value) -> (Self, Vec<String>) {
+    pub(crate) fn from_toml(value: Value) -> (Self, Vec<String>) {
         if let Value::Table(table) = value {
             Theme::from_keys(table)
         } else {
@@ -554,18 +554,18 @@ impl ThemePalette {
         value.as_str().ok_or(format!("Unrecognized value: {}", value))
     }
 
-    pub fn parse_color(&self, value: Value) -> Result<Color, String> {
+    pub(crate) fn parse_color(&self, value: Value) -> Result<Color, String> {
         let value = Self::parse_value_as_str(&value)?;
 
         self.palette.get(value).copied().ok_or("").or_else(|_| Self::string_to_rgb(value))
     }
 
-    pub fn parse_modifier(value: &Value) -> Result<Modifier, String> {
+    pub(crate) fn parse_modifier(value: &Value) -> Result<Modifier, String> {
         let value = value.as_str().ok_or(format!("Invalid modifier: {}", value))?;
         modifier_from_name(value).ok_or(format!("Invalid modifier: {}", value))
     }
 
-    pub fn parse_style(&self, style: &mut Style, value: Value) -> Result<(), String> {
+    pub(crate) fn parse_style(&self, style: &mut Style, value: Value) -> Result<(), String> {
         if let Value::Table(entries) = value {
             for (name, value) in entries {
                 match name.as_str() {

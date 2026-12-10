@@ -12,4 +12,4 @@ use shared::SharedBuffer;
 pub type BufferId = u64;
 
 /// A map of open buffers, keyed by their unique ID.
-pub type BufferMap = AHashMap<BufferId, SharedBuffer>;
+pub(crate) type BufferMap = AHashMap<BufferId, SharedBuffer>;

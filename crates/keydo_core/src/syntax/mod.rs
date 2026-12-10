@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use Operation::*;
-use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use snafu::Location;
@@ -28,13 +27,11 @@ use tree_house::tree_sitter::TreeCursor as TsTreeCursor;
 pub mod config;
 pub mod scope;
 
-// Single source of truth for the tree-sitter / tree-house types that surface in keydo_core's
-// public API. Re-exported here so plugins — and the rest of keydo_core — name them via
-// `keydo_core::syntax::*` rather than depending on `tree-house` directly
+// `Language` and `Node` still surface in the public API; the rest stay inside keydo_core.
 pub use tree_house::Language;
-pub use tree_house::TreeCursor;
-pub use tree_house::highlighter::Highlight;
-pub use tree_house::highlighter::HighlightEvent;
+pub(crate) use tree_house::TreeCursor;
+pub(crate) use tree_house::highlighter::Highlight;
+pub(crate) use tree_house::highlighter::HighlightEvent;
 pub use tree_house::tree_sitter::Node;
 
 use crate::syntax::config::Configuration;
@@ -100,7 +97,7 @@ pub struct Syntax {
 
 const PARSE_TIMEOUT: Duration = Duration::from_millis(500); // half a second is pretty generous
 
-pub type Highlighter<'a> = highlighter::Highlighter<'a, 'a, Loader>;
+pub(crate) type Highlighter<'a> = highlighter::Highlighter<'a, 'a, Loader>;
 
 impl Syntax {
     pub fn new(
@@ -314,8 +311,6 @@ pub struct Loader {
     languages_glob_matcher: FileTypeGlobMatcher,
 }
 
-pub type LoaderError = globset::Error;
-
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
 pub enum SyntaxLoaderError {
@@ -329,7 +324,8 @@ pub enum SyntaxLoaderError {
 
     #[snafu(display("Failed to build language glob matcher"))]
     Globset {
-        source: globset::Error,
+        #[snafu(source(from(globset::Error, Box::new)))]
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -355,7 +351,7 @@ pub enum SyntaxConfigError {
 }
 
 impl Loader {
-    pub fn new(config: Configuration) -> Result<Self, LoaderError> {
+    pub fn new(config: Configuration) -> Result<Self, SyntaxLoaderError> {
         let mut languages = Vec::with_capacity(config.language.len());
         let mut languages_by_extension = HashMap::new();
         let mut languages_by_shebang = HashMap::new();
@@ -370,7 +366,8 @@ impl Loader {
                         languages_by_extension.insert(extension.clone(), language);
                     }
                     FileType::Glob { glob } => {
-                        file_type_globs.push(FileTypeGlob::new(glob.clone(), language)?);
+                        file_type_globs
+                            .push(FileTypeGlob::new(glob.clone(), language).context(GlobsetSnafu)?);
                     }
                 }
             }
@@ -385,7 +382,8 @@ impl Loader {
             languages,
             languages_by_extension,
             languages_by_shebang,
-            languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)?,
+            languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)
+                .context(GlobsetSnafu)?,
         })
     }
 
@@ -413,7 +411,7 @@ impl Loader {
         let mut best_match_position = None;
         for (idx, data) in self.languages.iter().enumerate() {
             if let Some(injection_regex) = &data.config.injection_regex
-                && let Some(mat) = injection_regex.find(text.regex_input())
+                && let Some(mat) = injection_regex.find(regex_cursor::Input::new(text))
             {
                 let length = mat.end() - mat.start();
                 if length > best_match_length {
@@ -442,7 +440,7 @@ impl Loader {
     pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
         // NOTE: this is slightly different than the one for injection markers in tree-house. It
         // is anchored at the beginning.
-        use keydo_stdx::rope::Regex;
+        use regex_cursor::engines::meta::Regex;
         const SHEBANG: &str = r"^#!\s*(?:\S*[/\\](?:env\s+(?:\-\S+\s+)*)?)?([^\s\.\d]+)";
         static SHEBANG_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(SHEBANG).unwrap());
 

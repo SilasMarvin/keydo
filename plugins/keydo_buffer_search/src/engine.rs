@@ -6,10 +6,8 @@
 
 use std::ops::Range;
 
-use keydo_stdx::rope::Config as SyntaxConfig;
-use keydo_stdx::rope::Regex;
-use keydo_stdx::rope::RegexBuilder;
-use keydo_stdx::rope::RopeSliceExt;
+use keydo_stdx::rope::RegexOptions;
+use keydo_stdx::rope::RopeRegex;
 use ropey::RopeSlice;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,12 +28,13 @@ impl Direction {
 /// Compile a pattern with Helix's smart-case rule: case-insensitive unless the
 /// pattern contains an uppercase character. Returns `None` for an empty or
 /// invalid pattern (the caller treats both as "don't move").
-pub fn build_regex(pattern: &str) -> Option<Regex> {
+pub fn build_regex(pattern: &str) -> Option<RopeRegex> {
     if pattern.is_empty() {
         return None;
     }
     let smart_case = !pattern.chars().any(|c| c.is_uppercase());
-    RegexBuilder::new().syntax(SyntaxConfig::new().case_insensitive(smart_case)).build(pattern).ok()
+    let options = RegexOptions { case_insensitive: smart_case, ..RegexOptions::default() };
+    RopeRegex::with_options(pattern, options).ok()
 }
 
 fn to_char_range(slice: RopeSlice, byte_range: Range<usize>) -> Range<usize> {
@@ -44,23 +43,23 @@ fn to_char_range(slice: RopeSlice, byte_range: Range<usize>) -> Range<usize> {
 
 /// First match at or after `from_char`, wrapping around to the start of the
 /// buffer if there is none ahead.
-pub fn next_match(re: &Regex, slice: RopeSlice, from_char: usize) -> Option<Range<usize>> {
+pub fn next_match(re: &RopeRegex, slice: RopeSlice, from_char: usize) -> Option<Range<usize>> {
     let from_byte = slice.char_to_byte(from_char.min(slice.len_chars()));
     let len = slice.len_bytes();
-    re.find(slice.regex_input_at_bytes(from_byte..len))
-        .or_else(|| re.find(slice.regex_input_at_bytes(0..len)))
-        .map(|m| to_char_range(slice, m.range()))
+    re.find(slice, from_byte..len)
+        .or_else(|| re.find(slice, 0..len))
+        .map(|m| to_char_range(slice, m))
 }
 
 /// Last match ending at or before `from_char`, wrapping around to the last
 /// match in the buffer if there is none behind.
-pub fn prev_match(re: &Regex, slice: RopeSlice, from_char: usize) -> Option<Range<usize>> {
+pub fn prev_match(re: &RopeRegex, slice: RopeSlice, from_char: usize) -> Option<Range<usize>> {
     let from_byte = slice.char_to_byte(from_char.min(slice.len_chars()));
     let len = slice.len_bytes();
-    re.find_iter(slice.regex_input_at_bytes(0..from_byte))
+    re.find_iter(slice, 0..from_byte)
         .last()
-        .or_else(|| re.find_iter(slice.regex_input_at_bytes(0..len)).last())
-        .map(|m| to_char_range(slice, m.range()))
+        .or_else(|| re.find_iter(slice, 0..len).last())
+        .map(|m| to_char_range(slice, m))
 }
 
 /// Next match strictly making progress from `from` in `direction`, with wrap —
@@ -69,7 +68,7 @@ pub fn prev_match(re: &Regex, slice: RopeSlice, from_char: usize) -> Option<Rang
 /// and stall the cursor in place, so we step one position past it and search
 /// again.
 pub fn advancing_match(
-    re: &Regex,
+    re: &RopeRegex,
     slice: RopeSlice,
     from: usize,
     direction: Direction,
@@ -94,12 +93,16 @@ pub fn advancing_match(
 /// Total match count and the 1-based index of the match starting at
 /// `current_start_char`, for the `[i/n]` prompt readout. `0` index means the
 /// current match wasn't found in the set (shouldn't happen in practice).
-pub fn count_and_index(re: &Regex, slice: RopeSlice, current_start_char: usize) -> (usize, usize) {
+pub fn count_and_index(
+    re: &RopeRegex,
+    slice: RopeSlice,
+    current_start_char: usize,
+) -> (usize, usize) {
     let mut total = 0;
     let mut index = 0;
-    for m in re.find_iter(slice.regex_input()) {
+    for m in re.find_iter(slice, 0..slice.len_bytes()) {
         total += 1;
-        if slice.byte_to_char(m.start()) == current_start_char {
+        if slice.byte_to_char(m.start) == current_start_char {
             index = total;
         }
     }

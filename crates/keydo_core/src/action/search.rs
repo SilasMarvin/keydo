@@ -44,7 +44,7 @@ pub struct ActionSearchResult<'a> {
     pub score: f32,
 }
 
-pub struct ActionSearch {
+pub(crate) struct ActionSearch {
     pub(crate) reader: tantivy::IndexReader,
     pub(crate) query_parser: tantivy::query::QueryParser,
     pub(crate) title_parser: tantivy::query::QueryParser,

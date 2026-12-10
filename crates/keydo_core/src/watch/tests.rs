@@ -6,8 +6,6 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use std::time::Instant;
 
-use globset::Glob;
-use globset::GlobSetBuilder;
 use notify::event::AccessKind;
 use notify::event::AccessMode;
 use notify::event::CreateKind;
@@ -67,14 +65,6 @@ fn until_rescan(hearing: &Receiver<WatchEvent>) {
             Err(_) => panic!("never told to look again"),
         }
     }
-}
-
-fn globs(patterns: &[&str]) -> GlobSet {
-    let mut set = GlobSetBuilder::new();
-    for pattern in patterns {
-        set.add(Glob::new(pattern).expect("glob"));
-    }
-    set.build().expect("globs")
 }
 
 fn event(kind: EventKind, paths: &[&str]) -> Event {
@@ -179,7 +169,7 @@ fn a_directory_watch_hears_only_its_own_entries() {
 fn an_ignored_directory_is_not_heard() {
     let watcher = watcher();
     let root = tempfile::tempdir().expect("tempdir");
-    let spec = WatchSpec::tree(root.path()).ignoring(globs(&["**/target"]));
+    let spec = WatchSpec::tree(root.path()).ignoring(["**/target"]).expect("valid globs");
     let (_watch, hearing) = listen(&watcher, spec);
 
     fs::create_dir_all(root.path().join("target/debug")).expect("mkdir");
@@ -311,7 +301,8 @@ fn a_spec_walks_what_it_covers_and_nothing_it_ignores() {
     fs::write(root.path().join("src/deep/a.rs"), "a").expect("write");
     fs::write(root.path().join("node_modules/pkg/b.js"), "b").expect("write");
 
-    let spec = WatchSpec::tree(root.path()).ignoring(globs(&["**/node_modules/*/**"]));
+    let spec =
+        WatchSpec::tree(root.path()).ignoring(["**/node_modules/*/**"]).expect("valid globs");
     let mut walked = spec.walk();
     walked.sort();
 
@@ -326,7 +317,7 @@ fn a_spec_walks_what_it_covers_and_nothing_it_ignores() {
 #[test]
 fn a_spec_covers_its_entries_to_its_depth_and_not_its_root() {
     let directory = WatchSpec::directory("/r");
-    let tree = WatchSpec::tree("/r").ignoring(globs(&["**/target"]));
+    let tree = WatchSpec::tree("/r").ignoring(["**/target"]).expect("valid globs");
 
     assert!(directory.covers(Path::new("/r/a")));
     assert!(!directory.covers(Path::new("/r/a/b")));
@@ -670,4 +661,10 @@ fn a_directory_dropped_on_its_own_reaches_only_its_own_watches() {
     watching.look_again(&applied);
 
     assert_eq!(watching.unready, [(WatchId(0), WatchEvent::Rescan)]);
+}
+
+#[test]
+fn a_pattern_that_is_not_a_glob_is_refused() {
+    let refused = WatchSpec::tree("/r").ignoring(["a[b"]).expect_err("not a glob");
+    assert!(refused.to_string().contains("a[b"), "{refused}");
 }

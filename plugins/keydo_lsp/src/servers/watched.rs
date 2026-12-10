@@ -24,11 +24,8 @@ use gen_lsp_types::RelativePattern;
 use gen_lsp_types::Uri;
 use gen_lsp_types::WatchKind;
 use gen_lsp_types::WorkspaceFolder;
-use globset::Glob;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
-use globset::GlobSet;
-use globset::GlobSetBuilder;
 use keydo_core::watch::ChangeKind;
 use keydo_core::watch::Depth;
 use keydo_core::watch::FileChange;
@@ -145,14 +142,6 @@ fn split(mut base: PathBuf, pattern: &str) -> (PathBuf, String) {
     (base, segments[literal..].join("/"))
 }
 
-fn ignored() -> GlobSet {
-    let mut ignored = GlobSetBuilder::new();
-    for pattern in IGNORED {
-        ignored.add(Glob::new(pattern).expect("the ignored patterns are valid"));
-    }
-    ignored.build().expect("the ignored patterns are valid")
-}
-
 /// Gathers `patterns` into watches that share no path, so each change is told once.
 fn grouped(patterns: Vec<Pattern>) -> HashMap<(PathBuf, Depth), Vec<Pattern>> {
     let mut trees: Vec<PathBuf> = patterns
@@ -182,7 +171,6 @@ pub(crate) fn watch(
     options: DidChangeWatchedFilesRegistrationOptions,
     outgoing: &mpsc::UnboundedSender<Message>,
 ) -> Result<Vec<Watched>, String> {
-    let ignored = ignored();
     let watches = grouped(patterns(root, options)?)
         .into_iter()
         .map(|((base, depth), patterns)| {
@@ -190,7 +178,8 @@ pub(crate) fn watch(
                 Depth::Directory => WatchSpec::directory(base),
                 Depth::Tree => WatchSpec::tree(base),
             }
-            .ignoring(ignored.clone());
+            .ignoring(IGNORED)
+            .expect("the ignored patterns are valid");
             let teller = Arc::new(Teller {
                 spec: spec.clone(),
                 patterns,

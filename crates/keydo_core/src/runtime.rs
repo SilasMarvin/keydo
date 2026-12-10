@@ -30,7 +30,7 @@ pub enum GlobalRuntimeError {
     #[snafu(display("languages.toml does not match the language schema"))]
     LanguageConfig {
         #[snafu(source(from(toml::de::Error, Box::new)))]
-        source: Box<toml::de::Error>,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
 }
 
@@ -59,7 +59,7 @@ impl GlobalRuntime {
         languages: toml::Value,
     ) -> GlobalRuntimeResult<Self> {
         let config: Configuration = languages.try_into().context(LanguageConfigSnafu)?;
-        let syntax_loader = syntax::Loader::new(config).context(syntax::GlobsetSnafu)?;
+        let syntax_loader = syntax::Loader::new(config)?;
         Ok(Self { theme_manager, syntax_loader: Arc::new(syntax_loader) })
     }
 
