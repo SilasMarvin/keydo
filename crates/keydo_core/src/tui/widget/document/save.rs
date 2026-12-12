@@ -424,7 +424,9 @@ mod tests {
             [(0, 0, Some("b".into()))].into_iter(),
         );
         let base = buffer.history.mutation_epoch();
-        buffer.apply(changes.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+        buffer
+            .apply(changes.changes(), base, &crate::syntax::LanguageRegistry::default())
+            .expect("edit");
         assert!(buffer.is_modified());
         let buffer = SharedBuffer::new(buffer);
         let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
@@ -456,7 +458,9 @@ mod tests {
                 [(0, 0, Some(text.into()))].into_iter(),
             );
             let base = buffer.history.mutation_epoch();
-            buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+            buffer
+                .apply(txn.changes(), base, &crate::syntax::LanguageRegistry::default())
+                .expect("edit");
         };
 
         rt.block_on(async {
@@ -488,7 +492,9 @@ mod tests {
             [(0, 0, Some("x".into()))].into_iter(),
         );
         let base = buffer.history.mutation_epoch();
-        buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+        buffer
+            .apply(txn.changes(), base, &crate::syntax::LanguageRegistry::default())
+            .expect("edit");
         let buffer = SharedBuffer::new(buffer);
         let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
 
@@ -536,7 +542,9 @@ mod tests {
             [(0, 0, Some("b".into()))].into_iter(),
         );
         let base = buffer.history.mutation_epoch();
-        buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+        buffer
+            .apply(txn.changes(), base, &crate::syntax::LanguageRegistry::default())
+            .expect("edit");
         let saving = buffer.saving();
         let buffer = SharedBuffer::new(buffer);
         let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));

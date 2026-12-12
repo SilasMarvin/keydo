@@ -14,7 +14,7 @@ pub fn refresh_buffer(buffer: &SharedBuffer, runtime: &GlobalRuntime, dispatch: 
     let buffer_id = buffer.read().id;
     let result = {
         let mut guard = buffer.write();
-        guard.refresh_from_disk(runtime.syntax_loader())
+        guard.refresh_from_disk(runtime.languages())
     };
     match result {
         Ok(()) => {

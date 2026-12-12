@@ -196,7 +196,7 @@ fn load(
     };
 
     // Highlight both sides against their own full parse, so each line is correct.
-    let loader = runtime.syntax_loader();
+    let loader = runtime.languages();
     let theme = runtime.theme();
     let base_style = theme.try_get("ui.text").unwrap_or_default();
     let language = loader.language_for_filename(&target.path);

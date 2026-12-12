@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::buffer::shared::SharedBuffer;
-use crate::syntax::Loader;
+use crate::syntax::LanguageRegistry;
 use crate::transaction::Transaction;
 
 /// Writes `text` to `path` and dates it `seconds` past the epoch, past any clock granularity.
@@ -29,14 +29,14 @@ fn check(buffer: &SharedBuffer) -> Option<DiskChange> {
 /// Checks the file and reloads what changed, as the editor does, returning whether it did.
 fn follow(buffer: &SharedBuffer) -> bool {
     let Some(DiskChange::Changed(reload)) = check(buffer) else { return false };
-    buffer.write().reload(reload, &Loader::default()).expect("reloaded")
+    buffer.write().reload(reload, &LanguageRegistry::default()).expect("reloaded")
 }
 
 fn type_into(buffer: &SharedBuffer, text: &str) {
     let mut guard = buffer.write();
     let txn = Transaction::change(&guard.rope, [(0, 0, Some(text.into()))].into_iter());
     let base = guard.history.mutation_epoch();
-    guard.apply(txn.changes(), base, &Loader::default()).expect("edit");
+    guard.apply(txn.changes(), base, &LanguageRegistry::default()).expect("edit");
 }
 
 fn text(buffer: &SharedBuffer) -> String {
@@ -97,7 +97,7 @@ fn an_edit_made_after_the_diff_is_kept_by_diffing_again() {
     let Some(DiskChange::Changed(reload)) = check(&buffer) else { panic!("a change") };
     type_into(&buffer, "x");
 
-    buffer.write().reload(reload, &Loader::default()).expect("reloaded");
+    buffer.write().reload(reload, &LanguageRegistry::default()).expect("reloaded");
 
     assert_eq!(text(&buffer), "one\n2\n", "the file wins: a reload makes the text the file's");
 }
@@ -153,7 +153,7 @@ fn a_file_put_back_as_it_was_after_a_deletion_is_read_again() {
     write(&path, "one\n", 1_000);
 
     let Some(DiskChange::Changed(reload)) = check(&buffer) else { panic!("a change") };
-    buffer.write().reload(reload, &Loader::default()).expect("reloaded");
+    buffer.write().reload(reload, &LanguageRegistry::default()).expect("reloaded");
 
     assert!(buffer.read().exists);
 }

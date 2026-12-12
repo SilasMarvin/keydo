@@ -211,7 +211,7 @@ impl Editor {
             Some(selections),
             edit.typed_in,
             coalesce_intent && same_as_last,
-            runtime.syntax_loader(),
+            runtime.languages(),
         ) else {
             return false;
         };
@@ -226,7 +226,7 @@ impl Editor {
     /// Undo the most recent edit. Returns `false` at the history root.
     pub fn undo(&mut self, runtime: &GlobalRuntime) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some(step) = buffer.undo(self.window, runtime.syntax_loader()) else {
+        let Some(step) = buffer.undo(self.window, runtime.languages()) else {
             return false;
         };
         *selection = match step.selection {
@@ -240,7 +240,7 @@ impl Editor {
     /// Redo the most recently undone edit. Returns `false` at the history head.
     pub fn redo(&mut self, runtime: &GlobalRuntime) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some(step) = buffer.redo(self.window, runtime.syntax_loader()) else {
+        let Some(step) = buffer.redo(self.window, runtime.languages()) else {
             return false;
         };
         *selection = match step.selection {
@@ -357,7 +357,7 @@ mod tests {
     use crate::runtime::GlobalRuntime;
     use crate::selection::Range;
     use crate::selection::Selection;
-    use crate::syntax::Loader;
+    use crate::syntax::LanguageRegistry;
     use crate::test::runtime;
     use crate::test::runtime::Recorder;
     use crate::test::runtime::Stage;
@@ -403,11 +403,7 @@ mod tests {
             let change = Transaction::change(&shared.rope, [(0, 0, Some("x".into()))].into_iter());
             let epoch = shared.history.mutation_epoch();
             shared
-                .apply(
-                    change.changes(),
-                    epoch,
-                    stage.env().live_config.load().runtime.syntax_loader(),
-                )
+                .apply(change.changes(), epoch, stage.env().live_config.load().runtime.languages())
                 .expect("applies");
         }
         stage.settle();
@@ -1140,7 +1136,7 @@ mod tests {
             let mut buffer = editor.document.buffer.write();
             let epoch = buffer.history.mutation_epoch();
             let changes = Transaction::change(&buffer.rope, [(1, 1, Some("Z".into()))].into_iter());
-            buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+            buffer.apply(changes.changes(), epoch, &LanguageRegistry::default()).expect("applies");
         }
 
         let insert_b = insert_txn(&rope(&editor), editor.document.selection(), "b");
@@ -1160,7 +1156,7 @@ mod tests {
             let epoch = buffer.history.mutation_epoch();
             let changes =
                 Transaction::change(&buffer.rope, [(at, at, Some(text.into()))].into_iter());
-            buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+            buffer.apply(changes.changes(), epoch, &LanguageRegistry::default()).expect("applies");
             buffer.take_pending_edits()
         };
         for edit in edits {

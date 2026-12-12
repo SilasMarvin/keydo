@@ -6,7 +6,7 @@ use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::EditorConfig;
-use keydo_core::syntax::Loader;
+use keydo_core::syntax::LanguageRegistry;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
 use keydo_core::test::runtime::Stage;
@@ -37,7 +37,7 @@ fn modify(buffers: &BufferStore, buffer_id: BufferId) {
     let mut buffer = buffer.write();
     let txn = Transaction::change(buffer.rope(), [(0, 0, Some("a".into()))].into_iter());
     let base = buffer.history().mutation_epoch();
-    buffer.apply(txn.changes(), base, &Loader::default()).expect("edit");
+    buffer.apply(txn.changes(), base, &LanguageRegistry::default()).expect("edit");
 }
 
 #[test]

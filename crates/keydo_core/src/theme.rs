@@ -35,10 +35,10 @@ pub const NOCTIS_BORDO: &str = "noctis_bordo";
 /// The theme built into the binary alongside [`NOCTIS_BORDO`].
 pub const BASE16_DEFAULT: &str = "base16_default";
 
-/// The name [`Loader::load`] gives the built-in [`BASE16_DEFAULT`] theme.
+/// The name [`ThemeLoader::load`] gives the built-in [`BASE16_DEFAULT`] theme.
 const BASE16: &str = "base16";
 
-/// The themes [`Loader::load`] finds with no theme directory.
+/// The themes [`ThemeLoader::load`] finds with no theme directory.
 const BUILT_IN: [&str; 2] = [BASE16, NOCTIS_BORDO];
 
 pub(crate) static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
@@ -94,11 +94,11 @@ pub enum ThemeManagerError {
 pub type ThemeManagerResult<T> = std::result::Result<T, ThemeManagerError>;
 
 #[derive(Clone, Debug)]
-pub struct Loader {
+pub struct ThemeLoader {
     /// Theme directories to search from highest to lowest priority
     theme_dirs: Vec<PathBuf>,
 }
-impl Loader {
+impl ThemeLoader {
     /// Creates a new loader that can load themes from multiple directories.
     pub fn new(dirs: &[PathBuf]) -> Self {
         Self { theme_dirs: dirs.to_vec() }
@@ -317,7 +317,7 @@ impl ThemedStyle {
 
 /// The name of every theme [`ThemeManager::new`] can load, sorted.
 pub fn names() -> Vec<String> {
-    Loader::new(&default_theme_dirs()).names()
+    ThemeLoader::new(&default_theme_dirs()).names()
 }
 
 pub struct ThemeManager {
@@ -326,7 +326,7 @@ pub struct ThemeManager {
 
 impl ThemeManager {
     pub fn new(config: &ThemeConfig) -> ThemeManagerResult<Self> {
-        let loader = Loader::new(&default_theme_dirs());
+        let loader = ThemeLoader::new(&default_theme_dirs());
         let name = config.name.clone();
         let (theme, warnings) = loader.load_with_warnings(&name).context(LoadThemeSnafu {
             name: name.clone(),
@@ -768,7 +768,7 @@ mod tests {
 
     #[test]
     fn noctis_bordo_loads_without_theme_dirs() {
-        let (theme, warnings) = Loader::new(&[]).load_with_warnings(NOCTIS_BORDO).unwrap();
+        let (theme, warnings) = ThemeLoader::new(&[]).load_with_warnings(NOCTIS_BORDO).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(theme.name(), NOCTIS_BORDO);
         assert_eq!(theme.get("ui.text").fg, Some(Color::Rgb(0xcb, 0xbe, 0xc2)));
@@ -776,14 +776,14 @@ mod tests {
 
     #[test]
     fn the_built_in_themes_are_named_without_theme_dirs() {
-        assert_eq!(Loader::new(&[]).names(), ["base16", NOCTIS_BORDO]);
+        assert_eq!(ThemeLoader::new(&[]).names(), ["base16", NOCTIS_BORDO]);
     }
 
     #[test]
     fn a_theme_on_disk_and_built_in_is_named_once() {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
         assert_eq!(
-            Loader::new(&[dir]).names(),
+            ThemeLoader::new(&[dir]).names(),
             ["base16", NOCTIS_BORDO, "noctis_lux", "tokyonight"]
         );
     }
@@ -791,7 +791,7 @@ mod tests {
     #[test]
     fn shipped_noctis_themes_parse_cleanly() {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
-        let loader = Loader::new(&[dir]);
+        let loader = ThemeLoader::new(&[dir]);
         for name in [NOCTIS_BORDO, "noctis_lux"] {
             let (_, warnings) = loader.load_with_warnings(name).unwrap();
             assert!(warnings.is_empty(), "{name}: {warnings:?}");
@@ -803,7 +803,7 @@ mod tests {
     #[test]
     fn every_shipped_theme_sets_inlay_hints_apart() {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
-        let loader = Loader::new(&[dir]);
+        let loader = ThemeLoader::new(&[dir]);
         for name in [NOCTIS_BORDO, "noctis_lux", "base16", "tokyonight"] {
             let (theme, _) = loader.load_with_warnings(name).unwrap();
             assert_ne!(theme.get("ui.virtual.inlay-hint"), Style::default(), "{name}");

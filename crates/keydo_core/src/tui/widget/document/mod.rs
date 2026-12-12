@@ -208,7 +208,7 @@ impl Laid<'_> {
     pub fn paint(&self, buf: &mut TuiBuffer, cursor_style: Option<CursorStyle>) {
         let render_ctx = self.ctx;
         let theme = render_ctx.runtime().theme();
-        let loader = render_ctx.runtime().syntax_loader();
+        let loader = render_ctx.runtime().languages();
         let doc = self.text();
         let (text_area, view) = (self.text_area, self.view);
         let annotations = self.layout.annotations();

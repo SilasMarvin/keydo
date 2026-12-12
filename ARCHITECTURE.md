@@ -254,7 +254,7 @@ The config and the runtime built for it live in a `keydo_core::live_config::Live
 - A toggle reads the config it is applied to, so two queued toggles cancel out.
 - Only a theme can fail, to load; `GlobalRuntime::with_theme` loads it before anything moves, and
   on a failure the config stays as it was and the user gets a `UserNotification`.
-- The theme switches on the same syntax loader and changes nothing in it. Each grammar capture
+- The theme switches on the same languages and changes nothing in them. Each grammar capture
   is an interned `ScopeId` (`keydo_core::syntax::scope`) fixed when its queries compile, and each
   `Theme` resolves an id to the style of the nearest scope it defines as it draws, so a highlight
   from any snapshot draws in the current theme's colours.

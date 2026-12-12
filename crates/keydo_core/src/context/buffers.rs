@@ -32,7 +32,7 @@ pub fn open_buffer_from_url_at(
         Some(handle) => handle,
         None => {
             let buffer = Buffer::builder()
-                .with_loader(ctx.runtime().syntax_loader())
+                .with_languages(ctx.runtime().languages())
                 .from_url(url)?
                 .build()?;
             ctx.insert_buffer(buffer)

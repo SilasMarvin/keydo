@@ -434,7 +434,7 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, Global>,
     ) -> Result<HashMap<BufferId, u64>, String> {
         let (buffers, dispatch) = (ctx.buffers(), ctx.dispatch());
-        let loader = ctx.runtime().syntax_loader();
+        let loader = ctx.runtime().languages();
         let mut produced = HashMap::new();
         let mut failed = Vec::new();
         let changes = merged(&resolved.edit.changes);

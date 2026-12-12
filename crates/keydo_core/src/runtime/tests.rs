@@ -9,7 +9,7 @@ fn a_new_theme_keeps_the_loader() {
     let switched = current.with_theme(&ThemeConfig::new(NOCTIS_BORDO)).expect("loads");
 
     assert_eq!(switched.theme().name(), NOCTIS_BORDO);
-    assert!(std::ptr::eq(current.syntax_loader(), switched.syntax_loader()));
+    assert!(std::ptr::eq(current.languages(), switched.languages()));
 }
 
 #[test]

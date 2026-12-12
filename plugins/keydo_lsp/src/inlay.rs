@@ -224,7 +224,7 @@ impl LspPlugin {
             };
             anchored.push((
                 Range { start: char_idx, end: char_idx },
-                MarkOptions { start_assoc: hint.stays_with, ..MarkOptions::default() },
+                MarkOptions::new().with_start_assoc(hint.stays_with),
                 Anchored { text: hint.text.as_str().into(), server: resolved.server.clone() },
             ));
         }

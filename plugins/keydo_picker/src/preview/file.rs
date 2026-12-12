@@ -21,7 +21,7 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
-use keydo_core::syntax::Loader;
+use keydo_core::syntax::LanguageRegistry;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
@@ -91,7 +91,7 @@ fn preview_worker_loop(
         }
 
         let configured = settings.load();
-        let loader = configured.runtime.syntax_loader();
+        let loader = configured.runtime.languages();
         let result = load_preview(request.target, request.generation, &generation, loader);
         let Some(result) = result else {
             continue;
@@ -119,7 +119,7 @@ fn load_preview(
     target: FileTarget,
     generation: u64,
     generation_token: &AtomicU64,
-    loader: &Loader,
+    loader: &LanguageRegistry,
 ) -> Option<PreviewResult> {
     if generation_token.load(Ordering::Relaxed) != generation {
         return None;
@@ -136,7 +136,7 @@ fn load_preview(
     let local_center_line = target.center_line.map(|src_line| src_line - line_range.start);
 
     let buffer = match BufferCore::builder()
-        .with_loader(loader)
+        .with_languages(loader)
         .with_tag(tags::PREVIEW)
         .while_held()
         .from_file(target.path.clone())
@@ -324,7 +324,7 @@ mod tests {
         std::fs::write(&path, "fn main() {}\n").expect("write");
         let target = FileTarget::new(path.clone(), None);
 
-        let result = load_preview(target, 0, &AtomicU64::new(0), &Loader::default());
+        let result = load_preview(target, 0, &AtomicU64::new(0), &LanguageRegistry::default());
         std::fs::remove_file(&path).ok();
 
         let buffer = result.and_then(|result| result.buffer).expect("a preview");

@@ -2541,7 +2541,7 @@ pub mod panel {
         fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
             let Some((_, list, language)) = Self::list(ctx) else { return };
             let theme = ctx.runtime().theme();
-            let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
+            let highlight = FenceHighlighter::new(ctx.runtime().languages(), theme);
             let scroll = Some(&self.scroll);
             list.with_docs(language.as_deref(), |docs| {
                 docs.render(area, buf, theme, &highlight, scroll)

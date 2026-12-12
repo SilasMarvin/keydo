@@ -156,13 +156,12 @@ impl MarkNamespace for Tokens {
 
     fn defaults() -> MarkOptions {
         // A word typed at either end is taken in, so a name being typed keeps one colour.
-        MarkOptions {
-            start_assoc: Assoc::BeforeWord,
-            end_assoc: Assoc::AfterWord,
-            invalidate: true,
-            // The next answer replaces every token; history need not keep them.
-            undo_restore: false,
-        }
+        // The next answer replaces every token, so history need not keep them.
+        MarkOptions::new()
+            .with_start_assoc(Assoc::BeforeWord)
+            .with_end_assoc(Assoc::AfterWord)
+            .with_invalidate(true)
+            .with_undo_restore(false)
     }
 }
 
@@ -447,7 +446,7 @@ mod tests {
     use std::sync::Arc;
 
     use keydo_core::buffer::core::Buffer;
-    use keydo_core::syntax::Loader;
+    use keydo_core::syntax::LanguageRegistry;
     use keydo_core::syntax::scope::ScopeId;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::widget::document::decoration::ScopeMerge;
@@ -536,7 +535,7 @@ mod tests {
                     .changes()
                     .clone();
             let base = guard.history().mutation_epoch();
-            guard.apply(&changes, base, &Loader::default()).expect("applies");
+            guard.apply(&changes, base, &LanguageRegistry::default()).expect("applies");
         }
 
         /// The text each shown token covers, in document order.

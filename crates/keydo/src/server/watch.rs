@@ -25,7 +25,7 @@ use keydo_core::buffer::store::canonical;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::syntax::Loader;
+use keydo_core::syntax::LanguageRegistry;
 use keydo_core::watch::FileWatcher;
 use keydo_core::watch::Watch;
 use keydo_core::watch::WatchEvent;
@@ -167,7 +167,7 @@ impl BufferWatcher {
         buffer_id: BufferId,
         check: DiskCheck,
         buffers: &BufferStore,
-        loader: &Loader,
+        loader: &LanguageRegistry,
         dispatch: &DispatchBus,
     ) {
         let Some(buffer) = buffers.get(buffer_id) else { return };

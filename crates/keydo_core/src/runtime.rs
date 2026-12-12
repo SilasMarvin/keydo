@@ -6,7 +6,7 @@ use snafu::Snafu;
 use crate::config::GlobalConfig;
 use crate::config::ThemeConfig;
 use crate::syntax;
-use crate::syntax::SyntaxLoaderError;
+use crate::syntax::LanguageRegistryError;
 use crate::syntax::config::Configuration;
 use crate::theme::Theme;
 use crate::theme::ThemeManager;
@@ -25,9 +25,9 @@ pub enum GlobalRuntimeError {
 
     #[snafu(transparent)]
     #[non_exhaustive]
-    SyntaxLoader {
-        #[snafu(source(from(SyntaxLoaderError, Box::new)))]
-        source: Box<SyntaxLoaderError>,
+    Languages {
+        #[snafu(source(from(LanguageRegistryError, Box::new)))]
+        source: Box<LanguageRegistryError>,
     },
 
     #[snafu(display("languages.toml does not match the language schema"))]
@@ -43,7 +43,7 @@ pub type GlobalRuntimeResult<T> = std::result::Result<T, GlobalRuntimeError>;
 pub struct GlobalRuntime {
     theme_manager: ThemeManager,
     /// Shared by every runtime [`Self::reconfigured`] makes, so grammars and queries load once.
-    syntax_loader: Arc<syntax::Loader>,
+    languages: Arc<syntax::LanguageRegistry>,
 }
 
 impl GlobalRuntime {
@@ -63,15 +63,15 @@ impl GlobalRuntime {
         languages: toml::Value,
     ) -> GlobalRuntimeResult<Self> {
         let config: Configuration = languages.try_into().context(LanguageConfigSnafu)?;
-        let syntax_loader = syntax::Loader::new(config)?;
-        Ok(Self { theme_manager, syntax_loader: Arc::new(syntax_loader) })
+        let languages = syntax::LanguageRegistry::new(config)?;
+        Ok(Self { theme_manager, languages: Arc::new(languages) })
     }
 
-    /// This runtime with `theme` in place of its own, sharing its loader.
+    /// This runtime with `theme` in place of its own, sharing its languages.
     #[must_use = "the theme is only in the returned runtime"]
     pub fn with_theme(&self, theme: &ThemeConfig) -> GlobalRuntimeResult<Self> {
         let theme_manager = ThemeManager::new(theme)?;
-        Ok(Self { theme_manager, syntax_loader: Arc::clone(&self.syntax_loader) })
+        Ok(Self { theme_manager, languages: Arc::clone(&self.languages) })
     }
 
     pub fn theme_manager(&self) -> &ThemeManager {
@@ -82,8 +82,8 @@ impl GlobalRuntime {
         self.theme_manager.theme()
     }
 
-    pub fn syntax_loader(&self) -> &syntax::Loader {
-        &self.syntax_loader
+    pub fn languages(&self) -> &syntax::LanguageRegistry {
+        &self.languages
     }
 }
 

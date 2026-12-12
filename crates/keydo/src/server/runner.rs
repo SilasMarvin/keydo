@@ -1442,7 +1442,7 @@ impl ServerRunner {
     fn settle_disk(&mut self, buffer_id: BufferId, check: DiskCheck) {
         let bus = self.bus();
         let configured = self.env.live_config().load();
-        let loader = configured.runtime.syntax_loader();
+        let loader = configured.runtime.languages();
         self.buffer_watcher.settle(buffer_id, check, self.env.buffers(), loader, &bus);
         self.flush_buffer_events();
     }
@@ -1809,7 +1809,7 @@ mod tests {
     use keydo_core::register_mode;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::settings::SettingAction;
-    use keydo_core::syntax::Loader;
+    use keydo_core::syntax::LanguageRegistry;
     use keydo_core::term::KeyCode;
     use keydo_core::term::KeyModifiers;
     use keydo_core::term::TerminalInput;
@@ -2274,7 +2274,9 @@ mod tests {
                         let epoch = buffer.history().mutation_epoch();
                         let typed = [(0, 0, Some("x".into()))].into_iter();
                         let changes = Transaction::change(buffer.rope(), typed);
-                        buffer.apply(changes.changes(), epoch, &Loader::default()).expect("typed");
+                        buffer
+                            .apply(changes.changes(), epoch, &LanguageRegistry::default())
+                            .expect("typed");
                     }
                 }
             }
@@ -2975,7 +2977,7 @@ mod tests {
         let epoch = buffer.history().mutation_epoch();
         let text = (!text.is_empty()).then(|| text.into());
         let changes = Transaction::change(buffer.rope(), [(from, to, text)].into_iter());
-        buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+        buffer.apply(changes.changes(), epoch, &LanguageRegistry::default()).expect("applies");
     }
 
     /// Runs `read` with what a part in `window_id` reads.
@@ -3125,7 +3127,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_theme_replaces_the_runtime_on_the_same_syntax_loader() {
+    async fn a_new_theme_replaces_the_runtime_on_the_same_languages() {
         let (mut runner, _dispatched) = runner_with_own_runtime();
         let before = runner.env.live_config().load();
 
@@ -3136,7 +3138,7 @@ mod tests {
         assert_eq!(after.runtime.theme().name(), NOCTIS_BORDO);
         assert_eq!(after.config.theme.name, NOCTIS_BORDO);
         assert_eq!(after.revision, before.revision + 1);
-        assert!(std::ptr::eq(after.runtime.syntax_loader(), before.runtime.syntax_loader()));
+        assert!(std::ptr::eq(after.runtime.languages(), before.runtime.languages()));
     }
 
     #[tokio::test]
@@ -3560,7 +3562,7 @@ mod tests {
             let epoch = buffer.history().mutation_epoch();
             let changes =
                 Transaction::change(buffer.rope(), [(0, 0, Some("x".into()))].into_iter());
-            buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+            buffer.apply(changes.changes(), epoch, &LanguageRegistry::default()).expect("applies");
         }
     }
 
@@ -3741,9 +3743,7 @@ mod tests {
                 Transaction::change(buffer.rope(), [(0, 0, Some("ab".into()))].into_iter());
             let epoch = buffer.history().mutation_epoch();
             let configured = runner.env.live_config().load();
-            buffer
-                .apply(change.changes(), epoch, configured.runtime.syntax_loader())
-                .expect("applies");
+            buffer.apply(change.changes(), epoch, configured.runtime.languages()).expect("applies");
         }
 
         runner.settle_widgets(window);

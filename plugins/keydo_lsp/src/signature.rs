@@ -885,7 +885,7 @@ pub mod panel {
             };
             let docs = Self::docs(signature);
             let theme = ctx.runtime().theme();
-            let base = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
+            let base = FenceHighlighter::new(ctx.runtime().languages(), theme);
             let stands_out = theme.try_get_exact("ui.popup.active").unwrap_or_else(|| {
                 Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             });

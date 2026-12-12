@@ -79,20 +79,11 @@ register_action!(PrevTabstop, SnippetSession::prev);
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 /// The tabstop being filled in grows with what is typed at either end of it, even when empty.
-const ACTIVE: MarkOptions = MarkOptions {
-    start_assoc: Assoc::Before,
-    end_assoc: Assoc::After,
-    invalidate: false,
-    undo_restore: true,
-};
+const ACTIVE: MarkOptions =
+    MarkOptions::new().with_start_assoc(Assoc::Before).with_end_assoc(Assoc::After);
 
 /// The others keep out of what is typed against them.
-const WAITING: MarkOptions = MarkOptions {
-    start_assoc: Assoc::After,
-    end_assoc: Assoc::Before,
-    invalidate: false,
-    undo_restore: true,
-};
+const WAITING: MarkOptions = MarkOptions::new();
 
 /// Moves the editor it is attached to between one snippet's tabstops.
 pub struct SnippetSession {

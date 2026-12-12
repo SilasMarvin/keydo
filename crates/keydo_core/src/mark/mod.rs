@@ -105,6 +105,7 @@ impl Mark {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MarkOptions {
     /// Gravity of `range.start`.
     pub start_assoc: Assoc,
@@ -118,14 +119,41 @@ pub struct MarkOptions {
     pub undo_restore: bool,
 }
 
-impl Default for MarkOptions {
-    fn default() -> Self {
+impl MarkOptions {
+    /// A mark that keeps out of text typed at either end and comes back on undo.
+    pub const fn new() -> Self {
         Self {
             start_assoc: Assoc::After,
             end_assoc: Assoc::Before,
             invalidate: false,
             undo_restore: true,
         }
+    }
+
+    pub const fn with_start_assoc(mut self, start_assoc: Assoc) -> Self {
+        self.start_assoc = start_assoc;
+        self
+    }
+
+    pub const fn with_end_assoc(mut self, end_assoc: Assoc) -> Self {
+        self.end_assoc = end_assoc;
+        self
+    }
+
+    pub const fn with_invalidate(mut self, invalidate: bool) -> Self {
+        self.invalidate = invalidate;
+        self
+    }
+
+    pub const fn with_undo_restore(mut self, undo_restore: bool) -> Self {
+        self.undo_restore = undo_restore;
+        self
+    }
+}
+
+impl Default for MarkOptions {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

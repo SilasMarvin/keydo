@@ -184,11 +184,8 @@ impl MarkNamespace for Diagnostics {
     type Payload = Diagnostic;
 
     fn defaults() -> MarkOptions {
-        MarkOptions {
-            // Hide a diagnostic whose text was deleted.
-            invalidate: true,
-            ..MarkOptions::default()
-        }
+        // Hide a diagnostic whose text was deleted.
+        MarkOptions::new().with_invalidate(true)
     }
 }
 
@@ -695,7 +692,7 @@ fn counts_of<'a>(diagnostics: impl IntoIterator<Item = (Mark, &'a Diagnostic)>) 
 #[cfg(test)]
 mod tests {
     use keydo_core::buffer::core::Buffer;
-    use keydo_core::syntax::Loader;
+    use keydo_core::syntax::LanguageRegistry;
     use keydo_core::transaction::Transaction;
     use ropey::Rope;
 
@@ -734,7 +731,7 @@ mod tests {
 
         let deleted = Transaction::change(buffer.rope(), [(0, 4, None)].into_iter());
         let base = buffer.history().mutation_epoch();
-        buffer.apply(deleted.changes(), base, &Loader::default()).expect("edit");
+        buffer.apply(deleted.changes(), base, &LanguageRegistry::default()).expect("edit");
 
         assert_eq!(counts_in(&buffer).errors, 1);
     }

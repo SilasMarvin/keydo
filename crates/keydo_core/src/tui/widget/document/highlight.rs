@@ -12,7 +12,7 @@ use ropey::RopeSlice;
 use crate::line_ending;
 use crate::syntax::HighlightEvent;
 use crate::syntax::Highlighter;
-use crate::syntax::Loader;
+use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 use crate::syntax::scope::ScopeId;
 use crate::theme::Theme;
@@ -79,7 +79,7 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
 pub fn highlight_lines(
     text: RopeSlice,
     syntax: Option<&Syntax>,
-    loader: &Loader,
+    loader: &LanguageRegistry,
     theme: &Theme,
     lines: Range<usize>,
     base: Style,
@@ -147,7 +147,7 @@ mod tests {
         let lines = highlight_lines(
             rope.slice(..),
             None,
-            &Loader::default(),
+            &LanguageRegistry::default(),
             &Theme::default(),
             0..3,
             base,
@@ -166,7 +166,7 @@ mod tests {
         let lines = highlight_lines(
             rope.slice(..),
             None,
-            &Loader::default(),
+            &LanguageRegistry::default(),
             &Theme::default(),
             1..3,
             Style::default(),
@@ -183,7 +183,7 @@ mod tests {
         let lines = highlight_lines(
             rope.slice(..),
             None,
-            &Loader::default(),
+            &LanguageRegistry::default(),
             &Theme::default(),
             0..2,
             Style::default(),
@@ -202,7 +202,7 @@ mod tests {
         let lines = highlight_lines(
             rope.slice(..),
             None,
-            &Loader::default(),
+            &LanguageRegistry::default(),
             &Theme::default(),
             0..3,
             Style::default(),
@@ -222,7 +222,7 @@ mod tests {
     fn empty_and_inverted_ranges_yield_nothing() {
         let rope = Rope::from_str("a\nb\n");
         let slice = rope.slice(..);
-        let loader = Loader::default();
+        let loader = LanguageRegistry::default();
         let theme = Theme::default();
         assert!(highlight_lines(slice, None, &loader, &theme, 1..1, Style::default()).is_empty());
         assert!(highlight_lines(slice, None, &loader, &theme, 5..2, Style::default()).is_empty());

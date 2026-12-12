@@ -92,7 +92,7 @@ pub enum SyntaxError {
     },
 }
 
-/// A language the [`Loader`] knows.
+/// A language the [`LanguageRegistry`] knows.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct Language(tree_house::Language);
 
@@ -118,7 +118,7 @@ impl Syntax {
     pub fn new(
         source: RopeSlice,
         language: Language,
-        loader: &Loader,
+        loader: &LanguageRegistry,
     ) -> Result<Self, SyntaxError> {
         let inner = tree_house::Syntax::new(source, language.0, PARSE_TIMEOUT, &loader.0)
             .map_err(|e| SyntaxError::Syntax { error: e.to_string(), location: location!() })?;
@@ -128,7 +128,7 @@ impl Syntax {
     pub(crate) fn highlighter<'a>(
         &'a self,
         source: RopeSlice<'a>,
-        loader: &'a Loader,
+        loader: &'a LanguageRegistry,
         range: impl RangeBounds<u32>,
     ) -> Highlighter<'a> {
         Highlighter::new(&self.inner, source, &loader.0, range)
@@ -138,7 +138,7 @@ impl Syntax {
         &mut self,
         new_text: RopeSlice<'_>,
         edits: &[InputEdit],
-        loader: &Loader,
+        loader: &LanguageRegistry,
     ) -> Result<(), SyntaxError> {
         self.inner
             .update(new_text, PARSE_TIMEOUT, edits, &loader.0)
@@ -235,7 +235,7 @@ pub(crate) struct Languages {
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
-pub enum SyntaxLoaderError {
+pub enum LanguageRegistryError {
     #[snafu(display("Failed to load languages configuration"))]
     #[non_exhaustive]
     UserLangConfig {
@@ -278,10 +278,10 @@ pub enum SyntaxConfigError {
 }
 
 #[derive(Debug, Default)]
-pub struct Loader(Languages);
+pub struct LanguageRegistry(Languages);
 
-impl Loader {
-    pub fn new(config: Configuration) -> Result<Self, SyntaxLoaderError> {
+impl LanguageRegistry {
+    pub fn new(config: Configuration) -> Result<Self, LanguageRegistryError> {
         Languages::new(config).map(Self)
     }
 
@@ -307,7 +307,7 @@ impl Loader {
 }
 
 impl Languages {
-    fn new(config: Configuration) -> Result<Self, SyntaxLoaderError> {
+    fn new(config: Configuration) -> Result<Self, LanguageRegistryError> {
         let mut languages = Vec::with_capacity(config.language.len());
         let mut languages_by_extension = HashMap::new();
         let mut languages_by_shebang = HashMap::new();

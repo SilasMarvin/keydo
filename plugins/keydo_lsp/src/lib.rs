@@ -1627,7 +1627,7 @@ mod sync_tests {
         fn buffer(env: &RuntimeEnv, path: &Path) -> Buffer {
             let configured = env.live_config().load();
             Buffer::builder()
-                .with_loader(configured.runtime.syntax_loader())
+                .with_languages(configured.runtime.languages())
                 .from_file(path.to_path_buf())
                 .build()
                 .expect("a buffer")
@@ -1664,7 +1664,7 @@ mod sync_tests {
                     Transaction::change(buffer.rope(), [(from, to, Some(text.into()))].into_iter());
                 let epoch = buffer.history().mutation_epoch();
                 let configured = self.stage.env().live_config().load();
-                let loader = configured.runtime.syntax_loader();
+                let loader = configured.runtime.languages();
                 buffer.apply(change.changes(), epoch, loader).expect("the edit applies");
             }
             for edit in self.stage.edits() {

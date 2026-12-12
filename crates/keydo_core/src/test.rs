@@ -866,7 +866,7 @@ pub mod runtime {
                     Transaction::change(&text.rope, [(0, 0, Some("xx".into()))].into_iter());
                 let epoch = text.history.mutation_epoch();
                 let configured = stage.env().live_config.load();
-                let loader = configured.runtime.syntax_loader();
+                let loader = configured.runtime.languages();
                 text.apply(change.changes(), epoch, loader).expect("applies");
             }
 

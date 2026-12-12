@@ -224,7 +224,7 @@ pub mod panel {
 
         fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
             let theme = ctx.runtime().theme();
-            let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
+            let highlight = FenceHighlighter::new(ctx.runtime().languages(), theme);
             let panel = MarkdownPanel::new(Header::OpeningFences, &self.contents);
             panel.render(area, buf, theme, &highlight, Some(&self.scroll));
         }
