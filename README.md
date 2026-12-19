@@ -19,7 +19,7 @@ Then create your editor:
 kdc --setup
 ```
 
-This creates a new Rust project. **This is your editor**.
+This creates a new Rust project in `~/.config/keydo` (or `$XDG_CONFIG_HOME/keydo`). **This is your editor**. Setup then offers to build and install it and to fetch tree-sitter grammars.
 
 Its `src/main.rs` is your config: it picks a movement system, adds plugins, and binds keys. A small config looks like this:
 
@@ -37,6 +37,8 @@ async fn main() -> Result<(), Error> {
     let mut builder = Keydo::builder(config, LoggingConfig::from_env());
     builder.add_plugin(CoreActionsPlugin::new())?;
     builder.add_plugin(HelixMovementPlugin)?;
+    builder.add_plugin(JumpListPlugin)?;
+    builder.add_plugin(LspPlugin::new())?;
     builder.add_plugin(FileSearchPlugin::new())?;
     builder.add_plugin(LiveGrepPlugin::new())?;
 
@@ -50,10 +52,10 @@ async fn main() -> Result<(), Error> {
 
 See [`example_config/src/main.rs`](example_config/src/main.rs) for a complete config with imports.
 
-Install your editor:
+After changing it, install your editor again:
 
 ```bash
-kdc --install .
+kdc --install --config ~/.config/keydo
 ```
 
 This compiles your editor and installs it as `keydo_user_instance` in `CARGO_BIN_DIR/`.
