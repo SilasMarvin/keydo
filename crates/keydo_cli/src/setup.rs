@@ -115,6 +115,7 @@ fn run<R: BufRead, W: Write>(
     for (file, _) in STARTER_FILES {
         prompt.say(&format!("  {file}"))?;
     }
+    prompt.say("")?;
 
     let mut failure = None;
     let install = format!("kdc --install --config {shown}");
