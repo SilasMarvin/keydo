@@ -18,13 +18,12 @@ use crate::install;
 use crate::install::InstallError;
 
 const STARTER_CARGO_TOML: &str = include_str!("../starter/Cargo.toml.template");
-const STARTER_MAIN_RS: &str = include_str!("../starter/main.rs");
 
 /// The files `kdc --setup` writes, relative to the editor's directory.
 const STARTER_FILES: [(&str, &str); 3] = [
     ("Cargo.toml", STARTER_CARGO_TOML),
     ("README.md", include_str!("../starter/README.md")),
-    ("src/main.rs", STARTER_MAIN_RS),
+    ("src/main.rs", include_str!("../starter/main.rs")),
 ];
 
 #[derive(Debug, Snafu)]
@@ -116,7 +115,6 @@ fn run<R: BufRead, W: Write>(
     for (file, _) in STARTER_FILES {
         prompt.say(&format!("  {file}"))?;
     }
-    prompt.say(&format!("\n── src/main.rs ──\n{STARTER_MAIN_RS}"))?;
 
     let mut failure = None;
     let install = format!("kdc --install --config {shown}");

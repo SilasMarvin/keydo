@@ -54,7 +54,7 @@ fn yes_writes_the_starter_and_runs_every_step() {
     for (file, contents) in STARTER_FILES {
         assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), contents);
     }
-    assert!(outcome.output.contains(STARTER_MAIN_RS));
+    assert!(outcome.output.contains("  Cargo.toml\n  README.md\n  src/main.rs\n"));
     assert_eq!(outcome.calls, vec![format!("install {}", dir.display()), "grammars".to_string()]);
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1, "no staging dir left behind");
 }
