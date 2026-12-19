@@ -6,7 +6,7 @@ This guide assumes you are running your editor inside zellij and a recent Yazi (
 
 ## 1. Configure your multiplexer
 
-Your editor launches Yazi through your multiplexer, so your config needs a `MultiplexerConfig`. See [Configuring your multiplexer](multiplexers.md).
+Your editor launches Yazi through your multiplexer, so your config needs a `Multiplexer`. See [Configuring your multiplexer](multiplexers.md).
 
 ## 2. Bind a key in your config
 

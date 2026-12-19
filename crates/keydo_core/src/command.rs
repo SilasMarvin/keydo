@@ -2,17 +2,16 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
-use std::process::Output;
 
 use snafu::Location;
 use snafu::OptionExt;
-use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::context::Ctx;
 use crate::context::CtxScope;
 use crate::context::InWindow;
-use crate::multiplexer::CommandTemplateVars;
+use crate::multiplexer::MultiplexerError;
+use crate::multiplexer::PaneRequest;
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
@@ -28,18 +27,10 @@ pub enum CommandError {
 
     #[snafu(transparent)]
     #[non_exhaustive]
-    Multiplexer { source: crate::multiplexer::MultiplexerError },
-
-    #[snafu(display("Failed to run multiplexer command"))]
-    #[non_exhaustive]
-    RunMultiplexer {
-        #[snafu(implicit)]
-        location: Location,
-        source: std::io::Error,
-    },
+    Multiplexer { source: MultiplexerError },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchMode {
     Float,
     NewPane,
@@ -68,11 +59,10 @@ pub trait CommandExt: sealed::Sealed {
     /// Adds `--origin-window <id>` argument for spawning a kdc widget.
     fn add_origin_window_arg(&mut self, ctx: Ctx<'_, InWindow>) -> &mut Self;
 
-    /// Launches the command via the configured multiplexer.
+    /// Opens a pane running the command through the configured multiplexer.
     ///
-    /// The returned `Output` is from the multiplexer invocation, not the target process.
-    /// It can be used to detect launch failures, but does not capture the target process output.
-    fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<Output, CommandError>;
+    /// Returns once the pane is requested; the command's own exit is not reported.
+    fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError>;
 }
 
 impl CommandExt for Command {
@@ -114,25 +104,11 @@ impl CommandExt for Command {
         self
     }
 
-    fn run_in_pane(
-        mut self,
-        ctx: Ctx<'_, InWindow>,
-        mode: LaunchMode,
-    ) -> Result<Output, CommandError> {
+    fn run_in_pane(mut self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError> {
         self.add_keydo_context(ctx)?;
         let script = command_to_script(&self)?;
-        let mux_vars = CommandTemplateVars { script: &script };
-        let command = match mode {
-            LaunchMode::Float => ctx.config().multiplexer.render_float(&mux_vars),
-            LaunchMode::NewPane => ctx.config().multiplexer.render_new_window(&mux_vars),
-        };
-
-        let output = Command::new(command.program)
-            .args(&command.args)
-            .output()
-            .context(RunMultiplexerSnafu)?;
-
-        Ok(output)
+        ctx.config().multiplexer.open_pane(&PaneRequest::new(mode, &script))?;
+        Ok(())
     }
 }
 

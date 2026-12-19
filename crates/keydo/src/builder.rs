@@ -217,9 +217,8 @@ mod tests {
     use keydo_core::action::Action;
     use keydo_core::action::PluginTarget;
     use keydo_core::config::GlobalConfig;
-    use keydo_core::multiplexer::CommandTemplate;
-    use keydo_core::multiplexer::MultiplexerConfig;
     use keydo_core::plugin::Plugin;
+    use keydo_core::test::RecordingMultiplexer;
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
     use crate::Error;
@@ -295,12 +294,10 @@ mod tests {
     }
 
     fn test_config() -> GlobalConfig {
-        let multiplexer = MultiplexerConfig::new(
-            CommandTemplate { program: "true", args: &["{script}"] },
-            CommandTemplate { program: "true", args: &["{script}"] },
+        GlobalConfig::new(
+            Arc::new(NoopEditorMovementFactory),
+            Arc::new(RecordingMultiplexer::default()),
         )
-        .expect("multiplexer config");
-        GlobalConfig::new(Arc::new(NoopEditorMovementFactory), multiplexer)
     }
 
     #[test]

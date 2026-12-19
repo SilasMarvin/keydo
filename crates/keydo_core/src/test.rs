@@ -1,10 +1,15 @@
 //! Test helpers.
 use std::cmp::Reverse;
 
+use parking_lot::Mutex;
 use ropey::Rope;
 use smallvec::SmallVec;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::command::LaunchMode;
+use crate::multiplexer::Multiplexer;
+use crate::multiplexer::MultiplexerError;
+use crate::multiplexer::PaneRequest;
 use crate::selection::Range;
 use crate::selection::Selection;
 
@@ -182,6 +187,26 @@ pub fn plain<R: Into<Rope>>(s: R, selection: &Selection) -> String {
     out
 }
 
+/// A [`Multiplexer`] that opens nothing and records every pane it was asked for.
+#[derive(Debug, Default)]
+pub struct RecordingMultiplexer {
+    panes: Mutex<Vec<(LaunchMode, String)>>,
+}
+
+impl RecordingMultiplexer {
+    /// The mode and script of each pane requested so far, oldest first.
+    pub fn panes(&self) -> Vec<(LaunchMode, String)> {
+        self.panes.lock().clone()
+    }
+}
+
+impl Multiplexer for RecordingMultiplexer {
+    fn open_pane(&self, pane: &PaneRequest<'_>) -> Result<(), MultiplexerError> {
+        self.panes.lock().push((pane.mode, pane.script.to_owned()));
+        Ok(())
+    }
+}
+
 /// A runtime, and a window over one buffer, for tests in keydo_core and in plugins to drive.
 #[cfg(any(test, feature = "test-support"))]
 pub mod runtime {
@@ -236,8 +261,6 @@ pub mod runtime {
     use crate::keymap::default_leader_sequence;
     use crate::live_config::LiveConfig;
     use crate::live_config::LiveConfigWriter;
-    use crate::multiplexer::CommandTemplate;
-    use crate::multiplexer::MultiplexerConfig;
     use crate::plugin::Plugin;
     use crate::plugin::registrar::PluginRegistrar;
     use crate::plugin::wrapper::PluginWrapper;
@@ -266,11 +289,7 @@ pub mod runtime {
     }
 
     fn config(editor: EditorConfig) -> Arc<GlobalConfig> {
-        let multiplexer = MultiplexerConfig::new(
-            CommandTemplate { program: "true", args: &["{script}"] },
-            CommandTemplate { program: "true", args: &["{script}"] },
-        )
-        .expect("test multiplexer config");
+        let multiplexer = Arc::new(super::RecordingMultiplexer::default());
         Arc::new(GlobalConfig {
             editor_movement: Arc::new(NoopEditorMovementFactory),
             editor,

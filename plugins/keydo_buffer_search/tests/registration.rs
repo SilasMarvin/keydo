@@ -10,8 +10,7 @@ use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_core::config::GlobalConfig;
-use keydo_core::multiplexer::CommandTemplate;
-use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::test::RecordingMultiplexer;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
@@ -20,11 +19,7 @@ use keydo_lsp::LspPlugin;
 
 #[test]
 fn plugin_registers_and_builds() {
-    let multiplexer = MultiplexerConfig::new(
-        CommandTemplate { program: "bash", args: &["-c", "{script}"] },
-        CommandTemplate { program: "bash", args: &["-c", "{script}"] },
-    )
-    .expect("multiplexer config");
+    let multiplexer = Arc::new(RecordingMultiplexer::default());
 
     let config = GlobalConfig::new(Arc::new(HelixMovementFactory), multiplexer);
 
