@@ -1143,9 +1143,7 @@ mod tests {
 
     /// The `E` payloads among what `recorder` was handed since last asked.
     pub(super) fn heard<E: Event>(recorder: &Recorder) -> Vec<E::Payload> {
-        let events = recorder.take().into_iter();
-        let of_e = events.filter(|event| event.event_type == std::any::TypeId::of::<E>());
-        of_e.filter_map(|event| event.payload.downcast::<E::Payload>().ok()).map(|p| *p).collect()
+        recorder.take_events::<E>()
     }
 
     /// What a handler reads of a store holding `buffer`.
@@ -1315,7 +1313,7 @@ mod tests {
         plugin.sent.insert(PathBuf::from("/work/a.rs"), Held { text: start.clone(), version: 0 });
 
         for (version, changes) in [(1, first.changes()), (2, second.changes())] {
-            let edit = BufferEdit::for_test(
+            let edit = BufferEdit::new(
                 buffer_id,
                 changes.clone(),
                 version,
@@ -1812,7 +1810,6 @@ mod ask_tests {
     use super::*;
     use crate::completion::Asked;
     use crate::completion::Question;
-    use crate::completion::ResolvedCompletion;
     use crate::completion::trigger_of;
     use crate::servers::Outbound;
 
@@ -1859,7 +1856,7 @@ mod ask_tests {
     impl DispatchSink for Shown {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+            if let Some(notification) = event.payload::<UserNotification>() {
                 self.0.lock().expect("not poisoned").push(notification.message.clone());
             }
         }
@@ -2447,11 +2444,11 @@ mod ask_tests {
     impl DispatchSink for Heard {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Some(answer) = event.payload.downcast_ref::<ResolvedCompletion>() {
+            if let Some(answer) = event.payload::<CompletionResolved>() {
                 let heard = (answer.server.name.clone(), answer.asked_id, answer.items.len());
                 self.completions.lock().expect("not poisoned").push(heard);
             }
-            if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+            if let Some(notification) = event.payload::<UserNotification>() {
                 self.shown.lock().expect("not poisoned").push(notification.message.clone());
             }
         }
@@ -2566,7 +2563,7 @@ mod ask_tests {
     fn typing(buffer_id: BufferId, text: &str) -> BufferEdit {
         let start = Rope::from_str("max");
         let txn = Transaction::change(&start, [(3, 3, Some(text.into()))].into_iter());
-        BufferEdit::for_test(
+        BufferEdit::new(
             buffer_id,
             txn.changes().clone(),
             1,

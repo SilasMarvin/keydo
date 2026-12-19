@@ -1021,7 +1021,7 @@ impl ServerRunner {
     fn deliver_addressed(&mut self, window_id: WindowId, event: &AnyEvent) -> bool {
         // Sent while the window was open and handled after it closed: nothing is left to tell.
         if !self.windows.contains_key(&window_id) {
-            tracing::debug!(window_id, event = event.event_name, "event for a closed window");
+            tracing::debug!(window_id, event = event.name(), "event for a closed window");
             return false;
         }
         let dispatch = self.bus();
@@ -1056,7 +1056,9 @@ impl ServerRunner {
         let (plugin_event_result, ops) = factory.in_window(&window_state.window, |ctx| {
             for plugin in plugins.plugins_mut().iter_mut() {
                 let ctx = EventCtx::InWindow(&mut *ctx);
-                if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, ctx) {
+                if let Err(err) =
+                    plugin.handle_event(event.event_type(), event.erased_payload(), ctx)
+                {
                     match err {
                         PluginDispatchError::EventHandlerFailed { source, .. } => {
                             return Err(RunnerError::PluginEvent { source, location: location!() });
@@ -1192,6 +1194,7 @@ impl ServerRunner {
             ActionKind::Widget(handlers) => {
                 let widget_dispatch = invocation
                     .dispatch()
+                    .or(registered.default_dispatch())
                     .context(MissingDispatchSnafu { action: invocation.action() })?;
                 let target = Self::resolve_dispatch_target(
                     &window_state.window,
@@ -1229,6 +1232,7 @@ impl ServerRunner {
             ActionKind::Attachment { handler, attachment_type } => {
                 let widget_dispatch = invocation
                     .dispatch()
+                    .or(registered.default_dispatch())
                     .context(MissingDispatchSnafu { action: invocation.action() })?;
                 let id = match widget_dispatch {
                     WidgetDispatch::Attachment(id) => id,
@@ -1331,7 +1335,7 @@ impl ServerRunner {
 
     /// Delivers an event that named no window to every window's widgets, and once to plugins.
     fn handle_windowless_event(&mut self, event: &AnyEvent) -> Result<(), RunnerError> {
-        tracing::info!("Dispatching event: {}", event.event_name);
+        tracing::info!("Dispatching event: {}", event.name());
 
         let bus = self.bus();
         let factory = CtxFactory::new(&self.env, &bus, &self.windows);
@@ -1340,7 +1344,9 @@ impl ServerRunner {
             let mut failure = None;
             for plugin in plugins.plugins_mut().iter_mut() {
                 let ctx = EventCtx::Global(&mut *ctx);
-                if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, ctx) {
+                if let Err(err) =
+                    plugin.handle_event(event.event_type(), event.erased_payload(), ctx)
+                {
                     match err {
                         PluginDispatchError::EventHandlerFailed { source, .. } => {
                             failure.get_or_insert(RunnerError::PluginEvent {
@@ -2250,7 +2256,7 @@ mod tests {
             self.log.lock().expect("log").push(name.to_string());
             for then in self.then.get(name).into_iter().flatten() {
                 match *then {
-                    Then::Act(name) => ctx.dispatch().dispatch_action_in(window_id, note(name)),
+                    Then::Act(name) => ctx.dispatch().dispatch_invocation_in(window_id, note(name)),
                     Then::Tell(name) => {
                         ctx.dispatch().dispatch_event_in::<Heard>(window_id, name.to_string());
                     }
@@ -2463,7 +2469,7 @@ mod tests {
         let bus = runner.bus();
 
         let spawned = async move {
-            tokio::spawn(async move { bus.dispatch_action_in(window_id, note("a")) }).await
+            tokio::spawn(async move { bus.dispatch_invocation_in(window_id, note("a")) }).await
         };
         ON_LOOP.scope(runner.dispatch_sink.loop_id, spawned).await.expect("the task dispatches");
 
@@ -2479,7 +2485,9 @@ mod tests {
         let (runner, window_id, _log, mut dispatched) = noting_runner(&[("a", &[])]);
         let bus = runner.bus();
 
-        ON_LOOP.scope(LoopId::next(), async { bus.dispatch_action_in(window_id, note("a")) }).await;
+        ON_LOOP
+            .scope(LoopId::next(), async { bus.dispatch_invocation_in(window_id, note("a")) })
+            .await;
 
         assert!(!runner.dispatch_sink.has_unhandled());
         assert!(dispatched.try_recv().is_ok());
@@ -2814,6 +2822,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_action_sent_by_type_is_aimed_where_its_registration_says() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+
+        let count = ActionInvocation::of::<Count>(());
+        let bus = runner.bus();
+        runner.run_action_invocation(window_id, &count, &bus).expect("it runs");
+
+        assert_eq!(tally.counts(), (1, 0));
+    }
+
+    #[tokio::test]
     async fn an_attachment_action_run_by_name_passes_over_a_quieted_one() {
         let (mut runner, window_id) = attachment_runner(&[]);
         let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
@@ -3003,7 +3023,7 @@ mod tests {
         std::iter::from_fn(|| dispatched.try_recv().ok())
             .filter_map(|msg| match msg {
                 ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
-                    event.payload.downcast_ref::<BufferEdit>().map(|edit| edit.version)
+                    event.payload::<BufferEdited>().map(|edit| edit.version)
                 }
                 _ => None,
             })
@@ -3016,10 +3036,8 @@ mod tests {
     {
         std::iter::from_fn(|| dispatched.try_recv().ok())
             .filter_map(|msg| match msg {
-                ServerMsg::Dispatch { message: DispatchMessage::Event(event) }
-                    if event.event_type == TypeId::of::<E>() =>
-                {
-                    event.payload.downcast_ref::<E::Payload>().cloned()
+                ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
+                    event.payload::<E>().cloned()
                 }
                 _ => None,
             })
@@ -3220,8 +3238,10 @@ mod tests {
                 match dispatched.recv().await.expect("the runner's channel is open") {
                     ServerMsg::Disk { buffer_id, check } => return (buffer_id, check),
                     ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
-                        let warning = TypeId::of::<UserNotification>();
-                        assert_ne!(event.event_type, warning, "warned before the watcher found it");
+                        assert!(
+                            !event.is::<UserNotification>(),
+                            "warned before the watcher found it"
+                        );
                     }
                     _ => continue,
                 }
@@ -3751,7 +3771,7 @@ mod tests {
         let fired: Vec<TypeId> = std::iter::from_fn(|| dispatched.try_recv().ok())
             .filter_map(|msg| match msg {
                 ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
-                    Some(event.event_type)
+                    Some(event.event_type())
                 }
                 _ => None,
             })

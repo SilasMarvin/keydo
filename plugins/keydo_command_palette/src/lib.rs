@@ -252,12 +252,8 @@ impl CommandPaletteWidget {
 
         let command_line = self.command_line_for_action(&action_id);
         let request = ActionRequest::command_line(command_line);
-        match request.resolve(ctx.actions()) {
-            Ok(Some(invocation)) => {
-                ctx.dispatch().dispatch_action_in(ctx.origin().window_id, invocation);
-                ctx.remove();
-            }
-            Ok(None) => ctx.remove(),
+        match ctx.dispatch_request_in(ctx.origin().window_id, request) {
+            Ok(()) => ctx.remove(),
             Err(err) => {
                 ctx.dispatch()
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));

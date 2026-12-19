@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::action::Action;
 use crate::action::invocation::ActionInvocation;
 use crate::context::Global;
 use crate::context::InWindow;
@@ -150,8 +151,14 @@ impl DispatchBus {
         timer
     }
 
-    /// Runs an action in a named window, dropping it if that window has closed.
-    pub fn dispatch_action_in(&self, window_id: WindowId, invocation: ActionInvocation) {
+    /// Runs `A` with `params` in `window`, dropping it if that window has closed. An action no
+    /// plugin registered fails there and reaches the user.
+    pub fn dispatch_action_in<A: Action>(&self, window: WindowId, params: impl Into<A::Params>) {
+        self.dispatch_invocation_in(window, ActionInvocation::of::<A>(params));
+    }
+
+    /// Runs an invocation in `window`, dropping it if that window has closed.
+    pub fn dispatch_invocation_in(&self, window_id: WindowId, invocation: ActionInvocation) {
         self.sink.dispatch(DispatchMessage::Action { window_id, invocation });
     }
 

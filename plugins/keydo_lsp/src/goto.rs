@@ -11,7 +11,6 @@ use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::event::Event;
@@ -190,11 +189,10 @@ fn jump(target: &Target, ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         )));
         return Ok(());
     }
-    let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
+    ctx.dispatch_action_here::<OpenFile>(OpenFileArgs {
         path: target.path.clone(),
         position: Some(FilePosition { line: target.line, column: Some(target.column) }),
-    })?;
-    ctx.dispatch_action_here(request)?;
+    });
     Ok(())
 }
 

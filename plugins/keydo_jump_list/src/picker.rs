@@ -10,7 +10,6 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -209,8 +208,7 @@ fn pick(
 ) -> anyhow::Result<WidgetActionOutcome<JumpListPicker>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed::<GoToJump>(GoToJumpArgs { jump: item.id })?;
-        ctx.dispatch_action_in(origin, request)?;
+        ctx.dispatch_action_in::<GoToJump>(origin, GoToJumpArgs { jump: item.id });
     }
     picker.close();
     ctx.remove();

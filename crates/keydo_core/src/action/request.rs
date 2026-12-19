@@ -131,6 +131,14 @@ mod tests {
         type Target = PluginTarget<Owner>;
     }
 
+    #[test]
+    fn an_invocation_by_type_reads_back_only_as_its_action() {
+        let go = ActionInvocation::of::<Go>(GoArgs { line: 7 });
+
+        assert_eq!(go.params_of::<Go>().map(|args| args.line), Some(7));
+        assert!(go.params_of::<Unregistered>().is_none());
+    }
+
     struct Unregistered;
     impl Action for Unregistered {
         const ID: &'static str = "test.request.unregistered";

@@ -195,6 +195,8 @@ pub mod runtime {
     use ratatui::buffer::Buffer as Cells;
     use ropey::Rope;
 
+    use crate::action::Action;
+    use crate::action::ActionId;
     use crate::action::invocation::ActionInvocation;
     use crate::action::registry::ActionRegistry;
     use crate::action::registry::ActionRegistryBuilder;
@@ -341,9 +343,28 @@ pub mod runtime {
             mem::take(&mut self.events.lock())
         }
 
+        /// The `E`s dispatched since last asked, oldest first; other events stay.
+        pub fn take_events<E: Event>(&self) -> Vec<E::Payload> {
+            let mut events = self.events.lock();
+            let (taken, kept): (Vec<_>, Vec<_>) =
+                mem::take(&mut *events).into_iter().partition(AnyEvent::is::<E>);
+            *events = kept;
+            taken.into_iter().filter_map(|event| event.into_payload::<E>().ok()).collect()
+        }
+
         /// The actions dispatched to windows since last asked, oldest first.
         pub fn take_actions(&self) -> Vec<ActionInvocation> {
             mem::take(&mut self.actions.lock())
+        }
+
+        /// The params of each `A` dispatched since last asked, oldest first; other actions stay.
+        pub fn take_actions_of<A: Action>(&self) -> Vec<Arc<A::Params>> {
+            let mut actions = self.actions.lock();
+            let (taken, kept): (Vec<_>, Vec<_>) = mem::take(&mut *actions)
+                .into_iter()
+                .partition(|it| it.action() == ActionId::of::<A>());
+            *actions = kept;
+            taken.iter().filter_map(ActionInvocation::params_of::<A>).collect()
         }
 
         /// The setting changes dispatched since last asked, oldest first.
@@ -515,14 +536,6 @@ pub mod runtime {
 
         pub fn env(&self) -> &RuntimeEnv {
             &self.env
-        }
-
-        /// Registers actions into the stage's runtime, beside the widget actions.
-        pub fn register_actions(&mut self, register: impl FnOnce(&mut ActionRegistryBuilder)) {
-            let mut actions = ActionRegistryBuilder::new();
-            actions.register_linked().expect("the widget actions register");
-            register(&mut actions);
-            self.env.actions = Arc::new(actions.finish().expect("an action registry"));
         }
 
         pub fn window(&self) -> &Window {
@@ -849,6 +862,7 @@ pub mod runtime {
         use crate::selection::Selection;
         use crate::transaction::Transaction;
         use crate::tui::widget::editor::Editor;
+        use crate::window::WindowClosed;
 
         #[test]
         fn a_settle_follows_an_edit_no_window_made_before_the_widgets_settle() {
@@ -879,6 +893,20 @@ pub mod runtime {
             let announced =
                 recorder.take().iter().filter(|event| event.payload.is::<BufferEdit>()).count();
             assert_eq!(announced, 1, "and announced as the runner announces it");
+        }
+
+        #[test]
+        fn taking_one_kind_of_event_leaves_the_others() {
+            let recorder = Arc::new(Recorder::default());
+            let bus = DispatchBus::new(recorder.clone());
+            bus.dispatch_event::<WindowClosed>(1);
+            bus.dispatch_event::<BufferModifiedChanged>(ModifiedChange::new(3, true));
+            bus.dispatch_event::<WindowClosed>(2);
+
+            assert_eq!(recorder.take_events::<WindowClosed>(), [1, 2]);
+            let left = recorder.take();
+            assert_eq!(left.len(), 1);
+            assert!(left[0].is::<BufferModifiedChanged>());
         }
     }
 }

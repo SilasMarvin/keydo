@@ -463,7 +463,6 @@ mod tests {
     use gen_lsp_types::WorkDoneProgressParams;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::notification::Notification;
     use serde_json::json;
 
     use super::*;
@@ -491,7 +490,7 @@ mod tests {
     impl DispatchSink for Shown {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+            if let Some(notification) = event.payload::<UserNotification>() {
                 self.0.lock().expect("not poisoned").push(notification.message.clone());
             }
         }

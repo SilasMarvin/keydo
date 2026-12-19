@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::any::TypeId;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc;
@@ -187,7 +186,7 @@ struct Refreshes(Mutex<mpsc::Sender<WindowId>>);
 impl DispatchSink for Refreshes {
     fn dispatch(&self, message: DispatchMessage) {
         match message {
-            DispatchMessage::Event(event) if event.event_type == TypeId::of::<PickerRefresh>() => {
+            DispatchMessage::Event(event) if event.is::<PickerRefresh>() => {
                 let window = event.window().expect("the window to refresh");
                 self.0.lock().expect("sender").send(window).ok();
             }

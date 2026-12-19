@@ -15,7 +15,6 @@ use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -341,8 +340,7 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let batch = self.references.park(ParkedLocations { title, targets });
-        let request = ActionRequest::typed::<OpenReferences>(picker::BatchArgs { batch })?;
-        ctx.dispatch_action_here(request)?;
+        ctx.dispatch_action_here::<OpenReferences>(picker::BatchArgs { batch });
         Ok(())
     }
 

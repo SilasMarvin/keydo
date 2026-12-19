@@ -21,7 +21,6 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
@@ -354,11 +353,10 @@ fn apply_selected(
 ) -> anyhow::Result<WidgetActionOutcome<CodeActionsWidget>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed::<ApplyCodeAction>(ChoiceArgs {
-            batch: item.batch,
-            index: item.index,
-        })?;
-        ctx.dispatch_action_in(origin, request)?;
+        ctx.dispatch_action_in::<ApplyCodeAction>(
+            origin,
+            ChoiceArgs { batch: item.batch, index: item.index },
+        );
     }
     picker.close();
     ctx.remove();
@@ -564,8 +562,7 @@ impl LspPlugin {
             return Ok(());
         }
         let batch = self.code_actions.park(ParkedActions { origin: resolved.origin, offered });
-        let request = ActionRequest::typed::<OpenCodeActions>(picker::BatchArgs { batch })?;
-        ctx.dispatch_action_here(request)?;
+        ctx.dispatch_action_here::<OpenCodeActions>(picker::BatchArgs { batch });
         Ok(())
     }
 
@@ -1249,7 +1246,7 @@ mod tests {
     impl DispatchSink for Resolved {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Some(resolution) = event.payload.downcast_ref::<Resolution>() {
+            if let Some(resolution) = event.payload::<CodeActionResolved>() {
                 self.0.lock().expect("not poisoned").push(resolution.server.clone());
             }
         }

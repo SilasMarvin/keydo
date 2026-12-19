@@ -16,12 +16,11 @@ pub trait Event: Send + Sync + 'static {
 }
 
 /// An event with its type erased, as the runner carries it.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct AnyEvent {
-    pub event_type: TypeId,
-    pub event_name: &'static str,
-    pub payload: Box<dyn Any + Send + Sync>,
+    pub(crate) event_type: TypeId,
+    pub(crate) event_name: &'static str,
+    pub(crate) payload: Box<dyn Any + Send + Sync>,
     /// The window an [`InWindow`] event is for; `None` for a global one.
     window: Option<WindowId>,
 }
@@ -51,6 +50,42 @@ impl AnyEvent {
     pub fn window(&self) -> Option<WindowId> {
         self.window
     }
+
+    /// Whether this is an `E`.
+    pub fn is<E: Event>(&self) -> bool {
+        self.event_type == TypeId::of::<E>()
+    }
+
+    /// Its payload, when this is an `E`.
+    pub fn payload<E: Event>(&self) -> Option<&E::Payload> {
+        if !self.is::<E>() {
+            return None;
+        }
+        self.payload.downcast_ref()
+    }
+
+    /// Its payload, when this is an `E`; itself otherwise.
+    pub fn into_payload<E: Event>(self) -> Result<E::Payload, Self> {
+        if !self.is::<E>() {
+            return Err(self);
+        }
+        Ok(*self.payload.downcast().expect("an event's payload is its type's"))
+    }
+
+    /// The event's type name, for logs.
+    pub fn name(&self) -> &'static str {
+        self.event_name
+    }
+
+    #[doc(hidden)]
+    pub fn event_type(&self) -> TypeId {
+        self.event_type
+    }
+
+    #[doc(hidden)]
+    pub fn erased_payload(&self) -> &(dyn Any + Send + Sync) {
+        &*self.payload
+    }
 }
 
 #[cfg(test)]
@@ -75,6 +110,17 @@ mod tests {
     #[test]
     fn a_closed_window_carries_its_id_and_is_for_no_one_window() {
         assert_eq!(AnyEvent::new::<WindowClosed>(7).window(), None);
+    }
+
+    #[test]
+    fn a_payload_is_read_only_as_its_own_event() {
+        let closed = AnyEvent::new::<WindowClosed>(7);
+
+        assert!(closed.is::<WindowClosed>());
+        assert_eq!(closed.payload::<WindowClosed>(), Some(&7));
+        assert_eq!(closed.payload::<AboutNothing>(), None);
+        let closed = closed.into_payload::<AboutNothing>().expect_err("not about nothing");
+        assert_eq!(closed.into_payload::<WindowClosed>().ok(), Some(7));
     }
 
     #[test]

@@ -1299,6 +1299,7 @@ mod tests {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
+    use keydo_core::buffer::events::BufferRetargeted;
     use keydo_core::buffer::events::Retarget;
     use keydo_core::buffer::store::BufferStore;
     use keydo_core::dispatch::DispatchMessage;
@@ -1318,13 +1319,13 @@ mod tests {
     impl DispatchSink for Reported {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            match event.payload.downcast::<Notification>() {
+            match event.into_payload::<UserNotification>() {
                 Ok(notification) => {
-                    self.notifications.lock().expect("not poisoned").push(*notification);
+                    self.notifications.lock().expect("not poisoned").push(notification);
                 }
-                Err(payload) => {
-                    if let Ok(retarget) = payload.downcast::<Retarget>() {
-                        self.retargeted.lock().expect("not poisoned").push(*retarget);
+                Err(event) => {
+                    if let Ok(retarget) = event.into_payload::<BufferRetargeted>() {
+                        self.retargeted.lock().expect("not poisoned").push(retarget);
                     }
                 }
             }

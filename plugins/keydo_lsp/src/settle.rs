@@ -58,7 +58,6 @@ mod tests {
 
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::event::AnyEvent;
 
     use super::*;
 
@@ -69,8 +68,8 @@ mod tests {
 
     impl DispatchSink for Collector {
         fn dispatch(&self, message: DispatchMessage) {
-            if let DispatchMessage::Event(AnyEvent { payload, .. }) = message
-                && let Some(generation) = payload.downcast_ref::<u64>()
+            if let DispatchMessage::Event(event) = message
+                && let Some(generation) = event.payload::<Settled>()
             {
                 self.settled.lock().expect("not poisoned").push(*generation);
             }

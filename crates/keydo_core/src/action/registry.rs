@@ -287,6 +287,11 @@ impl RegisteredAction {
     pub fn params_type(&self) -> TypeId {
         self.params_type
     }
+
+    #[doc(hidden)]
+    pub fn default_dispatch(&self) -> Option<WidgetDispatch> {
+        self.dispatch
+    }
 }
 
 pub struct ActionRegistryBuilder {

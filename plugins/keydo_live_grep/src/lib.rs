@@ -14,7 +14,6 @@ use ignore::WalkState;
 use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
@@ -416,14 +415,16 @@ pub fn open_in_current(
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
             std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
-        let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
-            path: absolute,
-            position: Some(FilePosition {
-                line: item.line_num as usize,
-                column: Some(item.col_num as usize),
-            }),
-        })?;
-        ctx.dispatch_action_in(ctx.origin().window_id, request)?;
+        ctx.dispatch_action_in::<OpenFile>(
+            ctx.origin().window_id,
+            OpenFileArgs {
+                path: absolute,
+                position: Some(FilePosition {
+                    line: item.line_num as usize,
+                    column: Some(item.col_num as usize),
+                }),
+            },
+        );
     }
 
     picker_widget.close();

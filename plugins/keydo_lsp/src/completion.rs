@@ -29,7 +29,6 @@ use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
@@ -970,13 +969,12 @@ impl LspPlugin {
         if edits.is_empty() {
             return Ok(());
         }
-        let request = ActionRequest::typed::<apply::ApplyEdits>(apply::ApplyEditsArgs {
+        ctx.dispatch_action_here::<apply::ApplyEdits>(apply::ApplyEditsArgs {
             buffer_id: now.buffer_id,
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
             snippet: false,
-        })?;
-        ctx.dispatch_action_here(request)?;
+        });
         Ok(())
     }
 
@@ -1010,13 +1008,12 @@ impl LspPlugin {
         let edits = edits_for(item, name, now == asked);
         let name_start = edits.last().map(|edit| edit.range.start);
         // One transaction through the editor, so it is undone as one.
-        let request = ActionRequest::typed::<apply::ApplyEdits>(apply::ApplyEditsArgs {
+        ctx.dispatch_action_here::<apply::ApplyEdits>(apply::ApplyEditsArgs {
             buffer_id: now.buffer_id,
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
             snippet: item.snippet,
-        })?;
-        ctx.dispatch_action_here(request)?;
+        });
         Ok(name_start)
     }
 
@@ -1065,10 +1062,8 @@ fn open_list(ctx: Ctx<'_, InWindow>) -> Option<Handle<panel::CompletionPanel>> {
 
 #[cfg(test)]
 mod tests {
-    use keydo_core::action::ClapParams;
     use keydo_core::buffer::events::BufferEdit;
     use keydo_core::buffer::events::BufferOpened;
-    use keydo_core::keymap::ParamsSource;
     use keydo_core::selection::Selection;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::popup::PopupFrame;
@@ -1119,13 +1114,13 @@ mod tests {
         let typed_in = typed.then(|| ModeId::new("test.insert"));
         let start = Rope::from_str("let tot\n");
         let txn = Transaction::change(&start, [(7, 7, Some("a".into()))].into_iter());
-        BufferEdit::for_test(buffer_id, txn.changes().clone(), 1, Some(3), typed_in)
+        BufferEdit::new(buffer_id, txn.changes().clone(), 1, Some(3), typed_in)
     }
 
     /// `edit` as made by `window` and producing `version`.
     fn authored(window: Option<WindowId>, version: u64) -> BufferEdit {
         let edit = one_character(1, false);
-        BufferEdit::for_test(edit.buffer_id, edit.changes, version, window, None)
+        BufferEdit::new(edit.buffer_id, edit.changes, version, window, None)
     }
 
     #[test]
@@ -1787,12 +1782,8 @@ mod tests {
         let snippets: Vec<bool> = serving
             .actions()
             .iter()
-            .filter_map(|invocation| match &invocation.params() {
-                ParamsSource::Static(params) => params
-                    .downcast_ref::<ClapParams<apply::ApplyEditsArgs>>()
-                    .map(|args| args.snippet),
-                _ => None,
-            })
+            .filter_map(|invocation| invocation.params_of::<apply::ApplyEdits>())
+            .map(|args| args.snippet)
             .collect();
         assert_eq!(snippets, [true]);
     }

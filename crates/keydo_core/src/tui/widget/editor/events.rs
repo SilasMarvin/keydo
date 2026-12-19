@@ -15,6 +15,12 @@ pub struct SelectionChange {
     pub version: u64,
 }
 
+impl SelectionChange {
+    pub fn new(window: WindowId, buffer_id: BufferId, selection: Selection, version: u64) -> Self {
+        Self { window, buffer_id, selection, version }
+    }
+}
+
 /// An editor's selection moved since it last settled, or the editor is settling for the first time.
 pub struct SelectionChanged;
 

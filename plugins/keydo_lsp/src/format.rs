@@ -7,7 +7,6 @@ use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::config::EditorConfig;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -146,13 +145,12 @@ impl LspPlugin {
         resolved: &ResolvedFormatting,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let request = ActionRequest::typed::<ApplyEdits>(ApplyEditsArgs {
+        ctx.dispatch_action_here::<ApplyEdits>(ApplyEditsArgs {
             buffer_id: resolved.origin.buffer_id,
             base_epoch: resolved.origin.epoch,
             edits: serde_json::to_string(&resolved.edits)?,
             snippet: false,
-        })?;
-        ctx.dispatch_action_here(request)?;
+        });
         Ok(())
     }
 }
@@ -190,9 +188,9 @@ mod tests {
     impl DispatchSink for Delivered {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Some(resolved) = event.payload.downcast_ref::<ResolvedFormatting>() {
+            if let Some(resolved) = event.payload::<FormattingResolved>() {
                 self.edits.lock().expect("not poisoned").push(resolved.edits.clone());
-            } else if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+            } else if let Some(notification) = event.payload::<UserNotification>() {
                 self.shown.lock().expect("not poisoned").push(notification.message.clone());
             }
         }

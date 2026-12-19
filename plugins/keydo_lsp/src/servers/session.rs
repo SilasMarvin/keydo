@@ -793,13 +793,16 @@ mod tests {
     }
 
     impl Collector {
-        /// Reads the first event carrying a `T`.
-        fn find<T: 'static, R>(&self, read: impl Fn(&T) -> R) -> Option<R> {
+        /// Reads the first `E`.
+        fn find<E: keydo_core::event::Event, R>(
+            &self,
+            read: impl Fn(&E::Payload) -> R,
+        ) -> Option<R> {
             self.events
                 .lock()
                 .expect("not poisoned")
                 .iter()
-                .find_map(|event| event.payload.downcast_ref::<T>().map(&read))
+                .find_map(|event| event.payload::<E>().map(&read))
         }
     }
 
@@ -1069,7 +1072,7 @@ mod tests {
         // Nothing comes back over the wire, so poll the collector instead.
         let published = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let found = harness.events.find(|published: &PublishedDiagnostics| {
+                let found = harness.events.find::<DiagnosticsPublished, _>(|published| {
                     (
                         published.server.clone(),
                         published.path.clone(),
@@ -1280,7 +1283,7 @@ mod tests {
             panic!("expected a response");
         };
         assert_eq!(id, RequestId::Number(80), "the session did not answer the edit itself");
-        let passed_on = harness.events.find(|edit: &ResolvedEdit| {
+        let passed_on = harness.events.find::<EditRequested, _>(|edit| {
             let reply = edit.reply.as_ref().expect("the edit carries its reply");
             reply.answer(Err("could not".into()));
             edit.origin.is_none()
@@ -1315,7 +1318,7 @@ mod tests {
         let result = result.expect("answered");
         assert_eq!(result["applied"], json!(false));
         assert!(result["failureReason"].is_string(), "the server is told why");
-        assert!(harness.events.find(|_: &ResolvedEdit| ()).is_none());
+        assert!(harness.events.find::<EditRequested, _>(|_| ()).is_none());
     }
 
     #[tokio::test]
@@ -1336,7 +1339,7 @@ mod tests {
         };
         assert_eq!(id, RequestId::Number(78));
         assert!(result.is_ok());
-        assert!(harness.events.find(|_: &StaleHints| ()).is_some());
+        assert!(harness.events.find::<HintsStale, _>(|_| ()).is_some());
     }
 
     #[tokio::test]
@@ -1358,7 +1361,7 @@ mod tests {
         assert_eq!(id, RequestId::Number(77));
         assert!(result.is_ok(), "refusing this leaves the server waiting");
 
-        let told = harness.events.find(|_: &StaleDiagnostics| ()).is_some();
+        let told = harness.events.find::<DiagnosticsStale, _>(|_| ()).is_some();
         assert!(told, "the editor has to hear about it to do the asking");
     }
 
@@ -1425,7 +1428,7 @@ mod tests {
 
         let learned = harness
             .events
-            .find(|learned: &LearnedCapabilities| {
+            .find::<CapabilitiesLearned, _>(|learned| {
                 (learned.server.name.clone(), learned.capabilities.clone())
             })
             .expect("capabilities reached the editor");
@@ -1925,7 +1928,7 @@ mod tests {
             .lock()
             .expect("not poisoned")
             .iter()
-            .filter_map(|event| event.payload.downcast_ref::<Notification>())
+            .filter_map(|event| event.payload::<UserNotification>())
             .map(|notification| notification.message.clone())
             .collect();
         told.extend(ended.notification(server).map(|notification| notification.message));

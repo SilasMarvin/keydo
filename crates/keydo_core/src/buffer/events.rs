@@ -34,8 +34,6 @@ pub struct Retarget {
 }
 
 impl Retarget {
-    #[cfg(any(feature = "runner", feature = "test-support", test))]
-    #[doc(hidden)]
     pub fn new(buffer_id: BufferId, from: PathBuf, to: PathBuf) -> Self {
         Self { buffer_id, from, to }
     }
@@ -86,8 +84,6 @@ pub struct ModifiedChange {
 }
 
 impl ModifiedChange {
-    #[cfg(any(feature = "runner", feature = "test-support", test))]
-    #[doc(hidden)]
     pub fn new(buffer_id: BufferId, modified: bool) -> Self {
         Self { buffer_id, modified }
     }
@@ -119,9 +115,7 @@ pub struct BufferEdit {
 }
 
 impl BufferEdit {
-    /// An edit as the editor in `window` would announce it, typed in `typed_in`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(
+    pub fn new(
         buffer_id: BufferId,
         changes: ChangeSet,
         version: u64,

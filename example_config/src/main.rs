@@ -9,7 +9,6 @@ use keydo::LoggingConfig;
 use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::command::CommandExt;
@@ -171,8 +170,8 @@ fn build_editor() -> Result<Keydo, Error> {
     layer
         .bind::<EditorInsert>()
         .func(|ctx| {
-            ctx.dispatch_action_here(ActionRequest::typed::<ExitInsertMode>(())?)?;
-            ctx.dispatch_action_here(ActionRequest::typed::<SaveBuffer>(())?)?;
+            ctx.dispatch_action_here::<ExitInsertMode>(());
+            ctx.dispatch_action_here::<SaveBuffer>(());
             Ok(())
         })
         .keys("j k");

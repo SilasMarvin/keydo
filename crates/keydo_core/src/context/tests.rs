@@ -88,7 +88,7 @@ fn a_command_line_that_names_nothing_sends_nothing() {
     let sent = Arc::new(Sent::default());
     let mut stage = stage(&sent);
 
-    stage.handle(|ctx| ctx.dispatch_action_here(ActionRequest::command_line(""))).expect("ok");
+    stage.handle(|ctx| ctx.dispatch_request_here(ActionRequest::command_line(""))).expect("ok");
 
     assert!(sent.0.lock().is_empty());
 }

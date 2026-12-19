@@ -5,7 +5,6 @@ use clap::ValueEnum;
 use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferLifetime;
 use keydo_core::buffer::shared::SharedBuffer;
@@ -113,10 +112,10 @@ pub fn open_selected(
     if let Some(item) = picker.selected_item() {
         match payload.target {
             BufferListOpenTarget::Current => {
-                let request = ActionRequest::typed::<ShowBuffer>(ShowBufferArgs {
-                    buffer_id: item.buffer_id,
-                })?;
-                ctx.dispatch_action_in(origin_window_id, request)?;
+                ctx.dispatch_action_in::<ShowBuffer>(
+                    origin_window_id,
+                    ShowBufferArgs { buffer_id: item.buffer_id },
+                );
             }
             BufferListOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");

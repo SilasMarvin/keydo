@@ -5,7 +5,6 @@ use std::path::Path;
 use std::process::Command;
 
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::Ctx;
@@ -121,11 +120,13 @@ where
             ctx.remove();
             return Ok(WidgetActionOutcome::done());
         }
-        let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
-            path: item.path().to_path_buf(),
-            position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),
-        })?;
-        ctx.dispatch_action_in(origin, request)?;
+        ctx.dispatch_action_in::<OpenFile>(
+            origin,
+            OpenFileArgs {
+                path: item.path().to_path_buf(),
+                position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),
+            },
+        );
     }
     picker.close();
     ctx.remove();

@@ -11,7 +11,6 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::buffer::BufferId;
 use keydo_core::chars;
 use keydo_core::context::Ctx;
@@ -96,14 +95,13 @@ impl RenamePrompt {
         if new_name.is_empty() || new_name == self.current {
             return Ok(WidgetActionOutcome::done());
         }
-        let request = ActionRequest::typed::<RequestRename>(RenameArgs {
+        ctx.dispatch_action_here::<RequestRename>(RenameArgs {
             buffer_id: self.buffer_id,
             uri: self.uri.clone(),
             line: self.position.line,
             character: self.position.character,
             new_name,
-        })?;
-        ctx.dispatch_action_here(request)?;
+        });
         Ok(WidgetActionOutcome::done())
     }
 
@@ -364,13 +362,11 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use keydo_core::action::ActionId;
     use keydo_core::buffer::core::Buffer as TextBuffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::keymap::ParamsSource;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
@@ -393,18 +389,14 @@ mod tests {
         }
     }
 
-    /// A stage whose dispatches `recorder` keeps, with the rename action registered.
+    /// A stage whose dispatches `recorder` keeps.
     fn stage(recorder: &Arc<Recorder>) -> Stage {
         let env = runtime::env(EditorConfig::default());
         let text = TextBuffer::builder()
             .from_rope("rename", Rope::from_str("let compute = 1;\n"))
             .build()
             .expect("buffer");
-        let mut stage = Stage::new(env, text, Arc::clone(recorder) as Arc<dyn DispatchSink>);
-        stage.register_actions(|actions| {
-            actions.register_plugin_action::<RequestRename>().expect("the rename registers");
-        });
-        stage
+        Stage::new(env, text, Arc::clone(recorder) as Arc<dyn DispatchSink>)
     }
 
     /// Mounts `prompt` in `stage`'s window, the way the rename action does.
@@ -424,16 +416,12 @@ mod tests {
             .expect("an unpoisoned recorder")
             .iter()
             .filter_map(|message| match message {
-                DispatchMessage::Action { window_id, invocation }
-                    if *window_id == window
-                        && invocation.action() == ActionId::of::<RequestRename>() =>
-                {
-                    let ParamsSource::Static(params) = &invocation.params() else { return None };
-                    params.downcast_ref::<ClapParams<RenameArgs>>()
+                DispatchMessage::Action { window_id, invocation } if *window_id == window => {
+                    invocation.params_of::<RequestRename>()
                 }
                 _ => None,
             })
-            .map(|asked| (**asked).clone())
+            .map(|asked| RenameArgs::clone(&asked))
             .collect()
     }
 
@@ -467,7 +455,7 @@ mod tests {
         let [DispatchMessage::Event(event)] = messages.as_slice() else {
             panic!("expected one message, got {messages:?}");
         };
-        let notification = event.payload.downcast_ref::<Notification>().expect("a notification");
+        let notification = event.payload::<UserNotification>().expect("a notification");
         assert_eq!(
             notification.message,
             "Rename failed: the server sent a workspace edit keydo could not read"

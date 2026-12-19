@@ -13,7 +13,6 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
@@ -170,11 +169,10 @@ fn open_selected(
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         let position = FilePosition { line: item.line + 1, column: None };
-        let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
-            path: item.path,
-            position: Some(position),
-        })?;
-        ctx.dispatch_action_in(origin, request)?;
+        ctx.dispatch_action_in::<OpenFile>(
+            origin,
+            OpenFileArgs { path: item.path, position: Some(position) },
+        );
     }
     picker.close();
     ctx.remove();

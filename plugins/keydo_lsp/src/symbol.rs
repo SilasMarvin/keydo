@@ -25,8 +25,6 @@ use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
-use keydo_core::action::registry::ActionRegistry;
-use keydo_core::action::request::ActionRequest;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -396,8 +394,7 @@ pub(crate) fn mount_workspace(ctx: &mut CtxMut<'_, InWindow>, batch: u64, result
     };
 
     let dispatch = ctx.dispatch().clone();
-    let actions = Arc::clone(ctx.actions());
-    let on_query_change = search_as_typed(dispatch.clone(), actions, window_id, batch, results);
+    let on_query_change = search_as_typed(dispatch.clone(), window_id, batch, results);
     let (widget, _injector): (SymbolsWidget, _) =
         PickerWidget::new(config, None, Some(on_query_change), dispatch);
     widget.open::<SymbolsMode>(ctx);
@@ -406,7 +403,6 @@ pub(crate) fn mount_workspace(ctx: &mut CtxMut<'_, InWindow>, batch: u64, result
 /// Asks the plugin, in `window_id`, to search for each query typed into `batch`'s picker.
 fn search_as_typed(
     dispatch: DispatchBus,
-    actions: Arc<ActionRegistry>,
     window_id: WindowId,
     batch: u64,
     results: Results,
@@ -425,13 +421,7 @@ fn search_as_typed(
             return;
         }
         let asked = Query { batch, generation, text: query.to_string() };
-        let invocation = ActionRequest::typed::<SearchWorkspaceSymbols>(asked)
-            .and_then(|request| request.resolve(&actions));
-        match invocation {
-            Ok(Some(invocation)) => dispatch.dispatch_action_in(window_id, invocation),
-            Ok(None) => {}
-            Err(err) => tracing::error!(%err, "the symbol search did not resolve"),
-        }
+        dispatch.dispatch_action_in::<SearchWorkspaceSymbols>(window_id, asked);
     })
 }
 
@@ -648,8 +638,7 @@ impl LspPlugin {
             return Ok(());
         }
         let batch = self.document_symbols.park(symbols);
-        let request = ActionRequest::typed::<OpenDocumentSymbols>(picker::BatchArgs { batch })?;
-        ctx.dispatch_action_here(request)?;
+        ctx.dispatch_action_here::<OpenDocumentSymbols>(picker::BatchArgs { batch });
         Ok(())
     }
 
@@ -759,9 +748,6 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
-    use keydo_core::action::ActionId;
-    use keydo_core::action::registry::ActionRegistryBuilder;
-    use keydo_core::keymap::ParamsSource;
     use keydo_core::test::runtime::Recorder;
     use ropey::Rope;
     use serde_json::json;
@@ -771,16 +757,9 @@ mod tests {
     /// The queries the plugin was asked to search for, oldest first.
     fn asked(recorder: &Recorder) -> Vec<(u64, u64, String)> {
         recorder
-            .take_actions()
+            .take_actions_of::<SearchWorkspaceSymbols>()
             .into_iter()
-            .map(|invocation| {
-                assert_eq!(invocation.action(), ActionId::of::<SearchWorkspaceSymbols>());
-                let ParamsSource::Static(params) = invocation.params() else {
-                    panic!("a search carries its query");
-                };
-                let query = params.downcast_ref::<ClapParams<Query>>().expect("a query");
-                (query.batch, query.generation, query.text.clone())
-            })
+            .map(|query| (query.batch, query.generation, query.text.clone()))
             .collect()
     }
 
@@ -799,10 +778,7 @@ mod tests {
         };
         let (_widget, injector): (SymbolsWidget, _) =
             PickerWidget::new(config, None, None, dispatch.clone());
-        let mut actions = ActionRegistryBuilder::new();
-        actions.register_plugin_action::<SearchWorkspaceSymbols>().expect("registers");
-        let actions = Arc::new(actions.finish().expect("builds"));
-        let typed = search_as_typed(dispatch, actions, 3, 7, Arc::clone(&results));
+        let typed = search_as_typed(dispatch, 3, 7, Arc::clone(&results));
 
         typed("par", &injector);
         typed("  ", &injector);

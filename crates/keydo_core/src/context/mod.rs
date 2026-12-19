@@ -46,6 +46,7 @@ use std::sync::Arc;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 
+use crate::action::Action;
 use crate::action::registry::ActionRegistry;
 use crate::action::request::ActionRequest;
 use crate::action::request::ActionRequestError;
@@ -812,25 +813,35 @@ impl<'a, S: CtxScope> CtxMut<'a, S> {
 }
 
 impl<S: CtxScope> CtxMut<'_, S> {
+    /// Sends `A` with `params` to run in `window`, after this call.
+    pub fn dispatch_action_in<A: Action>(&self, window: WindowId, params: impl Into<A::Params>) {
+        self.dispatch().dispatch_action_in::<A>(window, params);
+    }
+
     /// Resolves `request` and sends it to run in `window`, after this call. A command line that
     /// names nothing sends nothing.
-    pub fn dispatch_action_in(
+    pub fn dispatch_request_in(
         &self,
         window: WindowId,
         request: ActionRequest,
     ) -> Result<(), ActionRequestError> {
         if let Some(invocation) = request.resolve(self.actions())? {
-            self.dispatch().dispatch_action_in(window, invocation);
+            self.dispatch().dispatch_invocation_in(window, invocation);
         }
         Ok(())
     }
 }
 
 impl<S: Windowed> CtxMut<'_, S> {
+    /// Sends `A` with `params` to run in this window, after this call.
+    pub fn dispatch_action_here<A: Action>(&self, params: impl Into<A::Params>) {
+        self.dispatch_action_in::<A>(self.window_id(), params);
+    }
+
     /// Resolves `request` and sends it to run in this window, after this call. A command line
     /// that names nothing sends nothing.
-    pub fn dispatch_action_here(&self, request: ActionRequest) -> Result<(), ActionRequestError> {
-        self.dispatch_action_in(self.window_id(), request)
+    pub fn dispatch_request_here(&self, request: ActionRequest) -> Result<(), ActionRequestError> {
+        self.dispatch_request_in(self.window_id(), request)
     }
 
     /// Sends a window event to this window, after this call.

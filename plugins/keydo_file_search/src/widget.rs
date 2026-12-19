@@ -44,7 +44,6 @@ impl PickerItem for FileSearchItem {
     }
 }
 
-use keydo_core::action::request::ActionRequest;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
@@ -74,11 +73,10 @@ pub fn open_selected(
     if let Some(item) = picker_widget.selected_item() {
         match payload.target {
             FileSearchOpenTarget::Current => {
-                let request = ActionRequest::typed::<OpenFile>(OpenFileArgs {
-                    path: item.path().clone(),
-                    position: None,
-                })?;
-                ctx.dispatch_action_in(origin_window_id, request)?;
+                ctx.dispatch_action_in::<OpenFile>(
+                    origin_window_id,
+                    OpenFileArgs { path: item.path().clone(), position: None },
+                );
             }
             FileSearchOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
