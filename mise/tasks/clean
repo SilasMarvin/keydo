@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Clean workspace, example_config, and all plugins"
+#MISE description="Clean workspace, example_config, starter_config, and all plugins"
 
 set -euo pipefail
 
@@ -13,6 +13,9 @@ if [[ -f "example_config/Cargo.toml" ]]; then
   echo "==> cargo clean (example_config)" >&2
   cargo clean --manifest-path example_config/Cargo.toml
 fi
+
+echo "==> cargo clean (starter_config)" >&2
+(cd starter_config && cargo clean)
 
 if [[ -d "plugins" ]]; then
   find plugins -maxdepth 2 -name Cargo.toml -print0 | while IFS= read -r -d '' manifest; do

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run cargo check quietly for workspace, example_config, and all plugins"
+#MISE description="Run cargo check quietly for workspace, example_config, starter_config, and all plugins"
 
 set -euo pipefail
 
@@ -19,6 +19,9 @@ run_check "" --all --all-targets
 
 echo "==> cargo check (example_config)" >&2
 run_check "example_config/Cargo.toml" --all-targets
+
+echo "==> cargo check (starter_config)" >&2
+(cd starter_config && cargo check -q --all-targets)
 
 PLUGIN_DIR="plugins"
 if [[ -d "${PLUGIN_DIR}" ]]; then
