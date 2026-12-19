@@ -58,7 +58,6 @@ fn yes_writes_the_starter_and_runs_every_step() {
         outcome.output.contains("  Cargo.toml\n  README.md\n  src/main.rs\n\nBuild and install")
     );
     assert_eq!(outcome.calls, vec![format!("install {}", dir.display()), "grammars".to_string()]);
-    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1, "no staging dir left behind");
 }
 
 #[test]
@@ -101,14 +100,35 @@ fn a_failed_install_still_offers_grammars_then_fails() {
 }
 
 #[test]
-fn refuses_a_directory_that_is_not_empty() {
+fn keeps_existing_files_and_writes_the_missing_ones() {
     let scratch = TempDir::new().unwrap();
-    fs::write(scratch.path().join("keep.txt"), "mine").unwrap();
+    fs::write(scratch.path().join("Cargo.toml"), "mine").unwrap();
+    fs::write(scratch.path().join("notes.txt"), "unrelated").unwrap();
 
     let outcome = run_with(scratch.path(), "", true, &RECORDING);
-    assert!(matches!(outcome.result, Err(SetupError::NotEmpty { .. })));
-    assert!(outcome.output.is_empty());
-    assert_eq!(fs::read_to_string(scratch.path().join("keep.txt")).unwrap(), "mine");
+    outcome.result.unwrap();
+
+    assert_eq!(fs::read_to_string(scratch.path().join("Cargo.toml")).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(scratch.path().join("notes.txt")).unwrap(), "unrelated");
+    assert!(scratch.path().join("src/main.rs").exists());
+    assert!(outcome.output.contains("  Cargo.toml (kept existing)\n  README.md\n"));
+    assert_eq!(outcome.calls.len(), 2);
+}
+
+#[test]
+fn an_existing_editor_goes_straight_to_install() {
+    let scratch = TempDir::new().unwrap();
+    run_with(scratch.path(), "", true, &RECORDING).result.unwrap();
+
+    let outcome = run_with(scratch.path(), "\nn\n", false, &RECORDING);
+    outcome.result.unwrap();
+    assert!(
+        outcome
+            .output
+            .starts_with(&format!("Found your editor at {}\n\nBuild", scratch.path().display()))
+    );
+    assert!(!outcome.output.contains("Create your editor"));
+    assert_eq!(outcome.calls, vec![format!("install {}", scratch.path().display())]);
 }
 
 #[test]

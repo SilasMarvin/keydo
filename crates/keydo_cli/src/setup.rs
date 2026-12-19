@@ -37,9 +37,6 @@ pub enum SetupError {
     #[snafu(display("Cannot resolve {}", path.display()))]
     ResolvePath { path: PathBuf, source: io::Error },
 
-    #[snafu(display("{} already exists and is not empty", path.display()))]
-    NotEmpty { path: PathBuf },
-
     #[snafu(display("Cannot use {} as the editor directory", path.display()))]
     Inspect { path: PathBuf, source: io::Error },
 
@@ -106,14 +103,23 @@ fn run<R: BufRead, W: Write>(
     check_target(path)?;
     let shown = shell_word(path);
 
-    if !prompt.confirm(&format!("Create your editor at {shown}?"))? {
-        prompt.say("Nothing written.")?;
-        return Ok(());
-    }
-    write_starter(path)?;
-    prompt.say(&format!("Created {shown}"))?;
-    for (file, _) in STARTER_FILES {
-        prompt.say(&format!("  {file}"))?;
+    let missing: Vec<_> = STARTER_FILES
+        .iter()
+        .filter(|(file, _)| fs::symlink_metadata(path.join(file)).is_err())
+        .collect();
+    if missing.is_empty() {
+        prompt.say(&format!("Found your editor at {shown}"))?;
+    } else {
+        if !prompt.confirm(&format!("Create your editor at {shown}?"))? {
+            prompt.say("Nothing written.")?;
+            return Ok(());
+        }
+        write_files(path, &missing)?;
+        prompt.say(&format!("Created {shown}"))?;
+        for entry @ (file, _) in &STARTER_FILES {
+            let kept = if missing.contains(&entry) { "" } else { " (kept existing)" };
+            prompt.say(&format!("  {file}{kept}"))?;
+        }
     }
     prompt.say("")?;
 
@@ -126,6 +132,7 @@ fn run<R: BufRead, W: Write>(
         failure = Some(SetupError::from(err));
     }
 
+    prompt.say("")?;
     let grammars = "`kdc --grammar --fetch` and `kdc --grammar --build`";
     let mut built =
         prompt.confirm(&format!("Fetch and build tree-sitter grammars? Runs {grammars}."))?;
@@ -151,35 +158,22 @@ fn run<R: BufRead, W: Write>(
 
 fn check_target(path: &Path) -> Result<(), SetupError> {
     match fs::read_dir(path) {
-        Ok(mut entries) => {
-            ensure!(entries.next().is_none(), NotEmptySnafu { path });
-            Ok(())
-        }
+        Ok(_) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(SetupError::Inspect { path: path.to_path_buf(), source }),
     }
 }
 
-/// Writes the starter beside `root`, then moves it into place so a failure leaves nothing behind.
-fn write_starter(root: &Path) -> Result<(), SetupError> {
-    let name = root.file_name().map_or("keydo".into(), OsStr::to_string_lossy);
-    let staging = root.with_file_name(format!(".{name}.kdc-setup"));
-    let _ = fs::remove_dir_all(&staging);
-    let written = write_files(&staging)
-        .and_then(|()| fs::rename(&staging, root).context(WriteSnafu { path: root }));
-    if written.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    written
-}
-
-fn write_files(root: &Path) -> Result<(), SetupError> {
-    for (file, contents) in STARTER_FILES {
+/// Writes each file, never replacing one that appeared since it was found missing.
+fn write_files(root: &Path, files: &[&(&str, &str)]) -> Result<(), SetupError> {
+    for (file, contents) in files {
         let path = root.join(file);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).context(WriteSnafu { path: parent })?;
         }
-        fs::write(&path, contents).context(WriteSnafu { path: &path })?;
+        fs::File::create_new(&path)
+            .and_then(|mut created| created.write_all(contents.as_bytes()))
+            .context(WriteSnafu { path: &path })?;
     }
     Ok(())
 }
