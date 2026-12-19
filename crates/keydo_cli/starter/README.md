@@ -1,1 +1,0 @@
-../../../starter_config/README.md

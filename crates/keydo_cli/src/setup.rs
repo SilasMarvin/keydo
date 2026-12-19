@@ -17,13 +17,13 @@ use crate::grammar::GrammarError;
 use crate::install;
 use crate::install::InstallError;
 
-const STARTER_CARGO_TOML: &str = include_str!("../starter/Cargo.toml.template");
+const STARTER_CARGO_TOML: &str = include_str!("../../../starter_config/Cargo.toml");
 
 /// The files `kdc --setup` writes, relative to the editor's directory.
 const STARTER_FILES: [(&str, &str); 3] = [
     ("Cargo.toml", STARTER_CARGO_TOML),
-    ("README.md", include_str!("../starter/README.md")),
-    ("src/main.rs", include_str!("../starter/main.rs")),
+    ("README.md", include_str!("../../../starter_config/README.md")),
+    ("src/main.rs", include_str!("../../../starter_config/src/main.rs")),
 ];
 
 #[derive(Debug, Snafu)]
