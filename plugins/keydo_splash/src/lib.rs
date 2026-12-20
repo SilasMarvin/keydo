@@ -1,15 +1,15 @@
 use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
-use keydo_core::plugin::deps::ratatui::layout::Direction;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Text;
-use keydo_core::plugin::deps::ratatui::widgets::Cell;
 use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
@@ -19,6 +19,13 @@ use keydo_core::tui::widget::FocusEntry;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
 
+mod animation;
+#[cfg(test)]
+mod tests;
+
+use animation::Animation;
+
+const MAX_ACTIONS: usize = 8;
 const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
 
@@ -43,109 +50,113 @@ impl Mode for Splash {
 
 register_mode!(Splash);
 
-pub struct SplashWidget {}
-
-impl Default for SplashWidget {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+pub struct SplashWidget {
+    animation: Option<Animation>,
+    shortcuts: Option<Shortcuts>,
 }
 
 impl SplashWidget {
     pub fn new() -> Self {
-        Self {}
+        Self::default()
+    }
+}
+
+struct Shortcuts {
+    table: Table<'static>,
+    width: u16,
+    height: u16,
+}
+
+impl Shortcuts {
+    fn build(ctx: Ctx<'_, Of<SplashWidget>>) -> Self {
+        let keybindings = ctx
+            .keymaps()
+            .build_trie_for_widget_and_mode::<SplashWidget>(&ModeId::new(SPLASH_MODE_ID))
+            .flatten();
+        let mut actions = Vec::new();
+        for (chords, binding) in keybindings {
+            let action = match binding {
+                BindingInvocation::Action(invocation) => ctx.actions().get(&invocation.action()),
+                _ => None,
+            };
+            let title = action.map(|a| a.metadata.title.as_str()).unwrap_or(INLINE_ACTION_TITLE);
+            let keys = chords.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+            actions.push((Line::raw(title.to_owned()), Line::raw(keys)));
+        }
+        actions.sort_by_key(|(title, _)| std::cmp::Reverse(title.width()));
+        actions.truncate(MAX_ACTIONS);
+        let height = actions.len() as u16;
+        let title_width = actions.iter().map(|(title, _)| title.width()).max().unwrap_or(0) as u16;
+        let key_width = actions.iter().map(|(_, keys)| keys.width()).max().unwrap_or(0) as u16;
+        let width = title_width.saturating_add(COLUMN_SPACING).saturating_add(key_width);
+        let widths = [Constraint::Length(title_width), Constraint::Length(key_width)];
+        let rows = actions.into_iter().map(|(title, keys)| Row::new([title, keys]));
+        let table = Table::new(rows, widths).column_spacing(COLUMN_SPACING);
+        Self { table, width, height }
+    }
+
+    fn fits_animation(&self, area: Rect) -> bool {
+        area.width >= animation::WIDTH && area.height >= animation::HEIGHT + 2 + self.height
     }
 }
 
 impl Renderable for SplashWidget {
     type Mount = Focus;
 
+    fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
+        let shortcuts = self.shortcuts.get_or_insert_with(|| Shortcuts::build(ctx.read_only()));
+        let fits = ctx.area().is_some_and(|area| shortcuts.fits_animation(area));
+        Animation::settle(&mut self.animation, ctx, fits);
+    }
+
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
-        if area.width == 0 || area.height == 0 {
+        let Some(shortcuts) = &self.shortcuts else { return };
+        if area.is_empty() {
             return;
         }
 
-        let keybindings = ctx
-            .keymaps()
-            .build_trie_for_widget_and_mode::<SplashWidget>(&ModeId::new(SPLASH_MODE_ID))
-            .flatten();
-
-        // (action title, keybinding)
-        let mut actions: Vec<(&str, String)> = vec![];
-
-        for (chords, binding) in keybindings {
-            let maybe_registered_action = match binding {
-                BindingInvocation::Action(action_invocation) => {
-                    ctx.actions().get(&action_invocation.action())
-                }
-                _ => None,
-            };
-
-            let keybinding =
-                chords.into_iter().fold(String::new(), |acc, item| format!("{acc} {item}"));
-            let title = maybe_registered_action
-                .map(|action| action.metadata.title.as_str())
-                .unwrap_or(INLINE_ACTION_TITLE);
-
-            actions.push((title, keybinding));
-        }
-        actions.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
-
-        let outer_layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints(vec![Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(area);
-
-        let header_section = outer_layout[0];
-        let actions_section = outer_layout[1];
-
-        let header_text = Text::styled(HEADER_TEXT, ctx.runtime().theme().get("ui.splash.header"));
-        let positive_text =
-            Text::styled(POSITIVE_TEXT, ctx.runtime().theme().get("ui.splash.positive"));
-        let header_section_area = header_section.centered_vertically(Constraint::Length(
-            header_text.lines.len() as u16 + positive_text.lines.len() as u16 + 2,
-        ));
-        let header_section_areas = Layout::vertical([
-            Constraint::Length(header_text.lines.len() as u16),
-            Constraint::Length(2),
-            Constraint::Length(positive_text.lines.len() as u16),
+        let theme = ctx.runtime().theme();
+        let animation = self.animation.as_ref().filter(|_| shortcuts.fits_animation(area));
+        let available = area.height.saturating_sub(shortcuts.height);
+        let fallback = animation.is_none().then(|| {
+            let compact = Text::raw(HEADER_TEXT);
+            if compact.width() <= usize::from(area.width)
+                && compact.height() + 2 <= usize::from(available)
+            {
+                compact
+            } else {
+                Text::raw("Keydo")
+            }
+        });
+        let height = fallback.as_ref().map_or(animation::HEIGHT, |text| text.height() as u16);
+        let spare = available.saturating_sub(height);
+        let tagline = spare >= 2 && usize::from(area.width) >= POSITIVE_TEXT.len();
+        let gap = if tagline { (spare - 2).min(2) } else { 0 };
+        let block = height + gap + u16::from(tagline);
+        let header_height = (area.height / 2).max(block + 1).min(available);
+        let [header, actions] =
+            Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(area);
+        let [logo, _, message] = Layout::vertical([
+            Constraint::Length(height),
+            Constraint::Length(gap),
+            Constraint::Length(u16::from(tagline)),
         ])
-        .split(header_section_area);
-        header_text.centered().render(header_section_areas[0], buf);
-        positive_text.centered().render(header_section_areas[2], buf);
+        .areas(header.centered_vertically(Constraint::Length(block)));
 
-        let total_actions = actions.len().min(8);
-        let maybe_longest_action_name_length = actions
-            .iter()
-            .take(total_actions)
-            .max_by(|a, b| a.0.len().cmp(&b.0.len()))
-            .map(|x| x.0.len() as u16);
-        let maybe_longest_keybinding_length = actions
-            .iter()
-            .take(total_actions)
-            .max_by(|a, b| a.1.len().cmp(&b.1.len()))
-            .map(|x| x.1.len() as u16);
-
-        if let (Some(longest_action_name_length), Some(longest_action_keybinding_length)) =
-            (maybe_longest_action_name_length, maybe_longest_keybinding_length)
-        {
-            let actions_area = actions_section.centered(
-                Constraint::Length(
-                    longest_action_name_length + COLUMN_SPACING + longest_action_keybinding_length,
-                ),
-                Constraint::Length(total_actions as u16 * 2 - 1),
-            );
-            let widths = [
-                Constraint::Length(longest_action_name_length),
-                Constraint::Length(longest_action_keybinding_length),
-            ];
-            let action_rows = actions
-                .into_iter()
-                .map(|(action, binding)| Row::new([Cell::from(action), Cell::from(binding)]));
-
-            let table = Table::new(action_rows, widths).column_spacing(5);
-            table.render(actions_area, buf);
+        if let Some(animation) = animation {
+            animation.draw(logo, buf);
+        } else if let Some(text) = fallback {
+            text.style(theme.get("ui.splash.header")).centered().render(logo, buf);
         }
+        if tagline {
+            Line::styled(POSITIVE_TEXT, theme.get("ui.splash.positive"))
+                .centered()
+                .render(message, buf);
+        }
+        let table = actions
+            .centered(Constraint::Length(shortcuts.width), Constraint::Length(shortcuts.height));
+        (&shortcuts.table).render(table, buf);
     }
 }
 

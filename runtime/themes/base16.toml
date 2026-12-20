@@ -9,6 +9,10 @@
 "ui.selection.primary" = { fg = "white", bg = "blue" }
 "ui.text.inactive" = { fg = "gray" }
 "comment" = { fg = "gray" }
+"ui.splash.shadow" = "gray"
+"ui.splash.header" = "magenta"
+"ui.splash.highlight" = "white"
+"ui.splash.positive" = "green"
 "ui.statusline" = { fg = "black", bg = "white" }
 "ui.statusline.inactive" = { fg = "gray", bg = "white" }
 "ui.cursor" = { fg = "white", modifiers = ["reversed"] }

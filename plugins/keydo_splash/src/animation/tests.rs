@@ -1,0 +1,44 @@
+use keydo_core::plugin::deps::ratatui::style::Style;
+
+use super::*;
+
+#[test]
+fn deadlines_skip_late_frames_and_wrap_without_drift() {
+    let mut elapsed = Duration::ZERO;
+    for expected in 0..FRAMES {
+        let (frame, delay) = sample(elapsed);
+        assert_eq!(frame, expected);
+        assert_eq!(sample(elapsed + delay - Duration::from_nanos(1)).0, expected);
+        elapsed += delay;
+    }
+    assert_eq!(elapsed, Duration::from_secs(10));
+    assert_eq!(sample(elapsed), sample(Duration::ZERO));
+    assert_eq!(sample(Duration::from_millis(12_750)).0, 66);
+}
+
+#[test]
+fn indexed_colors_stay_in_the_terminal_palette() {
+    let tones = Tones { shadow: Color::DarkGray, face: Color::Magenta, highlight: Color::White };
+    let ramp = tones.ramp();
+    assert_eq!(ramp[38], tones.shadow);
+    assert_eq!(ramp[178], tones.face);
+    assert_eq!(ramp[255], tones.highlight);
+}
+
+#[test]
+fn themes_with_only_a_header_can_still_shade_the_logo() {
+    let mut theme = Theme::default();
+    theme.set("ui.splash.header".into(), Style::default().fg(Color::Magenta));
+    theme.set("ui.selection.primary".into(), Style::default().bg(Color::DarkGray));
+    theme.set("ui.text.focus".into(), Style::default().fg(Color::White));
+    let tones = Tones::from_theme(&theme);
+    assert_eq!(tones.shadow, Color::DarkGray);
+    assert_eq!(tones.face, Color::Magenta);
+    assert_eq!(tones.highlight, Color::White);
+
+    theme.set("ui.splash.shadow".into(), Style::default().fg(Color::Blue));
+    theme.set("ui.splash.highlight".into(), Style::default().fg(Color::Cyan));
+    let tones = Tones::from_theme(&theme);
+    assert_eq!(tones.shadow, Color::Blue);
+    assert_eq!(tones.highlight, Color::Cyan);
+}
