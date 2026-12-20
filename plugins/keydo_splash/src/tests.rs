@@ -74,3 +74,19 @@ fn theme_changes_recolor_the_current_frame() {
     assert!(recolored > 0);
     assert_eq!(stage.fire_timers(), 1);
 }
+
+#[test]
+fn shortcuts_sort_by_descending_width_then_title_then_binding() {
+    let expected = [
+        ("Open File Search", "f"),
+        ("Changed Files", "s"),
+        ("Inline Action", "a"),
+        ("Inline Action", "e"),
+        ("Close Window", "q"),
+    ]
+    .map(|(title, keys)| (Span::raw(title), Span::raw(keys)));
+    let mut actions = expected.clone();
+    actions.reverse();
+    sort_shortcuts(&mut actions);
+    assert_eq!(actions, expected);
+}
