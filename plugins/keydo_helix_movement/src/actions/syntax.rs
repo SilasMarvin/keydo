@@ -3,7 +3,7 @@
 //!
 //! These compose two core primitives — the pure `keydo_core::object` transforms
 //! and the per-widget extension bag — with no syntax-specific state in core. The
-//! expand/shrink history lives in [`ExpandHistory`], which this plugin stashes in
+//! expand/shrink history lives in `ExpandHistory`, which this plugin stashes in
 //! the document's [`Extensions`](keydo_core::extensions::Extensions) keyed by its
 //! own type.
 //!

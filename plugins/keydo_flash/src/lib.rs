@@ -1,9 +1,9 @@
 //! Jumping to a word on screen by typing the two-letter label drawn over it.
 //!
 //! [`JumpToWord`](actions::JumpToWord) and [`ExtendToWord`](actions::ExtendToWord) label every
-//! word the editor is showing and claim the next two keys. The labels are a [`Session`] the key
+//! word the editor is showing and claim the next two keys. The labels are a `Session` the key
 //! claim owns, so they are drawn exactly as long as the keys are claimed. The editor's view holds
-//! only a weak handle to it, as [`Labels`].
+//! only a weak handle to it, as `Labels`.
 
 pub mod actions;
 mod labels;

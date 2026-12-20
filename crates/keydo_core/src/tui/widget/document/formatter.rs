@@ -313,14 +313,9 @@ impl<'t> DocumentFormatter<'t> {
                 return Some((grapheme, style));
             }
 
-            if let Some(annotation) = self.annotations.next_inline_annotation_at(char_pos) {
-                self.inline_annotation_graphemes = Some((
-                    UnicodeSegmentation::graphemes(&*annotation.text, true),
-                    annotation.style,
-                ))
-            } else {
-                return None;
-            }
+            let annotation = self.annotations.next_inline_annotation_at(char_pos)?;
+            self.inline_annotation_graphemes =
+                Some((UnicodeSegmentation::graphemes(&*annotation.text, true), annotation.style));
         }
     }
 
