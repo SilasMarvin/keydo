@@ -62,6 +62,7 @@ register_action!(AskServer, crate::LspPlugin::ask_server);
 
 /// Why a question got no answer.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
 pub enum AskFailed {
     #[snafu(display("{server} is not attached to this buffer"))]
     NotAttached { server: String },
@@ -84,6 +85,7 @@ impl Event for ServerAnswered {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Answered {
     pub window_id: WindowId,
     pub channel: String,
@@ -92,6 +94,19 @@ pub struct Answered {
     pub asked_at: u64,
     pub at: Option<usize>,
     pub result: Result<Value, AskFailed>,
+}
+
+impl Answered {
+    pub fn new(
+        window_id: WindowId,
+        channel: impl Into<String>,
+        buffer_id: BufferId,
+        asked_at: u64,
+        at: Option<usize>,
+        result: Result<Value, AskFailed>,
+    ) -> Self {
+        Self { window_id, channel: channel.into(), buffer_id, asked_at, at, result }
+    }
 }
 
 /// A server sent a notification outside the protocol, which this plugin does not act on.
@@ -103,6 +118,7 @@ impl Event for ServerNotified {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Notified {
     /// The server's name in `languages.toml`.
     pub server: String,
@@ -113,9 +129,34 @@ pub struct Notified {
 }
 
 impl Notified {
-    pub(crate) fn new(server: &ServerKey, method: &str, params: Value) -> Self {
+    /// A notification `server` sent; `path` is read from its `textDocument.uri`.
+    pub fn new(server: impl Into<String>, method: impl Into<String>, params: Value) -> Self {
         let path = params["textDocument"]["uri"].as_str().and_then(uri::to_path);
-        Self { server: server.name.clone(), method: method.to_string(), path, params }
+        Self { server: server.into(), method: method.into(), path, params }
+    }
+}
+
+/// A server that had started stopped running while files were open on it; what it said about them
+/// no longer holds.
+pub struct ServerStopped;
+
+impl Event for ServerStopped {
+    type Payload = Stopped;
+    type Scope = Global;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stopped {
+    /// The server's name in `languages.toml`.
+    pub server: String,
+    /// The buffers it was attached to.
+    pub buffer_ids: Vec<BufferId>,
+}
+
+impl Stopped {
+    pub fn new(server: impl Into<String>, buffer_ids: Vec<BufferId>) -> Self {
+        Self { server: server.into(), buffer_ids }
     }
 }
 
@@ -401,6 +442,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_in_flight_when_its_server_goes_is_answered_as_disconnected() {
+        let mut serving = serving("x\n");
+        let ask = goal_at(&serving, 0);
+        put(&mut serving, &ask);
+        let [Outbound::Request { reply, .. }] = &mut sent(&mut serving.received)[..] else {
+            panic!("one request");
+        };
+        let reply = std::mem::replace(reply, Box::new(|_| {}));
+        let buffer_id = serving.buffer_id();
+        let server = serving.plugged.plugin().tracked[&buffer_id].servers[0].clone();
+
+        serving.plugged.plugin().forget(&server);
+        reply(Err(RequestFailed::Disconnected { method: "$/lean/plainGoal".into() }));
+
+        let answered = answered(&mut serving);
+        let [answer] = &answered[..] else { panic!("one answer: {answered:?}") };
+        assert_eq!(answer.result, Err(AskFailed::Disconnected { server: "fake".into() }));
+    }
+
+    #[tokio::test]
     async fn a_server_not_attached_to_the_buffer_is_answered_for_at_once() {
         let mut serving = serving("x\n");
         let ask = Ask { server: "lean".into(), ..goal_at(&serving, 0) };
@@ -418,11 +479,11 @@ mod tests {
         let server = crate::tests::key("lean");
         let params = json!({ "textDocument": { "uri": "file:///w/a.lean", "version": 3 } });
 
-        let notified = Notified::new(&server, "$/lean/fileProgress", params);
+        let notified = Notified::new(server.name.clone(), "$/lean/fileProgress", params);
 
         assert_eq!(notified.path, Some(PathBuf::from("/w/a.lean")));
         assert_eq!(notified.server, "lean");
-        assert_eq!(Notified::new(&server, "$/x", json!({})).path, None);
+        assert_eq!(Notified::new(server.name, "$/x", json!({})).path, None);
     }
 
     #[tokio::test]

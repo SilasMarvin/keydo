@@ -14,6 +14,7 @@ use keydo_core::tui::widget::document::gutter::GutterLines;
 use keydo_core::tui::widget::document::gutter::GutterRenderer;
 use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_lsp::extension::Notified;
+use keydo_lsp::extension::Stopped;
 use keydo_stdx::range::Range;
 use ropey::RopeSlice;
 use serde_json::Value;
@@ -80,6 +81,23 @@ impl LeanPlugin {
             let mut buffer = buffer.write();
             let marks = processing(&notified.params, buffer.rope().slice(..));
             buffer.marks_mut().get_mut::<Processing>().replace_all(marks);
+        }
+        ctx.dispatch().redraw();
+        Ok(())
+    }
+
+    /// Takes the bars away when the server stops, since it will not report on those lines again.
+    pub(crate) fn on_server_stopped(
+        &mut self,
+        stopped: &Stopped,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        if stopped.server != self.server {
+            return Ok(());
+        }
+        for buffer_id in &stopped.buffer_ids {
+            let Some(buffer) = ctx.buffers().get(*buffer_id) else { continue };
+            buffer.write().marks_mut().get_mut::<Processing>().clear();
         }
         ctx.dispatch().redraw();
         Ok(())

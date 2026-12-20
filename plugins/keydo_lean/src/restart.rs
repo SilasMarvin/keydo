@@ -15,7 +15,6 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::LeanPlugin;
-use crate::goal::cursor_of;
 
 /// Which files a restart checks afresh.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,14 +79,11 @@ impl LeanPlugin {
         if buffer_ids.is_empty() {
             return Ok(());
         }
-        // Goals asked before the restart describe the file as it was checked then.
-        self.asked.clear();
-        let reopen = Reopen { server: self.server.clone(), buffer_ids };
+        let reopen = Reopen { server: self.server.clone(), buffer_ids: buffer_ids.clone() };
         ctx.dispatch_action_here::<ReopenDocuments>(reopen);
-        if self.panels.contains_key(&ctx.window_id())
-            && let Some(at) = cursor_of(ctx.read_only())
-        {
-            self.ask_goals(at, ctx)?;
+        // Goals asked before the restart describe the file as it was checked then.
+        for buffer_id in buffer_ids {
+            self.ask_again(buffer_id, None, ctx);
         }
         Ok(())
     }

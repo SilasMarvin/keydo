@@ -6,11 +6,14 @@ use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::register_action;
+use keydo_core::transaction::Assoc;
+use keydo_core::transaction::ChangeSet;
 use keydo_core::tui::markdown::FenceHighlighter;
 use keydo_core::tui::markdown::Header;
 use keydo_core::tui::popup::MarkdownPanel;
@@ -19,8 +22,10 @@ use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChange;
+use keydo_core::window::WindowId;
 use keydo_lsp::extension::Answered;
 use keydo_lsp::extension::Ask;
+use keydo_lsp::extension::AskFailed;
 use keydo_lsp::extension::AskServer;
 use serde_json::Map;
 use serde_json::Value;
@@ -52,6 +57,11 @@ impl GoalPanel {
         match shown {
             Shown::Goals(goals) => self.goals = goals,
             Shown::Expected(expected) => self.expected = expected,
+            Shown::Failed(failure) => {
+                (self.goals, self.expected) = (None, None);
+                self.markdown = format!("*No goals: {failure}*");
+                return;
+            }
         }
         self.markdown = markdown(self.goals.as_deref(), self.expected.as_deref());
     }
@@ -62,6 +72,8 @@ impl GoalPanel {
 enum Shown {
     Goals(Option<String>),
     Expected(Option<String>),
+    /// The server could not answer.
+    Failed(String),
 }
 
 impl Shown {
@@ -168,19 +180,55 @@ impl LeanPlugin {
         if self.asked.insert(window_id, at) == Some(at) {
             return Ok(());
         }
-        let (buffer_id, _, cursor) = at;
-        for (method, channel) in [("$/lean/plainGoal", GOALS), ("$/lean/plainTermGoal", EXPECTED)] {
-            let ask = Ask {
+        for ask in self.goal_asks(at) {
+            ctx.dispatch_action_here::<AskServer>(ask);
+        }
+        Ok(())
+    }
+
+    /// The goals and the expected type at `at`, as questions for the server.
+    fn goal_asks(&self, (buffer_id, _, cursor): At) -> [Ask; 2] {
+        [("$/lean/plainGoal", GOALS), ("$/lean/plainTermGoal", EXPECTED)].map(
+            |(method, channel)| Ask {
                 server: self.server.clone(),
                 buffer_id,
                 method: method.into(),
                 at: Some(cursor),
                 params: Map::new(),
                 channel: channel.into(),
-            };
-            ctx.dispatch_action_here::<AskServer>(ask);
+            },
+        )
+    }
+
+    /// Asks again in every window that last asked about `buffer_id`, about its cursor in the
+    /// buffer as it is now, carried through `changes` when an edit moved the text.
+    pub(crate) fn ask_again<S: CtxScope>(
+        &mut self,
+        buffer_id: BufferId,
+        changes: Option<&ChangeSet>,
+        ctx: &CtxMut<'_, S>,
+    ) {
+        let Some(buffer) = ctx.buffers().get(buffer_id) else { return };
+        let (epoch, len) = {
+            let buffer = buffer.read();
+            (buffer.history().mutation_epoch(), buffer.rope().len_chars())
+        };
+        let windows: Vec<(WindowId, usize)> = self
+            .asked
+            .iter()
+            .filter(|(_, at)| at.0 == buffer_id)
+            .map(|(window_id, at)| {
+                let cursor = changes.map_or(at.2, |changes| changes.map_pos(at.2, Assoc::After));
+                (*window_id, cursor.min(len))
+            })
+            .collect();
+        for (window_id, cursor) in windows {
+            let at = (buffer_id, epoch, cursor);
+            self.asked.insert(window_id, at);
+            for ask in self.goal_asks(at) {
+                ctx.dispatch_action_in::<AskServer>(window_id, ask);
+            }
         }
-        Ok(())
     }
 
     /// Takes the window's panel away.
@@ -206,14 +254,17 @@ impl LeanPlugin {
         {
             return Ok(());
         }
-        let result = match &answered.result {
-            Ok(result) => result,
+        let shown = match &answered.result {
+            Ok(result) => Shown::of(&answered.channel, result),
+            // Asked again once the server is told of the edit, so the panel keeps what it has.
+            Err(AskFailed::Behind) => None,
             Err(failed) => {
                 tracing::debug!(channel = answered.channel, "no goals: {failed}");
-                return Ok(());
+                Shown::of(&answered.channel, &Value::Null)
+                    .map(|_| Shown::Failed(failed.to_string()))
             }
         };
-        let Some(shown) = Shown::of(&answered.channel, result) else { return Ok(()) };
+        let Some(shown) = shown else { return Ok(()) };
         if let Some(&handle) = self.panels.get(&window_id) {
             ctx.reach(handle, move |panel| panel.show(shown));
         }

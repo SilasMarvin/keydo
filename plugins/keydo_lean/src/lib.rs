@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use keydo_core::buffer::BufferId;
+use keydo_core::buffer::events::BufferEdited;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxScope;
 use keydo_core::plugin::Plugin;
@@ -22,6 +23,7 @@ use keydo_core::window::handle::Handle;
 use keydo_lsp::LspPlugin;
 use keydo_lsp::extension::ServerAnswered;
 use keydo_lsp::extension::ServerNotified;
+use keydo_lsp::extension::ServerStopped;
 
 use crate::goal::At;
 use crate::goal::GoalPanel;
@@ -92,6 +94,11 @@ impl Plugin for LeanPlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<SelectionChanged>().call(Self::on_selection_changed);
+        registrar.on::<BufferEdited>().call(|lean, edit, ctx| {
+            lean.ask_again(edit.buffer_id, Some(&edit.changes), ctx);
+            Ok(())
+        });
+        registrar.on::<ServerStopped>().call(Self::on_server_stopped);
         registrar.on::<ServerAnswered>().call(Self::on_server_answered);
         registrar.on::<ServerNotified>().call(Self::on_server_notified);
         registrar.on::<WindowClosed>().call(|lean, window_id, _| {
@@ -118,13 +125,17 @@ mod tests {
     use keydo_core::tui::widget::editor::events::SelectionChange;
     use keydo_lsp::extension::Answered;
     use keydo_lsp::extension::Ask;
+    use keydo_lsp::extension::AskFailed;
     use keydo_lsp::extension::AskServer;
+    use keydo_lsp::extension::Notified;
     use keydo_lsp::extension::Reopen;
     use keydo_lsp::extension::ReopenDocuments;
+    use keydo_lsp::extension::Stopped;
     use serde_json::json;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::progress::Processing;
     use crate::restart::Restart;
 
     /// The plugin over one window showing a Lean file holding `text`.
@@ -178,15 +189,37 @@ mod tests {
         }
 
         fn answer(&mut self, channel: &str, at: usize, result: serde_json::Value) {
-            let answered = Answered {
-                window_id: self.window_id(),
-                channel: channel.into(),
-                buffer_id: self.buffer_id(),
-                asked_at: 0,
-                at: Some(at),
-                result: Ok(result),
-            };
+            self.answer_about(channel, 0, at, Ok(result));
+        }
+
+        fn answer_about(
+            &mut self,
+            channel: &str,
+            asked_at: u64,
+            at: usize,
+            result: Result<serde_json::Value, AskFailed>,
+        ) {
+            let (window_id, buffer_id) = (self.window_id(), self.buffer_id());
+            let answered = Answered::new(window_id, channel, buffer_id, asked_at, Some(at), result);
             self.stage.deliver::<ServerAnswered, _>(&mut self.plugged, answered);
+        }
+
+        /// Reads the Lean file's buffer.
+        fn read<R>(&self, read: impl FnOnce(&Buffer) -> R) -> R {
+            let buffer_id = self.buffer_id();
+            self.stage.read_only(|ctx| read(&ctx.buffers().get(buffer_id).expect("open").read()))
+        }
+
+        fn epoch(&self) -> u64 {
+            self.read(|buffer| buffer.history().mutation_epoch())
+        }
+
+        /// Types `text` at the editor's cursor and tells the plugin of the edit.
+        fn edit(&mut self, text: &str) {
+            self.stage.type_text(text);
+            for edit in self.recorder.take_events::<BufferEdited>() {
+                self.stage.deliver::<BufferEdited, _>(&mut self.plugged, edit);
+            }
         }
 
         fn drawn(&mut self) -> String {
@@ -231,6 +264,88 @@ mod tests {
         fixture.move_to(25);
 
         assert!(fixture.asked().is_empty());
+    }
+
+    #[test]
+    fn an_edit_asks_again_and_only_the_answer_about_the_text_as_it_is_now_is_shown() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.move_to(25);
+        let before = fixture.epoch();
+        let _first = fixture.asked();
+
+        fixture.edit("-- ");
+
+        let asked = fixture.asked();
+        let latest: Vec<(&str, Option<usize>)> =
+            asked.iter().rev().take(2).map(|ask| (ask.method.as_str(), ask.at)).collect();
+        // The editor's cursor was at the start, so the three typed chars push 25 to 28.
+        let expected = [("$/lean/plainTermGoal", Some(28)), ("$/lean/plainGoal", Some(28))];
+        assert_eq!(latest, expected, "asked again where the cursor went");
+        let goals = json!({ "rendered": "```lean\n⊢ True\n```" });
+        fixture.answer_about("keydo_lean.goals", before, 28, Ok(goals.clone()));
+        assert!(!fixture.drawn().contains("⊢ True"), "about the text before the edit");
+        let now = fixture.epoch();
+        fixture.answer_about("keydo_lean.goals", now, 28, Ok(goals));
+        assert!(fixture.drawn().contains("⊢ True"));
+    }
+
+    #[test]
+    fn a_failed_answer_says_why_in_place_of_the_goals_unless_an_answer_is_still_coming() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.move_to(25);
+        fixture.answer("keydo_lean.goals", 25, json!({ "rendered": "```lean\n⊢ True\n```" }));
+        assert!(fixture.drawn().contains("⊢ True"));
+
+        fixture.answer_about("keydo_lean.goals", 0, 25, Err(AskFailed::Behind));
+        assert!(fixture.drawn().contains("⊢ True"), "asked again once the server catches up");
+
+        let unattached = AskFailed::NotAttached { server: "lean".into() };
+        fixture.answer_about("keydo_lean.goals", 0, 25, Err(unattached));
+        let drawn = fixture.drawn();
+        assert!(!drawn.contains("⊢ True"));
+        assert!(drawn.contains("No goals: lean is not"), "{drawn}");
+    }
+
+    #[test]
+    fn progress_bars_go_when_the_server_stops() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        let path = fixture.read(|buffer| buffer.source().path().map(|path| path.to_path_buf()));
+        let uri = format!("file://{}", path.expect("a file").display());
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "processing": [{ "range": { "start": { "line": 0, "character": 0 },
+                                        "end": { "line": 1, "character": 0 } }, "kind": 1 }],
+        });
+        let notified = Notified::new("lean", "$/lean/fileProgress", params);
+        fixture.stage.deliver::<ServerNotified, _>(&mut fixture.plugged, notified);
+        let checking = |fixture: &Fixture| {
+            fixture.read(|buffer| buffer.marks().get::<Processing>().map_or(0, |marks| marks.len()))
+        };
+        assert_eq!(checking(&fixture), 1);
+
+        let elsewhere = Stopped::new("lean", vec![fixture.buffer_id() + 1]);
+        fixture.stage.deliver::<ServerStopped, _>(&mut fixture.plugged, elsewhere);
+        assert_eq!(checking(&fixture), 1, "a session on other files stopped");
+
+        let here = Stopped::new("lean", vec![fixture.buffer_id()]);
+        fixture.stage.deliver::<ServerStopped, _>(&mut fixture.plugged, here);
+        assert_eq!(checking(&fixture), 0);
+    }
+
+    #[test]
+    fn a_restart_asks_again_only_in_windows_showing_the_restarted_file() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.move_to(25);
+        let _first = fixture.asked();
+        let (elsewhere, other) = (fixture.window_id() + 1, (fixture.buffer_id() + 1, 0, 4));
+        fixture.plugged.plugin().asked.insert(elsewhere, other);
+
+        fixture.restart(Restart::Current);
+
+        let asked = fixture.asked();
+        assert_eq!(asked.len(), 2);
+        assert!(asked.iter().all(|ask| ask.buffer_id == fixture.buffer_id()));
+        assert_eq!(fixture.plugged.plugin().asked.get(&elsewhere), Some(&other));
     }
 
     #[test]

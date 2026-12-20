@@ -80,6 +80,8 @@ use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::decoration::DiagnosticGutter;
 use crate::diagnostic::decoration::DiagnosticLineLayout;
+use crate::extension::ServerStopped;
+use crate::extension::Stopped;
 use crate::format::FormattingResolved;
 use crate::goto::DefinitionResolved;
 use crate::goto::ParkedLocations;
@@ -501,7 +503,6 @@ impl LspPlugin {
         self.tokens.forget_server(attached);
         self.in_flight_diagnostics.retain(|(server, _), _| server != attached);
         self.in_flight_documentation.retain(|_, (server, _)| server != attached);
-        self.in_flight_asks.retain(|(server, _, _), _| server != attached);
     }
 
     /// Tells a server that has just started about the documents that were already open.
@@ -950,6 +951,14 @@ impl LspPlugin {
             self.drop_hints_of(&attached, ctx.buffers());
             self.drop_tokens_of(&attached);
             self.forget(&attached);
+            let buffer_ids: Vec<BufferId> = self
+                .tracked
+                .iter()
+                .filter(|(_, tracked)| tracked.servers.contains(&attached))
+                .map(|(buffer_id, _)| *buffer_id)
+                .collect();
+            let stopped = Stopped::new(attached.name.clone(), buffer_ids);
+            ctx.dispatch().dispatch_event::<ServerStopped>(stopped);
         }
         if self.tokens.any_due() {
             self.settling.arm(ctx.dispatch());

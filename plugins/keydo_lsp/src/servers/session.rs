@@ -595,9 +595,13 @@ impl Session {
             }
             LspNotificationMethod::Progress => self.progress(params),
             LspNotificationMethod::Custom(SERVER_STATUS) => self.server_status(params),
-            LspNotificationMethod::Custom(custom) => self
-                .dispatch
-                .dispatch_event::<ServerNotified>(Notified::new(&self.key, custom, params)),
+            LspNotificationMethod::Custom(custom) => {
+                self.dispatch.dispatch_event::<ServerNotified>(Notified::new(
+                    self.key.name.clone(),
+                    custom,
+                    params,
+                ))
+            }
             _ => tracing::trace!(server = %self.key.name, "notification: {method}"),
         }
     }
