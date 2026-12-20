@@ -19,6 +19,7 @@ use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
 use keydo_core::plugin::dispatcher::PluginRegistry;
+use keydo_core::plugin::requires::PluginRequirement;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::watch::FileWatcher;
@@ -49,7 +50,17 @@ use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerHandle;
 use crate::server::runner::ServerRunner;
 
+/// Each requirement as a sentence, for the error that lists them.
+fn unmet(missing: &[PluginRequirement]) -> String {
+    let lines: Vec<_> = missing
+        .iter()
+        .map(|it| format!("{} requires {}, which was not added", it.plugin, it.required_name))
+        .collect();
+    lines.join("; ")
+}
+
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum Error {
     #[snafu(display("File not found: {path:?}"))]
     ReadingFile {
@@ -87,6 +98,14 @@ pub enum Error {
         #[snafu(implicit)]
         location: snafu::Location,
         type_id: TypeId,
+    },
+
+    /// Surfaced by an [`Unchecked`](keydo_core::plugin::requires::Unchecked) builder's `build`.
+    #[snafu(display("{}", unmet(missing)))]
+    MissingRequiredPlugins {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        missing: Vec<PluginRequirement>,
     },
 
     /// Surfaced by [`crate::builder::KeydoBuilder::build`] when an

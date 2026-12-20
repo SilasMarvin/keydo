@@ -1,16 +1,65 @@
 //! The type-level lists `KeydoBuilder` keeps of the plugins added and the plugins they require, so
 //! a missing requirement fails to compile at `build`.
 
+use std::any::TypeId;
+use std::any::type_name;
 use std::marker::PhantomData;
 
 use super::Plugin;
 
-/// What a plugin requires: a tuple of plugin types, `()` for none.
+/// What a plugin requires: a tuple of up to eight plugin types, `()` for none.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a set of plugins",
-    label = "write the required plugins as a tuple, such as `(LspPlugin,)` or `()`"
+    label = "write the required plugins as a tuple of at most eight, such as `(LspPlugin,)` or `()`"
 )]
-pub trait PluginSet: 'static {}
+pub trait PluginSet: 'static {
+    #[doc(hidden)]
+    fn requirements<By: Plugin>() -> Vec<PluginRequirement>;
+}
+
+/// One plugin requiring another, as `KeydoBuilder::build` checks it at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PluginRequirement {
+    /// The plugin that requires `required`.
+    pub plugin: &'static str,
+    pub required: TypeId,
+    pub required_name: &'static str,
+}
+
+/// A builder that tracks the plugins added in its type, so `build` checks requirements at compile
+/// time.
+#[doc(hidden)]
+pub struct Typed<Has, Needs>(PhantomData<fn() -> (Has, Needs)>);
+
+/// A builder that checks plugin requirements when it builds, so plugins can be added conditionally.
+#[derive(Debug)]
+pub struct Unchecked;
+
+/// How a builder tracks the plugins added to it.
+#[doc(hidden)]
+pub trait Tracking {
+    type Add<P: Plugin>: Tracking;
+}
+
+impl<Has, Needs> Tracking for Typed<Has, Needs> {
+    type Add<P: Plugin> = Typed<Cons<P, Has>, Cons<(P, P::Requires), Needs>>;
+}
+
+impl Tracking for Unchecked {
+    type Add<P: Plugin> = Unchecked;
+}
+
+/// Every requirement the builder tracks in its type is met; always true of [`Unchecked`].
+#[doc(hidden)]
+pub trait Complete<Indices> {}
+
+impl Complete<()> for Unchecked {}
+
+impl<Has, Needs, Indices> Complete<Indices> for Typed<Has, Needs> where
+    Needs: Satisfied<Has, Indices>
+{
+}
 
 #[doc(hidden)]
 pub struct Nil;
@@ -56,7 +105,15 @@ where
 
 macro_rules! plugin_set {
     ($(($plugin:ident, $index:ident)),*) => {
-        impl<$($plugin: Plugin),*> PluginSet for ($($plugin,)*) {}
+        impl<$($plugin: Plugin),*> PluginSet for ($($plugin,)*) {
+            fn requirements<By: Plugin>() -> Vec<PluginRequirement> {
+                vec![$(PluginRequirement {
+                    plugin: type_name::<By>(),
+                    required: TypeId::of::<$plugin>(),
+                    required_name: type_name::<$plugin>(),
+                }),*]
+            }
+        }
 
         impl<Has, By, $($plugin, $index),*> MetBy<Has, By, ($($index,)*)> for ($($plugin,)*)
         where
@@ -73,3 +130,5 @@ plugin_set!((A, IA), (B, IB), (C, IC));
 plugin_set!((A, IA), (B, IB), (C, IC), (D, ID));
 plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE));
 plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE), (F, IF));
+plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE), (F, IF), (G, IG));
+plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE), (F, IF), (G, IG), (H, IH));

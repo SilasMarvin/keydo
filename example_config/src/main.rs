@@ -67,7 +67,6 @@ use keydo_status_line::pending_keys_text;
 use keydo_theme_picker::ThemePickerPlugin;
 
 #[tokio::main]
-// Returns `anyhow` so a failed start prints its message, not the error's fields.
 async fn main() -> anyhow::Result<()> {
     Ok(build_editor()?.run().await?)
 }
@@ -115,14 +114,13 @@ fn build_editor() -> Result<Keydo, Error> {
         .add_plugin(line_numbers)?
         // StatusLine. The basic version is the shipped default:
         // `.add_plugin(StatusLinePlugin::default().right(keydo_git::branch()))?`
-        .add_plugin(fancy_status_line())?;
-
-    // Set a fun splash screen -- see it by running: `kdc` with no file to open
-    //
-    // TODO: Create a configure splash helper that:
-    // 1. Builds the spash factory with the appropriate actions shown
-    // 2. Sets the appropriate keybindings
-    builder.set_splash_factory(build_splash_factory);
+        .add_plugin(fancy_status_line())?
+        // Set a fun splash screen -- see it by running: `kdc` with no file to open
+        //
+        // TODO: Create a configure splash helper that:
+        // 1. Builds the spash factory with the appropriate actions shown
+        // 2. Sets the appropriate keybindings
+        .set_splash_factory(build_splash_factory);
 
     //////////////////////////////////////////////////////////
     // Keymaps

@@ -29,6 +29,8 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_jump_list::JumpListPlugin;
+use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
 pub mod actions;
@@ -135,7 +137,7 @@ impl EditorMovement for HelixMovement {
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
-    type Requires = ();
+    type Requires = (JumpListPlugin, LspPlugin);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         // The movement factory lives in GlobalConfig, which is frozen before
