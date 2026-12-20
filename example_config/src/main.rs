@@ -239,17 +239,40 @@ const TMUX_FLOAT: CommandTemplate = CommandTemplate {
 };
 const TMUX_NEW_PANE: CommandTemplate =
     CommandTemplate { program: "tmux", args: &["split-window", "bash -c {script_sh}"] };
+// `rex do` reads a first argument containing `/` as a script path, so pass the script in env.
+const REX_FLOAT: CommandTemplate = CommandTemplate {
+    program: "env",
+    args: &["KEYDO_SCRIPT={script}", "rex", "--autostart=false", "do", "-e", REX_FLOAT_LUA],
+};
+const REX_FLOAT_LUA: &str = r#"
+local block = assert(rex.session.describe_block { block_id = rex.block_id }).block
+assert(rex.session.new_layer {
+    window_id = block.window_id,
+    bounds = { 0.05, 0.05, 0.90, 0.90 },
+    focus = true,
+    layout = rex.layout.block {
+        flavor = "com.superlogical.terminal.shell",
+        options = {
+            command = { "bash", "-c", os.getenv("KEYDO_SCRIPT") },
+            -- The login shell Rex starts can have a narrower PATH than keydo.
+            env = { PATH = os.getenv("PATH") },
+        },
+    },
+})
+"#;
+const REX_NEW_PANE: CommandTemplate = CommandTemplate {
+    program: "rex",
+    args: &["--autostart=false", "split", "--env", "PATH", "--", "bash", "-c", "{script}"],
+};
 
-/// Picks pane templates for the multiplexer the server was started in.
-///
-/// This runs once at server startup, so every client of this server uses the multiplexer of the
-/// `kdc` that started it. Nested multiplexers and no multiplexer both fall back to zellij; outside
-/// a multiplexer, launching panes fails.
+/// Picks pane templates from the environment of the `kdc` that started the server, else zellij.
 fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
-    let in_zellij = std::env::var_os("ZELLIJ").is_some();
-    let in_tmux = std::env::var_os("TMUX").is_some();
-    if in_tmux && !in_zellij {
+    if std::env::var_os("ZELLIJ").is_some() {
+        MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
+    } else if std::env::var_os("TMUX").is_some() {
         MultiplexerConfig::new(TMUX_FLOAT, TMUX_NEW_PANE)
+    } else if std::env::var_os("REX_BLOCK").is_some() {
+        MultiplexerConfig::new(REX_FLOAT, REX_NEW_PANE)
     } else {
         MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
     }
@@ -442,5 +465,16 @@ mod tests {
     #[test]
     fn editor_builds_with_all_plugins() {
         build_editor().expect("all plugins register and keymaps compile without conflict");
+    }
+
+    #[test]
+    fn every_multiplexer_config_is_valid() {
+        for (float, new_pane) in [
+            (ZELLIJ_FLOAT, ZELLIJ_NEW_PANE),
+            (TMUX_FLOAT, TMUX_NEW_PANE),
+            (REX_FLOAT, REX_NEW_PANE),
+        ] {
+            MultiplexerConfig::new(float, new_pane).unwrap();
+        }
     }
 }

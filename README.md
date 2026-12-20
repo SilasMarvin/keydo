@@ -1,6 +1,6 @@
 # Keydo -- Your Highly Configurable Modern Text Editor
 
-Keydo is a modal terminal editor you build yourself. Your editor is a small Rust program: you choose the plugins, the movement style, and every keybinding, and the compiler checks all of it. Your editor runs as a server designed to live inside tmux or zellij, so any pane or tool can open files in it and drive it.
+Keydo is a modal terminal editor you build yourself. Your editor is a small Rust program: you choose the plugins, the movement style, and every keybinding, and the compiler checks all of it. Your editor runs as a server designed to live inside tmux, zellij or Rex, so any pane or tool can open files in it and drive it.
 
 ## Quickstart
 
@@ -82,16 +82,16 @@ Your editor is an ordinary Rust binary built on the Keydo library. Plugins are c
 
 ### Client + Server (integrating with multiplexers)
 
-Keydo is designed to be used inside a terminal multiplexer such as [tmux](https://github.com/tmux/tmux) or [zellij](https://github.com/zellij-org/zellij).
+Keydo is designed to be used inside a terminal multiplexer such as [tmux](https://github.com/tmux/tmux), [zellij](https://github.com/zellij-org/zellij) or [Rex](https://www.superlogical.com/rex).
 
 Your editor runs as a server in its own process, one per workspace. Each `kdc` you open in a pane is a client connected to it. This has a number of advantages:
-1. You can have many clients in different tmux or zellij panes all connected to the same server
+1. You can have many clients in different multiplexer panes all connected to the same server
 2. Those clients share the LSP and other expensive processes the server runs
 3. Any process can send commands to the server
 
 For example, [Yazi as a file picker](docs/guides/yazi.md) uses one binding in your config and two in Yazi to open files from Yazi where you launched it or in a new pane.
 
-Your editor relies on your multiplexer to create panes. Plugins that open a picker, such as a file search plugin, open it as a new `kdc` client in a floating pane, connected to the same server and to the window that opened it. See [Configuring your multiplexer](docs/guides/multiplexers.md) to set up zellij or tmux.
+Your editor relies on your multiplexer to create panes. Plugins that open a picker, such as a file search plugin, open it as a new `kdc` client in a floating pane, connected to the same server and to the window that opened it. See [Configuring your multiplexer](docs/guides/multiplexers.md) to set up zellij, tmux or Rex.
 
 ### Modes and Keybindings
 
