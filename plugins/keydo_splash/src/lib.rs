@@ -9,6 +9,7 @@ use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
+use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::text::Text;
 use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
@@ -68,6 +69,15 @@ struct Shortcuts {
     height: u16,
 }
 
+fn sort_shortcuts(actions: &mut [(Span<'_>, Span<'_>)]) {
+    actions.sort_by(|(a, a_keys), (b, b_keys)| {
+        b.width()
+            .cmp(&a.width())
+            .then_with(|| a.content.cmp(&b.content))
+            .then_with(|| a_keys.content.cmp(&b_keys.content))
+    });
+}
+
 impl Shortcuts {
     fn build(ctx: Ctx<'_, Of<SplashWidget>>) -> Self {
         let keybindings = ctx
@@ -82,9 +92,9 @@ impl Shortcuts {
             };
             let title = action.map(|a| a.metadata.title.as_str()).unwrap_or(INLINE_ACTION_TITLE);
             let keys = chords.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
-            actions.push((Line::raw(title.to_owned()), Line::raw(keys)));
+            actions.push((Span::raw(title.to_owned()), Span::raw(keys)));
         }
-        actions.sort_by_key(|(title, _)| std::cmp::Reverse(title.width()));
+        sort_shortcuts(&mut actions);
         actions.truncate(MAX_ACTIONS);
         let height = actions.len() as u16;
         let title_width = actions.iter().map(|(title, _)| title.width()).max().unwrap_or(0) as u16;
