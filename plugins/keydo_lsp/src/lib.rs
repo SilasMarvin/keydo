@@ -1001,6 +1001,8 @@ pub fn diagnostic_counts(ctx: Ctx<'_, InWindow>) -> Counts {
 }
 
 impl Plugin for LspPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         self.config = Config::load()?;
 

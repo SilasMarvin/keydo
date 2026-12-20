@@ -761,10 +761,14 @@ mod tests {
     }
 
     struct PluginA;
-    impl Plugin for PluginA {}
+    impl Plugin for PluginA {
+        type Requires = ();
+    }
 
     struct PluginB;
-    impl Plugin for PluginB {}
+    impl Plugin for PluginB {
+        type Requires = ();
+    }
 
     struct PluginAAction;
     impl Action for PluginAAction {

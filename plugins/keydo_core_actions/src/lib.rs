@@ -37,6 +37,8 @@ impl CoreActionsPlugin {
 }
 
 impl Plugin for CoreActionsPlugin {
+    type Requires = ();
+
     fn setup(&mut self, _registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         Ok(())
     }

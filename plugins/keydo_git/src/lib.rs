@@ -320,6 +320,8 @@ pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
 }
 
 impl Plugin for GitPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<BufferFocused>().call(Self::refresh);
         registrar.on::<BufferSaved>().call(Self::refresh);

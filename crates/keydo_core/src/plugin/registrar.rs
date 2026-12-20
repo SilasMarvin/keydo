@@ -233,10 +233,14 @@ mod tests {
     use crate::plugin::Plugin;
 
     struct CountingPlugin;
-    impl Plugin for CountingPlugin {}
+    impl Plugin for CountingPlugin {
+        type Requires = ();
+    }
 
     struct OtherPlugin;
-    impl Plugin for OtherPlugin {}
+    impl Plugin for OtherPlugin {
+        type Requires = ();
+    }
 
     struct CountingAction;
     impl Action for CountingAction {

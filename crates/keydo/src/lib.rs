@@ -64,7 +64,7 @@ pub enum Error {
         #[snafu(implicit)]
         location: snafu::Location,
         #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
-        source: Box<dyn std::error::Error>,
+        source: Box<dyn std::error::Error + Send + Sync>,
         plugin_name: String,
     },
 
@@ -133,8 +133,8 @@ pub enum Error {
     #[snafu(whatever, display("{message}"))]
     Whatever {
         message: String,
-        #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
-        source: Option<Box<dyn std::error::Error>>,
+        #[snafu(source(from(Box<dyn std::error::Error + Send + Sync>, Some)))]
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 }
 

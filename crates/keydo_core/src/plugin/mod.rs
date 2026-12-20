@@ -1,5 +1,6 @@
 pub mod dispatcher;
 pub mod registrar;
+pub mod requires;
 pub mod wrapper;
 
 /// Dependencies whose types appear in keydo's API, so a plugin uses keydo's copy.
@@ -90,6 +91,10 @@ pub enum PluginDispatchError {
 
 /// The core trait that all Plugins must implement.
 pub trait Plugin: Sized + Send + Sync + 'static {
+    /// The plugins this one needs added beside it, as a tuple: `()` for none, `(LspPlugin,)` for
+    /// one; `KeydoBuilder::build` does not compile while any is missing.
+    type Requires: requires::PluginSet;
+
     /// Called when the plugin is being initialized.
     /// Use the registrar to subscribe to events, etc...
     fn setup(

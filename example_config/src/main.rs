@@ -67,8 +67,9 @@ use keydo_status_line::pending_keys_text;
 use keydo_theme_picker::ThemePickerPlugin;
 
 #[tokio::main]
-async fn main() -> Result<(), Error> {
-    build_editor()?.run().await
+// Returns `anyhow` so a failed start prints its message, not the error's fields.
+async fn main() -> anyhow::Result<()> {
+    Ok(build_editor()?.run().await?)
 }
 
 fn build_editor() -> Result<Keydo, Error> {
@@ -81,37 +82,6 @@ fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Editor + Plugins
     //////////////////////////////////////////////////////////
-    let mut builder = Keydo::builder(config, LoggingConfig::from_env());
-    builder.add_plugin(CoreActionsPlugin::new())?;
-
-    builder.add_plugin(HelixMovementPlugin)?;
-    builder.add_plugin(JumpListPlugin)?;
-    // Draws the labels `g w` jumps by.
-    builder.add_plugin(FlashPlugin)?;
-
-    // Helix-style buffer search. Installs its own default layer binding `/`, `?`
-    // (open the search prompt) and `n`/`N` (next/prev match; extend in select
-    // mode), so nothing is needed in the user keymap section below.
-    builder.add_plugin(BufferSearchPlugin)?;
-
-    builder.add_plugin(GitPlugin::new())?;
-    builder.add_plugin(LspPlugin::new())?;
-
-    let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
-    builder.add_plugin(toast)?;
-    builder.add_plugin(SavedToastPlugin)?;
-
-    let file_search = FileSearchPlugin::new();
-    builder.add_plugin(file_search)?;
-    builder.add_plugin(BufferListPlugin::new())?;
-    builder.add_plugin(ThemePickerPlugin::new())?;
-
-    let live_grep = LiveGrepPlugin::new();
-    builder.add_plugin(live_grep)?;
-
-    let command_palette = CommandPalettePlugin::new();
-    builder.add_plugin(command_palette)?;
-
     let line_numbers = LineNumberPlugin::new(LineNumberConfig::Hybrid {
         relative: RelativeConfig {
             // Relative numbers everywhere except while inserting.
@@ -122,7 +92,30 @@ fn build_editor() -> Result<Keydo, Error> {
         show_on_virtual: false,
         show_on_wrapped: false,
     });
-    builder.add_plugin(line_numbers)?;
+
+    let mut builder = Keydo::builder(config, LoggingConfig::from_env())
+        .add_plugin(CoreActionsPlugin::new())?
+        .add_plugin(HelixMovementPlugin)?
+        .add_plugin(JumpListPlugin)?
+        // Draws the labels `g w` jumps by.
+        .add_plugin(FlashPlugin)?
+        // Helix-style buffer search. Installs its own default layer binding `/`, `?`
+        // (open the search prompt) and `n`/`N` (next/prev match; extend in select
+        // mode), so nothing is needed in the user keymap section below.
+        .add_plugin(BufferSearchPlugin)?
+        .add_plugin(GitPlugin::new())?
+        .add_plugin(LspPlugin::new())?
+        .add_plugin(NotificationToastPlugin::new(Duration::from_secs(3), 3))?
+        .add_plugin(SavedToastPlugin)?
+        .add_plugin(FileSearchPlugin::new())?
+        .add_plugin(BufferListPlugin::new())?
+        .add_plugin(ThemePickerPlugin::new())?
+        .add_plugin(LiveGrepPlugin::new())?
+        .add_plugin(CommandPalettePlugin::new())?
+        .add_plugin(line_numbers)?
+        // StatusLine. The basic version is the shipped default:
+        // `.add_plugin(StatusLinePlugin::default().right(keydo_git::branch()))?`
+        .add_plugin(fancy_status_line())?;
 
     // Set a fun splash screen -- see it by running: `kdc` with no file to open
     //
@@ -130,18 +123,6 @@ fn build_editor() -> Result<Keydo, Error> {
     // 1. Builds the spash factory with the appropriate actions shown
     // 2. Sets the appropriate keybindings
     builder.set_splash_factory(build_splash_factory);
-
-    //////////////////////////////////////////////////////////
-    // StatusLine
-    //////////////////////////////////////////////////////////
-
-    // Basic version: the shipped default. Uncomment to use it as-is.
-    //
-    // let sb = StatusLinePlugin::default().right(keydo_git::branch());
-    // builder.add_plugin(sb)?;
-
-    // Fancy version
-    builder.add_plugin(fancy_status_line())?;
 
     //////////////////////////////////////////////////////////
     // Keymaps
@@ -278,6 +259,8 @@ fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
 struct SavedToastPlugin;
 
 impl Plugin for SavedToastPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<BufferSaved>().call(Self::on_saved);
         Ok(())

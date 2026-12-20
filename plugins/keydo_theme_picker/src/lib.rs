@@ -150,6 +150,8 @@ fn pick(
 }
 
 impl Plugin for ThemePickerPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_theme_picker.defaults"), 10);

@@ -394,6 +394,8 @@ impl LiveGrepPlugin {
 }
 
 impl Plugin for LiveGrepPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer = registrar
             .keymaps_mut()

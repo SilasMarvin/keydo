@@ -64,4 +64,6 @@ impl EditorMovement for SimpleMovement {
 
 pub struct SimpleMovementPlugin;
 
-impl Plugin for SimpleMovementPlugin {}
+impl Plugin for SimpleMovementPlugin {
+    type Requires = ();
+}

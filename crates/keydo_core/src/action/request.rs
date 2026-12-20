@@ -114,7 +114,9 @@ mod tests {
     use crate::plugin::Plugin;
 
     struct Owner;
-    impl Plugin for Owner {}
+    impl Plugin for Owner {
+        type Requires = ();
+    }
 
     #[derive(Debug, Default, Parser, Serialize, Deserialize)]
     struct GoArgs {

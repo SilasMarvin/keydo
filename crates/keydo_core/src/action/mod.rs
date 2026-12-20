@@ -105,8 +105,15 @@ pub struct ActionParamsHelp {
 }
 
 pub trait ActionParams: Sized + Send + Sync + 'static {
-    fn parse(argv: &[String]) -> anyhow::Result<Self>;
-    fn help() -> ActionParamsHelp;
+    /// Reads params from a command line; the default refuses one, for params only plugins send.
+    fn parse(argv: &[String]) -> anyhow::Result<Self> {
+        let _ = argv;
+        Err(anyhow::anyhow!("This action takes no command line; plugins send it by type"))
+    }
+
+    fn help() -> ActionParamsHelp {
+        ActionParamsHelp { usage: "(sent by plugins)".into(), full: None }
+    }
 }
 
 impl ActionParams for () {

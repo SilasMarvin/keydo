@@ -335,6 +335,8 @@ impl Default for StatusLinePlugin {
 }
 
 impl Plugin for StatusLinePlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())

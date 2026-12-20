@@ -249,6 +249,8 @@ fn forget_window(
 pub struct JumpListPlugin;
 
 impl Plugin for JumpListPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowClosed>().call(forget_window);
         let layer =

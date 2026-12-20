@@ -135,6 +135,8 @@ impl EditorMovement for HelixMovement {
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         // The movement factory lives in GlobalConfig, which is frozen before
         // plugins load; warn if the user forgot to install it.

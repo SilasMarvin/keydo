@@ -41,6 +41,8 @@ impl LineNumberPlugin {
 }
 
 impl Plugin for LineNumberPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.register_gutter(LineNumberGutter::new(self.config.clone()));
         Ok(())

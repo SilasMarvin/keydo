@@ -352,7 +352,9 @@ mod tests {
 
     struct TestPlugin;
 
-    impl Plugin for TestPlugin {}
+    impl Plugin for TestPlugin {
+        type Requires = ();
+    }
 
     struct ActFileSearch;
     impl Action for ActFileSearch {

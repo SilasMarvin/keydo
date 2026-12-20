@@ -378,6 +378,8 @@ pub struct ServerRunner {
     splash_factory: Option<crate::SplashFactory>,
     /// Windows a handler wrote into, to settle and repaint.
     written_to: HashSet<WindowId>,
+    /// Unregistered actions a plugin sent, each logged the first time only.
+    unknown_sent: HashSet<ActionId>,
     /// Windows settled since they were written into, still to repaint.
     settled: HashSet<WindowId>,
     /// Edits drained from their buffers and followed, not yet dispatched as `BufferEdited`.
@@ -411,6 +413,7 @@ impl ServerRunner {
             plugins,
             windows: Windows::default(),
             written_to: HashSet::new(),
+            unknown_sent: HashSet::new(),
             settled: HashSet::new(),
             unannounced: Vec::new(),
             buffer_watcher,
@@ -626,7 +629,7 @@ impl ServerRunner {
                 let _guard = span.enter();
                 let dispatch = self.bus();
                 if let Err(err) = self.run_action_invocation(window_id, &invocation, &dispatch) {
-                    tracing::error!("Dispatch error for window {window_id}: {err}");
+                    self.report_sent_action_error(window_id, &err);
                 } else if self.windows.contains_key(&window_id) {
                     render_windows.insert(window_id);
                 }
@@ -646,6 +649,21 @@ impl ServerRunner {
             }
             ServerMsg::Disk { buffer_id, check } => self.settle_disk(buffer_id, check),
         }
+    }
+
+    /// Logs an action a plugin sent that failed; one never registered is logged once, not per send.
+    fn report_sent_action_error(&mut self, window_id: WindowId, err: &RunnerError) {
+        if let RunnerError::UnknownAction { action, .. } = err {
+            if self.unknown_sent.insert(*action) {
+                tracing::error!(
+                    "A plugin sent `{}`, which is not registered: is the plugin that owns it \
+                     added? Later sends of it fail without this message",
+                    action.as_str()
+                );
+            }
+            return;
+        }
+        tracing::error!("Dispatch error for window {window_id}: {err}");
     }
 
     fn handle_event(&mut self, event: &AnyEvent, render_windows: &mut HashSet<WindowId>) {
@@ -2820,6 +2838,21 @@ mod tests {
         runner.run_action_invocation(window_id, &count, &bus).expect("it runs");
 
         assert_eq!((older.counts(), newer.counts()), ((0, 0), (1, 0)));
+    }
+
+    #[tokio::test]
+    async fn an_unregistered_action_a_plugin_sends_is_reported_once() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+
+        for _ in 0..3 {
+            let invocation =
+                ActionInvocation::new(ActionId::new("test.unregistered"), ParamsSource::Unit, None);
+            let message = DispatchMessage::Action { window_id, invocation };
+            let msg = ServerMsg::Dispatch { message };
+            runner.handle_message(msg, &mut VecDeque::new(), &mut HashSet::new()).await;
+        }
+
+        assert_eq!(runner.unknown_sent, HashSet::from([ActionId::new("test.unregistered")]));
     }
 
     #[tokio::test]

@@ -27,11 +27,11 @@ fn plugin_registers_and_builds() {
 
     let config = GlobalConfig::new(Arc::new(HelixMovementFactory), multiplexer);
 
-    let mut builder = Keydo::builder(config, LoggingConfig::from_env());
-    builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
-    builder.add_plugin(LspPlugin::new()).expect("language server registers");
-    builder.add_plugin(JumpListPlugin).expect("jump list registers");
-    builder.add_plugin(BufferSearchPlugin).expect("buffer search registers");
+    let builder = Keydo::builder(config, LoggingConfig::from_env());
+    let builder = builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
+    let builder = builder.add_plugin(LspPlugin::new()).expect("language server registers");
+    let builder = builder.add_plugin(JumpListPlugin).expect("jump list registers");
+    let builder = builder.add_plugin(BufferSearchPlugin).expect("buffer search registers");
 
     let _ = builder.build().expect("builder finalizes successfully");
 }

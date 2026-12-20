@@ -130,7 +130,9 @@ pub(crate) mod tests {
     /// tests; `handle_event`/`handle_action` always succeed.
     struct FakePlugin;
 
-    impl Plugin for FakePlugin {}
+    impl Plugin for FakePlugin {
+        type Requires = ();
+    }
 
     impl RunnablePlugin for FakePlugin {
         fn type_id(&self) -> TypeId {
@@ -159,7 +161,9 @@ pub(crate) mod tests {
     /// Second mock plugin, used to verify routing respects slot order.
     struct OtherFakePlugin;
 
-    impl Plugin for OtherFakePlugin {}
+    impl Plugin for OtherFakePlugin {
+        type Requires = ();
+    }
 
     impl RunnablePlugin for OtherFakePlugin {
         fn type_id(&self) -> TypeId {

@@ -80,6 +80,8 @@ impl FileSearchPlugin {
 }
 
 impl Plugin for FileSearchPlugin {
+    type Requires = ();
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_file_search.defaults"), 10);
