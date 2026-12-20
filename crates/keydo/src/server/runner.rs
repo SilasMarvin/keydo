@@ -554,8 +554,6 @@ impl ServerRunner {
                     .await
                 {
                     Ok(window_id) => {
-                        // Its first frame; nothing else marks a newly opened window.
-                        render_windows.insert(window_id);
                         for request in starting_action_requests {
                             batch.push_back(ServerMsg::DispatchAction { window_id, request });
                         }
@@ -739,6 +737,8 @@ impl ServerRunner {
             window_id,
             WindowState { window, client, last_buffer: None, active_claim: None },
         );
+        // The initial widget needs a settle even when nobody handles WindowOpened.
+        self.written_to.insert(window_id);
         self.deliver_addressed(window_id, &AnyEvent::new_in::<WindowOpened>(window_id, ()));
 
         Ok(window_id)
@@ -1836,6 +1836,7 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
     use ropey::Rope;
+    use tokio::net::UnixListener;
 
     use super::*;
 
@@ -3616,6 +3617,18 @@ mod tests {
     impl Event for Knock {
         type Scope = InWindow;
         type Payload = ();
+    }
+
+    #[tokio::test]
+    async fn a_new_window_settles_for_its_first_frame_without_open_handlers() {
+        let (mut runner, _dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("client");
+        let _listener = UnixListener::bind(&socket).expect("callback socket");
+        let window_id = runner.handle_init(80, 24, socket, None).await.expect("open");
+
+        assert!(runner.settled.contains(&window_id));
+        assert_eq!(runner.settle_written(), HashSet::from([window_id]));
     }
 
     #[tokio::test]

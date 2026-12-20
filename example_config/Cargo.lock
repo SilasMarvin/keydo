@@ -2929,6 +2929,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "keydo_core",
+ "miniz_oxide",
 ]
 
 [[package]]
