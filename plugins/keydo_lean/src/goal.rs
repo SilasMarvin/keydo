@@ -1,5 +1,10 @@
-//! The goals at the cursor, in a panel docked to the right of each window showing a Lean file:
+//! The goals at the cursor, in a sidebar docked to the right of each window showing a Lean file:
 //! what is left to prove there, and the type the term there is expected to have.
+//!
+//! [`ToggleGoals`] puts the sidebar away in every window for the rest of the session, a window
+//! opened meanwhile included, and brings it back; [`LeanPlugin::auto_open`] starts it put away.
+//! It stays docked where there is nothing to prove, so moving in and out of a proof never shifts
+//! the text.
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
@@ -12,12 +17,17 @@ use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::style::Modifier;
+use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::plugin::deps::ratatui::text::Line;
+use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_action;
 use keydo_core::transaction::Assoc;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::tui::markdown::FenceHighlighter;
 use keydo_core::tui::markdown::Header;
 use keydo_core::tui::popup::MarkdownPanel;
+use keydo_core::tui::popup::PanelFrame;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
@@ -39,6 +49,10 @@ use crate::LeanPlugin;
 const GOALS: &str = "keydo_lean.goals";
 /// The same for the expected type.
 const EXPECTED: &str = "keydo_lean.expected";
+/// What the panel says where the server has nothing to show.
+const NOTHING: &str = "Nothing to prove here.";
+/// What the panel is drawn in, docked to the right of the text.
+const FRAME: PanelFrame = PanelFrame::LeftRule;
 /// Where the panel sits among a window's docked widgets.
 const DOCK_PRIORITY: u8 = 50;
 
@@ -129,9 +143,6 @@ fn markdown(goals: &Outcome, expected: &Outcome) -> String {
         }
         Outcome::Failed(why) => parts.push(format!("*No expected type: {why}*")),
     }
-    if parts.is_empty() {
-        return "*Nothing to prove here.*".into();
-    }
     parts.join("\n\n")
 }
 
@@ -141,8 +152,13 @@ impl Renderable for GoalPanel {
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let theme = ctx.runtime().theme();
         let highlight = FenceHighlighter::new(ctx.runtime().languages(), theme);
-        MarkdownPanel::new(Header::Absent, &self.markdown)
-            .render(area, buf, theme, &highlight, None);
+        let panel = MarkdownPanel::new(Header::Absent, &self.markdown).frame(FRAME).code_indent(0);
+        panel.render(area, buf, theme, &highlight, None);
+        if panel.is_empty() {
+            let dim =
+                theme.try_get("ui.text.muted").unwrap_or(Style::new().add_modifier(Modifier::DIM));
+            Line::styled(NOTHING, dim).render(FRAME.inner(area), buf);
+        }
     }
 }
 
@@ -151,7 +167,8 @@ pub struct ToggleGoals;
 impl Action for ToggleGoals {
     const ID: &'static str = "keydo_lean.toggle_goals";
     const TITLE: &'static str = "Toggle Goals";
-    const DESCRIPTION: &'static str = "Show or put away the goals at the cursor in a Lean file.";
+    const DESCRIPTION: &'static str =
+        "Show or put away the goals sidebar in every window showing a Lean file.";
     const CATEGORY: &'static str = "Lean";
     type Params = ();
     type Target = PluginTarget<LeanPlugin>;
@@ -165,11 +182,12 @@ impl LeanPlugin {
         change: &SelectionChange,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
+        self.windows.insert(ctx.window_id());
         if !self.is_lean(change.buffer_id, ctx.read_only()) {
             self.put_away(ctx);
             return Ok(());
         }
-        if self.hidden.contains(&ctx.window_id()) {
+        if self.hidden {
             return Ok(());
         }
         let Some(buffer) = ctx.buffers().get(change.buffer_id) else { return Ok(()) };
@@ -177,20 +195,29 @@ impl LeanPlugin {
         self.ask_goals((change.buffer_id, change.version, cursor), ctx)
     }
 
+    /// Puts the panel away in every window, or brings it back in each showing a Lean file.
     pub(crate) fn toggle_goals(
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        if !self.hidden.remove(&ctx.window_id()) {
-            self.hidden.insert(ctx.window_id());
-            self.put_away(ctx);
-            return Ok(());
+        self.hidden = !self.hidden;
+        self.windows.insert(ctx.window_id());
+        let windows: Vec<WindowId> = self.windows.iter().copied().collect();
+        for window_id in windows {
+            let Some(mut window) = ctx.window_by_id_mut(window_id) else { continue };
+            if self.hidden {
+                self.put_away(&mut window);
+                continue;
+            }
+            match cursor_of(window.read_only()) {
+                Some(at) if self.is_lean(at.0, window.read_only()) => {
+                    self.ask_goals(at, &mut window)?;
+                }
+                _ => {}
+            }
         }
-        match cursor_of(ctx.read_only()) {
-            Some(at) if self.is_lean(at.0, ctx.read_only()) => self.ask_goals(at, ctx),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
     /// Docks the window's panel if it has none, and asks about `at`.
@@ -388,7 +415,7 @@ mod tests {
 
         panel.show(Question::Goals, Outcome::Nothing);
         panel.show(Question::Expected, Outcome::Nothing);
-        assert_eq!(panel.markdown, "*Nothing to prove here.*");
+        assert_eq!(panel.markdown, "", "drawn as one dim line");
     }
 
     #[test]

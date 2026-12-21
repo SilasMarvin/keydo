@@ -1,7 +1,7 @@
 //! Lean beyond what any language server gives: the goals at the cursor, which lines the server
 //! is still checking, and restarting a file whose imports changed.
 //!
-//! Both come from the server named `lean` in `languages.toml`, through `keydo_lsp`.
+//! All of it comes from the server named `lean` in `languages.toml`, through `keydo_lsp`.
 
 pub mod goal;
 pub mod progress;
@@ -42,8 +42,10 @@ pub struct LeanPlugin {
     goal_width: u16,
     /// Each window's goal panel, while it shows a Lean file.
     panels: HashMap<WindowId, Handle<GoalPanel>>,
-    /// Windows whose goal panel the user put away.
-    hidden: HashSet<WindowId>,
+    /// Whether the goal panel is put away in every window, until toggled back.
+    hidden: bool,
+    /// Windows a cursor has moved in, which showing the panel again reaches.
+    windows: HashSet<WindowId>,
     /// Where each window last asked for goals.
     asked: HashMap<WindowId, At>,
 }
@@ -55,7 +57,8 @@ impl LeanPlugin {
             language: "lean".into(),
             goal_width: 50,
             panels: HashMap::new(),
-            hidden: HashSet::new(),
+            hidden: false,
+            windows: HashSet::new(),
             asked: HashMap::new(),
         }
     }
@@ -72,9 +75,16 @@ impl LeanPlugin {
         self
     }
 
+    /// Whether the goal panel opens by itself in a window showing a Lean file; when `false`, it
+    /// stays put away until [`ToggleGoals`](crate::goal::ToggleGoals).
+    pub fn auto_open(mut self, open: bool) -> Self {
+        self.hidden = !open;
+        self
+    }
+
     fn on_window_closed(&mut self, window_id: &WindowId) {
         self.panels.remove(window_id);
-        self.hidden.remove(window_id);
+        self.windows.remove(window_id);
         self.asked.remove(window_id);
     }
 
@@ -410,5 +420,74 @@ mod tests {
             [Arc::new(Reopen { server: "lean".into(), buffer_ids: vec![fixture.buffer_id()] })]
         );
         assert_eq!(asked, 2, "goals and expected type, asked after the reopen");
+    }
+
+    /// The goal panel's rows, from its rule to the window's right edge, less trailing spaces.
+    fn panel_rows(fixture: &mut Fixture, width: u16) -> Vec<String> {
+        let from = usize::from(width - 30);
+        fixture
+            .stage
+            .draw()
+            .iter()
+            .map(|row| row.chars().skip(from).collect::<String>().trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_panel_is_a_ruled_off_sidebar_whose_long_goals_wrap_at_spaces() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.stage.resize(70, 7);
+        fixture.move_to(25);
+
+        let nothing = panel_rows(&mut fixture, 70);
+        assert_eq!(nothing[0], "│ Nothing to prove here.");
+        assert!(nothing[1..].iter().all(|row| row == "│"), "{nothing:#?}");
+
+        let goals = "```lean\nn b : Nat\n⊢ n + 1 + b + 2 * n = b + (n + 1) + 2 * n\n```";
+        fixture.answer("keydo_lean.goals", 25, json!({ "rendered": goals }));
+        assert_eq!(
+            panel_rows(&mut fixture, 70),
+            [
+                "│ Goals",
+                "│",
+                "│ n b : Nat",
+                "│ ⊢ n + 1 + b + 2 * n = b +",
+                "│   (n + 1) + 2 * n",
+                "│",
+                "│",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_panel_put_away_stays_away_until_toggled_back() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.move_to(25);
+        let _first = fixture.asked();
+        let plugin = fixture.plugged.plugin();
+
+        fixture.stage.handle(|ctx| plugin.toggle_goals(&(), ctx)).expect("toggled");
+        assert!(!fixture.drawn().contains("Nothing to prove"), "put away");
+        fixture.move_to(3);
+        assert!(fixture.asked().is_empty() && !fixture.drawn().contains("Nothing to prove"));
+
+        let plugin = fixture.plugged.plugin();
+        fixture.stage.handle(|ctx| plugin.toggle_goals(&(), ctx)).expect("toggled");
+        assert_eq!(fixture.asked().len(), 2, "asked about the editor's cursor");
+        assert!(fixture.drawn().contains("Nothing to prove"));
+    }
+
+    #[test]
+    fn a_panel_not_opened_by_itself_waits_for_the_toggle() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        let plugin = fixture.plugged.plugin();
+        *plugin = std::mem::take(plugin).auto_open(false);
+
+        fixture.move_to(25);
+        assert!(fixture.asked().is_empty() && !fixture.drawn().contains("Nothing to prove"));
+
+        let plugin = fixture.plugged.plugin();
+        fixture.stage.handle(|ctx| plugin.toggle_goals(&(), ctx)).expect("toggled");
+        assert!(fixture.drawn().contains("Nothing to prove"));
     }
 }
