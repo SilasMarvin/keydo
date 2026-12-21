@@ -23,7 +23,9 @@ pub struct PreparedEdit {
 }
 
 impl PreparedEdit {
-    pub(crate) fn new(transaction: Transaction, base_epoch: u64) -> Self {
+    /// An edit of `transaction`, measured against the buffer at `base_epoch`, that is not typed
+    /// text: its own undo step.
+    pub fn new(transaction: Transaction, base_epoch: u64) -> Self {
         Self { transaction, base_epoch, history_coalescing: false, typed_in: None }
     }
 

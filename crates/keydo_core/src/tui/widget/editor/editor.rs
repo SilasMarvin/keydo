@@ -184,9 +184,9 @@ impl Editor {
         self.apply_prepared_edit(&prepared, runtime)
     }
 
-    /// Apply a text edit that was planned against a specific buffer epoch.
-    /// Returns `false` when the transaction is empty, the buffer has since
-    /// changed (the edit is stale), or the transaction does not fit the rope.
+    /// Applies `edit` only to the buffer it was measured against: `false`, with nothing changed,
+    /// when the buffer's epoch has moved past `base_epoch` (the edit is stale), the transaction is
+    /// empty, or it does not fit the rope.
     pub fn apply_prepared_edit(&mut self, edit: &PreparedEdit, runtime: &GlobalRuntime) -> bool {
         let txn = &edit.transaction;
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
@@ -1057,6 +1057,24 @@ mod tests {
         assert_eq!(rope(&left).to_string(), "zb");
         assert_eq!(left.document.buffer.read().history.current_revision(), history_before);
         assert_eq!(left.document.selection().primary().cursor(rope(&left).slice(..)), 1);
+    }
+
+    #[test]
+    fn a_prepared_edit_at_the_current_epoch_goes_in_untyped_as_its_own_step() {
+        let (mut editor, _) = editor_pair_with("ab");
+        let typed = insert_txn(&rope(&editor), &Selection::point(2), "c");
+        assert!(apply(&mut editor, typed));
+        announced(&editor);
+
+        let edit = PreparedEdit::new(
+            insert_txn(&rope(&editor), &Selection::point(3), "d"),
+            editor.document.buffer.read().history.mutation_epoch(),
+        );
+
+        assert!(editor.apply_prepared_edit(&edit, test_runtime()));
+        assert_eq!(announced(&editor)[0].typed_in, None);
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "abc");
     }
 
     #[test]
