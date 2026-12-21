@@ -63,6 +63,7 @@ use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::handle::Handle;
+use keydo_core_actions::CoreActionsPlugin;
 use ropey::Rope;
 use serde_json::Value;
 
@@ -1001,7 +1002,7 @@ pub fn diagnostic_counts(ctx: Ctx<'_, InWindow>) -> Counts {
 }
 
 impl Plugin for LspPlugin {
-    type Requires = ();
+    type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         self.config = Config::load()?;

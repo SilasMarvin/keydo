@@ -30,6 +30,7 @@ use keydo_core::extensions::Extensible;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::EditorNormal;
 
 // ── Public surface (used by editor configs and later phases) ────────────────
@@ -320,7 +321,7 @@ pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
 }
 
 impl Plugin for GitPlugin {
-    type Requires = ();
+    type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<BufferFocused>().call(Self::refresh);

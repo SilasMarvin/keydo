@@ -9,6 +9,7 @@ use keydo::LoggingConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
 use keydo_jump_list::JumpListPlugin;
@@ -30,6 +31,7 @@ fn plugin_registers_and_builds() {
     let builder = builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
     let builder = builder.add_plugin(LspPlugin::new()).expect("language server registers");
     let builder = builder.add_plugin(JumpListPlugin).expect("jump list registers");
+    let builder = builder.add_plugin(CoreActionsPlugin::new()).expect("core actions register");
 
     let _ = builder.build().expect("builder finalizes successfully");
 }
