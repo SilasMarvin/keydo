@@ -17,6 +17,8 @@ pub use cursor::PrimaryCursor;
 pub use pending_keys::KeyOutcome;
 pub use pending_keys::PendingKeysSnapshot;
 pub use window::FocusId;
+pub use window::ModeChange;
+pub use window::ModeChanged;
 pub use window::OriginContext;
 pub use window::Window;
 pub use window::WindowClosed;

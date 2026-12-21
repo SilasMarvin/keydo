@@ -1,0 +1,16 @@
+[package]
+name = "keydo_unicode_input"
+edition = "2024"
+version = "0.0.1"
+license = "MPL-2.0 AND Apache-2.0"
+
+[dependencies]
+anyhow = "1.0.100"
+keydo_core = { path = "../../crates/keydo_core" }
+ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+serde = "1.0.228"
+serde_json = "1.0.145"
+tracing = "0.1.43"
+
+[dev-dependencies]
+keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }

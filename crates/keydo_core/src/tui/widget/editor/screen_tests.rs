@@ -1561,3 +1561,46 @@ fn an_attached_float_reads_its_host_in_the_mode_it_is_in_now() {
     assert_ne!(now, first);
     assert_eq!(now, ModeId::of::<PushedOverEditor>());
 }
+
+/// Records the window of every document it is asked to lay out or decorate.
+#[derive(Clone, Default)]
+struct SeesWindow(Arc<Mutex<Vec<crate::window::WindowId>>>);
+
+impl LayoutProvider for SeesWindow {
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &TextFormat,
+        _: &mut LayoutSink,
+    ) {
+        self.0.lock().push(doc.window);
+    }
+}
+
+impl DecorationProvider for SeesWindow {
+    fn decorate(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &Visible,
+        _: &mut DecorationSink,
+    ) {
+        self.0.lock().push(doc.window);
+    }
+}
+
+#[test]
+fn providers_are_told_the_window_the_document_is_drawn_in() {
+    let mut screen = Screen::new("text\n", EditorConfig::default(), (20, 5));
+    let seen = SeesWindow::default();
+    screen.env().layouts().register(Box::new(seen.clone()));
+    screen.env().decorations().register(Box::new(seen.clone()));
+
+    screen.draw();
+
+    let window = screen.stage.window().id();
+    let seen = seen.0.lock();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|it| *it == window), "{seen:?} drawn in {window}");
+}

@@ -380,7 +380,7 @@ mod tests {
             },
         );
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
 
         let line = line_chars(rope.slice(..), 0).expect("the only line");
 
@@ -429,7 +429,7 @@ mod layout_tests {
             tree.insert(*range, diagnostic.clone());
         }
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, cursor);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, cursor, 1);
         let format = TextFormat { viewport_width: width, ..TextFormat::default() };
         let mut sink = LayoutSink::default();
         providing(EditorConfig::default(), |ctx| {
@@ -531,7 +531,7 @@ mod layout_tests {
         tree.insert(Range { start: 3, end: 6 }, diagnostic(Severity::Hint, "the hint"));
         let mut sink = DecorationSink::default();
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
         let visible = Visible::for_test(0..1, None);
 
         providing(EditorConfig::default(), |ctx| {

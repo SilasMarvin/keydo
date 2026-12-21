@@ -198,6 +198,30 @@ impl Event for WindowOpened {
     type Scope = InWindow;
 }
 
+/// A widget's mode changed, carried by [`ModeChanged`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModeChange {
+    pub window: WindowId,
+    pub widget: WidgetId,
+    pub from: ModeId,
+    pub to: ModeId,
+}
+
+impl ModeChange {
+    pub fn new(window: WindowId, widget: WidgetId, from: ModeId, to: ModeId) -> Self {
+        Self { window, widget, from, to }
+    }
+}
+
+/// A widget's current mode changed by a set, push or pop; never fired for one that stays the same.
+pub struct ModeChanged;
+
+impl Event for ModeChanged {
+    type Payload = ModeChange;
+    type Scope = InWindow;
+}
+
 pub struct WindowClosed;
 
 impl Event for WindowClosed {
@@ -537,7 +561,6 @@ impl Window {
         &mut self,
         ops: Vec<WindowOp>,
         env: &RuntimeEnv,
-        dispatch: &DispatchBus,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
         for op in ops {
@@ -639,7 +662,7 @@ impl Window {
                 WindowOp::SetActiveBuffer { handle } => {
                     let buffer_id = handle.id();
                     let buffer = env.buffers.get_from_handle(&handle);
-                    if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, env) {
+                    if let Err(err) = self.set_active_buffer(buffer, handle, env) {
                         tracing::error!("Failed to set active buffer: {err:#}");
                         if error.is_none() {
                             error = Some(WindowCommandError::SetActiveBuffer {
@@ -653,8 +676,8 @@ impl Window {
                 WindowOp::SetActiveBufferWithSelection { handle, selection } => {
                     let buffer_id = handle.id();
                     let buffer = env.buffers.get_from_handle(&handle);
-                    if let Err(err) = self
-                        .set_active_buffer_with_selection(buffer, handle, selection, dispatch, env)
+                    if let Err(err) =
+                        self.set_active_buffer_with_selection(buffer, handle, selection, env)
                     {
                         tracing::error!("Failed to set active buffer with selection: {err:#}");
                         if error.is_none() {
@@ -1279,10 +1302,9 @@ impl Window {
         &mut self,
         buffer: SharedBuffer,
         handle: BufferHandle,
-        dispatch: &DispatchBus,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
-        self.set_active_buffer_inner(buffer, handle, None, dispatch, env)
+        self.set_active_buffer_inner(buffer, handle, None, env)
     }
 
     pub(crate) fn set_active_buffer_with_selection(
@@ -1290,10 +1312,9 @@ impl Window {
         buffer: SharedBuffer,
         handle: BufferHandle,
         selection: crate::selection::Selection,
-        dispatch: &DispatchBus,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
-        self.set_active_buffer_inner(buffer, handle, Some(selection), dispatch, env)
+        self.set_active_buffer_inner(buffer, handle, Some(selection), env)
     }
 
     fn set_active_buffer_inner(
@@ -1301,7 +1322,6 @@ impl Window {
         buffer: SharedBuffer,
         handle: BufferHandle,
         selection: Option<crate::selection::Selection>,
-        dispatch: &DispatchBus,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
@@ -1332,10 +1352,11 @@ impl Window {
         if same_buffer {
             return Ok(());
         }
+        let dispatch = DispatchBus::new(self.dispatch_sink.clone());
         if let Some(previous) = previous {
-            dispatch.dispatch_event::<BufferUnfocused>(previous);
+            dispatch.dispatch_event_in::<BufferUnfocused>(self.id, previous);
         }
-        dispatch.dispatch_event::<BufferFocused>(buffer_id);
+        dispatch.dispatch_event_in::<BufferFocused>(self.id, buffer_id);
         Ok(())
     }
 
@@ -1395,8 +1416,10 @@ impl Window {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
+        let from = entry.modes_mut().current();
         entry.modes_mut().push(mode);
         self.prune_attachments();
+        self.announce_mode(focus_id, from, mode);
         Ok(())
     }
 
@@ -1404,6 +1427,7 @@ impl Window {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
+        let from = entry.modes_mut().current();
         entry.modes_mut().set(mode);
         // A set leaves every mode the host was in, even one it sets again.
         while let Some(index) = self.attachments.iter().position(|attached| {
@@ -1412,6 +1436,7 @@ impl Window {
             self.retire(index);
         }
         self.prune_attachments();
+        self.announce_mode(focus_id, from, mode);
         Ok(())
     }
 
@@ -1419,9 +1444,21 @@ impl Window {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
+        let from = entry.modes_mut().current();
         let popped = entry.modes_mut().pop();
+        let to = entry.modes_mut().current();
         self.prune_attachments();
+        self.announce_mode(focus_id, from, to);
         Ok(popped)
+    }
+
+    fn announce_mode(&self, focus_id: FocusId, from: ModeId, to: ModeId) {
+        if from == to {
+            return;
+        }
+        let change = ModeChange::new(self.id, focus_id.widget_id(), from, to);
+        DispatchBus::new(self.dispatch_sink.clone())
+            .dispatch_event_in::<ModeChanged>(self.id, change);
     }
 
     /// Resolve which focus target should receive `input`. A mouse-down moves
@@ -1819,15 +1856,10 @@ mod tests {
     register_mode!(Widget2Mode);
 
     /// Stands in for the runtime, which is what applies a handler's queued writes.
-    fn apply_own(
-        window: &mut Window,
-        ops: Vec<(WindowId, WindowOp)>,
-        env: &RuntimeEnv,
-        dispatch: &DispatchBus,
-    ) {
+    fn apply_own(window: &mut Window, ops: Vec<(WindowId, WindowOp)>, env: &RuntimeEnv) {
         assert!(ops.iter().all(|(id, _)| *id == window.id), "every op is for this window");
         let own = ops.into_iter().map(|(_, op)| op).collect();
-        window.apply_window_ops(own, env, dispatch).expect("ops applied");
+        window.apply_window_ops(own, env).expect("ops applied");
     }
 
     /// No other windows in a unit test.
@@ -2700,8 +2732,7 @@ mod tests {
     }
 
     fn apply(window: &mut Window, op: WindowOp) {
-        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        window.apply_window_ops(vec![op], test_env(), &dispatch).expect("op applies");
+        window.apply_window_ops(vec![op], test_env()).expect("op applies");
     }
 
     fn click_at(column: u16, row: u16) -> TerminalInput {
@@ -3054,6 +3085,62 @@ mod tests {
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
 
+    fn recorded_window() -> (Window, Arc<crate::test::runtime::Recorder>) {
+        let recorder = Arc::new(crate::test::runtime::Recorder::default());
+        let window = Window::new(
+            100,
+            40,
+            FocusEntry::new::<OtherWidgetMode>(OtherWidget),
+            recorder.clone(),
+            None,
+            None,
+            test_env(),
+        );
+        (window, recorder)
+    }
+
+    #[test]
+    fn a_push_a_set_and_a_pop_each_announce_the_mode_they_leave_and_enter() {
+        let (mut window, recorder) = recorded_window();
+        let focus_id = window.main_focus_id();
+        let (base, alt) =
+            (ModeId::new(OTHER_WIDGET_MODE_ID), ModeId::new(OTHER_WIDGET_ALT_MODE_ID));
+
+        window.push_mode_for(focus_id, alt).unwrap();
+        window.pop_mode_for(focus_id).unwrap();
+        window.set_mode_for(focus_id, alt).unwrap();
+
+        let change = |from, to| ModeChange::new(window.id, focus_id.widget_id(), from, to);
+        let announced = recorder.take_events::<ModeChanged>();
+        assert_eq!(announced, [change(base, alt), change(alt, base), change(base, alt)]);
+    }
+
+    #[test]
+    fn a_mode_change_is_announced_in_its_window() {
+        let (mut window, recorder) = recorded_window();
+        let focus_id = window.main_focus_id();
+
+        window.push_mode_for(focus_id, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+
+        let events = recorder.take();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].window(), Some(window.id));
+    }
+
+    #[test]
+    fn a_transition_that_leaves_the_mode_as_it_was_announces_nothing() {
+        let (mut window, recorder) = recorded_window();
+        let focus_id = window.main_focus_id();
+        let base = ModeId::new(OTHER_WIDGET_MODE_ID);
+
+        window.set_mode_for(focus_id, base).unwrap();
+        window.push_mode_for(focus_id, base).unwrap();
+        window.pop_mode_for(focus_id).unwrap();
+        window.pop_mode_for(focus_id).unwrap();
+
+        assert!(recorder.take_events::<ModeChanged>().is_empty());
+    }
+
     #[test]
     fn pop_mode_at_base_returns_none() {
         let mut window = make_window();
@@ -3161,7 +3248,7 @@ mod tests {
         let (dispatched, ops) =
             window.dispatch_widget_event(&event, &CtxFactory::new(env, &dispatch, &NoWindows));
         assert!(dispatched.expect("no handler failed"), "the main widget took the key");
-        apply_own(&mut window, ops, env, &dispatch);
+        apply_own(&mut window, ops, env);
         assert_eq!(counters(&window), 1, "the input handler's op applied");
     }
 
@@ -3182,7 +3269,7 @@ mod tests {
             window.dispatch_widget_event(&event, &CtxFactory::new(env, &dispatch, &NoWindows));
         let Err(err) = dispatched else { panic!("the listener failed") };
         assert!(matches!(err, WindowEventDispatchError::Listener { .. }), "and is reported: {err}");
-        apply_own(&mut window, ops, env, &dispatch);
+        apply_own(&mut window, ops, env);
         assert_eq!(counters(&window), 1, "but the queued op still applied");
     }
 
@@ -3240,8 +3327,7 @@ mod tests {
         assert_eq!(ops.len(), 1, "one queued write");
         assert_eq!(ops[0].0, window_id, "tagged with the window it is for");
 
-        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        apply_own(&mut window, ops, env, &dispatch);
+        apply_own(&mut window, ops, env);
         assert_eq!(counters(&window), 1, "and it landed there");
     }
 
@@ -3338,8 +3424,7 @@ mod tests {
             crate::context::buffers::open_buffer_from_url_at(ctx, url, Some(line), None)
         });
         let ops = ops.into_iter().filter(|(id, _)| *id == window.id).map(|(_, op)| op).collect();
-        let quiet = DispatchBus::new(Arc::new(NoopDispatchSink));
-        window.apply_window_ops(ops, env, &quiet).expect("ops apply");
+        window.apply_window_ops(ops, env).expect("ops apply");
         opened.expect("opened")
     }
 

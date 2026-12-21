@@ -874,8 +874,7 @@ pub mod runtime {
         fn apply(&mut self, ops: Vec<(WindowId, WindowOp)>) {
             let id = self.window.id;
             let ops = ops.into_iter().filter(|(window, _)| *window == id).map(|(_, op)| op);
-            if let Err(err) = self.window.apply_window_ops(ops.collect(), &self.env, &self.dispatch)
-            {
+            if let Err(err) = self.window.apply_window_ops(ops.collect(), &self.env) {
                 tracing::error!("window op failed: {err}");
             }
         }
@@ -886,7 +885,11 @@ pub mod runtime {
         use ropey::Rope;
 
         use super::*;
+        use crate::buffer::BufferId;
         use crate::buffer::core::BufferSource;
+        use crate::buffer::events::BufferFocused;
+        use crate::buffer::events::BufferUnfocused;
+        use crate::plugin::registrar::PluginRegistrar;
         use crate::selection::Selection;
         use crate::transaction::Transaction;
         use crate::tui::widget::editor::Editor;
@@ -921,6 +924,61 @@ pub mod runtime {
             let announced =
                 recorder.take().iter().filter(|event| event.payload.is::<BufferEdit>()).count();
             assert_eq!(announced, 1, "and announced as the runner announces it");
+        }
+
+        /// Records the window each focus change reached it in.
+        #[derive(Default)]
+        struct FocusWatcher {
+            heard: Vec<(&'static str, BufferId, WindowId)>,
+        }
+
+        impl Plugin for FocusWatcher {
+            type Requires = ();
+
+            fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+                registrar.on::<BufferFocused>().call(|watcher, buffer, ctx| {
+                    watcher.heard.push(("focused", *buffer, ctx.window_id()));
+                    Ok(())
+                });
+                registrar.on::<BufferUnfocused>().call(|watcher, buffer, ctx| {
+                    watcher.heard.push(("unfocused", *buffer, ctx.window_id()));
+                    Ok(())
+                });
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn showing_another_buffer_tells_that_windows_handlers_which_left_and_which_came() {
+            let buffer = Buffer::from_rope_with_source(
+                BufferSource::Memory { name: "first".into() },
+                Rope::from_str("one\n"),
+                None,
+            );
+            let recorder = Arc::new(Recorder::default());
+            let mut stage = Stage::new(env(EditorConfig::default()), buffer, recorder.clone());
+            let mut watcher = Plugged::new(FocusWatcher::default(), stage.env());
+            let first = stage.buffer().id();
+            let second = stage.env().buffers().insert(Buffer::from_rope_with_source(
+                BufferSource::Memory { name: "second".into() },
+                Rope::from_str("two\n"),
+                None,
+            ));
+            let second_id = second.id();
+            recorder.take();
+
+            stage.handle(|ctx| ctx.set_active_buffer(second));
+            for event in recorder.take() {
+                if event.is::<BufferFocused>() || event.is::<BufferUnfocused>() {
+                    stage.deliver_event(&mut watcher, event);
+                }
+            }
+
+            let window = stage.window().id();
+            assert_eq!(
+                watcher.plugin().heard,
+                [("unfocused", first, window), ("focused", second_id, window)]
+            );
         }
 
         #[test]
