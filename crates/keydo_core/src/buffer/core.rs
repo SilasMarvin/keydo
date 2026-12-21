@@ -618,8 +618,8 @@ impl Buffer {
         self.check(txn, base_epoch)?;
         ensure!(self.amendable(selections.window, &selections.before).is_some(), NotAmendableSnafu);
         let pre_edit_rope = self.rope.clone();
-        self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
-        self.history.amend_current(txn, &pre_edit_rope, selections.after);
+        let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
+        self.history.amend_current(txn, &pre_edit_rope, selections.after, salvage);
         self.record_edit(txn.changes().clone(), Some(selections.window), None);
         Ok(self.history.mutation_epoch())
     }

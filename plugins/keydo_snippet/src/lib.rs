@@ -86,6 +86,7 @@ impl Snippet {
             text: String::new(),
             chars: 0,
             landed: Vec::new(),
+            line_start: None,
             filling: Vec::new(),
             visited: 0,
         };
@@ -134,6 +135,9 @@ struct Expanding<'a, 's> {
     /// `text`'s length in chars.
     chars: usize,
     landed: Vec<(u32, Range)>,
+    /// Where the line being written starts in `text`, while all it has after the line's own
+    /// indentation is whitespace; `None` on the first line, which follows the cursor.
+    line_start: Option<usize>,
     /// The tabstops being filled in, so a placeholder that names its own tabstop stops there.
     filling: Vec<u32>,
     visited: usize,
@@ -177,23 +181,41 @@ impl<'s> Expanding<'_, 's> {
         let mut first = true;
         while let Some(line) = lines.next() {
             // A server's own `\r\n` goes in as the buffer's line ending.
-            let line =
+            let mut line =
                 if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
-            let mut line = line;
             if !mem::take(&mut first) {
-                // The snippet's own indentation goes in after the line's, in the buffer's style.
-                let mut indent = Tendril::from(self.indent);
-                let prefix = RopeSlice::from(self.indent);
-                let replaced =
-                    self.indentation.normalize(prefix, RopeSlice::from(line), &mut indent);
-                line = &line[line.char_indices().nth(replaced).map_or(line.len(), |(at, _)| at)..];
-                self.text.push_str(self.line_ending);
-                self.text.push_str(&indent);
-                self.chars += self.line_ending.chars().count() + indent.chars().count();
+                self.push_raw(self.line_ending);
+                self.push_raw(self.indent);
+                self.line_start = Some(self.text.len());
             }
-            self.text.push_str(line);
-            self.chars += line.chars().count();
+            if let Some(line_start) = self.line_start {
+                line = self.push_indentation(line_start, line);
+            }
+            self.push_raw(line);
         }
+    }
+
+    /// Puts in the leading whitespace of `line`, which starts the snippet's own indentation of
+    /// the line begun at byte `line_start`, in the buffer's style, and returns the rest. A tab
+    /// is one level. Once the line has more than whitespace, its indentation is done.
+    fn push_indentation<'l>(&mut self, line_start: usize, line: &'l str) -> &'l str {
+        let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let levels = line[..leading].replace('\t', self.indentation.unit());
+        let spaces = levels.replace('\t', &" ".repeat(self.indentation.tab_width()));
+        let mut indent = Tendril::new();
+        let prefix = RopeSlice::from(&self.text[line_start..]);
+        self.indentation.normalize(prefix, RopeSlice::from(spaces.as_str()), &mut indent);
+        self.push_raw(&indent);
+        let rest = &line[leading..];
+        if !rest.is_empty() {
+            self.line_start = None;
+        }
+        rest
+    }
+
+    fn push_raw(&mut self, text: &str) {
+        self.text.push_str(text);
+        self.chars += text.chars().count();
     }
 }
 

@@ -39,8 +39,10 @@ fn editor(language: Option<&str>, text: &str) -> Option<Editor> {
         builder = builder.with_language(id).with_languages(languages);
     }
     let buffer = builder.build().expect("a memory buffer builds");
-    if language.is_some() && buffer.language().and_then(|state| state.syntax.as_ref()).is_none() {
-        eprintln!("skipping: the grammar isn't built; `kdc --setup` builds it");
+    if let Some(language) = language
+        && buffer.language().and_then(|state| state.syntax.as_ref()).is_none()
+    {
+        crate::indent::skip_without_grammar(language);
         return None;
     }
     let mut editor = Editor::new(
@@ -206,6 +208,32 @@ fn an_edit_no_window_made_is_not_amended() {
     };
     assert!(!editor.amend_last_edit(txn, runtime()));
     assert!(!editor.restore_indent(runtime()));
+}
+
+#[test]
+fn undoing_an_amended_edit_brings_back_marks_the_amendment_deleted() {
+    struct Spans;
+
+    impl crate::mark::MarkNamespace for Spans {
+        const NAME: &'static str = "test.spans";
+        type Payload = ();
+    }
+
+    let Some(mut editor) = editor(None, "|abcd\n") else { return };
+    input(&mut editor, TextIntent::Insert("x".into()));
+    let cd = keydo_stdx::range::Range { start: 3, end: 5 };
+    let mark = editor.document.buffer.write().marks.get_mut::<Spans>().insert(cd, ());
+    let txn = {
+        let buffer = editor.document.buffer.read();
+        Transaction::change(&buffer.rope, [(3, 5, None)].into_iter())
+    };
+    assert!(editor.amend_last_edit(txn, runtime()));
+
+    assert!(editor.undo(runtime()));
+    let buffer = editor.document.buffer.read();
+    assert_eq!(buffer.rope.to_string(), "abcd\n");
+    let range = buffer.marks.resolve(mark).expect("the mark lives").range;
+    assert_eq!(range, keydo_stdx::range::Range { start: 2, end: 4 }, "back over `cd`");
 }
 
 #[test]

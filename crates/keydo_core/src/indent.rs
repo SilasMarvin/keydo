@@ -310,7 +310,7 @@ impl<'a> IndentContext<'a> {
         fallback_line: usize,
     ) -> String {
         if self.heuristic != IndentHeuristic::Simple
-            && let Some((syntax, query)) = self.query()
+            && let Some((syntax, query)) = self.query_at(pos)
             && let Some(indent) = engine::treesitter_indent_for_pos(
                 query,
                 syntax,
@@ -369,8 +369,8 @@ impl<'a> IndentContext<'a> {
     /// buffer's language has no indent query. A line inside a multi-line string or comment keeps
     /// its own.
     pub(crate) fn indent_for_line(&self, line: usize) -> Option<String> {
-        let (syntax, query) = self.query()?;
         let first = self.text.line(line).first_non_whitespace_char()?;
+        let (syntax, query) = self.query_at(self.text.line_to_char(line) + first)?;
         engine::treesitter_indent_for_pos(
             query,
             syntax,
@@ -402,7 +402,7 @@ impl<'a> IndentContext<'a> {
 
     /// Whether the token at `pos`, first on its line, closes an indent scope, like `}` or `else`.
     pub(crate) fn is_outdent_token_at(&self, pos: usize) -> bool {
-        self.query().is_some_and(|(syntax, query)| {
+        self.query_at(pos).is_some_and(|(syntax, query)| {
             let byte = self.text.char_to_byte(pos) as u32;
             engine::is_outdent_token_at(query, syntax, self.languages, self.text, byte)
         })
@@ -411,7 +411,7 @@ impl<'a> IndentContext<'a> {
     /// Whether `pos` is inside a string or comment that began on an earlier line, where leading
     /// whitespace is content rather than indentation.
     pub(crate) fn is_opaque_interior(&self, pos: usize) -> bool {
-        self.query().is_some_and(|(syntax, query)| {
+        self.query_at(pos).is_some_and(|(syntax, query)| {
             let byte = self.text.char_to_byte(pos) as u32;
             engine::is_opaque_interior(query, syntax, self.languages, self.text, byte)
         })
@@ -444,9 +444,14 @@ impl<'a> IndentContext<'a> {
         self.syntax?.is_comment_at(self.text, self.languages, byte)
     }
 
-    fn query(&self) -> Option<(&'a Syntax, &'a query::IndentQuery)> {
+    /// The indent query for `pos`: its innermost language's, so a Rust block in Markdown indents
+    /// even though Markdown has none, else the document's.
+    fn query_at(&self, pos: usize) -> Option<(&'a Syntax, &'a query::IndentQuery)> {
         let syntax = self.syntax?;
-        Some((syntax, self.languages.indent_query(syntax.root_language())?))
+        let byte = self.text.char_to_byte(pos) as u32;
+        let language = syntax.layer_language(syntax.layer_for_byte_range(byte, byte));
+        let query = self.languages.indent_query(language);
+        Some((syntax, query.or_else(|| self.languages.indent_query(syntax.root_language()))?))
     }
 }
 
@@ -575,6 +580,17 @@ pub(crate) fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
     } else {
         None
     }
+}
+
+/// Says a test is skipped because `what`'s grammar isn't built, or fails it when
+/// `KEYDO_REQUIRE_GRAMMARS` is set, as CI sets it, so a missing grammar cannot pass for success.
+#[cfg(test)]
+pub(crate) fn skip_without_grammar(what: &str) {
+    assert!(
+        std::env::var_os("KEYDO_REQUIRE_GRAMMARS").is_none(),
+        "the {what} grammar isn't built, and KEYDO_REQUIRE_GRAMMARS is set"
+    );
+    eprintln!("skipping: the {what} grammar isn't built; `kdc --setup` builds it");
 }
 
 #[cfg(test)]

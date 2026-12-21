@@ -1,6 +1,8 @@
 //! Checks the corpus in `tests/indent/`, one `<language>.<ext>` file per language, three ways:
 //! every line re-indents to the indentation it has, Enter at the end of a line indents the new
-//! line like the next one, and Enter at each caret indents as the caret says.
+//! line like the next one, and Enter at each caret indents as the caret says. Enter is checked
+//! under both heuristics that read the indent query, except at `eof` carets: their text stops
+//! mid-construct, as while typing, where only the hybrid heuristic is meant to be right.
 //!
 //! A caret line, written like a highlight test's assertion, is a `^` with only a comment leader
 //! before it, then the indent in columns and an optional `eof`. Enter at the caret gives a line
@@ -18,6 +20,7 @@ use ropey::Rope;
 use ropey::RopeSlice;
 
 use super::IndentContext;
+use super::IndentHeuristic;
 use super::TabWidth;
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
@@ -114,8 +117,13 @@ fn line_end(text: RopeSlice, line: usize) -> usize {
 }
 
 /// Checks one corpus file, or returns `None` when its language's grammar isn't built.
-fn check_file(languages: &LanguageRegistry, path: &Path) -> Option<Tally> {
-    let file = path.file_name().and_then(|s| s.to_str()).expect("a UTF-8 file name");
+fn check_file(
+    languages: &LanguageRegistry,
+    path: &Path,
+    indent_heuristic: IndentHeuristic,
+) -> Option<Tally> {
+    let name = path.file_name().and_then(|s| s.to_str()).expect("a UTF-8 file name");
+    let file = format!("{name} ({indent_heuristic:?})");
     let stem = path.file_stem().and_then(|s| s.to_str()).expect("a UTF-8 file name");
     let language = languages
         .language_for_name(stem)
@@ -124,7 +132,7 @@ fn check_file(languages: &LanguageRegistry, path: &Path) -> Option<Tally> {
     let comment_tokens = config.comment_tokens.clone();
     let tab_width = TabWidth::new(TAB_WIDTH as u8).expect("1 to 16");
     let indentation = EditorConfig::default().indentation.with_tab_width(tab_width);
-    let editor = EditorConfig { indentation, ..EditorConfig::default() };
+    let editor = EditorConfig { indentation, indent_heuristic, ..EditorConfig::default() };
     let corpus = Corpus { languages, language, editor };
 
     let mut source = String::new();
@@ -168,7 +176,9 @@ fn check_file(languages: &LanguageRegistry, path: &Path) -> Option<Tally> {
         (true, line_end(text, caret.line))
     };
 
-    for caret in &carets {
+    for caret in
+        carets.iter().filter(|caret| !caret.eof || indent_heuristic == IndentHeuristic::Hybrid)
+    {
         let (_, pos) = caret_pos(caret);
         let computed = if caret.eof {
             let prefix = text.slice(..line_end(text, caret.line)).to_string();
@@ -253,14 +263,15 @@ fn the_indent_corpus_indents_as_written() {
     let mut failures = Vec::new();
     for path in &paths {
         let file = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        match check_file(&languages, path) {
-            Some(tally) => {
-                eprintln!("{file}: {} checks, {} failed", tally.checked, tally.failures.len());
-                failures.extend(tally.failures);
+        for heuristic in [IndentHeuristic::TreeSitter, IndentHeuristic::Hybrid] {
+            match check_file(&languages, path, heuristic) {
+                Some(tally) => {
+                    let failed = tally.failures.len();
+                    eprintln!("{file} ({heuristic:?}): {} checks, {failed} failed", tally.checked);
+                    failures.extend(tally.failures);
+                }
+                None => crate::indent::skip_without_grammar(file),
             }
-            None => eprintln!(
-                "skipping {file}: its grammar isn't built; `kdc --setup` builds the grammars"
-            ),
         }
     }
     assert!(failures.is_empty(), "{} wrong indent(s):\n{}", failures.len(), failures.join("\n"));

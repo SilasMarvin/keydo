@@ -27,6 +27,7 @@ use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
+use keydo_core::Tendril;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
@@ -38,6 +39,7 @@ use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
+use keydo_core::indent::Indentation;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
@@ -449,8 +451,15 @@ pub(crate) fn typed_prefix(before: &str) -> String {
 ///
 /// A stale answer (`!fresh`) replaces up to the cursor, from the item's own start when it is on
 /// the name's line and not after it, else from the name's; only additional edits ending before
-/// that are kept.
-pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool, indent: &str) -> Vec<TextEdit> {
+/// that are kept. An item that asks to adjust its indentation has each of its lines after the
+/// first indented by `indent`, the cursor line's, then its own in the buffer's `indentation`.
+pub(crate) fn edits_for(
+    item: &Item,
+    name: Range,
+    fresh: bool,
+    indent: &str,
+    indentation: Indentation,
+) -> Vec<TextEdit> {
     let key = |at: Position| (at.line, at.character);
     let range = match item.range {
         Some(range) if fresh => range,
@@ -465,12 +474,32 @@ pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool, indent: &str) -> 
     let mut edits: Vec<TextEdit> =
         item.additional.iter().filter(|edit| fresh || untouched(edit)).cloned().collect();
     let new_text = if item.adjust_indentation && !item.snippet {
-        item.text.replace('\n', &format!("\n{indent}"))
+        adjust_indentation(&item.text, indent, indentation)
     } else {
         item.text.clone()
     };
     edits.push(TextEdit { range, new_text });
     edits
+}
+
+/// `text` with each line after the first indented by `indent` and then its own leading whitespace
+/// rewritten in `indentation`'s style.
+fn adjust_indentation(text: &str, indent: &str, indentation: Indentation) -> String {
+    let mut adjusted = String::with_capacity(text.len());
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx == 0 {
+            adjusted.push_str(line);
+            continue;
+        }
+        let mut leading = Tendril::from(indent);
+        let replaced =
+            indentation.normalize(RopeSlice::from(indent), RopeSlice::from(line), &mut leading);
+        adjusted.push('\n');
+        adjusted.push_str(&leading);
+        adjusted
+            .push_str(&line[line.char_indices().nth(replaced).map_or(line.len(), |(at, _)| at)..]);
+    }
+    adjusted
 }
 
 /// Where `previous`, by server and label, sits in `items`, or the top when it is gone.
@@ -1011,7 +1040,7 @@ impl LspPlugin {
         }
         let Some(at) = self.selected(now.buffer_id, ctx.read_only()) else { return Ok(None) };
         let Some(buffer_arc) = ctx.buffers().get(now.buffer_id) else { return Ok(None) };
-        let (name, indent) = {
+        let (name, indent, indentation) = {
             let buffer = buffer_arc.read();
             let text = buffer.rope().slice(..);
             let start = at.offset.saturating_sub(typed.chars().count());
@@ -1021,9 +1050,10 @@ impl LspPlugin {
                 .chars()
                 .take_while(|ch| matches!(ch, ' ' | '\t'))
                 .collect();
-            (Range { start: char_to_position(text, start), end: at.position }, indent)
+            let indentation = buffer.indentation(&ctx.config().editor);
+            (Range { start: char_to_position(text, start), end: at.position }, indent, indentation)
         };
-        let edits = edits_for(item, name, now == asked, &indent);
+        let edits = edits_for(item, name, now == asked, &indent, indentation);
         let name_start = edits.last().map(|edit| edit.range.start);
         // One transaction through the editor, so it is undone as one.
         ctx.dispatch_action_here::<apply::ApplyEdits>(apply::ApplyEditsArgs {
@@ -1082,6 +1112,8 @@ fn open_list(ctx: Ctx<'_, InWindow>) -> Option<Handle<panel::CompletionPanel>> {
 mod tests {
     use keydo_core::buffer::events::BufferEdit;
     use keydo_core::buffer::events::BufferOpened;
+    use keydo_core::indent::IndentWidth;
+    use keydo_core::indent::TabWidth;
     use keydo_core::selection::Selection;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::popup::PopupFrame;
@@ -1094,6 +1126,8 @@ mod tests {
     use crate::servers::Outbound;
     use crate::sync_tests::Serving;
     use crate::tests;
+
+    const SPACES: Indentation = Indentation::spaces(IndentWidth::new(4).expect("1 to 16"));
 
     fn completing_server() -> crate::servers::status::ServerKey {
         crate::servers::status::ServerKey {
@@ -1213,7 +1247,7 @@ mod tests {
 
     #[test]
     fn a_fresh_item_goes_where_the_server_said_with_everything_it_brings() {
-        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 7)), true, "");
+        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 7)), true, "", SPACES);
 
         assert_eq!(edits.len(), 3);
         assert_eq!(edits[2].range, range(at(3, 4), at(3, 7)));
@@ -1222,7 +1256,7 @@ mod tests {
     #[test]
     fn an_item_the_buffer_has_moved_past_replaces_the_name_as_typed_now() {
         // `prin` typed since the answer: the server's 4..7 would leave the `n` behind.
-        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 8)), false, "");
+        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 8)), false, "", SPACES);
 
         let texts: Vec<&str> = edits.iter().map(|edit| edit.new_text.as_str()).collect();
         assert_eq!(texts, ["use io;\n", "println"], "an edit after the name may have moved");
@@ -1234,7 +1268,7 @@ mod tests {
         // A postfix `x.match` item covers `x.` as well as the typed `ma`.
         let item = Item { range: Some(range(at(3, 0), at(3, 4))), ..println_item() };
 
-        let edits = edits_for(&item, range(at(3, 2), at(3, 5)), false, "");
+        let edits = edits_for(&item, range(at(3, 2), at(3, 5)), false, "", SPACES);
 
         assert_eq!(edits.last().expect("the item").range, range(at(3, 0), at(3, 5)));
         assert_eq!(edits.len(), 2, "the `use` above survives, the edit after the name does not");
@@ -1247,9 +1281,16 @@ mod tests {
         let as_is = Item { text: text.clone(), ..println_item() };
 
         let new_text = |item: &Item| {
-            edits_for(item, range(at(3, 4), at(3, 7)), true, "\t  ").pop().unwrap().new_text
+            edits_for(item, range(at(3, 4), at(3, 7)), true, "\t  ", SPACES).pop().unwrap().new_text
         };
         assert_eq!(new_text(&adjusted), "match x {\n\t      _ => {}\n\t  }");
+        let tabs = Indentation::tabs(TabWidth::new(4).unwrap());
+        let tabbed = edits_for(&adjusted, range(at(3, 4), at(3, 7)), true, "\t", tabs);
+        assert_eq!(
+            tabbed.last().unwrap().new_text,
+            "match x {\n\t\t_ => {}\n\t}",
+            "its own indentation in the buffer's style"
+        );
         assert_eq!(new_text(&as_is), text, "as is by default");
     }
 
@@ -1257,7 +1298,10 @@ mod tests {
     fn an_item_with_no_range_replaces_the_name() {
         let item = Item { range: None, ..println_item() };
 
-        assert_eq!(edits_for(&item, range(at(3, 4), at(3, 7)), true, "")[2].range.start, at(3, 4));
+        assert_eq!(
+            edits_for(&item, range(at(3, 4), at(3, 7)), true, "", SPACES)[2].range.start,
+            at(3, 4)
+        );
     }
 
     #[test]

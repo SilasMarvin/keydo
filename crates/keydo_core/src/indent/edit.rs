@@ -76,8 +76,10 @@ impl<'a> IndentContext<'a> {
                         (local, smallvec![(from, end, Some(Tendril::from(new_text)))])
                     }
                     None => {
+                        // Not before what an earlier range on the line replaced.
+                        let at = if replace { line_start.max(last_end) } else { line_start };
                         let mut edits: SmallVec<[Change; 2]> =
-                            smallvec![(line_start, line_start, Some(Tendril::from(line_ending)))];
+                            smallvec![(at, at, Some(Tendril::from(line_ending)))];
                         if pos < end {
                             edits.push((pos, end, None));
                         }
@@ -317,13 +319,25 @@ impl<'a> IndentContext<'a> {
         // Joining onto the empty line after a final line ending would delete that line ending.
         let last_line = text.char_to_line(text.len_chars().saturating_sub(1));
 
-        for range in selection.iter() {
-            let (start, mut end) = range.line_range(text);
-            if start == end {
-                end += count.max(1);
+        let mut spans: Vec<(usize, usize)> = selection
+            .iter()
+            .map(|range| {
+                let (start, end) = range.line_range(text);
+                let end = if start == end { end + count.max(1) } else { end };
+                (start, end.min(last_line))
+            })
+            .collect();
+        spans.sort_unstable();
+        // Spans that share a line break are joined as one, so no break is changed twice.
+        let spans = spans.into_iter().fold(Vec::<(usize, usize)>::new(), |mut spans, span| {
+            match spans.last_mut() {
+                Some(last) if span.0 < last.1 => last.1 = last.1.max(span.1),
+                _ => spans.push(span),
             }
-            let end = end.min(last_line);
+            spans
+        });
 
+        for (start, end) in spans {
             let byte = text.char_to_byte(text.line_to_char(start));
             let mut tokens: Vec<&str> = self
                 .language_at(byte)

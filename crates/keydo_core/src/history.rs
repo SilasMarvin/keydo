@@ -2,12 +2,14 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use std::time::Instant;
 
+use keydo_stdx::range::Range;
 use regex::Regex;
 use ropey::Rope;
 
 use crate::mark::RevisionSalvage;
 use crate::mark::SalvageEntry;
 use crate::selection::Selection;
+use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 use crate::window::WindowId;
@@ -229,14 +231,30 @@ impl History {
 
     /// Folds `transaction`, made from `original_doc`, into the current revision, which
     /// [`Self::amendable`] allowed, so one undo takes back both; `after` is where it leaves the
-    /// window's selection.
+    /// window's selection, and `salvage` the marks applying it destroyed.
     pub(crate) fn amend_current(
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
         after: Selection,
+        salvage: Vec<SalvageEntry>,
     ) {
         let current = &mut self.revisions[self.current];
+        // Undo lands before the revision's first edit, so the amendment's salvage is moved back
+        // past it. The first edit's own salvage is replayed last and wins for a mark in both.
+        let back = current.inversion.changes();
+        let mut undo: Vec<SalvageEntry> = salvage
+            .into_iter()
+            .map(|entry| SalvageEntry {
+                range: Range {
+                    start: back.map_pos(entry.range.start, Assoc::Before),
+                    end: back.map_pos(entry.range.end, Assoc::After),
+                },
+                ..entry
+            })
+            .collect();
+        undo.append(&mut current.mark_salvage.undo);
+        current.mark_salvage.undo = undo;
         current.transaction = current.transaction.clone().compose(transaction.clone());
         current.inversion = transaction.invert(original_doc).compose(current.inversion.clone());
         if let Some(own) = current.selections.as_mut() {

@@ -146,15 +146,15 @@ mod with_grammars {
     /// A buffer of `text` in `language` with its syntax tree, or `None`, after saying so, when the
     /// language's grammar isn't built.
     fn buffer(language: &str, text: &str) -> Option<Buffer> {
-        let language = LANGUAGES.language_for_name(language).expect("a built-in language");
+        let id = LANGUAGES.language_for_name(language).expect("a built-in language");
         let buffer = Buffer::builder()
             .from_rope("test", Rope::from(text))
-            .with_language(language)
+            .with_language(id)
             .with_languages(&LANGUAGES)
             .build()
             .expect("a memory buffer builds");
         if buffer.language().and_then(|state| state.syntax.as_ref()).is_none() {
-            eprintln!("skipping: the grammar isn't built; `kdc --setup` builds the grammars");
+            crate::indent::skip_without_grammar(language);
             return None;
         }
         Some(buffer)

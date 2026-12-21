@@ -139,6 +139,26 @@ fn a_snippets_own_indentation_takes_the_buffers_style() {
 }
 
 #[test]
+fn a_tab_in_a_snippet_is_one_level() {
+    let snippet = Snippet::parse("{\n\t\t$0\n}");
+    assert_eq!(snippet.expand("", spaces(2), "\n", |_| Variable::Unknown).text, "{\n    \n}");
+}
+
+#[test]
+fn a_placeholder_that_starts_a_line_is_indented_in_the_buffers_style() {
+    let snippet = Snippet::parse("if $1 {\n${2:\tbody}\n\t${3:    more}\n}");
+    assert_eq!(
+        snippet.expand("  ", spaces(2), "\n", |_| Variable::Unknown).text,
+        "if  {\n    body\n        more\n  }"
+    );
+    let tabs = Indentation::tabs(TabWidth::new(4).unwrap());
+    assert_eq!(
+        snippet.expand("\t", tabs, "\n", |_| Variable::Unknown).text,
+        "if  {\n\t\tbody\n\t\t\tmore\n\t}"
+    );
+}
+
+#[test]
 fn a_placeholder_naming_its_own_tabstop_stops_there() {
     assert_eq!(expanded("${1:a$1b}").text, "ab");
 }

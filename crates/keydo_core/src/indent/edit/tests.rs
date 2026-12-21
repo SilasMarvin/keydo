@@ -52,7 +52,7 @@ fn buffer(language: Option<&str>, text: &str) -> Option<Buffer> {
     let buffer =
         builder.with_language(id).with_languages(&LANGUAGES).build().expect("a buffer builds");
     if buffer.language().and_then(|state| state.syntax.as_ref()).is_none() {
-        eprintln!("skipping: the {language} grammar isn't built; `kdc --setup` builds it");
+        crate::indent::skip_without_grammar(language);
         return None;
     }
     Some(buffer)
@@ -172,6 +172,16 @@ fn insert_newline_over_a_selection_to_replace_replaces_it() {
     if let Some((rope, selection)) = replaced {
         assert_eq!(show(&rope, &selection), "fn a() {\n    b(\n        |\n    );\n}\n");
     }
+}
+
+#[test]
+fn insert_newline_over_adjacent_blank_selections_replaces_each() {
+    let before = print("#[  |]##(  |)#x\n");
+    let replaced = edited_with(&EditorConfig::default(), None, before, |context, sel| {
+        Some(context.insert_newline(sel, true))
+    });
+    let (rope, selection) = replaced.expect("a plain buffer");
+    assert_eq!(show(&rope, &selection), "\n|\n|x\n");
 }
 
 #[test]
@@ -458,5 +468,28 @@ fn join_selections_comment() {
     assert_eq!(
         join("#[|\t// Join comments\n\t// with indent]#", 1, false, Some("rust")).unwrap(),
         "#[|\t// Join comments with indent]#"
+    );
+}
+
+#[test]
+fn joining_from_cursors_on_adjacent_lines_joins_each_break_once() {
+    // From line 0 the `//` on line 2 repeats line 0's; from line 1 it starts a comment.
+    let joined = edited_with(
+        &EditorConfig::default(),
+        Some("rust"),
+        print("#[|/]#/ a\n#(|b)#\n// c\nd\n"),
+        |context, selection| context.join_lines(selection, 2, false),
+    );
+    let Some((rope, _)) = joined else { return };
+    assert_eq!(rope.to_string(), "// a b c d\n");
+}
+
+#[test]
+fn enter_in_a_code_block_indents_by_the_blocks_language() {
+    check(
+        Some("markdown"),
+        "# Code\n\n```rust\nfn a() {|}\n```\n",
+        "# Code\n\n```rust\nfn a() {\n  |\n}\n```\n",
+        enter,
     );
 }
