@@ -1,6 +1,7 @@
 [package]
 name = "keydo_core"
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 
@@ -19,7 +20,7 @@ snafu.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "sync", "time"] }
 url.workspace = true
 rand.workspace = true
-ratatui = { workspace = true, features = ["unstable-widget-ref", "unstable-rendered-line-info"] }
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 ratatui-widgets = { workspace = true }
 pulldown-cmark.workspace = true
 tracing.workspace = true
@@ -54,6 +55,8 @@ tree-house = { version = "0.3.0", default-features = false }
 [features]
 # Exposes `test::runtime`, a runtime and window for plugins to drive in their tests.
 test-support = []
+# Lets the runner make runtimes, windows and contexts; binds a plugin only when checked on its own.
+runner = []
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

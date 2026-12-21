@@ -57,6 +57,12 @@ Every decision we make will have massive impacts. Before writing any line of cod
 - Do not leave TODOs unless they were explicitly agreed and tracked; otherwise finish the work or open an issue.
 - Avoid half-baked or placeholder implementations; ship complete slices or keep changes behind flags.
 - Remove refactor-only comments or notes that will confuse readers; keep comments actionable and current.
-- Avoid `pub use` re-exports; prefer explicit imports to keep APIs obvious.
+- Avoid `pub use` re-exports; prefer explicit imports to keep APIs obvious. Flattening a private module's items into its parent is the exception: each item keeps one path.
 - Prefer local `use` imports instead of long fully-qualified paths; if a naming collision exists, use the full path for the conflicting item to keep code readable.
+
+## Public API Rules
+- A 0.x crate's types may appear in a public signature only when keydo cannot sensibly own the type; plugins then reach it through `keydo_core::plugin::deps`.
+- `__private` modules and `#[doc(hidden)]` items exist for macros and the runner; they are outside semver.
+- Mark public structs that keydo builds and plugins only read, and public enums that may grow (errors included), `#[non_exhaustive]`; give them a constructor when another crate must build one. Enums the runner must handle in full, which plugins only build, stay exhaustive.
+- The workspace `rust-version` is the MSRV; raise it deliberately, never as a side effect.
 

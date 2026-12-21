@@ -1,9 +1,9 @@
 use clap::Parser;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::register_action;
 use keydo_core::server::ServerAction;
 use keydo_core::window::WindowId;
@@ -19,25 +19,24 @@ pub struct CloseWindowArgs {
 
 pub struct CloseWindow;
 
-impl KeydoAction for CloseWindow {
+impl Action for CloseWindow {
     const ID: &'static str = "keydo_core_actions.close_window";
     const TITLE: &'static str = "Close Window";
     const DESCRIPTION: &'static str = "Close a window. Defaults to the current";
     const CATEGORY: &'static str = "Core";
-    type Params = ParsedActionParams<CloseWindowArgs>;
+    type Params = ClapParams<CloseWindowArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
 register_action!(CloseWindow, close_window);
 
 fn close_window(
-    params: &ParsedActionParams<CloseWindowArgs>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginActionResult {
-    let Some(window_id) = params.params.window_id.or_else(|| ctx.current_window_id()) else {
-        return Ok(PluginActionOutcome::Done);
-    };
+    _: &mut CoreActionsPlugin,
+    params: &ClapParams<CloseWindowArgs>,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    let window_id = params.window_id.unwrap_or(ctx.window_id());
     ctx.dispatch()
-        .dispatch_server_action_to(window_id, ServerAction::CloseWindow { id: window_id });
-    Ok(PluginActionOutcome::Done)
+        .dispatch_server_action_in(window_id, ServerAction::CloseWindow { id: window_id });
+    Ok(())
 }

@@ -582,7 +582,13 @@ pub enum WordMotionTarget {
     PrevLongWordEnd,
 }
 
-pub trait CharHelpers {
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for Chars<'_> {}
+
+pub trait CharHelpers: sealed::Sealed {
     fn range_to_target(&mut self, target: WordMotionTarget, origin: Range) -> Range;
 }
 

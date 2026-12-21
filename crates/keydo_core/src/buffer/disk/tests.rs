@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::*;
-use crate::syntax::Loader;
+use crate::buffer::shared::SharedBuffer;
+use crate::syntax::LanguageRegistry;
 use crate::transaction::Transaction;
 
 /// Writes `text` to `path` and dates it `seconds` past the epoch, past any clock granularity.
@@ -13,32 +14,32 @@ fn write(path: &Path, text: &str, seconds: u64) {
     file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).expect("date");
 }
 
-fn opened(text: &str) -> (Arc<RwLock<Buffer>>, PathBuf, tempfile::TempDir) {
+fn opened(text: &str) -> (SharedBuffer, PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("watched.txt");
     write(&path, text, 1_000);
     let buffer = Buffer::builder().from_file(path.clone()).build().expect("load");
-    (Arc::new(RwLock::new(buffer)), path, dir)
+    (SharedBuffer::new(buffer), path, dir)
 }
 
-fn check(buffer: &Arc<RwLock<Buffer>>) -> Option<DiskChange> {
+fn check(buffer: &SharedBuffer) -> Option<DiskChange> {
     check_disk(buffer).expect("checked").map(|check| check.change)
 }
 
 /// Checks the file and reloads what changed, as the editor does, returning whether it did.
-fn follow(buffer: &Arc<RwLock<Buffer>>) -> bool {
+fn follow(buffer: &SharedBuffer) -> bool {
     let Some(DiskChange::Changed(reload)) = check(buffer) else { return false };
-    buffer.write().reload(reload, &Loader::default()).expect("reloaded")
+    buffer.write().reload(reload, &LanguageRegistry::default()).expect("reloaded")
 }
 
-fn type_into(buffer: &Arc<RwLock<Buffer>>, text: &str) {
+fn type_into(buffer: &SharedBuffer, text: &str) {
     let mut guard = buffer.write();
     let txn = Transaction::change(&guard.rope, [(0, 0, Some(text.into()))].into_iter());
     let base = guard.history.mutation_epoch();
-    guard.apply(txn.changes(), base, &Loader::default()).expect("edit");
+    guard.apply(txn.changes(), base, &LanguageRegistry::default()).expect("edit");
 }
 
-fn text(buffer: &Arc<RwLock<Buffer>>) -> String {
+fn text(buffer: &SharedBuffer) -> String {
     buffer.read().rope.to_string()
 }
 
@@ -96,7 +97,7 @@ fn an_edit_made_after_the_diff_is_kept_by_diffing_again() {
     let Some(DiskChange::Changed(reload)) = check(&buffer) else { panic!("a change") };
     type_into(&buffer, "x");
 
-    buffer.write().reload(reload, &Loader::default()).expect("reloaded");
+    buffer.write().reload(reload, &LanguageRegistry::default()).expect("reloaded");
 
     assert_eq!(text(&buffer), "one\n2\n", "the file wins: a reload makes the text the file's");
 }
@@ -152,7 +153,7 @@ fn a_file_put_back_as_it_was_after_a_deletion_is_read_again() {
     write(&path, "one\n", 1_000);
 
     let Some(DiskChange::Changed(reload)) = check(&buffer) else { panic!("a change") };
-    buffer.write().reload(reload, &Loader::default()).expect("reloaded");
+    buffer.write().reload(reload, &LanguageRegistry::default()).expect("reloaded");
 
     assert!(buffer.read().exists);
 }
@@ -162,5 +163,5 @@ fn a_file_that_never_existed_is_not_reported_missing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let buffer = Buffer::builder().from_file(dir.path().join("new.txt")).build().expect("load");
 
-    assert!(check(&Arc::new(RwLock::new(buffer))).is_none());
+    assert!(check(&SharedBuffer::new(buffer)).is_none());
 }

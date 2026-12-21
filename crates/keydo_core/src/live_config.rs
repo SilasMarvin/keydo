@@ -10,6 +10,7 @@ use crate::config::GlobalConfig;
 use crate::runtime::GlobalRuntime;
 
 /// The config and the runtime built for it, as one change left them.
+#[non_exhaustive]
 pub struct ConfigSnapshot {
     pub config: Arc<GlobalConfig>,
     pub runtime: Arc<GlobalRuntime>,

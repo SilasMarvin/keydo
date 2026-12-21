@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
-use parking_lot::RwLock;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
-use crate::context::ExecutionContext;
+use crate::buffer::shared::SharedBuffer;
+use crate::context::Ctx;
+use crate::context::CtxMut;
+use crate::context::InWindow;
+use crate::context::Of;
 use crate::history::RevisionSelections;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
@@ -12,17 +15,15 @@ use crate::selection::Selection;
 use crate::term::TerminalInput;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
-use crate::tui::widget::CurrentWidgetContext;
+use crate::tui::widget::Focus;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Renderable;
-use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::editor::events::SelectionChange;
 use crate::tui::widget::editor::events::SelectionChanged;
-use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
@@ -49,15 +50,16 @@ impl EditorMovement for NoopEditorMovement {
         &mut self,
         _input: &TerminalInput,
         _view: EditorView<'_>,
-        _ctx: &EditorInputContext<'_>,
+        _mode: ModeId,
+        _ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome> {
         None
     }
 }
 
 pub struct Editor {
-    pub document: Document,
-    pub movement: Box<dyn EditorMovement>,
+    pub(crate) document: Document,
+    pub(crate) movement: Box<dyn EditorMovement>,
     coalesce_state: Option<CoalesceState>,
     /// The window this editor is in, named on every edit it applies.
     window: WindowId,
@@ -78,6 +80,14 @@ struct CoalesceState {
 }
 
 impl Editor {
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.document
+    }
+
     /// The name of the language its buffer is written in, as languages are configured.
     pub fn language_name(&self) -> Option<String> {
         let buffer = self.document.buffer.read();
@@ -85,7 +95,7 @@ impl Editor {
     }
 
     pub(crate) fn new(
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         movement: Box<dyn EditorMovement>,
         layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
@@ -101,7 +111,7 @@ impl Editor {
     }
 
     pub(crate) fn with_selection(
-        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        buffer: SharedBuffer,
         movement: Box<dyn EditorMovement>,
         selection: Selection,
         layouts: Arc<GlobalLayoutRegistry>,
@@ -201,7 +211,7 @@ impl Editor {
             Some(selections),
             edit.typed_in,
             coalesce_intent && same_as_last,
-            runtime.syntax_loader(),
+            runtime.languages(),
         ) else {
             return false;
         };
@@ -216,7 +226,7 @@ impl Editor {
     /// Undo the most recent edit. Returns `false` at the history root.
     pub fn undo(&mut self, runtime: &GlobalRuntime) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some(step) = buffer.undo(self.window, runtime.syntax_loader()) else {
+        let Some(step) = buffer.undo(self.window, runtime.languages()) else {
             return false;
         };
         *selection = match step.selection {
@@ -230,7 +240,7 @@ impl Editor {
     /// Redo the most recently undone edit. Returns `false` at the history head.
     pub fn redo(&mut self, runtime: &GlobalRuntime) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some(step) = buffer.redo(self.window, runtime.syntax_loader()) else {
+        let Some(step) = buffer.redo(self.window, runtime.languages()) else {
             return false;
         };
         *selection = match step.selection {
@@ -242,7 +252,7 @@ impl Editor {
     }
 
     /// Tells whoever listens where the selection went, if it moved since the last settle.
-    fn announce_selection(&mut self, ctx: &mut dyn ExecutionContext) {
+    fn announce_selection(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         let (buffer_id, version) = {
             let buffer = self.document.buffer.read();
             (buffer.id, buffer.history.mutation_epoch())
@@ -253,8 +263,9 @@ impl Editor {
         }
         let (buffer_id, selection) = now.clone();
         self.settled = Some(now);
-        ctx.dispatch().dispatch_event::<SelectionChanged>(SelectionChange {
-            window: self.window,
+        let window = ctx.window_id();
+        ctx.dispatch_event_here::<SelectionChanged>(SelectionChange {
+            window,
             buffer_id,
             selection,
             version,
@@ -263,56 +274,37 @@ impl Editor {
 }
 
 impl Renderable for Editor {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut ratatui::buffer::Buffer,
-        ctx: &ViewContext,
-        current_widget_context: CurrentWidgetContext,
-    ) {
-        self.document.render_with_context(
-            area,
-            buf,
-            ctx,
-            current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode)),
-        );
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: Ctx<'_, Of<Self>>) {
+        let mode = ctx.mode();
+        let cursor_style = self.movement.cursor_style(&mode);
+        self.document.laid(area, Some(mode), ctx.in_window()).paint(buf, Some(cursor_style));
     }
 
-    fn settle(
-        &mut self,
-        ctx: &mut dyn ExecutionContext,
-        current_widget_context: CurrentWidgetContext,
-    ) {
+    fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         // Clamp before widening: widening reads grapheme boundaries, so the selection
         // has to be in bounds first.
-        self.document.settle(ctx, current_widget_context.clone());
-        if let Some(mode) = current_widget_context.widget.get_mode() {
-            self.normalize_selection(&mode);
+        self.document.clamp_selection();
+        let mode = ctx.mode();
+        self.normalize_selection(&mode);
+        // The view follows the cursor once nothing else moves it.
+        if let Some(area) = ctx.area() {
+            self.document.settle_view(area, Some(mode), ctx.in_window());
         }
         self.announce_selection(ctx);
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 
 impl Focusable for Editor {
-    fn cursor(&self, _area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        let position = self.document.state.cursor_cell?;
-        let style = self.movement.cursor_style(&ctx.window().focused_widget().mode);
-        Some(Cursor::new(position).style(style))
+    fn cursor(&self, area: Rect, ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
+        let mode = ctx.mode();
+        let position = self.document.laid(area, Some(mode), ctx.in_window()).cursor_cell()?;
+        Some(Cursor::new(position).style(self.movement.cursor_style(&mode)))
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
-        // An editor is only ever driven by input inside a window.
-        let Some(mode) = ctx.current_window().map(|window| window.focused_widget().mode) else {
-            return;
-        };
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
+        let mode = ctx.mode();
         let outcome = {
             let buffer_guard = self.document.buffer.read();
             let view = EditorView {
@@ -323,8 +315,7 @@ impl Focusable for Editor {
                 mode,
                 replaces_selection: self.replaces_selection(),
             };
-            let input_ctx = EditorInputContext::new(ctx.config().as_ref(), mode);
-            self.movement.handle_input(input, view, &input_ctx)
+            self.movement.handle_input(input, view, mode, ctx.in_window())
         };
         let Some(outcome) = outcome else { return };
 
@@ -345,7 +336,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::OnceLock;
 
-    use parking_lot::RwLock;
     use ropey::Rope;
     use smallvec::SmallVec;
 
@@ -353,22 +343,22 @@ mod tests {
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::buffer::events::BufferEdit;
-    use crate::buffer::events::EditedBuffer;
+    use crate::buffer::events::BufferEdited;
+    use crate::buffer::shared::SharedBuffer;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
-    use crate::event::Event;
+    use crate::event::AnyEvent;
     use crate::input::TextIntent;
     use crate::keymap::default_leader_sequence;
     use crate::mode::ModeId;
-    use crate::multiplexer::CommandTemplate;
-    use crate::multiplexer::MultiplexerConfig;
     use crate::runtime::GlobalRuntime;
     use crate::selection::Range;
     use crate::selection::Selection;
-    use crate::syntax::Loader;
+    use crate::syntax::LanguageRegistry;
     use crate::test::runtime;
     use crate::test::runtime::Recorder;
+    use crate::test::runtime::RecordingMultiplexer;
     use crate::test::runtime::Stage;
     use crate::transaction::Transaction;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
@@ -379,7 +369,7 @@ mod tests {
     use crate::window::WindowId;
 
     /// The selection changes among `events`, as each selection and the version it is against.
-    fn moves(events: Vec<Event>) -> Vec<(Selection, u64)> {
+    fn moves(events: Vec<AnyEvent>) -> Vec<(Selection, u64)> {
         events
             .iter()
             .filter_map(|event| event.payload.downcast_ref::<SelectionChange>())
@@ -412,17 +402,13 @@ mod tests {
             let change = Transaction::change(&shared.rope, [(0, 0, Some("x".into()))].into_iter());
             let epoch = shared.history.mutation_epoch();
             shared
-                .apply(
-                    change.changes(),
-                    epoch,
-                    stage.env().live_config.load().runtime.syntax_loader(),
-                )
+                .apply(change.changes(), epoch, stage.env().live_config.load().runtime.languages())
                 .expect("applies");
         }
         stage.settle();
         let events = recorder.take();
         let edited =
-            events.iter().position(|event| event.event_type == TypeId::of::<EditedBuffer>());
+            events.iter().position(|event| event.event_type == TypeId::of::<BufferEdited>());
         assert_eq!(edited, Some(0), "the edit is announced before the move it made");
         assert_eq!(moves(events), [(Selection::point(3), 2)], "and the editor followed it");
     }
@@ -430,11 +416,7 @@ mod tests {
     fn test_runtime() -> &'static GlobalRuntime {
         static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
         RUNTIME.get_or_init(|| {
-            let multiplexer = MultiplexerConfig::new(
-                CommandTemplate { program: "true", args: &["{script}"] },
-                CommandTemplate { program: "true", args: &["{script}"] },
-            )
-            .expect("test multiplexer config");
+            let multiplexer = Arc::new(RecordingMultiplexer::default());
             let config = GlobalConfig {
                 editor_movement: Arc::new(NoopEditorMovementFactory),
                 editor: EditorConfig::default(),
@@ -453,7 +435,7 @@ mod tests {
             None,
         );
         Editor::new(
-            Arc::new(RwLock::new(buffer)),
+            SharedBuffer::new(buffer),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             WINDOW,
@@ -474,7 +456,8 @@ mod tests {
             &mut self,
             _input: &crate::term::TerminalInput,
             _view: crate::tui::widget::editor::movement::EditorView<'_>,
-            _ctx: &crate::tui::widget::editor::movement::EditorInputContext<'_>,
+            _mode: crate::mode::ModeId,
+            _ctx: crate::context::Ctx<'_, crate::context::InWindow>,
         ) -> Option<crate::tui::widget::editor::movement::MovementOutcome> {
             None
         }
@@ -500,7 +483,7 @@ mod tests {
             None,
         );
         Editor::new(
-            Arc::new(RwLock::new(buffer)),
+            SharedBuffer::new(buffer),
             Box::new(BlockCursorMovement),
             Arc::default(),
             WINDOW,
@@ -509,17 +492,13 @@ mod tests {
 
     /// Two editors on one buffer, each in a window of its own.
     fn editor_pair_with(text: &str) -> (Editor, Editor) {
-        let buffer = Arc::new(RwLock::new(Buffer::from_rope_with_source(
+        let buffer = SharedBuffer::new(Buffer::from_rope_with_source(
             BufferSource::Memory { name: "undo-redo-shared-test".into() },
             Rope::from_str(text),
             None,
-        )));
-        let left = Editor::new(
-            Arc::clone(&buffer),
-            NoopEditorMovementFactory.create(),
-            Arc::default(),
-            WINDOW,
-        );
+        ));
+        let left =
+            Editor::new(buffer.clone(), NoopEditorMovementFactory.create(), Arc::default(), WINDOW);
         let right =
             Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default(), OTHER_WINDOW);
         (left, right)
@@ -1152,7 +1131,7 @@ mod tests {
             let mut buffer = editor.document.buffer.write();
             let epoch = buffer.history.mutation_epoch();
             let changes = Transaction::change(&buffer.rope, [(1, 1, Some("Z".into()))].into_iter());
-            buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+            buffer.apply(changes.changes(), epoch, &LanguageRegistry::default()).expect("applies");
         }
 
         let insert_b = insert_txn(&rope(&editor), editor.document.selection(), "b");
@@ -1172,7 +1151,7 @@ mod tests {
             let epoch = buffer.history.mutation_epoch();
             let changes =
                 Transaction::change(&buffer.rope, [(at, at, Some(text.into()))].into_iter());
-            buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+            buffer.apply(changes.changes(), epoch, &LanguageRegistry::default()).expect("applies");
             buffer.take_pending_edits()
         };
         for edit in edits {
@@ -1221,7 +1200,7 @@ mod tests {
         let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
         assert!(apply(&mut editor, txn));
         let mut replacement = Editor::new(
-            Arc::clone(&editor.document.buffer),
+            editor.document.buffer.clone(),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             WINDOW,
@@ -1243,7 +1222,7 @@ mod tests {
         let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
         assert!(apply(&mut editor, txn));
         let mut replacement = Editor::new(
-            Arc::clone(&editor.document.buffer),
+            editor.document.buffer.clone(),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             WINDOW,

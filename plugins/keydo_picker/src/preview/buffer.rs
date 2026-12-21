@@ -2,22 +2,21 @@
 use std::sync::Arc;
 
 use keydo_core::buffer::BufferId;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::InWindow;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::plugin::deps::ratatui::widgets::Block;
-use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
 use crate::PickerItem;
 use crate::PreviewWidget;
+use crate::preview::frame;
 
 #[derive(Default)]
 enum PreviewState {
@@ -48,6 +47,22 @@ pub struct BufferPreviewWidget<T: PickerItem> {
 }
 
 impl<T: PickerItem> BufferPreviewWidget<T> {
+    /// Takes in what the last load finished, once it has.
+    fn take_update<S: CtxScope>(&mut self, ctx: Ctx<'_, S>) {
+        let PreviewState::Pending(target) = &self.state else { return };
+        self.state = match ctx.buffers().get(target.buffer) {
+            Some(buffer) => {
+                let builder = DocumentBuilder::new(buffer, Arc::clone(ctx.layouts()));
+                let builder = match target.selection.clone() {
+                    Some(selection) => builder.selection(selection).center_on_selection(),
+                    None => builder,
+                };
+                PreviewState::Ready(builder.build())
+            }
+            None => PreviewState::Closed,
+        };
+    }
+
     pub fn new(item_to_target: Box<dyn Fn(&T) -> BufferTarget + Send + Sync + 'static>) -> Self {
         Self { item_to_target, state: PreviewState::Idle }
     }
@@ -62,60 +77,28 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
         };
     }
 
-    fn apply_update(&mut self, ctx: &mut dyn ExecutionContext) {
-        let PreviewState::Pending(target) = &self.state else { return };
-        self.state = match ctx.buffers().get(target.buffer) {
-            Some(buffer) => {
-                let builder = DocumentBuilder::new(buffer, Arc::clone(ctx.layouts()));
-                let builder = match target.selection.clone() {
-                    Some(selection) => builder.selection(selection).center_on_selection(),
-                    None => builder,
-                };
-                PreviewState::Ready(builder.build())
-            }
-            None => PreviewState::Closed,
-        };
-    }
-}
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
+        let preview_area = frame().inner(area);
+        frame().render(area, buf);
 
-impl<T: PickerItem> Renderable for BufferPreviewWidget<T> {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
-        let preview_block = Block::default().borders(Borders::ALL).title("Preview");
-        let preview_area = preview_block.inner(area);
-        preview_block.render(area, buf);
-
-        match &mut self.state {
+        match &self.state {
             PreviewState::Idle => Paragraph::new("No selection.").render(preview_area, buf),
             PreviewState::NoMatches => Paragraph::new("No matches.").render(preview_area, buf),
             PreviewState::Pending(_) => {}
             PreviewState::Closed => Paragraph::new("Buffer closed.").render(preview_area, buf),
             PreviewState::Ready(document) => {
-                document.render_with_context(preview_area, buf, ctx, None)
+                document.laid(preview_area, None, ctx).paint(buf, None)
             }
         }
     }
 
-    fn settle(
-        &mut self,
-        ctx: &mut dyn ExecutionContext,
-        current_widget_context: CurrentWidgetContext,
-    ) {
+    fn settle(&mut self, area: Option<Rect>, ctx: &mut CtxMut<'_, InWindow>) {
+        self.take_update(ctx.read_only());
         if let PreviewState::Ready(document) = &mut self.state {
-            document.settle(ctx, current_widget_context);
+            document.clamp_selection();
+            if let Some(area) = area {
+                document.settle_view(frame().inner(area), None, ctx.read_only());
+            }
         }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }

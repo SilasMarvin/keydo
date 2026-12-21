@@ -20,7 +20,9 @@ use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 
+use globset::Glob;
 use globset::GlobSet;
+use globset::GlobSetBuilder;
 use notify::Config;
 use notify::ErrorKind;
 use notify::Event;
@@ -58,6 +60,21 @@ pub enum Depth {
     Tree,
 }
 
+/// A glob pattern that does not parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidGlobError {
+    pattern: String,
+    message: String,
+}
+
+impl std::fmt::Display for InvalidGlobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid glob '{}': {}", self.pattern, self.message)
+    }
+}
+
+impl std::error::Error for InvalidGlobError {}
+
 /// What a watch covers: a root, how far under it, and what to leave out.
 #[derive(Debug, Clone)]
 pub struct WatchSpec {
@@ -77,9 +94,23 @@ impl WatchSpec {
         Self { root: root.into(), depth: Depth::Tree, ignored: GlobSet::empty() }
     }
 
-    /// Leaves out the paths that `ignored` matches relative to the root, and everything under them.
-    pub fn ignoring(self, ignored: GlobSet) -> Self {
-        Self { ignored, ..self }
+    /// Leaves out the paths any of the glob `patterns` matches relative to the root, and
+    /// everything under them.
+    pub fn ignoring<P: AsRef<str>>(
+        self,
+        patterns: impl IntoIterator<Item = P>,
+    ) -> Result<Self, InvalidGlobError> {
+        let patterns: Vec<String> = patterns.into_iter().map(|p| p.as_ref().to_string()).collect();
+        let invalid = |pattern: String, source: globset::Error| InvalidGlobError {
+            pattern,
+            message: source.to_string(),
+        };
+        let mut ignored = GlobSetBuilder::new();
+        for pattern in &patterns {
+            ignored.add(Glob::new(pattern).map_err(|source| invalid(pattern.clone(), source))?);
+        }
+        let ignored = ignored.build().map_err(|source| invalid(patterns.join(", "), source))?;
+        Ok(Self { ignored, ..self })
     }
 
     pub fn root(&self) -> &Path {
@@ -108,6 +139,7 @@ impl WatchSpec {
 
 /// What happened at a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ChangeKind {
     Created,
     /// Written to, or its metadata changed.

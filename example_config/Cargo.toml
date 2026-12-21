@@ -5,6 +5,7 @@ version = "0.0.1"
 license = "MPL-2.0"
 
 [dependencies]
+anyhow = "1.0.100"
 keydo = { path = "../crates/keydo" }
 keydo_core = { path = "../crates/keydo_core" }
 
@@ -18,6 +19,8 @@ keydo_lsp = { path = "../plugins/keydo_lsp" }
 keydo_line_numbers = { path = "../plugins/keydo_line_numbers" }
 keydo_helix_movement = { path = "../plugins/keydo_helix_movement" }
 keydo_jump_list = { path = "../plugins/keydo_jump_list" }
+keydo_multiplexer = { path = "../plugins/keydo_multiplexer" }
+keydo_flash = { path = "../plugins/keydo_flash" }
 keydo_buffer_search = { path = "../plugins/keydo_buffer_search" }
 keydo_notification_toast = { path = "../plugins/keydo_notification_toast" }
 keydo_status_line = { path = "../plugins/keydo_status_line" }
@@ -28,4 +31,3 @@ keydo_theme_picker = { path = "../plugins/keydo_theme_picker" }
 # TODO: We should probably re-export from keydo?
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros"] }
 tracing = "0.1.43"
-crossterm = "0.29.0"

@@ -9,18 +9,14 @@ use gen_lsp_types::Location;
 use gen_lsp_types::LocationLink;
 use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::context::ExecutionContext;
-use keydo_core::event::KeydoEvent;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::event::Event;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
-use keydo_core::window::WindowId;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -47,12 +43,12 @@ pub(crate) struct Target {
 /// Every server asked has answered a goto request.
 pub(crate) struct DefinitionResolved;
 
-impl KeydoEvent for DefinitionResolved {
+impl Event for DefinitionResolved {
     type Payload = ResolvedDefinition;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedDefinition {
-    pub window_id: WindowId,
     pub gathered: Gathered<Vec<Target>>,
 }
 
@@ -101,7 +97,7 @@ fn target_of(place: &Place) -> Option<Target> {
 
 pub struct GotoDefinition;
 
-impl KeydoAction for GotoDefinition {
+impl Action for GotoDefinition {
     const ID: &'static str = "keydo_lsp.goto_definition";
     const TITLE: &'static str = "Goto Definition";
     const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is defined.";
@@ -123,20 +119,19 @@ impl LspPlugin {
     pub(crate) fn goto_definition(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::Definition, window_id);
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
-        else {
-            return Ok(PluginActionOutcome::Done);
+        let Some(buffer_id) = ctx.active_buffer_id() else {
+            return Ok(());
         };
-        let Some(at) = self.selected(window_id, buffer_id, ctx) else {
-            return Ok(PluginActionOutcome::Done);
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
+            return Ok(());
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let params = DefinitionParams {
             text_document_position_params: tracked.at(at.position),
@@ -150,10 +145,10 @@ impl LspPlugin {
             params,
             |_, result| all_targets(result),
             move |gathered| {
-                dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
+                dispatch.dispatch_event_in::<DefinitionResolved>(
                     window_id,
-                    gathered,
-                });
+                    ResolvedDefinition { gathered },
+                );
             },
         )
     }
@@ -162,10 +157,10 @@ impl LspPlugin {
     pub(crate) fn on_definition_resolved(
         &mut self,
         resolved: &ResolvedDefinition,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
         let gathered = &resolved.gathered;
-        if !self.take_gathered(Feature::Definition, resolved.window_id, gathered.id) {
+        if !self.take_gathered(Feature::Definition, ctx.window_id(), gathered.id) {
             return Ok(());
         }
         gathered.log_failures();
@@ -177,14 +172,14 @@ impl LspPlugin {
                 }
                 Ok(())
             }
-            1 => jump(resolved.window_id, &targets.remove(0), ctx),
-            _ => self.offer_locations(resolved.window_id, "Definitions".into(), targets, ctx),
+            1 => jump(&targets.remove(0), ctx),
+            _ => self.offer_locations("Definitions".into(), targets, ctx),
         }
     }
 }
 
-/// Opens `target` in `window_id`.
-fn jump(window_id: WindowId, target: &Target, ctx: &mut dyn ExecutionContext) -> PluginResult {
+/// Opens `target` in this window.
+fn jump(target: &Target, ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
     // Opening a path that is not there makes an empty buffer and takes the one it replaces
     // with it, unsaved edits included.
     if !target.path.is_file() {
@@ -194,13 +189,10 @@ fn jump(window_id: WindowId, target: &Target, ctx: &mut dyn ExecutionContext) ->
         )));
         return Ok(());
     }
-    let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+    ctx.dispatch_action_here::<OpenFile>(OpenFileArgs {
         path: target.path.clone(),
         position: Some(FilePosition { line: target.line, column: Some(target.column) }),
-    })?;
-    if let Some(invocation) = request.resolve(ctx.action_registry())? {
-        ctx.dispatch().dispatch_action_to(window_id, invocation);
-    }
+    });
     Ok(())
 }
 

@@ -24,7 +24,7 @@ use crate::config::ThemeConfig;
 use crate::syntax::Highlight;
 use crate::syntax::scope::ScopeId;
 
-pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
+pub(crate) static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/base16.toml");
     toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse base 16 default theme")
 });
@@ -35,46 +35,54 @@ pub const NOCTIS_BORDO: &str = "noctis_bordo";
 /// The theme built into the binary alongside [`NOCTIS_BORDO`].
 pub const BASE16_DEFAULT: &str = "base16_default";
 
-/// The name [`Loader::load`] gives the built-in [`BASE16_DEFAULT`] theme.
+/// The name [`ThemeLoader::load`] gives the built-in [`BASE16_DEFAULT`] theme.
 const BASE16: &str = "base16";
 
-/// The themes [`Loader::load`] finds with no theme directory.
+/// The themes [`ThemeLoader::load`] finds with no theme directory.
 const BUILT_IN: [&str; 2] = [BASE16, NOCTIS_BORDO];
 
-pub static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
+pub(crate) static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/noctis_bordo.toml");
     toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse noctis_bordo theme")
 });
 
-pub static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
+pub(crate) static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
     name: BASE16_DEFAULT.into(),
-    ..Theme::from(BASE16_DEFAULT_THEME_DATA.clone())
+    ..Theme::from_toml_logged(BASE16_DEFAULT_THEME_DATA.clone())
 });
 
 pub type ThemeResult<T> = std::result::Result<T, ThemeError>;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum ThemeError {
     #[snafu(display("Failed to read theme file {}", path.display()))]
+    #[non_exhaustive]
     Io { source: std::io::Error, path: PathBuf },
     #[snafu(display("Failed to parse theme file {}", path.display()))]
+    #[non_exhaustive]
     Toml {
-        #[snafu(source(from(toml::de::Error, Box::new)))]
-        source: Box<toml::de::Error>,
+        #[snafu(source(from(toml::de::Error, Into::into)))]
+        source: Box<dyn std::error::Error + Send + Sync>,
         path: PathBuf,
     },
     #[snafu(display("Theme file not found for '{name}'"))]
+    #[non_exhaustive]
     ThemeNotFound { name: String },
     #[snafu(display("Inheritance cycle detected while loading '{name}'"))]
+    #[non_exhaustive]
     InheritanceCycle { name: String },
     #[snafu(display("{message}"))]
+    #[non_exhaustive]
     InvalidTheme { message: String },
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum ThemeManagerError {
     #[snafu(display("Failed to load theme '{name}' (search dirs: [{search_dirs}])"))]
+    #[non_exhaustive]
     LoadTheme {
         name: String,
         search_dirs: String,
@@ -86,11 +94,11 @@ pub enum ThemeManagerError {
 pub type ThemeManagerResult<T> = std::result::Result<T, ThemeManagerError>;
 
 #[derive(Clone, Debug)]
-pub struct Loader {
+pub struct ThemeLoader {
     /// Theme directories to search from highest to lowest priority
     theme_dirs: Vec<PathBuf>,
 }
-impl Loader {
+impl ThemeLoader {
     /// Creates a new loader that can load themes from multiple directories.
     pub fn new(dirs: &[PathBuf]) -> Self {
         Self { theme_dirs: dirs.to_vec() }
@@ -309,7 +317,7 @@ impl ThemedStyle {
 
 /// The name of every theme [`ThemeManager::new`] can load, sorted.
 pub fn names() -> Vec<String> {
-    Loader::new(&default_theme_dirs()).names()
+    ThemeLoader::new(&default_theme_dirs()).names()
 }
 
 pub struct ThemeManager {
@@ -318,7 +326,7 @@ pub struct ThemeManager {
 
 impl ThemeManager {
     pub fn new(config: &ThemeConfig) -> ThemeManagerResult<Self> {
-        let loader = Loader::new(&default_theme_dirs());
+        let loader = ThemeLoader::new(&default_theme_dirs());
         let name = config.name.clone();
         let (theme, warnings) = loader.load_with_warnings(&name).context(LoadThemeSnafu {
             name: name.clone(),
@@ -343,16 +351,6 @@ impl ThemeManager {
 
     pub fn theme(&self) -> &Arc<Theme> {
         &self.theme
-    }
-}
-
-impl From<Value> for Theme {
-    fn from(value: Value) -> Self {
-        let (theme, warnings) = Theme::from_toml(value);
-        for warning in warnings {
-            tracing::warn!("{}", warning);
-        }
-        theme
     }
 }
 
@@ -400,9 +398,18 @@ fn build_theme_values(mut values: Map<String, Value>) -> (HashMap<String, Style>
 }
 
 impl Theme {
+    /// [`Theme::from_toml`], logging its warnings.
+    fn from_toml_logged(value: Value) -> Self {
+        let (theme, warnings) = Theme::from_toml(value);
+        for warning in warnings {
+            tracing::warn!("{}", warning);
+        }
+        theme
+    }
+
     /// The style of `highlight`, or none for a scope this theme does not style.
     #[inline]
-    pub fn highlight(&self, highlight: Highlight) -> Style {
+    pub(crate) fn highlight(&self, highlight: Highlight) -> Style {
         ScopeId::of(highlight).and_then(|scope| self.scope_style(scope)).unwrap_or_default()
     }
 
@@ -466,7 +473,7 @@ impl Theme {
         })
     }
 
-    pub fn from_toml(value: Value) -> (Self, Vec<String>) {
+    pub(crate) fn from_toml(value: Value) -> (Self, Vec<String>) {
         if let Value::Table(table) = value {
             Theme::from_keys(table)
         } else {
@@ -483,7 +490,7 @@ impl Theme {
     }
 }
 
-pub struct ThemePalette {
+pub(crate) struct ThemePalette {
     palette: HashMap<String, Color>,
 }
 
@@ -554,18 +561,18 @@ impl ThemePalette {
         value.as_str().ok_or(format!("Unrecognized value: {}", value))
     }
 
-    pub fn parse_color(&self, value: Value) -> Result<Color, String> {
+    pub(crate) fn parse_color(&self, value: Value) -> Result<Color, String> {
         let value = Self::parse_value_as_str(&value)?;
 
         self.palette.get(value).copied().ok_or("").or_else(|_| Self::string_to_rgb(value))
     }
 
-    pub fn parse_modifier(value: &Value) -> Result<Modifier, String> {
+    pub(crate) fn parse_modifier(value: &Value) -> Result<Modifier, String> {
         let value = value.as_str().ok_or(format!("Invalid modifier: {}", value))?;
         modifier_from_name(value).ok_or(format!("Invalid modifier: {}", value))
     }
 
-    pub fn parse_style(&self, style: &mut Style, value: Value) -> Result<(), String> {
+    pub(crate) fn parse_style(&self, style: &mut Style, value: Value) -> Result<(), String> {
         if let Value::Table(entries) = value {
             for (name, value) in entries {
                 match name.as_str() {
@@ -761,7 +768,7 @@ mod tests {
 
     #[test]
     fn noctis_bordo_loads_without_theme_dirs() {
-        let (theme, warnings) = Loader::new(&[]).load_with_warnings(NOCTIS_BORDO).unwrap();
+        let (theme, warnings) = ThemeLoader::new(&[]).load_with_warnings(NOCTIS_BORDO).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(theme.name(), NOCTIS_BORDO);
         assert_eq!(theme.get("ui.text").fg, Some(Color::Rgb(0xcb, 0xbe, 0xc2)));
@@ -769,14 +776,14 @@ mod tests {
 
     #[test]
     fn the_built_in_themes_are_named_without_theme_dirs() {
-        assert_eq!(Loader::new(&[]).names(), ["base16", NOCTIS_BORDO]);
+        assert_eq!(ThemeLoader::new(&[]).names(), ["base16", NOCTIS_BORDO]);
     }
 
     #[test]
     fn a_theme_on_disk_and_built_in_is_named_once() {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
         assert_eq!(
-            Loader::new(&[dir]).names(),
+            ThemeLoader::new(&[dir]).names(),
             ["base16", NOCTIS_BORDO, "noctis_lux", "tokyonight"]
         );
     }
@@ -784,7 +791,7 @@ mod tests {
     #[test]
     fn shipped_noctis_themes_parse_cleanly() {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
-        let loader = Loader::new(&[dir]);
+        let loader = ThemeLoader::new(&[dir]);
         for name in [NOCTIS_BORDO, "noctis_lux"] {
             let (_, warnings) = loader.load_with_warnings(name).unwrap();
             assert!(warnings.is_empty(), "{name}: {warnings:?}");
@@ -796,7 +803,7 @@ mod tests {
     #[test]
     fn every_shipped_theme_sets_inlay_hints_apart() {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
-        let loader = Loader::new(&[dir]);
+        let loader = ThemeLoader::new(&[dir]);
         for name in [NOCTIS_BORDO, "noctis_lux", "base16", "tokyonight"] {
             let (theme, _) = loader.load_with_warnings(name).unwrap();
             assert_ne!(theme.get("ui.virtual.inlay-hint"), Style::default(), "{name}");

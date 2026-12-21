@@ -2,13 +2,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use keydo_core::Tendril;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::config::EditorConfig;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
 use keydo_core::movement::Movement;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
@@ -47,7 +48,7 @@ fn stage(text: &str) -> Stage {
 }
 
 fn open(stage: &Stage, text: &str) -> BufferHandle {
-    stage.env().buffers.insert(memory("other", text))
+    stage.env().buffers().insert(memory("other", text))
 }
 
 fn at(buffer: BufferId, pos: usize) -> Location {
@@ -81,25 +82,25 @@ fn go_to(stage: &mut Stage, here: Location, id: JumpId) -> Option<Location> {
 }
 
 fn selection(stage: &mut Stage) -> Selection {
-    stage.act(|editor: &mut Editor, _, _| editor.document.selection().clone())
+    stage.act(|editor: &mut Editor, _| editor.document().selection().clone())
 }
 
 fn insert(stage: &Stage, buffer: BufferId, pos: usize, text: &str) {
-    let buffer = stage.env().buffers.get(buffer).expect("an open buffer");
+    let buffer = stage.env().buffers().get(buffer).expect("an open buffer");
     let mut guard = buffer.write();
     let changes =
-        Transaction::change(&guard.rope, [(pos, pos, Some(Tendril::from(text)))].into_iter())
+        Transaction::change(guard.rope(), [(pos, pos, Some(Tendril::from(text)))].into_iter())
             .changes()
             .clone();
-    let epoch = guard.history.mutation_epoch();
+    let epoch = guard.history().mutation_epoch();
     guard
-        .apply(&changes, epoch, stage.env().live_config.load().runtime.syntax_loader())
+        .apply(&changes, epoch, stage.env().live_config().load().runtime.languages())
         .expect("the edit fits");
 }
 
 fn jump_marks(stage: &Stage, buffer: BufferId) -> usize {
-    let buffer = stage.env().buffers.get(buffer).expect("an open buffer");
-    buffer.read().marks.get::<Jumps>().map_or(0, |tree| tree.len())
+    let buffer = stage.env().buffers().get(buffer).expect("an open buffer");
+    buffer.read().marks().get::<Jumps>().map_or(0, |tree| tree.len())
 }
 
 #[test]
@@ -142,7 +143,8 @@ fn a_jump_keeps_every_range_and_its_direction() {
 
     let to = back(&mut stage, at(shown, 10), 1).expect("a jump");
 
-    assert!(to.same_place(&Location { buffer: shown, selection }, &stage.env().buffers));
+    let at_selection = Location { buffer: shown, selection };
+    assert!(stage.read_only(|ctx| to.same_place(&at_selection, ctx.buffers())));
 }
 
 #[test]
@@ -176,8 +178,9 @@ fn a_new_jump_forgets_the_ones_ahead() {
 
     push(&mut stage, at(shown, 14));
 
-    let kept: Vec<_> =
-        list(&stage, |list| list.jumps().map(|jump| jump.resolve(&stage.env().buffers)).collect());
+    let kept: Vec<_> = stage.read_only(|ctx| {
+        list(&stage, |list| list.jumps().map(|jump| jump.resolve(ctx.buffers())).collect())
+    });
     assert_eq!(kept, [Some(at(shown, 14))], "the jump the window stood at goes too");
     assert_eq!(jump_marks(&stage, shown), 1, "forgotten jumps release their marks");
 }
@@ -202,8 +205,9 @@ fn a_full_list_forgets_its_oldest_jump_and_its_marks() {
 
     assert_eq!(list(&stage, JumpList::len), CAPACITY);
     assert_eq!(jump_marks(&stage, shown), CAPACITY);
-    let oldest =
-        list(&stage, |list| list.get(0).and_then(|jump| jump.resolve(&stage.env().buffers)));
+    let oldest = stage.read_only(|ctx| {
+        list(&stage, |list| list.get(0).and_then(|jump| jump.resolve(ctx.buffers())))
+    });
     assert_eq!(oldest, Some(at(shown, 2)));
 }
 
@@ -227,7 +231,7 @@ fn jumps_into_a_closed_buffer_are_forgotten() {
     push(&mut stage, at(closed, 5));
 
     drop(other);
-    stage.env().buffers.remove(closed).expect("nothing holds the buffer");
+    stage.env().buffers().remove(closed).expect("nothing holds the buffer");
 
     assert_eq!(back(&mut stage, at(shown, 0), 1), Some(at(shown, 4)));
     assert_eq!(list(&stage, JumpList::len), 2, "the place going back started is kept");
@@ -238,9 +242,13 @@ fn a_closed_window_leaves_no_marks_behind() {
     let mut stage = stage("one\ntwo\n");
     let shown = stage.buffer().id();
     push(&mut stage, at(shown, 4));
-    let window = stage.window().id;
+    let window = stage.window().id();
 
-    stage.handle(|ctx: &mut dyn ExecutionContext| forget_window(&window, ctx)).expect("forgotten");
+    stage
+        .handle_windowless(|ctx: &mut CtxMut<'_, Global>| {
+            forget_window(&mut JumpListPlugin, &window, ctx)
+        })
+        .expect("forgotten");
 
     assert_eq!(jump_marks(&stage, shown), 0);
 }
@@ -276,11 +284,8 @@ fn a_locked_list_records_nothing_and_leaves_no_marks() {
     push(&mut stage, at(shown, 0));
 
     stage.handle(|ctx| {
-        let buffers = Arc::clone(ctx.buffers());
-        let window_id = ctx.current_window_id().expect("a window");
-        let window = ctx.current_window().expect("a window");
-        let _held = window.read_extensions();
-        crate::record(&window, &buffers, window_id, at(shown, 4));
+        let _held = ctx.read_only().read_extensions();
+        crate::record(ctx, at(shown, 4));
     });
 
     assert_eq!(list(&stage, JumpList::len), 1);
@@ -292,8 +297,10 @@ fn a_move_that_lands_elsewhere_records_where_it_left() {
     let mut stage = stage("one\ntwo\nthree\n");
     let shown = stage.buffer().id();
 
-    stage.act(|editor: &mut Editor, _, ctx| {
-        crate::jump(ctx, editor, |editor| editor.goto_last_line(Movement::Move));
+    stage.act(|editor: &mut Editor, ctx| {
+        crate::jump(&mut ctx.in_window_mut(), editor, |editor| {
+            editor.goto_last_line(Movement::Move)
+        });
     });
 
     assert_eq!(list(&stage, |list| list.len()), 1);
@@ -304,8 +311,10 @@ fn a_move_that_lands_elsewhere_records_where_it_left() {
 fn a_move_that_stays_put_records_nothing() {
     let mut stage = stage("one\ntwo\nthree\n");
 
-    stage.act(|editor: &mut Editor, _, ctx| {
-        crate::jump(ctx, editor, |editor| editor.goto_file_start(Movement::Move));
+    stage.act(|editor: &mut Editor, ctx| {
+        crate::jump(&mut ctx.in_window_mut(), editor, |editor| {
+            editor.goto_file_start(Movement::Move)
+        });
     });
 
     assert!(stage.window().read_extensions().expect("unlocked").get::<JumpList>().is_none());
@@ -317,17 +326,21 @@ fn a_point_is_the_same_place_as_the_character_it_covers() {
     let shown = stage.buffer().id();
     let block = Location { buffer: shown, selection: Selection::single(0, 1) };
 
-    assert!(at(shown, 0).same_place(&block, &stage.env().buffers));
-    assert!(!at(shown, 1).same_place(&block, &stage.env().buffers));
+    stage.read_only(|ctx| {
+        assert!(at(shown, 0).same_place(&block, ctx.buffers()));
+        assert!(!at(shown, 1).same_place(&block, ctx.buffers()));
+    });
 }
 
 #[test]
 fn a_goto_onto_the_character_under_the_cursor_records_nothing() {
     let mut stage = stage("one\ntwo\nthree\n");
 
-    stage.act(|editor: &mut Editor, _, ctx| {
+    stage.act(|editor: &mut Editor, ctx| {
         editor.set_selection(Selection::single(0, 1));
-        crate::jump(ctx, editor, |editor| editor.goto_file_start(Movement::Move));
+        crate::jump(&mut ctx.in_window_mut(), editor, |editor| {
+            editor.goto_file_start(Movement::Move)
+        });
     });
 
     assert!(stage.window().read_extensions().expect("unlocked").get::<JumpList>().is_none());
@@ -380,7 +393,7 @@ fn the_picker_lists_jumps_newest_first_marking_where_the_window_is() {
 
     let (jumps, current) =
         list(&stage, |list| (list.jumps().cloned().collect::<Vec<_>>(), list.current()));
-    let listed = items(&jumps, current, &stage.env().buffers, Path::new("/"));
+    let listed = stage.read_only(|ctx| items(&jumps, current, ctx.buffers(), Path::new("/")));
     let rows: Vec<_> = listed
         .iter()
         .map(|item| {
@@ -404,7 +417,7 @@ fn picking_a_jump_in_the_shown_buffer_moves_the_editor_there() {
     let mut stage = stage("one\ntwo\nthree\n");
     let shown = stage.buffer().id();
     push(&mut stage, at(shown, 4));
-    let params = ParsedActionParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
+    let params = ClapParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
 
     stage.handle(|ctx| JumpListPlugin.go_to_jump(&params, ctx)).expect("the jump goes");
 
@@ -416,10 +429,10 @@ fn picking_a_jump_in_another_buffer_shows_it() {
     let mut stage = stage("one\ntwo\n");
     let other = open(&stage, "alpha\nbeta\n").id();
     push(&mut stage, at(other, 6));
-    let params = ParsedActionParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
+    let params = ClapParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
 
     stage.handle(|ctx| JumpListPlugin.go_to_jump(&params, ctx)).expect("the jump goes");
 
-    assert_eq!(stage.window().active_buffer_id, Some(other));
+    assert_eq!(stage.window().active_buffer_id(), Some(other));
     assert_eq!(selection(&mut stage), Selection::point(6));
 }

@@ -5,39 +5,27 @@ use std::marker::PhantomData;
 use snafu::Location;
 use snafu::Snafu;
 use snafu::location;
-use tracing::error;
 
-use crate::context::ExecutionContext;
-use crate::event::KeydoEvent;
-use crate::plugin::PluginResult;
-
-pub struct EventHandlerWithContext;
-pub struct EventHandlerWithoutContext;
+use crate::context::CtxMut;
+use crate::context::Of;
+use crate::context::Taken;
+use crate::event::Event;
+use crate::tui::widget::Renderable;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum EventListenerError {
-    #[snafu(display(
-        "Widget type mismatch for event {:?}: expected {:?}, got {:?}",
-        event_type,
-        expected,
-        actual
-    ))]
-    WidgetTypeMismatch {
-        event_type: TypeId,
-        expected: TypeId,
-        actual: TypeId,
-        #[snafu(implicit)]
-        location: Location,
-    },
-
-    #[snafu(display("Type mismatch for widget downcast"))]
+    #[snafu(display("Widget type mismatch for event {event_type:?}"))]
+    #[non_exhaustive]
     WidgetDowncast {
+        event_type: TypeId,
         #[snafu(implicit)]
         location: Location,
     },
 
     #[snafu(display("Payload type mismatch for event {event_type:?}"))]
+    #[non_exhaustive]
     PayloadTypeMismatch {
         event_type: TypeId,
         #[snafu(implicit)]
@@ -45,6 +33,7 @@ pub enum EventListenerError {
     },
 
     #[snafu(display("Widget event handler failed for event {event_type:?}"))]
+    #[non_exhaustive]
     HandlerFailed {
         event_type: TypeId,
         source: anyhow::Error,
@@ -53,99 +42,50 @@ pub enum EventListenerError {
     },
 }
 
-pub trait EventHandler<E: KeydoEvent, W: Send + Sync + 'static, M>: Send + Sync + 'static {
-    fn call(
-        &self,
-        widget: &mut W,
-        payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult;
-}
+/// A widget's handler for `E`.
+pub(crate) type EventHandler<E, W> = Box<
+    dyn Fn(&mut W, &<E as Event>::Payload, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<()>
+        + Send
+        + Sync,
+>;
 
-impl<E: KeydoEvent, W: Send + Sync + 'static, F> EventHandler<E, W, EventHandlerWithoutContext>
-    for F
-where
-    F: Fn(&mut W, &E::Payload) -> PluginResult + Send + Sync + 'static,
-{
-    fn call(
-        &self,
-        widget: &mut W,
-        payload: &E::Payload,
-        _ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        (self)(widget, payload)
-    }
-}
-
-impl<E: KeydoEvent, W: Send + Sync + 'static, F> EventHandler<E, W, EventHandlerWithContext> for F
-where
-    F: Fn(&mut W, &E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync + 'static,
-{
-    fn call(
-        &self,
-        widget: &mut W,
-        payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        (self)(widget, payload, ctx)
-    }
-}
-
+/// A widget's listener with its types erased.
+#[doc(hidden)]
 pub trait RunnableEventListener: Send + Sync + 'static {
     fn handle_event(
         &self,
-        widget: &mut dyn Any,
-        widget_type: TypeId,
+        widget: Taken<'_>,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), EventListenerError>;
 }
 
-pub(crate) struct EventListenerWrapper<E: KeydoEvent, W: Send + Sync + 'static, M> {
-    pub(crate) _widget_type: PhantomData<W>,
-    pub(crate) _event_type: PhantomData<E>,
-    pub(crate) listener: Box<dyn EventHandler<E, W, M>>,
+pub(crate) struct EventListenerWrapper<E: Event, W: Renderable> {
+    pub(crate) _types: PhantomData<fn() -> (E, W)>,
+    pub(crate) listener: EventHandler<E, W>,
 }
 
-impl<E: KeydoEvent, W: Send + Sync + 'static, M: Send + Sync + 'static> RunnableEventListener
-    for EventListenerWrapper<E, W, M>
-{
+impl<E: Event, W: Renderable> RunnableEventListener for EventListenerWrapper<E, W> {
     fn handle_event(
         &self,
-        widget: &mut dyn Any,
-        widget_type: TypeId,
+        widget: Taken<'_>,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), EventListenerError> {
-        if widget_type != TypeId::of::<W>() {
-            error!(
-                "Widget type mismatch for event {:?}: expected {:?}, got {:?}",
+        let Some(payload) = payload.downcast_ref::<E::Payload>() else {
+            tracing::error!("Payload type mismatch for event {event_type:?}");
+            return Err(EventListenerError::PayloadTypeMismatch {
                 event_type,
-                TypeId::of::<W>(),
-                widget_type
-            );
-            return Err(EventListenerError::WidgetTypeMismatch {
-                event_type,
-                expected: TypeId::of::<W>(),
-                actual: widget_type,
                 location: location!(),
             });
-        }
-
-        let Some(widget) = widget.downcast_mut::<W>() else {
-            error!("Type mismatch for widget downcast");
-            return Err(EventListenerError::WidgetDowncast { location: location!() });
         };
-
-        if let Some(payload) = payload.downcast_ref::<E::Payload>() {
-            self.listener.call(widget, payload, ctx).map_err(|source| {
-                EventListenerError::HandlerFailed { event_type, source, location: location!() }
-            })
-        } else {
-            error!("Payload type mismatch for event {:?}", event_type);
-            Err(EventListenerError::PayloadTypeMismatch { event_type, location: location!() })
+        match widget.run::<W, _>(|widget, ctx| (self.listener)(widget, payload, ctx)) {
+            Some(result) => result.map_err(|source| EventListenerError::HandlerFailed {
+                event_type,
+                source,
+                location: location!(),
+            }),
+            None => Err(EventListenerError::WidgetDowncast { event_type, location: location!() }),
         }
     }
 }

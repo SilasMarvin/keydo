@@ -7,10 +7,10 @@
 //! to the next.
 
 use ropey::RopeSlice;
+use tree_house::tree_sitter::Node;
 
 use crate::selection::Range;
 use crate::selection::Selection;
-use crate::syntax::Node;
 use crate::syntax::Syntax;
 
 /// Grow every range to the smallest syntax node strictly larger than it.

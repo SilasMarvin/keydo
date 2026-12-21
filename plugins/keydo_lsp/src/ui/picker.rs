@@ -4,25 +4,20 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-use keydo_core::action::ActionRequest;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
-use keydo_core::mode::Mode;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
+use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::deps::clap;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerMatcher;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
@@ -73,14 +68,14 @@ pub(crate) struct BatchArgs {
 }
 
 /// Launches a floating client that will run `action`.
-pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, action: String) -> PluginActionResult {
+pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, action: String) -> anyhow::Result<()> {
     let mut command = Command::new("kdc");
     command.arg("--action");
     command.arg(action);
     command.add_server_arg(ctx);
     command.add_origin_window_arg(ctx);
     command.run_in_pane(ctx, LaunchMode::Float)?;
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 /// A row that stands for somewhere in a file to go.
@@ -92,7 +87,7 @@ pub(crate) trait Located: PickerItem {
 }
 
 /// The pane beside the list, showing the file the selected row is in.
-pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePreviewWidget<T> {
+pub(crate) fn file_preview<T: Located>(ctx: Ctx<'_, InWindow>) -> FilePreviewWidget<T> {
     FilePreviewWidget::new(
         // The preview counts lines from zero and a row counts from one.
         Box::new(|item: &T| {
@@ -102,36 +97,17 @@ pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePrevie
     )
 }
 
-/// Mounts `widget` as this window's main focus and keeps it refreshing as rows arrive.
-pub(crate) fn focus<D, M, T>(ctx: &mut dyn ExecutionContext, widget: PickerWidget<M, T>, what: &str)
-where
-    D: Mode<Widget = PickerWidget<M, T>>,
-    M: PickerMatcher<T>,
-    T: PickerItem,
-{
-    let Some(mut window) = ctx.current_window() else { return };
-    let handle = window.set_main_focus::<D>(widget);
-    if let Err(err) = window.set_focus(handle) {
-        tracing::error!("failed to focus the {what} picker: {err}");
-        return;
-    }
-    window.on::<PickerRefresh>().target_focus(handle).call(PickerWidget::<M, T>::on_refresh);
-}
-
 /// Opens the selected row in the window the picker was launched from, and closes the picker.
 pub(crate) fn open_selected<M, T>(
     picker: &mut PickerWidget<M, T>,
-    widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
-) -> WidgetActionResult<PickerWidget<M, T>>
+    ctx: &mut CtxMut<'_, Of<PickerWidget<M, T>>>,
+) -> anyhow::Result<WidgetActionOutcome<PickerWidget<M, T>>>
 where
     M: PickerMatcher<T>,
     T: Located,
 {
-    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         // Opening a path that is not there makes an empty buffer and takes the one it replaces
         // with it, unsaved edits included.
@@ -141,24 +117,20 @@ where
                 "{path} is not a file on disk"
             )));
             picker.close();
-            if let Some(mut window) = ctx.current_window() {
-                window.remove_widget(widget_id);
-            }
-            return Ok(WidgetActionOutcome::Done);
+            ctx.remove();
+            return Ok(WidgetActionOutcome::done());
         }
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
-            path: item.path().to_path_buf(),
-            position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),
-        })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        ctx.dispatch_action_in::<OpenFile>(
+            origin,
+            OpenFileArgs {
+                path: item.path().to_path_buf(),
+                position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),
+            },
+        );
     }
     picker.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
-    Ok(WidgetActionOutcome::Done)
+    ctx.remove();
+    Ok(WidgetActionOutcome::done())
 }
 
 /// A path as a picker row shows it: relative to the project root when it is inside one.

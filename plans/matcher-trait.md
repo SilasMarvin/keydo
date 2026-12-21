@@ -517,7 +517,7 @@ The `PickerEntry<T>` is accessed via `&e.item` (where `e` is `&PickerEntry<T>`).
 ## Error Paths
 
 - **Invalid regex in nucleo callback**: The callback fires in `keydo_live_grep`. The matcher (`NucleoMatcher`) handles this — nucleo treats invalid regex as "no matches" (empty snapshot). No error propagates to `PickerWidget`.
-- **Tick timeout**: Nucleo's `tick(timeout_ms)` with `timeout_ms = 10` is called every frame. If the worker doesn't finish in 10ms, `tick` returns `Status { running: true }`. The next frame calls `tick` again. This is the same behavior as today and is correct.
+- **Tick timeout**: Nucleo's `tick(timeout_ms)` with `timeout_ms = 10` is called on every refresh. If the worker doesn't finish in 10ms, `tick` returns `Status { running: true }`, and the worker asks for another refresh when it has. This is the same behavior as today and is correct.
 - **Panic in `on_accept` callback**: Propagates to the dispatch call site. The widget is not removed (`alive` stays `true`). User presses Esc or clicks away. No special handling needed — this is consistent with current behavior.
 - **Panic in `on_query_change` callback**: The debounce thread panics. `alive` is `true` (not set). The next debounce will fire normally. No resource leak.
 - **NoOpMatcher with very large item set**: `NoOpMatcher` stores all items in a `Vec`. For very large sets (millions of items), this could be memory-intensive. `NoOpMatcher` is intended for small, pre-filtered lists (e.g., file trees, command palettes with known items). This is a known constraint — nucleo handles large sets. Document it.

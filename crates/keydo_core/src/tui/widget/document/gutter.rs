@@ -1,32 +1,34 @@
 use parking_lot::RwLock;
 use ratatui::layout::Rect;
 use ratatui::text::Span;
-use ropey::RopeSlice;
 
-use crate::buffer::BufferId;
-use crate::extensions::Extensions;
-use crate::mark::store::MarkStore;
+use crate::buffer::core::Buffer;
+use crate::context::Ctx;
+use crate::context::Global;
 use crate::mode::ModeId;
-use crate::tui::widget::ViewContext;
-use crate::tui::widget::document::ViewPosition;
+use crate::tui::widget::document::provider::DocumentView;
 
 pub struct GutterItem {
     pub order: i32,
     pub span: Span<'static>,
 }
 
+/// One column of marks beside the text. Reads only: it is asked while a frame is drawn and
+/// whenever something needs to know how wide the text is. See [`provider`](super::provider)
+/// for what it must not do.
 pub trait GutterRenderer: Send + Sync {
-    fn enabled(&self, _render_ctx: &ViewContext, _ctx: &GutterContext<'_>) -> bool {
+    fn enabled(&self, _ctx: Ctx<'_, Global>, _doc: DocumentView<'_>, _lines: &GutterLines) -> bool {
         true
     }
 
-    fn width(&self, ctx: &GutterContext<'_>) -> u16;
+    fn width(&self, ctx: Ctx<'_, Global>, doc: DocumentView<'_>, lines: &GutterLines) -> u16;
 
     fn on_line(
-        &mut self,
-        render_ctx: &ViewContext,
-        gutter_ctx: &GutterContext<'_>,
-        line_ctx: &GutterLineContext,
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        lines: &GutterLines,
+        line: &GutterLine,
         items: &mut Vec<GutterItem>,
     );
 }
@@ -45,28 +47,34 @@ impl GlobalGutterRegistry {
         gutters.push(renderer);
     }
 
-    pub fn begin_frame<'a>(
-        &'a self,
-        render_ctx: &ViewContext,
-        ctx: &GutterContext<'_>,
-    ) -> GutterFrame<'a> {
-        let guard = self.gutters.write();
-        let mut active = Vec::with_capacity(guard.len());
+    /// Which gutters have something to show, and the columns they take together.
+    pub fn active(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        lines: &GutterLines,
+    ) -> ActiveGutters {
         let mut total_width = 0u16;
-        for renderer in guard.iter() {
-            if renderer.enabled(render_ctx, ctx) {
-                let width = renderer.width(ctx);
-                if width > 0 {
-                    total_width = total_width.saturating_add(width);
-                    active.push(true);
-                } else {
-                    active.push(false);
-                }
-            } else {
-                active.push(false);
-            }
+        let active = self
+            .gutters
+            .read()
+            .iter()
+            .map(|renderer| {
+                let enabled = renderer.enabled(ctx, doc, lines);
+                let width = if enabled { renderer.width(ctx, doc, lines) } else { 0 };
+                total_width = total_width.saturating_add(width);
+                width > 0
+            })
+            .collect();
+        ActiveGutters { active, total_width }
+    }
+
+    /// Asks each gutter `active` names, in the order they were registered.
+    pub fn for_each(&self, active: &ActiveGutters, mut f: impl FnMut(&dyn GutterRenderer)) {
+        let gutters = self.gutters.read();
+        for (renderer, _) in gutters.iter().zip(&active.active).filter(|(_, active)| **active) {
+            f(renderer.as_ref());
         }
-        GutterFrame { guard, active, total_width }
     }
 }
 
@@ -76,31 +84,23 @@ impl Default for GlobalGutterRegistry {
     }
 }
 
-pub struct GutterFrame<'a> {
-    guard: parking_lot::RwLockWriteGuard<'a, Vec<Box<dyn GutterRenderer>>>,
+/// The gutters of a [`GlobalGutterRegistry`] with something to show, as it was asked.
+pub struct ActiveGutters {
     active: Vec<bool>,
     total_width: u16,
 }
 
-impl GutterFrame<'_> {
+impl ActiveGutters {
+    /// The columns they take together.
     pub fn total_width(&self) -> u16 {
         self.total_width
     }
-
-    pub fn for_each_active_mut<F>(&mut self, mut f: F)
-    where
-        F: FnMut(&mut dyn GutterRenderer),
-    {
-        for (renderer, is_active) in self.guard.iter_mut().zip(self.active.iter().copied()) {
-            if is_active {
-                f(renderer.as_mut());
-            }
-        }
-    }
 }
 
+/// One row of the gutter.
 #[derive(Clone, Copy, Debug)]
-pub struct GutterLineContext {
+#[non_exhaustive]
+pub struct GutterLine {
     pub doc_line: usize,
     pub visual_line: u16,
     pub is_virtual: bool,
@@ -111,23 +111,51 @@ pub struct GutterLineContext {
     pub cursor_doc_line: usize,
 }
 
-#[derive(Clone, Copy)]
-pub struct GutterContext<'a> {
-    pub buffer_id: BufferId,
-    pub rope: RopeSlice<'a>,
-    /// Marks for this buffer. Render holds the buffer's read lock for the whole frame, so a
-    /// renderer that locked it again would deadlock behind any queued writer.
-    pub marks: &'a MarkStore,
-    /// Per-buffer state bag, for the same reason.
-    pub buffer_ext: &'a Extensions,
-    /// Per-view state bag.
-    pub view_ext: &'a Extensions,
+impl GutterLine {
+    /// The first row of document line `doc_line`, with the cursor on `cursor_doc_line`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(doc_line: usize, cursor_doc_line: usize) -> Self {
+        GutterLine {
+            doc_line,
+            visual_line: 0,
+            is_virtual: false,
+            is_soft_wrapped: false,
+            is_first_visual_line: true,
+            has_cursor: doc_line == cursor_doc_line,
+            is_selected: false,
+            cursor_doc_line,
+        }
+    }
+}
+
+/// The rows a gutter is asked about, as one paint sees them.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct GutterLines {
+    /// Where the document is drawn, gutter included.
     pub area: Rect,
-    pub text_area: Rect,
-    pub view_position: ViewPosition,
-    pub doc_line_count: usize,
+    pub line_count: usize,
+    /// Added to a line's index to number it.
     pub line_number_offset: usize,
-    pub mode: ModeId,
+    /// The mode of the widget the document is drawn in; `None` for one that takes no keys.
+    pub mode: Option<ModeId>,
+}
+
+impl GutterLines {
+    pub(crate) fn new(buffer: &Buffer, area: Rect, mode: Option<ModeId>) -> Self {
+        GutterLines {
+            area,
+            line_count: buffer.rope.len_lines(),
+            line_number_offset: buffer.line_number_offset(),
+            mode,
+        }
+    }
+
+    /// `buffer`'s lines drawn in `area` by a widget in `mode`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(buffer: &Buffer, area: Rect, mode: Option<ModeId>) -> Self {
+        Self::new(buffer, area, mode)
+    }
 }
 
 pub fn split_gutter_area(area: Rect, gutter_width: u16) -> (Rect, Rect) {

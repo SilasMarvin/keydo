@@ -5,15 +5,19 @@ version = "0.0.1"
 license = "MPL-2.0"
 
 [dependencies]
+anyhow = "1.0.100"
 keydo_clipboard = { path = "../keydo_clipboard" }
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_core_actions = { path = "../keydo_core_actions" }
+keydo_flash = { path = "../keydo_flash" }
 keydo_jump_list = { path = "../keydo_jump_list" }
 keydo_lsp = { path = "../keydo_lsp" }
 keydo_snippet = { path = "../keydo_snippet" }
 
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 serde = { version = "1.0.228", features = ["derive"] }
+tracing = "0.1"
 
 [dev-dependencies]
 keydo = { path = "../../crates/keydo" }
+keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }

@@ -3,12 +3,12 @@
 //! The action reads the count prefix from the firing snapshot and calls
 //! the matching editor method. Both exit select mode after applying.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -17,7 +17,7 @@ use super::modes::exit_select_mode_if_active;
 /// Indent every selected line by the count prefix.
 pub struct IndentSelection;
 
-impl KeydoAction for IndentSelection {
+impl Action for IndentSelection {
     const ID: &'static str = "keydo_helix_movement.indent";
     const TITLE: &'static str = "Indent Selection";
     const DESCRIPTION: &'static str =
@@ -29,23 +29,22 @@ impl KeydoAction for IndentSelection {
 
 fn indent_handler(
     editor: &mut Editor,
-    _id: WidgetId,
     _params: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    let amount = count(ctx);
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    let amount = count(ctx.read_only());
     if editor.indent(amount, &ctx.config().editor, ctx.runtime()) {
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(IndentSelection, *, indent_handler);
+register_action!(IndentSelection, in *, indent_handler);
 
 /// Unindent every selected line by the count prefix.
 pub struct UnindentSelection;
 
-impl KeydoAction for UnindentSelection {
+impl Action for UnindentSelection {
     const ID: &'static str = "keydo_helix_movement.unindent";
     const TITLE: &'static str = "Unindent Selection";
     const DESCRIPTION: &'static str =
@@ -57,15 +56,14 @@ impl KeydoAction for UnindentSelection {
 
 fn unindent_handler(
     editor: &mut Editor,
-    _id: WidgetId,
     _params: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    let amount = count(ctx);
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    let amount = count(ctx.read_only());
     if editor.unindent(amount, &ctx.config().editor, ctx.runtime()) {
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(UnindentSelection, *, unindent_handler);
+register_action!(UnindentSelection, in *, unindent_handler);

@@ -31,7 +31,9 @@
 "ui.popup.heading" = { fg = "fg-bright", modifiers = ["bold"] }
 "ui.popup.active" = { modifiers = ["bold", "underlined"], underline = { color = "fg-bright" } }
 
-"ui.splash.header" = { fg = "keyword", modifiers = ["bold"] }
+"ui.splash.shadow" = "selection-primary"
+"ui.splash.header" = "keyword"
+"ui.splash.highlight" = "fg-bright"
 "ui.splash.positive" = { fg = "string", modifiers = ["bold"] }
 
 # Status line.

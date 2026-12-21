@@ -6,12 +6,12 @@
 //! (at least one range contained a parseable literal); otherwise the
 //! buffer is untouched and the mode stays put.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -20,7 +20,7 @@ use super::modes::exit_select_mode_if_active;
 /// Add the count prefix to the integer in every selected range.
 pub struct IncrementNumber;
 
-impl KeydoAction for IncrementNumber {
+impl Action for IncrementNumber {
     const ID: &'static str = "keydo_helix_movement.increment_number";
     const TITLE: &'static str = "Increment Number";
     const DESCRIPTION: &'static str =
@@ -32,23 +32,22 @@ impl KeydoAction for IncrementNumber {
 
 fn increment_handler(
     editor: &mut Editor,
-    _id: WidgetId,
     _params: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    let amount = count(ctx) as i64;
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    let amount = count(ctx.read_only()) as i64;
     if editor.increment_number(amount, ctx.runtime()) {
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(IncrementNumber, *, increment_handler);
+register_action!(IncrementNumber, in *, increment_handler);
 
 /// Subtract the count prefix from the integer in every selected range.
 pub struct DecrementNumber;
 
-impl KeydoAction for DecrementNumber {
+impl Action for DecrementNumber {
     const ID: &'static str = "keydo_helix_movement.decrement_number";
     const TITLE: &'static str = "Decrement Number";
     const DESCRIPTION: &'static str =
@@ -60,15 +59,14 @@ impl KeydoAction for DecrementNumber {
 
 fn decrement_handler(
     editor: &mut Editor,
-    _id: WidgetId,
     _params: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    let amount = -(count(ctx) as i64);
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    let amount = -(count(ctx.read_only()) as i64);
     if editor.increment_number(amount, ctx.runtime()) {
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
-register_widget_action_in!(DecrementNumber, *, decrement_handler);
+register_action!(DecrementNumber, in *, decrement_handler);

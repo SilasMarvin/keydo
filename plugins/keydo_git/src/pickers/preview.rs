@@ -14,8 +14,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
 
-use keydo_core::context::ExecutionContext;
-use keydo_core::dispatch::DispatchBus;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::InWindow;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -28,12 +30,9 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::Syntax;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::highlight::highlight_lines;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
+use keydo_picker::PickerRefresher;
 use keydo_picker::PreviewWidget;
 use parking_lot::Mutex;
 use ropey::Rope;
@@ -100,9 +99,12 @@ struct PreviewResult {
     prepared: Option<Prepared>,
 }
 
+#[derive(Default)]
 struct Shared {
     current_generation: u64,
     latest: Option<PreviewResult>,
+    /// Refreshes the picker once there is a result to apply.
+    refresh: Option<PickerRefresher>,
 }
 
 struct Request {
@@ -112,7 +114,6 @@ struct Request {
 
 fn worker_loop(
     rx: Receiver<Request>,
-    dispatch: DispatchBus,
     generation: Arc<AtomicU64>,
     shared: Arc<Mutex<Shared>>,
     live_config: LiveConfig,
@@ -142,14 +143,17 @@ fn worker_loop(
         if generation.load(Ordering::Relaxed) != result.generation {
             continue;
         }
-        {
+        let refresh = {
             let mut shared = shared.lock();
             if result.generation != shared.current_generation {
                 continue;
             }
             shared.latest = Some(result);
+            shared.refresh.clone()
+        };
+        if let Some(refresh) = refresh {
+            refresh.refresh();
         }
-        dispatch.dispatch_event::<PickerRefresh>(());
     }
 }
 
@@ -192,7 +196,7 @@ fn load(
     };
 
     // Highlight both sides against their own full parse, so each line is correct.
-    let loader = runtime.syntax_loader();
+    let loader = runtime.languages();
     let theme = runtime.theme();
     let base_style = theme.try_get("ui.text").unwrap_or_default();
     let language = loader.language_for_filename(&target.path);
@@ -274,15 +278,34 @@ pub struct GitDiffPreview<T: PickerItem> {
 }
 
 impl<T: PickerItem> GitDiffPreview<T> {
-    pub fn new(item_to_target: ItemToTarget<T>, ctx: &dyn ExecutionContext) -> Self {
+    /// Takes in what the last load finished, once it has.
+    fn take_update(&mut self) {
+        let generation = match self.state {
+            PreviewState::Loading(generation) | PreviewState::Restyling { generation, .. } => {
+                generation
+            }
+            _ => return,
+        };
+        if let Some(result) = self.shared.lock().latest.take()
+            && result.generation == generation
+        {
+            self.state = match result {
+                PreviewResult { prepared: Some(prepared), .. } if !prepared.rows.is_empty() => {
+                    PreviewState::Ready(prepared)
+                }
+                _ => PreviewState::Empty,
+            };
+        }
+    }
+
+    pub fn new<S: CtxScope>(item_to_target: ItemToTarget<T>, ctx: Ctx<'_, S>) -> Self {
         let (preview, rx) = Self::detached(item_to_target);
         let generation = Arc::clone(&preview.generation);
         let shared = Arc::clone(&preview.shared);
-        let dispatch = ctx.dispatch().clone();
         let live_config = ctx.live_config().clone();
         std::thread::Builder::new()
             .name("keydo.git-diff-preview".into())
-            .spawn(move || worker_loop(rx, dispatch, generation, shared, live_config))
+            .spawn(move || worker_loop(rx, generation, shared, live_config))
             .expect("failed to spawn git diff preview worker");
         preview
     }
@@ -290,7 +313,7 @@ impl<T: PickerItem> GitDiffPreview<T> {
     /// The preview, and the requests it sends a worker.
     fn detached(item_to_target: ItemToTarget<T>) -> (Self, Receiver<Request>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let shared = Arc::new(Mutex::new(Shared { current_generation: 0, latest: None }));
+        let shared = Arc::new(Mutex::new(Shared::default()));
         let preview = Self {
             item_to_target,
             tx,
@@ -317,6 +340,10 @@ impl<T: PickerItem> GitDiffPreview<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
+    fn bind_refresher(&mut self, refresh: PickerRefresher) {
+        self.shared.lock().refresh = Some(refresh);
+    }
+
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         match item.and_then(|item| (self.item_to_target)(&item)) {
             Some(target) => {
@@ -331,38 +358,70 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
         }
     }
 
-    fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {
-        let generation = match self.state {
-            PreviewState::Loading(generation) | PreviewState::Restyling { generation, .. } => {
-                generation
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
+        let title = match &self.state {
+            PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
+                prepared.title.as_str()
             }
-            _ => return,
+            _ => "Diff",
         };
-        if let Some(result) = self.shared.lock().latest.take()
-            && result.generation == generation
-        {
-            self.state = match result {
-                PreviewResult { prepared: Some(prepared), .. } if !prepared.rows.is_empty() => {
-                    PreviewState::Ready(prepared)
-                }
-                _ => PreviewState::Empty,
-            };
+        let block = Block::default().borders(Borders::ALL).title(title.to_string());
+        let inner = block.inner(area);
+        block.render(area, buf);
+
+        match &self.state {
+            PreviewState::Idle => {
+                Paragraph::new("No selection.").render(inner, buf);
+            }
+            PreviewState::NoMatches => {
+                Paragraph::new("No matches.").render(inner, buf);
+            }
+            // Render nothing while loading to avoid flicker between selections.
+            PreviewState::Loading(_) => {}
+            PreviewState::Empty => {
+                Paragraph::new("No changes.").render(inner, buf);
+            }
+            PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
+                self.render_diff(prepared, inner, buf, ctx);
+            }
         }
+    }
+
+    fn settle(&mut self, _area: Option<Rect>, ctx: &mut CtxMut<'_, InWindow>) {
+        self.take_update();
+        let revision = ctx.config_revision();
+        self.state = match mem::replace(&mut self.state, PreviewState::Idle) {
+            PreviewState::Ready(prepared) if prepared.revision < revision => {
+                match self.target.clone() {
+                    Some(target) => {
+                        PreviewState::Restyling { generation: self.request(target), prepared }
+                    }
+                    None => PreviewState::Ready(prepared),
+                }
+            }
+            state => state,
+        };
     }
 }
 
 /// A foreground color from a theme key (its fg, else bg), or a fallback.
-fn key_fg(ctx: &ViewContext, key: &str, fallback: Color) -> Color {
+fn key_fg(ctx: Ctx<'_, InWindow>, key: &str, fallback: Color) -> Color {
     ctx.runtime().theme().try_get(key).and_then(|style| style.fg.or(style.bg)).unwrap_or(fallback)
 }
 
 /// A background color from a theme key, or a fallback.
-fn key_bg(ctx: &ViewContext, key: &str, fallback: Color) -> Color {
+fn key_bg(ctx: Ctx<'_, InWindow>, key: &str, fallback: Color) -> Color {
     ctx.runtime().theme().try_get(key).and_then(|style| style.bg).unwrap_or(fallback)
 }
 
 impl<T: PickerItem> GitDiffPreview<T> {
-    fn render_diff(&self, prepared: &Prepared, inner: Rect, buf: &mut Buffer, ctx: &ViewContext) {
+    fn render_diff(
+        &self,
+        prepared: &Prepared,
+        inner: Rect,
+        buf: &mut Buffer,
+        ctx: Ctx<'_, InWindow>,
+    ) {
         let num_style = Style::new().fg(key_fg(ctx, "ui.linenr", Color::DarkGray));
         let muted = Style::new().fg(key_fg(ctx, "ui.text.muted", Color::DarkGray));
         let plus_bg = key_bg(ctx, "diff.plus", Color::Rgb(20, 48, 28));
@@ -417,66 +476,6 @@ impl<T: PickerItem> GitDiffPreview<T> {
             buf.set_stringn(marker_x, y, marker, 1, Style::new().fg(marker_fg));
             buf.set_line(content_x, y, content, content_w);
         }
-    }
-}
-
-impl<T: PickerItem> Renderable for GitDiffPreview<T> {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
-        let title = match &self.state {
-            PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
-                prepared.title.as_str()
-            }
-            _ => "Diff",
-        };
-        let block = Block::default().borders(Borders::ALL).title(title.to_string());
-        let inner = block.inner(area);
-        block.render(area, buf);
-
-        match &self.state {
-            PreviewState::Idle => {
-                Paragraph::new("No selection.").render(inner, buf);
-            }
-            PreviewState::NoMatches => {
-                Paragraph::new("No matches.").render(inner, buf);
-            }
-            // Render nothing while loading to avoid flicker between selections.
-            PreviewState::Loading(_) => {}
-            PreviewState::Empty => {
-                Paragraph::new("No changes.").render(inner, buf);
-            }
-            PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
-                self.render_diff(prepared, inner, buf, ctx);
-            }
-        }
-    }
-
-    fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
-        let revision = ctx.config_snapshot().revision;
-        self.state = match mem::replace(&mut self.state, PreviewState::Idle) {
-            PreviewState::Ready(prepared) if prepared.revision < revision => {
-                match self.target.clone() {
-                    Some(target) => {
-                        PreviewState::Restyling { generation: self.request(target), prepared }
-                    }
-                    None => PreviewState::Ready(prepared),
-                }
-            }
-            state => state,
-        };
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 

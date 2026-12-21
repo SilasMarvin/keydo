@@ -30,7 +30,7 @@ without breaking each other.
 |-----------|-----------------|-----------|--------|
 | **Bag** (`Extensions`) | typed state at a scope (instance / buffer / window / global) | push (extender reaches in) | `[x]` instance/buffer/window shipped (WS3); global deferred |
 | **Pipeline** (generalized registry) | a host-owned value, by transform | pull (host folds during its own work) | 🟠 not started |
-| **Events** (`KeydoEvent`) | reactions | push (emitter) / subscribe | `[x]` shipped |
+| **Events** (`Event`) | reactions | push (emitter) / subscribe | `[x]` shipped |
 | **Handles + reach** | act on an addressed instance | push (extender acts) | 🟢 partial |
 | **Capability / name lookup** | find a widget without a type dep | — | 🟠 not started, defer |
 | **Commands / actions** (`ActionRegistry`) | behavior via sanctioned verbs | push | `[x]` shipped |
@@ -91,35 +91,31 @@ Tasks:
 - [ ] 🟠 `Pipeline<Ctx, V>` engine + `PipelineKey` + registration ergonomics ⚪ stage shape
 - [ ] 🟡 First instantiation: **status segments** (motivator below) — proves the shape
 - [ ] 🟡 Retrofit `GlobalGutterRegistry` onto `Pipeline` — proves it subsumes the existing registry
-- [ ] 🟠 Decoration/overlay pipeline — unblocks Flash + `gw goto_word` (see flash blocker 1)
+- [x] 🟠 Decoration/overlay seam — `DecorationSink::overlay`; Flash and `gw` shipped on it as `keydo_flash`, without a pipeline
 
 ---
 
 ## Workstream 2 — Addressability (handles + reach) 🟢
 
 We already have ~70%: stable `WidgetId`; id-keyed storage (`docked_widgets`,
-`floating_widgets`, `main_widget`); typed `RenderHandle<T>` / `FocusHandle<T>`;
-downcast-by-handle lookups (`get_focus_entry_mut`, `DockedEntry::as_any_mut`); and we
-*already* do handle→`&mut T` dispatch — but only through the event door
-(`on::<E>().target_render(handle).call(..)`).
+`floating_widgets`, `main_widget`); typed `Handle<T>`;
+downcast-by-handle lookups; and handle→`&mut T` dispatch through the event door
+(`on::<E>().target(handle).call(..)`).
 
-**Constraint that shapes the API:** plugin code runs against `StagedWindowOps`, not
+**Constraint that shapes the API:** plugin code runs against `CtxMut`, not
 `&mut Window`. Reach is therefore *deferred mutation* (queue a closure at an address),
 **not** a synchronous borrow. No `with_*` method can return a value from the widget.
 
 Tasks:
-- [ ] 🟢 Gap 1 — imperative reach: `with_render`/`with_focus` as a deferred
-      `WindowCommand::WithWidget { id, f: Box<dyn FnOnce(&mut dyn Renderable) + Send> }`.
-      Reuses the downcast dispatch we already have behind the event door.
+- [x] 🟢 Gap 1 — imperative reach: `CtxMut::reach`, a queued window op.
+      Reuses the downcast dispatch behind the event door.
 
   ```rust
-  fn with_render<T: Renderable>(&mut self, handle: RenderHandle<T>, f: impl FnOnce(&mut T) + Send + 'static);
-  fn with_focus<T: Focusable>(&mut self, handle: FocusHandle<T>, f: impl FnOnce(&mut T) + Send + 'static);
+  fn reach<T: Renderable>(&mut self, handle: Handle<T>, f: impl FnOnce(&mut T) + Send + 'static);
   ```
-- [ ] 🟡 Gap 2 — discovery (handles to widgets you didn't create):
+- [ ] 🟡 Gap 2 — discovery (handles to widgets you didn't create); `read_all` shipped:
   ```rust
-  fn find_render<T: Renderable>(&self) -> Option<RenderHandle<T>>;   // scan id maps for type_id match
-  fn find_all_render<T: Renderable>(&self) -> Vec<RenderHandle<T>>;
+  fn read_all<T: Renderable>(self) -> impl Iterator<Item = (Handle<T>, &T)>;   // scan id maps for type_id match
   fn docked(&self) -> impl Iterator<Item = WidgetRef>;              // WidgetRef = { id, type_id }, untyped
   fn focused(&self) -> Option<WidgetRef>;
   ```
@@ -212,8 +208,8 @@ Target end state (decoupled, via a shared `StatusLine` contract crate — not th
 status bar's concrete type):
 
 ```rust
-for r in ctx.window().find_by_capability::<StatusLine>() {
-    ctx.window().with_render_ref(r, |bar| bar.status_pipeline().register(
+for r in ctx.find_by_capability::<StatusLine>() {
+    ctx.reach(r, |bar| bar.status_pipeline().register(
         key!("git.branch"), 50, |cx, mut segs| { segs.push(branch_segment(cx)); segs }
     ));
 }
@@ -224,11 +220,9 @@ types, and whether discovery needs the capability layer yet or can ride a type d
 
 ### Flash (label jump)
 
-Already planned (see memory `flash-plugin-plan`): blocker 2 (expose syntax tree) DONE;
-blocker 1 (decoration/overlay render seam) NOT STARTED — that seam *is* the decoration
-Pipeline in Workstream 1. Flash needs: viewport geometry (`Document::visible_byte_range`
-+ glyph positions, half-built), the decoration pipeline (to blit labels onto glyph
-cells), and `KeyClaim` (shipped). The bag is irrelevant to it.
+Shipped as `plugins/keydo_flash`, bound to `gw`. It asks what the editor shows with
+`Document::laid`, draws its labels with `DecorationSink::overlay`, and reads the label with
+a `KeyClaim`. It labels words by character class and does not use the syntax tree.
 
 ### Jumplist
 

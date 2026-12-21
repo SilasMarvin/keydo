@@ -12,18 +12,20 @@ use gen_lsp_types::Position;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::Tendril;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::store::BufferStore;
-use keydo_core::context::ExecutionContext;
+use keydo_core::buffer::store::BufferReads;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::plugin::PluginResult;
 use keydo_core::theme::ThemedStyle;
 use keydo_core::transaction::Assoc;
-use keydo_core::tui::widget::document::layout::LayoutContext;
+use keydo_core::tui::widget::document::formatter::TextFormat;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
+use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
 use serde_json::Value;
 
@@ -36,8 +38,9 @@ use crate::wire::position;
 /// A server said the hints it gave may be out of date, as after an edit to another file.
 pub struct HintsStale;
 
-impl KeydoEvent for HintsStale {
+impl Event for HintsStale {
     type Payload = StaleHints;
+    type Scope = Global;
 }
 
 pub struct StaleHints {
@@ -47,8 +50,9 @@ pub struct StaleHints {
 /// A server answered an inlay hint request.
 pub struct HintsResolved;
 
-impl KeydoEvent for HintsResolved {
+impl Event for HintsResolved {
     type Payload = ResolvedHints;
+    type Scope = Global;
 }
 
 pub struct ResolvedHints {
@@ -119,7 +123,7 @@ fn hint_of(hint: InlayHint) -> Option<Hint> {
 
 impl LspPlugin {
     /// Asks every server that offers them for each stale buffer's hints.
-    pub(crate) fn pull_due_hints(&mut self, ctx: &mut dyn ExecutionContext) {
+    pub(crate) fn pull_due_hints(&mut self, ctx: &mut CtxMut<'_, Global>) {
         let dispatch = ctx.dispatch().clone();
         for buffer_id in std::mem::take(&mut self.stale_hints) {
             self.pull_hints(buffer_id, ctx.buffers(), &dispatch);
@@ -127,7 +131,7 @@ impl LspPlugin {
     }
 
     /// Asks for the whole file, so a scroll needs no new question.
-    fn pull_hints(&mut self, buffer_id: BufferId, buffers: &BufferStore, dispatch: &DispatchBus) {
+    fn pull_hints(&mut self, buffer_id: BufferId, buffers: &BufferReads, dispatch: &DispatchBus) {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return;
         };
@@ -136,7 +140,7 @@ impl LspPlugin {
         };
         let (rope, asked_at) = {
             let buffer = buffer_arc.read();
-            (buffer.rope.clone(), buffer.history.mutation_epoch())
+            (buffer.rope().clone(), buffer.history().mutation_epoch())
         };
         // An edit the servers have not been told of yet; telling them marks this due again.
         if !self.servers_hold(&tracked.path, &rope) {
@@ -184,13 +188,17 @@ impl LspPlugin {
     pub(crate) fn on_hints_resolved(
         &mut self,
         resolved: &ResolvedHints,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         self.anchor_hints(resolved, ctx.buffers())
     }
 
     /// Anchors a server's hints in the buffer, replacing whatever it said last time.
-    fn anchor_hints(&mut self, resolved: &ResolvedHints, buffers: &BufferStore) -> PluginResult {
+    fn anchor_hints(
+        &mut self,
+        resolved: &ResolvedHints,
+        buffers: &BufferReads,
+    ) -> anyhow::Result<()> {
         let asking = (resolved.server.clone(), resolved.buffer_id);
         if self.in_flight_hints.get(&asking) != Some(&resolved.id) {
             return Ok(());
@@ -204,10 +212,10 @@ impl LspPlugin {
         };
         let mut buffer = buffer_arc.write();
         // Stale: the next settle asks again, and a wrong hint is worse than none.
-        if buffer.history.mutation_epoch() != resolved.asked_at {
+        if buffer.history().mutation_epoch() != resolved.asked_at {
             return Ok(());
         }
-        let rope = buffer.rope.clone();
+        let rope = buffer.rope().clone();
         let text = rope.slice(..);
         let mut anchored = Vec::with_capacity(hints.len());
         for hint in hints {
@@ -216,25 +224,25 @@ impl LspPlugin {
             };
             anchored.push((
                 Range { start: char_idx, end: char_idx },
-                MarkOptions { start_assoc: hint.stays_with, ..MarkOptions::default() },
+                MarkOptions::new().with_start_assoc(hint.stays_with),
                 Anchored { text: hint.text.as_str().into(), server: resolved.server.clone() },
             ));
         }
-        let tree = buffer.marks.get_mut::<Hints>();
+        let tree = buffer.marks_mut().get_mut::<Hints>();
         tree.retain(|_, hint| hint.server != resolved.server);
         tree.extend_with(anchored);
         Ok(())
     }
 
     /// Clears `attached`'s hints from the buffers it was attached to.
-    pub(crate) fn drop_hints_of(&self, attached: &ServerKey, buffers: &BufferStore) {
+    pub(crate) fn drop_hints_of(&self, attached: &ServerKey, buffers: &BufferReads) {
         for (buffer_id, tracked) in &self.tracked {
             if !tracked.servers.contains(attached) {
                 continue;
             }
             if let Some(buffer_arc) = buffers.get(*buffer_id) {
                 let mut buffer = buffer_arc.write();
-                buffer.marks.get_mut::<Hints>().retain(|_, hint| hint.server != *attached);
+                buffer.marks_mut().get_mut::<Hints>().retain(|_, hint| hint.server != *attached);
             }
         }
     }
@@ -243,8 +251,8 @@ impl LspPlugin {
     pub(crate) fn on_hints_stale(
         &mut self,
         stale: &StaleHints,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let attached = &stale.server;
         let holding = self
             .tracked
@@ -261,16 +269,22 @@ impl LspPlugin {
 pub struct InlayLayout;
 
 impl LayoutProvider for InlayLayout {
-    fn enabled(&self, cx: &LayoutContext) -> bool {
-        cx.marks.get::<Hints>().is_some_and(|tree| !tree.is_empty())
+    fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
+        doc.marks.get::<Hints>().is_some_and(|tree| !tree.is_empty())
     }
 
-    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
-        let Some(tree) = cx.marks.get::<Hints>() else {
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
+        let Some(tree) = doc.marks.get::<Hints>() else {
             return;
         };
         let style = ThemedStyle::new("ui.virtual.inlay-hint");
-        let everywhere = Range { start: 0, end: cx.text.len_chars() + 1 };
+        let everywhere = Range { start: 0, end: doc.text.len_chars() + 1 };
         for (mark, hint) in tree.overlapping_with(everywhere) {
             sink.inline_text(mark.range.start, hint.text.clone(), style);
         }
@@ -279,12 +293,12 @@ impl LayoutProvider for InlayLayout {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
+    use keydo_core::test::runtime::providing;
     use keydo_core::tui::widget::document::formatter::TextFormat;
     use ropey::Rope;
     use serde_json::json;
@@ -308,22 +322,12 @@ mod tests {
             let anchored = Anchored { text: (*hint).into(), server: server.clone() };
             tree.insert(Range { start: *at, end: *at }, anchored);
         }
-        let (buffer_ext, view_ext) = (Extensions::default(), Extensions::default());
-        let (format, config) = (TextFormat::default(), EditorConfig::default());
-        let cx = LayoutContext {
-            buffer_id: 1,
-            text: rope.slice(..),
-            language: None,
-            syntax: None,
-            marks: &marks,
-            buffer_ext: &buffer_ext,
-            view_ext: &view_ext,
-            cursor: 0,
-            format: &format,
-            config: &config,
-        };
+        let extensions = Extensions::default();
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0);
         let mut sink = LayoutSink::default();
-        InlayLayout.layout(&cx, &mut sink);
+        providing(EditorConfig::default(), |ctx| {
+            InlayLayout.layout(ctx, doc, &TextFormat::default(), &mut sink);
+        });
         sink.emitted_inline_text().map(|(at, text)| (at, text.to_string())).collect()
     }
 
@@ -342,18 +346,17 @@ mod tests {
     /// A plugin tracking one buffer against `servers`, all of which offer hints.
     struct Fixture {
         plugin: LspPlugin,
-        buffers: Arc<BufferStore>,
+        buffers: BufferReads,
         buffer_id: BufferId,
     }
 
     fn fixture(servers: &[ServerKey]) -> Fixture {
-        let buffers = Arc::new(BufferStore::new());
         let buffer = Buffer::builder()
             .from_rope("test", Rope::from_str("let total = f(1);\n"))
             .build()
             .expect("buffer");
-        let buffer_id = buffer.id;
-        buffers.insert(buffer);
+        let buffer_id = buffer.id();
+        let buffers = crate::tests::reads_holding(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.rs", servers.to_vec());
         let held = Held { text: Rope::from_str("let total = f(1);\n"), version: 0 };
@@ -367,7 +370,7 @@ mod tests {
 
     impl Fixture {
         fn epoch(&self) -> u64 {
-            self.buffers.get(self.buffer_id).expect("open").read().history.mutation_epoch()
+            self.buffers.get(self.buffer_id).expect("open").read().history().mutation_epoch()
         }
 
         fn asking(&mut self, server: &ServerKey, id: i64) {
@@ -400,8 +403,8 @@ mod tests {
         fn shown(&self) -> Vec<(usize, String)> {
             let buffer = self.buffers.get(self.buffer_id).expect("open");
             let guard = buffer.read();
-            let Some(tree) = guard.marks.get::<Hints>() else { return Vec::new() };
-            let everywhere = Range { start: 0, end: guard.rope.len_chars() + 1 };
+            let Some(tree) = guard.marks().get::<Hints>() else { return Vec::new() };
+            let everywhere = Range { start: 0, end: guard.rope().len_chars() + 1 };
             let mut shown: Vec<(usize, String)> = tree
                 .overlapping_with(everywhere)
                 .map(|(mark, hint)| (mark.range.start, hint.text.to_string()))

@@ -13,6 +13,10 @@ plumbing.
 > Superseded in part: what takes room on screen (inline text, virtual lines) now comes from
 > `LayoutProvider` (`document/layout.rs`), so render and every movement measure the same text.
 > `DecorationProvider` keeps only what paints. See RENDERING.md sections 5 and 5.1.
+>
+> Flash shipped as `plugins/keydo_flash`. Its labels are `DecorationSink::overlay` items, one
+> grapheme drawn in place of another, and not the `Decoration` trait and `CellOverlays` adapter
+> sketched below. Nothing dims the rest of the text.
 
 ---
 

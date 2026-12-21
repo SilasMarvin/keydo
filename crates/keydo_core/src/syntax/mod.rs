@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use Operation::*;
-use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use snafu::Location;
@@ -22,20 +21,14 @@ use tree_house::LanguageLoader;
 use tree_house::Syntax as TreeHouseSyntax;
 use tree_house::highlighter;
 use tree_house::tree_sitter::InputEdit;
+use tree_house::tree_sitter::Node;
 use tree_house::tree_sitter::Point;
-use tree_house::tree_sitter::TreeCursor as TsTreeCursor;
 
 pub mod config;
 pub mod scope;
 
-// Single source of truth for the tree-sitter / tree-house types that surface in keydo_core's
-// public API. Re-exported here so plugins — and the rest of keydo_core — name them via
-// `keydo_core::syntax::*` rather than depending on `tree-house` directly
-pub use tree_house::Language;
-pub use tree_house::TreeCursor;
-pub use tree_house::highlighter::Highlight;
-pub use tree_house::highlighter::HighlightEvent;
-pub use tree_house::tree_sitter::Node;
+pub(crate) use tree_house::highlighter::Highlight;
+pub(crate) use tree_house::highlighter::HighlightEvent;
 
 use crate::syntax::config::Configuration;
 use crate::syntax::config::FileType;
@@ -49,6 +42,7 @@ use crate::transaction::Operation;
 /// Fields mirror [`crate::config::EditorConfig`]; use `None` to inherit the global value.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct EditorConfigOverride {
     /// Override `EditorConfig::indent_with_tabs`.
     pub indent_with_tabs: Option<bool>,
@@ -63,6 +57,7 @@ pub struct EditorConfigOverride {
 /// Optional overrides for [`crate::config::SoftWrapConfig`].
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SoftWrapConfigOverride {
     /// Override `SoftWrapConfig::enable`.
     pub enable: Option<bool>,
@@ -77,9 +72,11 @@ pub struct SoftWrapConfigOverride {
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum SyntaxError {
     #[snafu(display("Failed to create new syntax"))]
+    #[non_exhaustive]
     Syntax {
         error: String,
         #[snafu(implicit)]
@@ -87,11 +84,26 @@ pub enum SyntaxError {
     },
 
     #[snafu(display("Failed to update syntax"))]
+    #[non_exhaustive]
     Update {
         error: String,
         #[snafu(implicit)]
         location: Location,
     },
+}
+
+/// A language the [`LanguageRegistry`] knows.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct Language(tree_house::Language);
+
+impl Language {
+    fn at(idx: usize) -> Self {
+        Self(tree_house::Language::new(u32::try_from(idx).expect("fewer than 2^32 languages")))
+    }
+
+    fn idx(self) -> usize {
+        self.0.idx()
+    }
 }
 
 pub struct Syntax {
@@ -100,140 +112,45 @@ pub struct Syntax {
 
 const PARSE_TIMEOUT: Duration = Duration::from_millis(500); // half a second is pretty generous
 
-pub type Highlighter<'a> = highlighter::Highlighter<'a, 'a, Loader>;
+pub(crate) type Highlighter<'a> = highlighter::Highlighter<'a, 'a, Languages>;
 
 impl Syntax {
     pub fn new(
         source: RopeSlice,
         language: Language,
-        loader: &Loader,
+        loader: &LanguageRegistry,
     ) -> Result<Self, SyntaxError> {
-        let inner = tree_house::Syntax::new(source, language, PARSE_TIMEOUT, loader)
+        let inner = tree_house::Syntax::new(source, language.0, PARSE_TIMEOUT, &loader.0)
             .map_err(|e| SyntaxError::Syntax { error: e.to_string(), location: location!() })?;
         Ok(Self { inner })
     }
 
-    pub fn highlighter<'a>(
+    pub(crate) fn highlighter<'a>(
         &'a self,
         source: RopeSlice<'a>,
-        loader: &'a Loader,
+        loader: &'a LanguageRegistry,
         range: impl RangeBounds<u32>,
     ) -> Highlighter<'a> {
-        Highlighter::new(&self.inner, source, loader, range)
+        Highlighter::new(&self.inner, source, &loader.0, range)
     }
 
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         new_text: RopeSlice<'_>,
         edits: &[InputEdit],
-        loader: &Loader,
+        loader: &LanguageRegistry,
     ) -> Result<(), SyntaxError> {
         self.inner
-            .update(new_text, PARSE_TIMEOUT, edits, loader)
+            .update(new_text, PARSE_TIMEOUT, edits, &loader.0)
             .map_err(|e| SyntaxError::Update { error: e.to_string(), location: location!() })
-    }
-
-    // ── Tree access ─────────────────────────────────────────────────────────
-    //
-    // All offsets below are **byte** offsets, matching tree-sitter's native space.
-
-    /// The root node of the document's primary syntax tree.
-    pub fn root_node(&self) -> Node<'_> {
-        self.inner.tree().root_node()
     }
 
     /// The smallest node whose span covers `byte_range` (injection-layer-aware).
     ///
-    /// Pass `b..b` for "the node at byte `b`". Backs selection-expansion and match-pair motions.
-    pub fn node_for_byte_range(&self, byte_range: Range<usize>) -> Option<Node<'_>> {
+    /// Pass `b..b` for "the node at byte `b`". Backs selection expansion.
+    pub(crate) fn node_for_byte_range(&self, byte_range: Range<usize>) -> Option<Node<'_>> {
         self.inner.descendant_for_byte_range(byte_range.start as u32, byte_range.end as u32)
     }
-
-    /// Like [`Syntax::node_for_byte_range`] but restricted to *named* nodes, skipping anonymous
-    /// nodes such as punctuation and keywords.
-    pub fn named_node_for_byte_range(&self, byte_range: Range<usize>) -> Option<Node<'_>> {
-        self.inner.named_descendant_for_byte_range(byte_range.start as u32, byte_range.end as u32)
-    }
-
-    /// Leaf (terminal) nodes intersecting `byte_range`, yielded lazily in document order.
-    ///
-    /// The iterator borrows the parsed tree, so it is valid only while the buffer read guard is
-    /// held. It applies no semantic filtering — callers narrow by `Node::is_named`,
-    /// `Node::kind`, length, etc. Subtrees that do not intersect the range are pruned, so cost
-    /// scales with the visible region rather than the whole document.
-    pub fn leaf_nodes_in_byte_range<'a>(
-        &'a self,
-        byte_range: Range<usize>,
-    ) -> impl Iterator<Item = Node<'a>> + 'a {
-        let start = byte_range.start as u32;
-        let end = byte_range.end as u32;
-        LeafNodes {
-            cursor: self.inner.tree_for_byte_range(start, end).walk(),
-            start,
-            end,
-            done: false,
-        }
-    }
-
-    /// An injection-aware cursor for manual, cross-layer traversal. The escape hatch for callers
-    /// whose needs aren't covered by the query helpers above.
-    pub fn walk(&self) -> TreeCursor<'_> {
-        self.inner.walk()
-    }
-}
-
-/// Lazy DFS over leaf nodes intersecting a byte range. See [`Syntax::leaf_nodes_in_byte_range`].
-struct LeafNodes<'a> {
-    cursor: TsTreeCursor<'a>,
-    start: u32,
-    end: u32,
-    done: bool,
-}
-
-impl<'a> Iterator for LeafNodes<'a> {
-    type Item = Node<'a>;
-
-    fn next(&mut self) -> Option<Node<'a>> {
-        while !self.done {
-            let node = self.cursor.node();
-            // Half-open overlap test against the target range.
-            let overlaps = node.start_byte() < self.end && node.end_byte() > self.start;
-
-            // Descend into overlapping internal nodes; non-overlapping subtrees are pruned by
-            // simply not descending into them.
-            if overlaps && self.cursor.goto_first_child() {
-                continue;
-            }
-
-            // We're at a node we won't descend further: it's a leaf iff it has no children.
-            let is_leaf = overlaps && node.child_count() == 0;
-
-            // Post-visit advance: next sibling, else climb until a sibling exists or we exhaust
-            // the tree.
-            loop {
-                if self.cursor.goto_next_sibling() {
-                    break;
-                }
-                if !self.cursor.goto_parent() {
-                    self.done = true;
-                    break;
-                }
-            }
-
-            if is_leaf {
-                return Some(node);
-            }
-        }
-        None
-    }
-}
-
-/// Convert a node's byte span into the char range used by `Selection`/`Range`.
-///
-/// Bridges tree-sitter's byte space and keydo's char space; `text` must be the same buffer the
-/// node was parsed from.
-pub fn node_char_range(node: Node<'_>, text: RopeSlice<'_>) -> Range<usize> {
-    text.byte_to_char(node.start_byte() as usize)..text.byte_to_char(node.end_byte() as usize)
 }
 
 #[derive(Debug)]
@@ -306,20 +223,21 @@ impl LanguageData {
     }
 }
 
+/// The configured languages, as tree-house loads them.
 #[derive(Debug, Default)]
-pub struct Loader {
+pub(crate) struct Languages {
     languages: Vec<LanguageData>,
     languages_by_extension: HashMap<String, Language>,
     languages_by_shebang: HashMap<String, Language>,
     languages_glob_matcher: FileTypeGlobMatcher,
 }
 
-pub type LoaderError = globset::Error;
-
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
-pub enum SyntaxLoaderError {
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
+pub enum LanguageRegistryError {
     #[snafu(display("Failed to load languages configuration"))]
+    #[non_exhaustive]
     UserLangConfig {
         #[snafu(source(from(keydo_loader::config::ConfigError, Box::new)))]
         source: Box<keydo_loader::config::ConfigError>,
@@ -328,17 +246,21 @@ pub enum SyntaxLoaderError {
     },
 
     #[snafu(display("Failed to build language glob matcher"))]
+    #[non_exhaustive]
     Globset {
-        source: globset::Error,
+        #[snafu(source(from(globset::Error, Box::new)))]
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
 }
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum SyntaxConfigError {
     #[snafu(display("Failed to load grammar"))]
+    #[non_exhaustive]
     LoadGrammar {
         source: keydo_loader::grammar::runtime::GrammarRuntimeError,
         #[snafu(implicit)]
@@ -346,6 +268,7 @@ pub enum SyntaxConfigError {
     },
 
     #[snafu(display("Failed to compile highlights for '{name}'"))]
+    #[non_exhaustive]
     CompileSyntax {
         name: String,
         error: String,
@@ -354,15 +277,44 @@ pub enum SyntaxConfigError {
     },
 }
 
-impl Loader {
-    pub fn new(config: Configuration) -> Result<Self, LoaderError> {
+#[derive(Debug, Default)]
+pub struct LanguageRegistry(Languages);
+
+impl LanguageRegistry {
+    pub fn new(config: Configuration) -> Result<Self, LanguageRegistryError> {
+        Languages::new(config).map(Self)
+    }
+
+    pub fn language(&self, lang: Language) -> &LanguageData {
+        self.0.language(lang)
+    }
+
+    pub fn language_for_name(&self, name: impl PartialEq<String>) -> Option<Language> {
+        self.0.language_for_name(name)
+    }
+
+    pub fn language_for_match(&self, text: RopeSlice) -> Option<Language> {
+        self.0.language_for_match(text)
+    }
+
+    pub fn language_for_filename(&self, path: &Path) -> Option<Language> {
+        self.0.language_for_filename(path)
+    }
+
+    pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
+        self.0.language_for_shebang(text)
+    }
+}
+
+impl Languages {
+    fn new(config: Configuration) -> Result<Self, LanguageRegistryError> {
         let mut languages = Vec::with_capacity(config.language.len());
         let mut languages_by_extension = HashMap::new();
         let mut languages_by_shebang = HashMap::new();
         let mut file_type_globs = Vec::new();
 
         for config in config.language {
-            let language = Language(languages.len() as u32);
+            let language = Language::at(languages.len());
 
             for file_type in &config.file_types {
                 match file_type {
@@ -370,7 +322,8 @@ impl Loader {
                         languages_by_extension.insert(extension.clone(), language);
                     }
                     FileType::Glob { glob } => {
-                        file_type_globs.push(FileTypeGlob::new(glob.clone(), language)?);
+                        file_type_globs
+                            .push(FileTypeGlob::new(glob.clone(), language).context(GlobsetSnafu)?);
                     }
                 }
             }
@@ -385,7 +338,8 @@ impl Loader {
             languages,
             languages_by_extension,
             languages_by_shebang,
-            languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)?,
+            languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)
+                .context(GlobsetSnafu)?,
         })
     }
 
@@ -397,7 +351,7 @@ impl Loader {
         self.languages
             .iter()
             .enumerate()
-            .find_map(|(idx, config)| (name == config.config.name).then_some(Language(idx as u32)))
+            .find_map(|(idx, config)| (name == config.config.name).then_some(Language::at(idx)))
     }
 
     pub fn language_for_match(&self, text: RopeSlice) -> Option<Language> {
@@ -413,7 +367,7 @@ impl Loader {
         let mut best_match_position = None;
         for (idx, data) in self.languages.iter().enumerate() {
             if let Some(injection_regex) = &data.config.injection_regex
-                && let Some(mat) = injection_regex.find(text.regex_input())
+                && let Some(mat) = injection_regex.find(regex_cursor::Input::new(text))
             {
                 let length = mat.end() - mat.start();
                 if length > best_match_length {
@@ -423,7 +377,7 @@ impl Loader {
             }
         }
 
-        best_match_position.map(|i| Language(i as u32))
+        best_match_position.map(Language::at)
     }
 
     pub fn language_for_filename(&self, path: &Path) -> Option<Language> {
@@ -442,7 +396,7 @@ impl Loader {
     pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
         // NOTE: this is slightly different than the one for injection markers in tree-house. It
         // is anchored at the beginning.
-        use keydo_stdx::rope::Regex;
+        use regex_cursor::engines::meta::Regex;
         const SHEBANG: &str = r"^#!\s*(?:\S*[/\\](?:env\s+(?:\-\S+\s+)*)?)?([^\s\.\d]+)";
         static SHEBANG_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(SHEBANG).unwrap());
 
@@ -454,9 +408,9 @@ impl Loader {
     }
 }
 
-impl LanguageLoader for Loader {
-    fn language_for_marker(&self, marker: InjectionLanguageMarker) -> Option<Language> {
-        match marker {
+impl LanguageLoader for Languages {
+    fn language_for_marker(&self, marker: InjectionLanguageMarker) -> Option<tree_house::Language> {
+        let language = match marker {
             InjectionLanguageMarker::Name(name) => self.language_for_name(name),
             InjectionLanguageMarker::Match(text) => self.language_for_match(text),
             InjectionLanguageMarker::Filename(text) => {
@@ -464,10 +418,11 @@ impl LanguageLoader for Loader {
                 self.language_for_filename(Path::new(path.as_ref()))
             }
             InjectionLanguageMarker::Shebang(text) => self.language_for_shebang_marker(text),
-        }
+        };
+        language.map(|language| language.0)
     }
 
-    fn get_config(&self, lang: Language) -> Option<&SyntaxConfig> {
+    fn get_config(&self, lang: tree_house::Language) -> Option<&SyntaxConfig> {
         self.languages[lang.idx()].syntax_config()
     }
 }

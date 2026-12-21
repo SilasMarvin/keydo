@@ -8,23 +8,27 @@ use std::any::TypeId;
 use ahash::HashMap;
 
 use crate::action::ActionId;
-use crate::action::PluginActionOutcome;
-use crate::context::ExecutionContext;
-use crate::plugin::ActionHandlerFn;
+use crate::context::CtxMut;
+use crate::context::EventCtx;
+use crate::context::InWindow;
 use crate::plugin::EventListenerFn;
 use crate::plugin::PluginDispatchError;
-use crate::plugin::PluginRegistrar;
+use crate::plugin::registrar::PluginHandlers;
+use crate::plugin::registrar::PluginRegistrar;
 
 /// A trait-object-safe interface for the engine to hold plugins.
+#[doc(hidden)]
 pub trait RunnablePlugin: Send + Sync + 'static {
     /// Returns `TypeId::of::<P>()` for the wrapped plugin type `P`.
     fn type_id(&self) -> TypeId;
 
+    /// `ctx` is the event's scope: windowless for a global event, its window for one in a
+    /// window.
     fn handle_event(
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
+        ctx: EventCtx<'_, '_>,
     ) -> Result<(), PluginDispatchError>;
 
     /// The runner only ever calls this with an action id the wrapper owns.
@@ -32,22 +36,23 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
-    ) -> Result<PluginActionOutcome, PluginDispatchError>;
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> Result<(), PluginDispatchError>;
 }
 
 /// Wraps a concrete plugin instance and its listeners/action handlers.
 /// Bridges the typed world (`P`) and the type-erased world (`RunnablePlugin`).
+#[doc(hidden)]
 pub struct PluginWrapper<P: crate::plugin::Plugin> {
-    pub instance: P,
-    pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
-    pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
+    pub(crate) instance: P,
+    listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
+    action_handlers: PluginHandlers<P>,
 }
 
 impl<P: crate::plugin::Plugin> PluginWrapper<P> {
     /// `plugin` set up through `registrar`, its inventory actions registered before its setup.
     pub fn set_up(mut plugin: P, mut registrar: PluginRegistrar<'_, P>) -> anyhow::Result<Self> {
-        registrar.register_inventory_actions()?;
+        registrar.register_linked_actions()?;
         plugin.setup(&mut registrar)?;
         let PluginRegistrar { listeners, action_handlers, .. } = registrar;
         Ok(Self { instance: plugin, listeners, action_handlers })
@@ -63,11 +68,11 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
+        mut ctx: EventCtx<'_, '_>,
     ) -> Result<(), PluginDispatchError> {
         if let Some(listeners) = self.listeners.get(&event_type) {
             for listener in listeners {
-                (listener)(&mut self.instance, payload, ctx)?;
+                (listener)(&mut self.instance, payload, ctx.reborrow())?;
             }
         }
         Ok(())
@@ -77,9 +82,9 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
-    ) -> Result<PluginActionOutcome, PluginDispatchError> {
-        let (_payload_type, handler) = self.action_handlers.get(action_id).unwrap_or_else(|| {
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> Result<(), PluginDispatchError> {
+        let handler = self.action_handlers.get(action_id).unwrap_or_else(|| {
             unreachable!(
                 "handle_action called for an action this plugin does not own: {action_id:?}; \
                  this is a KeydoBuilder::build invariant violation"

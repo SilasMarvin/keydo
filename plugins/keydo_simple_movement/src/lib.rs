@@ -1,11 +1,12 @@
+use keydo_core::context::Ctx;
+use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
-use keydo_core::mode::register_mode;
 use keydo_core::plugin::Plugin;
+use keydo_core::register_mode;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::editor::movement::EditorInputContext;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
@@ -15,14 +16,14 @@ pub mod actions;
 
 pub struct EditorNormal;
 
-register_mode! {
-    EditorNormal {
-        const ID: &'static str = "keydo_simple_movement.editor.normal";
-        const TITLE: &'static str = "Editor Normal";
-        const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
-        type Widget = Editor;
-    }
+impl Mode for EditorNormal {
+    const ID: &'static str = "keydo_simple_movement.editor.normal";
+    const TITLE: &'static str = "Editor Normal";
+    const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
+    type Widget = Editor;
 }
+
+register_mode!(EditorNormal);
 
 pub struct SimpleMovementFactory;
 
@@ -32,7 +33,7 @@ impl EditorMovementFactory for SimpleMovementFactory {
     }
 
     fn default_mode(&self) -> ModeId {
-        EditorNormal::ID.into()
+        ModeId::of::<EditorNormal>()
     }
 }
 
@@ -46,7 +47,8 @@ impl EditorMovement for SimpleMovement {
         &mut self,
         input: &TerminalInput,
         view: EditorView<'_>,
-        ctx: &EditorInputContext<'_>,
+        _mode: ModeId,
+        ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome> {
         // Cursor movement is handled via bound actions; this only processes text input.
         let intent = self.mapper.map(input)?;
@@ -62,4 +64,6 @@ impl EditorMovement for SimpleMovement {
 
 pub struct SimpleMovementPlugin;
 
-impl Plugin for SimpleMovementPlugin {}
+impl Plugin for SimpleMovementPlugin {
+    type Requires = ();
+}

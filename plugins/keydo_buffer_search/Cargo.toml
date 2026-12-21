@@ -5,6 +5,7 @@ version = "0.0.1"
 license = "MPL-2.0"
 
 [dependencies]
+anyhow = "1.0.100"
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_stdx = { path = "../../crates/keydo_stdx" }
 keydo_helix_movement = { path = "../keydo_helix_movement" }
@@ -16,4 +17,5 @@ regex = "1.12.2"
 [dev-dependencies]
 keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
 keydo = { path = "../../crates/keydo" }
+keydo_core_actions = { path = "../keydo_core_actions" }
 keydo_lsp = { path = "../keydo_lsp" }

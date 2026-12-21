@@ -5,6 +5,7 @@ version = "0.0.1"
 license = "MPL-2.0"
 
 [dependencies]
+anyhow = "1.0.100"
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_core_actions = { path = "../keydo_core_actions" }
 keydo_picker = { path = "../keydo_picker" }
@@ -13,7 +14,6 @@ serde = { version = "1.0.228", features = ["derive"] }
 ignore = "0.4.23"
 shlex = "1.3.0"
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
-parking_lot = "0.12.4"
 tracing = "0.1"
 url = "2.5.7"
 memchr = "2.7.6"

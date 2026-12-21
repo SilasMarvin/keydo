@@ -5,19 +5,16 @@ use gen_lsp_types::DocumentFormattingRequest;
 use gen_lsp_types::FormattingOptions;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::config::EditorConfig;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
 use keydo_core::indent::IndentStyle;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde_json::Value;
@@ -32,12 +29,12 @@ use crate::wire::workspace::Unusable;
 /// A server answered a formatting request.
 pub(crate) struct FormattingResolved;
 
-impl KeydoEvent for FormattingResolved {
+impl Event for FormattingResolved {
     type Payload = ResolvedFormatting;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedFormatting {
-    pub(crate) window_id: WindowId,
     pub(crate) origin: Origin,
     pub(crate) edits: Vec<TextEdit>,
 }
@@ -57,11 +54,10 @@ fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: 
     match edits_of(result) {
         Ok(edits) if edits.is_empty() => {}
         Ok(edits) => {
-            dispatch.dispatch_event::<FormattingResolved>(ResolvedFormatting {
+            dispatch.dispatch_event_in::<FormattingResolved>(
                 window_id,
-                origin,
-                edits,
-            });
+                ResolvedFormatting { origin, edits },
+            );
         }
         Err(unusable) => {
             dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
@@ -83,7 +79,7 @@ fn options_of(editor: &EditorConfig) -> FormattingOptions {
 /// Asks the server to format, and applies what comes back.
 pub struct Format;
 
-impl KeydoAction for Format {
+impl Action for Format {
     const ID: &'static str = "keydo_lsp.format";
     const TITLE: &'static str = "Format Document";
     const DESCRIPTION: &'static str = "Reformat this document with the language server.";
@@ -98,20 +94,19 @@ impl LspPlugin {
     pub(crate) fn format(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
-        else {
-            return Ok(PluginActionOutcome::Done);
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let window_id = ctx.window_id();
+        let Some(buffer_id) = ctx.active_buffer_id() else {
+            return Ok(());
         };
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let options = options_of(&ctx.config().editor);
-        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history().mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
 
         let text_document = tracked.document();
@@ -141,24 +136,21 @@ impl LspPlugin {
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 
     /// Hands formatting edits to the window that asked for them.
     pub(crate) fn on_formatting_resolved(
         &mut self,
         resolved: &ResolvedFormatting,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        let request = ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        ctx.dispatch_action_here::<ApplyEdits>(ApplyEditsArgs {
             buffer_id: resolved.origin.buffer_id,
             base_epoch: resolved.origin.epoch,
             edits: serde_json::to_string(&resolved.edits)?,
             snippet: false,
-        })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
-        }
+        });
         Ok(())
     }
 }
@@ -196,9 +188,9 @@ mod tests {
     impl DispatchSink for Delivered {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Some(resolved) = event.payload.downcast_ref::<ResolvedFormatting>() {
+            if let Some(resolved) = event.payload::<FormattingResolved>() {
                 self.edits.lock().expect("not poisoned").push(resolved.edits.clone());
-            } else if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+            } else if let Some(notification) = event.payload::<UserNotification>() {
                 self.shown.lock().expect("not poisoned").push(notification.message.clone());
             }
         }
@@ -273,19 +265,18 @@ mod tests {
 
     #[test]
     fn a_tab_indented_editor_asks_the_server_for_tabs() {
-        let editor =
-            EditorConfig { indent_style: IndentStyle::Tabs, indent_width: 8, ..Default::default() };
+        let mut editor = EditorConfig::default();
+        editor.indent_style = IndentStyle::Tabs;
+        editor.indent_width = 8;
 
         assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 8, "insertSpaces": false }));
     }
 
     #[test]
     fn a_space_indented_editor_asks_the_server_for_spaces() {
-        let editor = EditorConfig {
-            indent_style: IndentStyle::Spaces(2),
-            indent_width: 2,
-            ..Default::default()
-        };
+        let mut editor = EditorConfig::default();
+        editor.indent_style = IndentStyle::Spaces(2);
+        editor.indent_width = 2;
 
         assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 2, "insertSpaces": true }));
     }

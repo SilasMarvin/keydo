@@ -6,7 +6,7 @@ This guide assumes you are running your editor inside zellij and a recent Yazi (
 
 ## 1. Configure your multiplexer
 
-Your editor launches Yazi through your multiplexer, so your config needs a `MultiplexerConfig`. See [Configuring your multiplexer](multiplexers.md).
+Your editor launches Yazi through your multiplexer, so your config needs a `Multiplexer`. See [Configuring your multiplexer](multiplexers.md).
 
 ## 2. Bind a key in your config
 
@@ -16,7 +16,7 @@ Create a keybinding that opens Yazi in a floating pane:
 use std::process::Command;
 
 use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
+use keydo_core::multiplexer::LaunchMode;
 use keydo_splash::Splash;
 
 let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
@@ -27,7 +27,7 @@ layer
     .func(|ctx| {
         let mut command = Command::new("yazi");
         command.env("KEYDO_YAZI_CONTEXT", "picker");
-        command.run_in_pane(ctx, LaunchMode::Float)?;
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
         Ok(())
     })
     .keys("e");
@@ -38,7 +38,7 @@ layer
 2. `KEYDO_WINDOW_ID` -- the window that launched Yazi (set by `run_in_pane`)
 3. `KEYDO_YAZI_CONTEXT` -- set by the binding above so Yazi knows your editor launched it
 
-This example binds `e` on the splash screen from the `keydo_splash` plugin. Bind it in whatever mode you want Yazi available from, e.g. `.bind::<EditorNormal>()` with `.keys("Leader e")` to open it while editing.
+On the splash screen, `e` opens Yazi in the directory where the Keydo server started. When you bind the same command in `EditorNormal` with `.keys("Leader e")`, Yazi opens in the active file’s directory. Set `command.current_dir(...)` before calling `run_in_pane` to override either default.
 
 ## 3. Configure Yazi
 

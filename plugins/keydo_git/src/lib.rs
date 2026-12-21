@@ -13,23 +13,24 @@ mod state;
 mod statusline;
 mod toggle;
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::thread;
 
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::BufferEdit;
-use keydo_core::buffer::events::EditedBuffer;
-use keydo_core::buffer::events::FocusedBuffer;
-use keydo_core::buffer::events::RefreshedBuffer;
-use keydo_core::buffer::events::SavedBuffer;
-use keydo_core::context::ExecutionContext;
-use keydo_core::event::KeydoEvent;
+use keydo_core::buffer::events::BufferEdited;
+use keydo_core::buffer::events::BufferFocused;
+use keydo_core::buffer::events::BufferRefreshed;
+use keydo_core::buffer::events::BufferSaved;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::event::Event;
 use keydo_core::extensions::Extensible;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::EditorNormal;
 
 // ── Public surface (used by editor configs and later phases) ────────────────
@@ -90,22 +91,25 @@ struct ResolvedBlame {
 /// Fired (from a worker thread) once a buffer's branch has been resolved.
 struct BranchResolved;
 
-impl KeydoEvent for BranchResolved {
+impl Event for BranchResolved {
     type Payload = ResolvedBranch;
+    type Scope = Global;
 }
 
 /// Fired (from a worker thread) once a buffer's base-vs-buffer diff has been computed.
 struct DiffResolved;
 
-impl KeydoEvent for DiffResolved {
+impl Event for DiffResolved {
     type Payload = ResolvedDiff;
+    type Scope = Global;
 }
 
 /// Fired (from a worker thread) once a buffer's blame has been computed.
 struct BlameResolved;
 
-impl KeydoEvent for BlameResolved {
+impl Event for BlameResolved {
     type Payload = ResolvedBlame;
+    type Scope = Global;
 }
 
 pub struct GitPlugin;
@@ -122,16 +126,18 @@ impl GitPlugin {
     }
 
     /// Refresh the branch name and request a diff.
-    fn refresh(&mut self, buffer_id: &BufferId, ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn refresh(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
         let path = {
             let buffer = buffer_arc.read();
-            match &buffer.source {
-                BufferSource::File { path, .. } => path.clone(),
-                BufferSource::Memory { .. } => return Ok(()),
-            }
+            let Some(path) = buffer.source().path() else { return Ok(()) };
+            path.to_path_buf()
         };
 
         let branch_id = *buffer_id;
@@ -158,8 +164,8 @@ impl GitPlugin {
     fn on_buffer_edited(
         &mut self,
         edit: &BufferEdit,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         request_diff(edit.buffer_id, ctx);
         Ok(())
     }
@@ -168,8 +174,8 @@ impl GitPlugin {
     fn on_refreshed(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         request_diff(*buffer_id, ctx);
         Ok(())
     }
@@ -177,8 +183,8 @@ impl GitPlugin {
     fn on_branch_resolved(
         &mut self,
         resolved: &ResolvedBranch,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         if let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) {
             // Read-modify-write: `hunks` may already be cached, so mutate only these fields.
             let mut buffer = buffer_arc.write();
@@ -192,8 +198,8 @@ impl GitPlugin {
     fn on_diff_resolved(
         &mut self,
         resolved: &ResolvedDiff,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) else {
             return Ok(());
         };
@@ -214,8 +220,8 @@ impl GitPlugin {
     fn on_blame_resolved(
         &mut self,
         resolved: &ResolvedBlame,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) else {
             return Ok(());
         };
@@ -236,16 +242,13 @@ impl GitPlugin {
 /// Spawn a diff worker for one buffer, coalescing to one in flight: a request arriving
 /// mid-flight just marks the job dirty, and `on_diff_resolved` re-requests once. Always
 /// diffs against the index (the working surface's fixed base — see below).
-pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
+pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
         return;
     };
     let (path, rope) = {
         let mut buffer = buffer_arc.write();
-        let path = match &buffer.source {
-            BufferSource::File { path, .. } => path.clone(),
-            BufferSource::Memory { .. } => return,
-        };
+        let Some(path) = buffer.source().path().map(Path::to_path_buf) else { return };
         let job = buffer.extensions_mut().get_or_default::<DiffJob>();
         if job.in_flight {
             job.dirty = true;
@@ -253,7 +256,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) 
         }
         job.in_flight = true;
         // `Rope::clone` is O(1); stringify on the worker, not here under the lock.
-        (path, buffer.rope.clone())
+        (path, buffer.rope().clone())
     };
 
     // The always-on working surface (gutter signs + inline overlay) is pinned to the index:
@@ -276,7 +279,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) 
 /// Spawn a blame worker for one buffer, if blame is currently shown. No-op when blame is
 /// toggled off (blame is expensive — never compute it invisibly) or already in flight
 /// (coalesced like [`request_diff`], re-run once when the worker returns).
-pub(crate) fn request_blame(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
+pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     if !shared().blame_visible.load(Ordering::Relaxed) {
         return;
     }
@@ -285,10 +288,7 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &mut dyn ExecutionContext)
     };
     let path = {
         let mut buffer = buffer_arc.write();
-        let path = match &buffer.source {
-            BufferSource::File { path, .. } => path.clone(),
-            BufferSource::Memory { .. } => return,
-        };
+        let Some(path) = buffer.source().path().map(Path::to_path_buf) else { return };
         let job = buffer.extensions_mut().get_or_default::<BlameJob>();
         if job.in_flight {
             job.dirty = true;
@@ -312,19 +312,22 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &mut dyn ExecutionContext)
 }
 
 /// Recompute blame for every open buffer — used when blame is toggled on.
-pub(crate) fn recompute_all_blame(ctx: &mut dyn ExecutionContext) {
-    let ids: Vec<BufferId> = ctx.buffers().values().iter().map(|buffer| buffer.read().id).collect();
+pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
+    let ids: Vec<BufferId> =
+        ctx.buffers().values().iter().map(|buffer| buffer.read().id()).collect();
     for id in ids {
         request_blame(id, ctx);
     }
 }
 
 impl Plugin for GitPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.on::<FocusedBuffer>().call(Self::refresh);
-        registrar.on::<SavedBuffer>().call(Self::refresh);
-        registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
-        registrar.on::<RefreshedBuffer>().call(Self::on_refreshed);
+    type Requires = (CoreActionsPlugin,);
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+        registrar.on::<BufferFocused>().call(Self::refresh);
+        registrar.on::<BufferSaved>().call(Self::refresh);
+        registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
+        registrar.on::<BufferRefreshed>().call(Self::on_refreshed);
         registrar.on::<BranchResolved>().call(Self::on_branch_resolved);
         registrar.on::<DiffResolved>().call(Self::on_diff_resolved);
         registrar.on::<BlameResolved>().call(Self::on_blame_resolved);
@@ -346,11 +349,11 @@ impl Plugin for GitPlugin {
         // different `BaseArgs` (e.g. `branch:main`) to compare against a branch instead.
         layer
             .bind::<EditorNormal>()
-            .action_with_payload::<OpenChangedFiles, _>(BaseArgs::default())
+            .action_with::<OpenChangedFiles>(BaseArgs::default())
             .keys("Leader g s");
         layer
             .bind::<EditorNormal>()
-            .action_with_payload::<OpenHunks, _>(BaseArgs::default())
+            .action_with::<OpenHunks>(BaseArgs::default())
             .keys("Leader g h");
 
         // Changed-files picker bindings.

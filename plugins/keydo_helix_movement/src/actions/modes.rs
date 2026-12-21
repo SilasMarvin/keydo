@@ -1,11 +1,12 @@
 //! Mode-change actions: entering and leaving insert and select mode.
 
 use keydo_clipboard::yank_into_register;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::movement::Movement;
-use keydo_core::plugin::PluginResult;
 use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -14,38 +15,18 @@ use crate::EditorInsert;
 use crate::EditorNormal;
 use crate::EditorSelect;
 
-/// Set the focused editor widget's mode.
-fn set_editor_mode(
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-    mode: ModeId,
-) -> PluginResult {
-    let Some(active) =
-        ctx.current_window().and_then(|window| window.focused_widget().typed::<Editor>())
-    else {
-        return Ok(());
-    };
-    if let Some(mut window) = ctx.current_window() {
-        window.set_mode(active.handle, mode)?;
-    }
-    Ok(())
+/// Set the editor's mode.
+fn set_editor_mode<M: Mode<Widget = Editor>>(ctx: &mut CtxMut<'_, Of<Editor>>) {
+    let editor = ctx.handle();
+    ctx.set_mode::<M>(editor);
 }
 
 /// Drop back to normal mode if the focused editor is in select mode.
 /// Like helix, edits such as deleting the selection leave select mode.
-pub(crate) fn exit_select_mode_if_active(
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginResult {
-    let Some(active) =
-        ctx.current_window().and_then(|window| window.focused_widget().typed::<Editor>())
-    else {
-        return Ok(());
-    };
-    if active.mode == EditorSelect::ID.into()
-        && let Some(mut window) = ctx.current_window()
-    {
-        window.set_mode(active.handle, EditorNormal::ID.into())?;
+pub(crate) fn exit_select_mode_if_active(ctx: &mut CtxMut<'_, Of<Editor>>) {
+    if ctx.mode() == ModeId::of::<EditorSelect>() {
+        set_editor_mode::<EditorNormal>(ctx);
     }
-    Ok(())
 }
 
 editor_action!(
@@ -56,9 +37,9 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.set_selection(
-            editor.document.selection().clone().transform(|range| Range::point(range.from())),
+            editor.document().selection().clone().transform(|range| Range::point(range.from())),
         );
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -70,9 +51,9 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         let selection =
-            editor.document.selection().clone().transform(|range| Range::point(range.to()));
+            editor.document().selection().clone().transform(|range| Range::point(range.to()));
         editor.set_selection(selection);
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -84,7 +65,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.goto_first_nonwhitespace(Movement::Move);
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -96,7 +77,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.goto_line_end_newline(Movement::Move);
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -107,9 +88,9 @@ editor_action!(
     "Delete the selection into the yank register and enter insert mode.",
     "Modes",
     |editor, ctx| {
-        yank_into_register(editor, ctx);
+        yank_into_register(editor, &mut ctx.global_mut());
         editor.delete_selection(ctx.runtime());
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -121,7 +102,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.delete_selection(ctx.runtime());
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -133,7 +114,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.open_line_below(ctx.runtime());
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -145,7 +126,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.open_line_above(ctx.runtime());
-        set_editor_mode(ctx, EditorInsert::ID.into())?;
+        set_editor_mode::<EditorInsert>(ctx);
     }
 );
 
@@ -157,7 +138,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.insert_newline_below(ctx.runtime());
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
 );
 
@@ -169,7 +150,7 @@ editor_action!(
     "Modes",
     |editor, ctx| {
         editor.insert_newline_above(ctx.runtime());
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
 );
 
@@ -183,16 +164,16 @@ editor_action!(
         // Like helix, leaving insert mode moves the cursor one grapheme left,
         // without crossing the start of the line.
         let selection = {
-            let buffer_guard = editor.document.buffer.read();
-            let slice = buffer_guard.rope.slice(..);
-            editor.document.selection().clone().transform(|range| {
+            let buffer_guard = editor.document().buffer().read();
+            let slice = buffer_guard.rope().slice(..);
+            editor.document().selection().clone().transform(|range| {
                 let pos = range.cursor(slice);
                 let line_start = slice.line_to_char(slice.char_to_line(pos));
                 Range::point(prev_grapheme_boundary(slice, pos).max(line_start))
             })
         };
         editor.set_selection(selection);
-        set_editor_mode(ctx, EditorNormal::ID.into())?;
+        set_editor_mode::<EditorNormal>(ctx);
     }
 );
 
@@ -202,7 +183,7 @@ editor_action!(
     "Enter Select Mode",
     "Enter select mode: movements extend the selection.",
     "Modes",
-    |_editor, ctx| set_editor_mode(ctx, EditorSelect::ID.into())?
+    |_editor, ctx| set_editor_mode::<EditorSelect>(ctx)
 );
 
 editor_action!(
@@ -211,5 +192,5 @@ editor_action!(
     "Exit Select Mode",
     "Return to normal mode, keeping the selection.",
     "Modes",
-    |_editor, ctx| set_editor_mode(ctx, EditorNormal::ID.into())?
+    |_editor, ctx| set_editor_mode::<EditorNormal>(ctx)
 );

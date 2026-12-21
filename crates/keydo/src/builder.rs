@@ -1,16 +1,24 @@
 use std::any::TypeId;
 use std::collections::HashSet;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
-use keydo_core::action::ActionRegistryBuilder;
+use keydo_core::action::registry::ActionRegistryBuilder;
 use keydo_core::config::GlobalConfig;
 use keydo_core::keymap::KeymapRegistry;
-use keydo_core::plugin::MissingPluginOwner;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginRegistry;
-use keydo_core::plugin::PluginWrapper;
-use keydo_core::plugin::RunnablePlugin;
+use keydo_core::plugin::dispatcher::MissingPluginOwner;
+use keydo_core::plugin::dispatcher::PluginRegistry;
+use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::plugin::requires::Complete;
+use keydo_core::plugin::requires::Nil;
+use keydo_core::plugin::requires::PluginRequirement;
+use keydo_core::plugin::requires::PluginSet;
+use keydo_core::plugin::requires::Tracking;
+use keydo_core::plugin::requires::Typed;
+use keydo_core::plugin::requires::Unchecked;
+use keydo_core::plugin::wrapper::PluginWrapper;
+use keydo_core::plugin::wrapper::RunnablePlugin;
 use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
@@ -21,19 +29,54 @@ use crate::Keydo;
 use crate::MissingPluginForActionSnafu;
 use crate::PluginSetupSnafu;
 
+/// Tracks, in its type, the plugins added and each one's requirements, so [`build`](Self::build)
+/// compiles only when every requirement was added. [`unchecked`](Self::unchecked) trades that for a
+/// runtime check, for a config that adds plugins conditionally.
+///
 /// # Invariants
 ///
 /// - Each plugin type may be added at most once; a second [`add_plugin`](Self::add_plugin) with the
 ///   same `P` returns [`Error::DuplicatePluginType`].
+/// - Every plugin's [`Plugin::Requires`] is added by the time [`build`](Self::build) is called, or
+///   the call does not compile; an [`Unchecked`] builder returns [`Error::MissingRequiredPlugins`]
+///   instead:
+///
+/// ```compile_fail,E0277
+/// # use keydo::Keydo;
+/// # use keydo_core::plugin::Plugin;
+/// struct Lsp;
+/// impl Plugin for Lsp {
+///     type Requires = ();
+/// }
+/// struct Lean;
+/// impl Plugin for Lean {
+///     type Requires = (Lsp,);
+/// }
+/// # fn config() -> (keydo_core::config::GlobalConfig, keydo::LoggingConfig) { unimplemented!() }
+/// # fn build() -> Result<(), keydo::Error> {
+/// # let (config, logging) = config();
+/// Keydo::builder(config, logging).add_plugin(Lean)?.build()?; // `Lean` requires `Lsp`, which was never added
+/// # Ok(())
+/// # }
+/// ```
 /// - Every registered `ActionKind::Plugin` action must have its owner plugin loaded by the time
 ///   [`build`](Self::build) runs; otherwise [`Error::MissingPluginForAction`] lists every offender.
-pub struct KeydoBuilder {
+pub struct KeydoBuilder<T = Typed<Nil, Nil>> {
+    parts: Parts,
+    tracking: PhantomData<fn() -> T>,
+}
+
+struct Parts {
     plugins: Vec<Box<dyn RunnablePlugin>>,
-    /// `TypeId`s we've already accepted via [`add_plugin`](Self::add_plugin).
+    /// `TypeId`s we've already accepted via [`KeydoBuilder::add_plugin`].
     /// Backs the `DuplicatePluginType` invariant in O(1) per check.
     seen_plugin_types: HashSet<TypeId>,
+    /// Every added plugin's requirements, checked at runtime by `build`.
+    requires: Vec<PluginRequirement>,
     config: Arc<GlobalConfig>,
     actions: ActionRegistryBuilder,
+    /// Why the widget and attachment actions did not register, reported by `build`.
+    linked: Option<anyhow::Error>,
     keymaps: KeymapRegistry,
     logging: keydo_core::server::LoggingInfo,
     splash_factory: Option<crate::SplashFactory>,
@@ -47,93 +90,121 @@ impl KeydoBuilder {
         let logging = logging.install();
         let mut keymaps = KeymapRegistry::new();
         keymaps.set_leader(config.leader.clone());
-        Self {
+        let mut actions = ActionRegistryBuilder::new();
+        let linked = actions.register_linked().err();
+        let parts = Parts {
             plugins: Vec::new(),
             seen_plugin_types: HashSet::new(),
+            requires: Vec::new(),
             config: Arc::new(config),
-            actions: ActionRegistryBuilder::new(),
+            actions,
+            linked,
             keymaps,
             logging,
             splash_factory: None,
             gutters: Arc::new(GlobalGutterRegistry::new()),
             decorations: Arc::new(GlobalDecorationRegistry::new()),
             layouts: Arc::new(GlobalLayoutRegistry::new()),
-        }
+        };
+        Self { parts, tracking: PhantomData }
     }
 
+    /// Checks plugin requirements when [`build`](Self::build) runs instead of at compile time, so
+    /// plugins can be added under an `if`, or by a helper taking and returning a
+    /// `KeydoBuilder<Unchecked>`.
+    pub fn unchecked(self) -> KeydoBuilder<Unchecked> {
+        KeydoBuilder { parts: self.parts, tracking: PhantomData }
+    }
+}
+
+impl<T: Tracking> KeydoBuilder<T> {
     /// # Errors
     ///
+    /// - [`Error::LinkedActions`] if a widget or attachment action failed to register.
+    /// - [`Error::DuplicateModes`] if two modes share an id.
+    /// - [`Error::MissingRequiredPlugins`] if a plugin requires one that was not added; only an
+    ///   [`Unchecked`] builder compiles to reach this.
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
-    pub fn build(self) -> Result<Keydo, Error> {
-        let actions = self.actions.finish()?;
+    pub fn build<Indices>(self) -> Result<Keydo, Error>
+    where
+        T: Complete<Indices>,
+    {
+        let parts = self.parts;
+        if let Some(source) = parts.linked {
+            return Err(Error::LinkedActions { source, location: snafu::location!() });
+        }
+        let modes = keydo_core::mode::duplicate_modes();
+        if !modes.is_empty() {
+            return Err(Error::DuplicateModes { modes, location: snafu::location!() });
+        }
+        let missing: Vec<_> = parts
+            .requires
+            .iter()
+            .filter(|requirement| !parts.seen_plugin_types.contains(&requirement.required))
+            .copied()
+            .collect();
+        if !missing.is_empty() {
+            return Err(Error::MissingRequiredPlugins { missing, location: snafu::location!() });
+        }
+        let actions = parts.actions.finish()?;
 
-        actions.validate_keymaps(&self.keymaps)?;
+        actions.validate_keymaps(&parts.keymaps)?;
 
-        let plugins = PluginRegistry::new(self.plugins, &actions).map_err(
+        let plugins = PluginRegistry::new(parts.plugins, &actions).map_err(
             |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
         )?;
 
         Ok(Keydo {
             plugins,
-            config: self.config,
+            config: parts.config,
             actions: Arc::new(actions),
-            keymaps: Arc::new(self.keymaps),
-            logging: self.logging,
-            splash_factory: self.splash_factory,
-            gutters: self.gutters,
-            decorations: self.decorations,
-            layouts: self.layouts,
+            keymaps: Arc::new(parts.keymaps),
+            logging: parts.logging,
+            splash_factory: parts.splash_factory,
+            gutters: parts.gutters,
+            decorations: parts.decorations,
+            layouts: parts.layouts,
         })
     }
 
-    pub fn actions_mut(&mut self) -> &mut ActionRegistryBuilder {
-        &mut self.actions
-    }
-
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
-        &mut self.keymaps
+        &mut self.parts.keymaps
     }
 
     /// Each plugin type may be added at most once; a second call with the same `P` returns
     /// [`Error::DuplicatePluginType`].
-    pub fn add_plugin<P: Plugin>(&mut self, plugin: P) -> Result<&mut Self, Error> {
+    pub fn add_plugin<P: Plugin>(mut self, plugin: P) -> Result<KeydoBuilder<T::Add<P>>, Error> {
+        let parts = &mut self.parts;
         let type_id = TypeId::of::<P>();
-        if !self.seen_plugin_types.insert(type_id) {
+        if !parts.seen_plugin_types.insert(type_id) {
             return Err(Error::DuplicatePluginType { type_id, location: snafu::location!() });
         }
-
-        // Ensure inventory-driven widget actions are registered once before any plugins configure
-        // keymaps.
-        self.actions
-            .register_inventory_widget_actions()
-            // TODO: Make this return a result -- why do we have registration functions that return
-            // different result types
-            .expect("failed to register inventory widget actions");
 
         let plugin_name = std::any::type_name::<P>();
 
         let registrar = PluginRegistrar::<P>::new(
-            self.config.as_ref(),
-            &mut self.actions,
-            &mut self.keymaps,
-            Arc::clone(&self.gutters),
-            Arc::clone(&self.decorations),
-            Arc::clone(&self.layouts),
+            parts.config.as_ref(),
+            &mut parts.actions,
+            &mut parts.keymaps,
+            Arc::clone(&parts.gutters),
+            Arc::clone(&parts.decorations),
+            Arc::clone(&parts.layouts),
         );
 
         let wrapper = PluginWrapper::set_up(plugin, registrar)
             .with_context(|_| PluginSetupSnafu { plugin_name })?;
-        self.plugins.push(Box::new(wrapper));
-        Ok(self)
+        parts.plugins.push(Box::new(wrapper));
+        parts.requires.extend(P::Requires::requirements::<P>());
+        Ok(KeydoBuilder { parts: self.parts, tracking: PhantomData })
     }
 
-    pub fn set_splash_factory<F>(&mut self, factory: F) -> &mut Self
+    pub fn set_splash_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn() -> keydo_core::tui::widget::FocusEntry + Send + Sync + 'static,
     {
-        self.splash_factory = Some(Arc::new(factory));
+        self.parts.splash_factory = Some(Arc::new(factory));
         self
     }
 }
@@ -143,15 +214,12 @@ mod tests {
     use std::any::TypeId;
     use std::sync::Arc;
 
-    use keydo_core::action::KeydoAction;
+    use keydo_core::action::Action;
     use keydo_core::action::PluginTarget;
-    use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
-    use keydo_core::config::ThemeConfig;
-    use keydo_core::keymap::default_leader_sequence;
-    use keydo_core::multiplexer::CommandTemplate;
-    use keydo_core::multiplexer::MultiplexerConfig;
     use keydo_core::plugin::Plugin;
+    use keydo_core::test::runtime::RecordingMultiplexer;
+    use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
     use crate::Error;
     use crate::Keydo;
@@ -159,15 +227,64 @@ mod tests {
 
     struct NoopPlugin;
 
-    impl Plugin for NoopPlugin {}
+    impl Plugin for NoopPlugin {
+        type Requires = ();
+    }
 
     struct GhostPlugin;
 
-    impl Plugin for GhostPlugin {}
+    impl Plugin for GhostPlugin {
+        type Requires = ();
+    }
+
+    struct NeedsNoop;
+
+    impl Plugin for NeedsNoop {
+        type Requires = (NoopPlugin,);
+    }
+
+    struct NeedsBoth;
+
+    impl Plugin for NeedsBoth {
+        type Requires = (NoopPlugin, GhostPlugin);
+    }
+
+    struct Numbered<const N: usize>;
+
+    impl<const N: usize> Plugin for Numbered<N> {
+        type Requires = ();
+    }
+
+    struct NeedsTwenty;
+
+    impl Plugin for NeedsTwenty {
+        type Requires = (
+            Numbered<0>,
+            Numbered<1>,
+            Numbered<2>,
+            Numbered<3>,
+            Numbered<4>,
+            Numbered<5>,
+            Numbered<6>,
+            Numbered<7>,
+            Numbered<8>,
+            Numbered<9>,
+            Numbered<10>,
+            Numbered<11>,
+            Numbered<12>,
+            Numbered<13>,
+            Numbered<14>,
+            Numbered<15>,
+            Numbered<16>,
+            Numbered<17>,
+            Numbered<18>,
+            Numbered<19>,
+        );
+    }
 
     struct GhostAction;
 
-    impl KeydoAction for GhostAction {
+    impl Action for GhostAction {
         const ID: &'static str = "test.builder.ghost_action";
         const TITLE: &'static str = "Ghost Plugin Action";
         const DESCRIPTION: &'static str = "Owned by GhostPlugin, which is never added.";
@@ -177,24 +294,100 @@ mod tests {
     }
 
     fn test_config() -> GlobalConfig {
-        let multiplexer = MultiplexerConfig::new(
-            CommandTemplate { program: "true", args: &["{script}"] },
-            CommandTemplate { program: "true", args: &["{script}"] },
+        GlobalConfig::new(
+            Arc::new(NoopEditorMovementFactory),
+            Arc::new(RecordingMultiplexer::default()),
         )
-        .expect("multiplexer config");
-        GlobalConfig {
-            editor_movement: Arc::new(keydo_core::tui::widget::editor::NoopEditorMovementFactory),
-            editor: EditorConfig::default(),
-            leader: default_leader_sequence(),
-            multiplexer,
-            theme: ThemeConfig::default(),
+    }
+
+    #[test]
+    fn a_requirement_added_after_the_plugin_that_needs_it_is_met() {
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(NeedsNoop)
+            .and_then(|builder| builder.add_plugin(NoopPlugin))
+            .expect("adds");
+
+        assert!(builder.build().is_ok());
+    }
+
+    #[test]
+    fn every_plugin_in_a_requirement_is_checked() {
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(GhostPlugin)
+            .and_then(|builder| builder.add_plugin(NeedsBoth))
+            .and_then(|builder| builder.add_plugin(NoopPlugin))
+            .expect("adds");
+
+        assert!(builder.build().is_ok());
+    }
+
+    #[test]
+    fn a_plugin_can_require_twenty_plugins() {
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(NeedsTwenty)
+            .and_then(|builder| builder.add_plugin(Numbered::<0>))
+            .and_then(|builder| builder.add_plugin(Numbered::<1>))
+            .and_then(|builder| builder.add_plugin(Numbered::<2>))
+            .and_then(|builder| builder.add_plugin(Numbered::<3>))
+            .and_then(|builder| builder.add_plugin(Numbered::<4>))
+            .and_then(|builder| builder.add_plugin(Numbered::<5>))
+            .and_then(|builder| builder.add_plugin(Numbered::<6>))
+            .and_then(|builder| builder.add_plugin(Numbered::<7>))
+            .and_then(|builder| builder.add_plugin(Numbered::<8>))
+            .and_then(|builder| builder.add_plugin(Numbered::<9>))
+            .and_then(|builder| builder.add_plugin(Numbered::<10>))
+            .and_then(|builder| builder.add_plugin(Numbered::<11>))
+            .and_then(|builder| builder.add_plugin(Numbered::<12>))
+            .and_then(|builder| builder.add_plugin(Numbered::<13>))
+            .and_then(|builder| builder.add_plugin(Numbered::<14>))
+            .and_then(|builder| builder.add_plugin(Numbered::<15>))
+            .and_then(|builder| builder.add_plugin(Numbered::<16>))
+            .and_then(|builder| builder.add_plugin(Numbered::<17>))
+            .and_then(|builder| builder.add_plugin(Numbered::<18>))
+            .and_then(|builder| builder.add_plugin(Numbered::<19>))
+            .expect("adds");
+
+        assert!(builder.build().is_ok());
+    }
+
+    #[test]
+    fn an_unchecked_builder_takes_plugins_added_conditionally() {
+        for add_ghost in [false, true] {
+            let builder = Keydo::builder(test_config(), LoggingConfig::from_env()).unchecked();
+            let builder = if std::hint::black_box(add_ghost) {
+                builder.add_plugin(GhostPlugin)
+            } else {
+                Ok(builder)
+            };
+            let builder = builder.and_then(|builder| builder.add_plugin(NoopPlugin)).expect("adds");
+
+            assert!(builder.build().is_ok(), "with the ghost plugin: {add_ghost}");
         }
     }
 
     #[test]
+    fn an_unchecked_builder_missing_a_requirement_does_not_build() {
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .unchecked()
+            .add_plugin(NeedsBoth)
+            .and_then(|builder| builder.add_plugin(NoopPlugin))
+            .expect("adds");
+
+        let Err(err @ Error::MissingRequiredPlugins { .. }) = builder.build() else {
+            panic!("expected Error::MissingRequiredPlugins");
+        };
+        assert_eq!(
+            err.to_string(),
+            "keydo::builder::tests::NeedsBoth requires keydo::builder::tests::GhostPlugin, which \
+             was not added"
+        );
+    }
+
+    #[test]
     fn add_plugin_rejects_duplicate_plugin_type() {
-        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
-        builder.add_plugin(NoopPlugin).expect("first add_plugin succeeds");
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(NoopPlugin)
+            .expect("first add_plugin succeeds");
 
         let Err(Error::DuplicatePluginType { type_id, .. }) = builder.add_plugin(NoopPlugin) else {
             panic!("expected Error::DuplicatePluginType for a second add_plugin of the same type");
@@ -205,11 +398,13 @@ mod tests {
 
     #[test]
     fn build_rejects_plugin_action_with_missing_owner() {
-        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
-        builder.add_plugin(NoopPlugin).expect("noop plugin registers");
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(NoopPlugin)
+            .expect("noop plugin registers");
 
         builder
-            .actions_mut()
+            .parts
+            .actions
             .register_plugin_action::<GhostAction>()
             .expect("ghost action registers");
 

@@ -7,33 +7,27 @@ use std::path::PathBuf;
 use gen_lsp_types::Position;
 use gen_lsp_types::TextEdit;
 use keydo_core::Tendril;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::core::EditRejected;
-use keydo_core::buffer::store::BufferStore;
+use keydo_core::buffer::store::BufferReads;
 use keydo_core::buffer::store::canonical;
-use keydo_core::context::ExecutionContext;
-use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::Of;
+use keydo_core::event::Event;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::line_ending::auto_detect_line_ending;
 use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow;
 // `clap::Parser` derives expand to `clap::` paths, so the crate has to be nameable here.
-use keydo_core::plugin::deps::clap;
 use keydo_core::selection::Selection;
-use keydo_core::syntax::Loader;
 use keydo_core::transaction::Transaction;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_snippet::Snippet;
 use keydo_snippet::session;
@@ -147,7 +141,7 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 
 /// Every open buffer holding all of `path`. A picker's preview holds a slice of the file, so
 /// the file counts as closed and is written on disk.
-pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<BufferId> {
+pub(crate) fn open_buffers(buffers: &BufferReads, path: &Path) -> Vec<BufferId> {
     buffers.holding_file(path)
 }
 
@@ -169,8 +163,9 @@ pub(crate) struct ResolvedEdit {
 /// A server asked the client to make an edit, which is what running one of its commands comes to.
 pub(crate) struct EditRequested;
 
-impl KeydoEvent for EditRequested {
+impl Event for EditRequested {
     type Payload = ResolvedEdit;
+    type Scope = Global;
 }
 
 /// Applies one file's edits to the editor showing it.
@@ -189,18 +184,18 @@ pub(crate) struct ApplyEditsArgs {
     pub(crate) snippet: bool,
 }
 
-impl KeydoAction for ApplyEdits {
+impl Action for ApplyEdits {
     const ID: &'static str = "keydo_lsp.apply_edits";
     const TITLE: &'static str = "Apply Workspace Edits";
     const DESCRIPTION: &'static str =
         "Apply a language server's edits to the editor showing a file.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<ApplyEditsArgs>;
+    type Params = ClapParams<ApplyEditsArgs>;
     type Target = WidgetTarget<Editor>;
 }
 
-keydo_core::register_widget_action_in!(ApplyEdits, *, apply_edits);
+keydo_core::register_action!(ApplyEdits, in *, apply_edits);
 
 /// The buffer a set of edits is being offered to.
 struct Target<'a> {
@@ -316,26 +311,22 @@ fn whole_document_cursor(
 
 fn apply_edits(
     editor: &mut Editor,
-    widget_id: WidgetId,
-    payload: &ParsedActionParams<ApplyEditsArgs>,
-    ctx: &mut dyn ExecutionContext,
-) -> WidgetActionResult<Editor> {
+    payload: &ClapParams<ApplyEditsArgs>,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     // Planned under a read lock and applied after it drops: `apply_change` takes a write lock.
     let planned = {
-        let guard = editor.document.buffer.read();
-        let path = match &guard.source {
-            BufferSource::File { path, .. } => Some(path.as_path()),
-            BufferSource::Memory { .. } => None,
-        };
+        let guard = editor.document().buffer().read();
+        let path = guard.source().path();
         let target = Target {
-            id: guard.id,
+            id: guard.id(),
             path,
-            epoch: guard.history.mutation_epoch(),
-            rope: &guard.rope,
-            line_ending: guard.line_ending,
-            cursor: editor.document.selection().primary().cursor(guard.rope.slice(..)),
+            epoch: guard.history().mutation_epoch(),
+            rope: guard.rope(),
+            line_ending: guard.line_ending(),
+            cursor: editor.document().selection().primary().cursor(guard.rope().slice(..)),
         };
-        plan(target, &payload.params)
+        plan(target, payload)
     };
     match planned {
         Planned::Apply(txn) => {
@@ -344,7 +335,7 @@ fn apply_edits(
             }
         }
         Planned::Snippet { changes, at, snippet } => {
-            if !session::insert(editor, widget_id, changes, at, &snippet, ctx) {
+            if !session::insert(editor, changes, at, &snippet, ctx) {
                 tracing::debug!("the editor did not take the server's snippet");
             }
         }
@@ -354,7 +345,7 @@ fn apply_edits(
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(message));
         }
     }
-    Ok(WidgetActionOutcome::Done)
+    Ok(WidgetActionOutcome::done())
 }
 
 /// Creates a file the server asked for. An existing file is left alone unless `overwrite`.
@@ -420,21 +411,15 @@ impl LspPlugin {
     pub(crate) fn apply_workspace_edit(
         &mut self,
         resolved: &ResolvedEdit,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        self.answer_edit(resolved, ctx.buffers(), ctx.dispatch(), ctx.runtime().syntax_loader());
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        self.answer_edit(resolved, ctx);
         Ok(())
     }
 
     /// [`Self::put_edit`], then tells the server whether it was made if the server is waiting.
-    pub(crate) fn answer_edit(
-        &mut self,
-        resolved: &ResolvedEdit,
-        buffers: &BufferStore,
-        dispatch: &DispatchBus,
-        loader: &Loader,
-    ) {
-        let outcome = self.put_edit(resolved, buffers, dispatch, loader);
+    pub(crate) fn answer_edit(&mut self, resolved: &ResolvedEdit, ctx: &mut CtxMut<'_, Global>) {
+        let outcome = self.put_edit(resolved, ctx);
         if let Some(reply) = &resolved.reply {
             reply.answer(outcome.map(drop));
         }
@@ -446,10 +431,10 @@ impl LspPlugin {
     pub(crate) fn put_edit(
         &mut self,
         resolved: &ResolvedEdit,
-        buffers: &BufferStore,
-        dispatch: &DispatchBus,
-        loader: &Loader,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> Result<HashMap<BufferId, u64>, String> {
+        let (buffers, dispatch) = (ctx.buffers(), ctx.dispatch());
+        let loader = ctx.runtime().languages();
         let mut produced = HashMap::new();
         let mut failed = Vec::new();
         let changes = merged(&resolved.edit.changes);
@@ -506,23 +491,24 @@ impl LspPlugin {
                             None => resolved
                                 .origin
                                 .filter(|origin| origin.buffer_id == buffer_id)
-                                .map_or(buffer.history.mutation_epoch(), |origin| origin.epoch),
+                                .map_or(buffer.history().mutation_epoch(), |origin| origin.epoch),
                         };
                         // Before the ranges are read: against moved text they may not fit, and
                         // "changed" is the truer thing to say. `apply` refuses it either way.
-                        if buffer.history.mutation_epoch() != base_epoch {
+                        if buffer.history().mutation_epoch() != base_epoch {
                             failed.push(stale(path));
                             continue;
                         }
                         let Some(ranges) =
-                            self::changes(buffer.rope.slice(..), buffer.line_ending, edits)
+                            self::changes(buffer.rope().slice(..), buffer.line_ending(), edits)
                         else {
                             failed
                                 .push(format!("the server's edits do not fit {}", path.display()));
                             continue;
                         };
-                        let changeset =
-                            Transaction::change(&buffer.rope, ranges.into_iter()).changes().clone();
+                        let changeset = Transaction::change(buffer.rope(), ranges.into_iter())
+                            .changes()
+                            .clone();
                         match buffer.apply(&changeset, base_epoch, loader) {
                             Ok(epoch) => {
                                 produced.insert(buffer_id, epoch);
@@ -555,7 +541,7 @@ impl LspPlugin {
                         continue;
                     }
                     match rename(&from, to, *overwrite, *ignore_if_exists) {
-                        Ok(true) => self.reopen_renamed(to, &moving, buffers, dispatch),
+                        Ok(true) => self.reopen_renamed(to, &moving, ctx),
                         Ok(false) => {}
                         Err(err) => failed.push(err.to_string()),
                     }
@@ -565,7 +551,7 @@ impl LspPlugin {
                     let path = canonical(path);
                     let held = buffers.under(&path).into_iter().map(|(id, _)| id).collect();
                     match delete(&path, *recursive, *ignore_if_not_exists) {
-                        Ok(()) => self.close_deleted(&path, held, buffers),
+                        Ok(()) => self.close_deleted(&path, held, ctx),
                         Err(err) => failed.push(err.to_string()),
                     }
                 }
@@ -591,7 +577,7 @@ impl LspPlugin {
         &mut self,
         path: &Path,
         held: Vec<BufferId>,
-        buffers: &BufferStore,
+        ctx: &mut CtxMut<'_, Global>,
     ) {
         let path = canonical(path);
         let mut holding: Vec<BufferId> = self
@@ -604,8 +590,8 @@ impl LspPlugin {
         holding.sort_unstable();
         holding.dedup();
         for buffer_id in holding {
-            // A removed buffer is closed with the servers when its `ClosedBuffer` arrives.
-            if let Err(err) = buffers.remove(buffer_id) {
+            // A removed buffer is closed with the servers when its `BufferClosed` arrives.
+            if let Err(err) = ctx.remove_buffer(buffer_id) {
                 tracing::debug!(buffer_id, "deleted file's buffer kept: {err}");
                 if let Err(err) = self.on_buffer_closed(&buffer_id) {
                     tracing::error!(buffer_id, "closing a deleted file's buffer: {err}");
@@ -620,8 +606,7 @@ impl LspPlugin {
         &mut self,
         to: &Path,
         moving: &[(BufferId, PathBuf)],
-        buffers: &BufferStore,
-        dispatch: &DispatchBus,
+        ctx: &mut CtxMut<'_, Global>,
     ) {
         let to = canonical(to);
         let moves: Vec<(BufferId, PathBuf)> = moving
@@ -632,7 +617,7 @@ impl LspPlugin {
                 (*buffer_id, moved)
             })
             .collect();
-        for (retarget, buffer) in buffers.retarget(&moves) {
+        for (retarget, buffer) in ctx.retarget_buffers(&moves) {
             let buffer_id = retarget.buffer_id;
             let to = &retarget.to;
             let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
@@ -649,7 +634,7 @@ impl LspPlugin {
                 Some(held) => (held.version, held.text.clone()),
                 None => {
                     let buffer = buffer.read();
-                    (document_version(buffer.history.mutation_epoch()), buffer.rope.clone())
+                    (document_version(buffer.history().mutation_epoch()), buffer.rope().clone())
                 }
             };
             let new_uri = tracked.uri.clone();
@@ -674,7 +659,7 @@ impl LspPlugin {
             }
             self.mark_due([buffer_id]);
         }
-        self.settling.arm(dispatch);
+        self.settling.arm(ctx.dispatch());
     }
 }
 
@@ -682,6 +667,7 @@ impl LspPlugin {
 mod tests {
     use gen_lsp_types::Position;
     use gen_lsp_types::Range;
+    use keydo_core::buffer::core::BufferSource;
     use keydo_core::config::EditorConfig;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
@@ -1042,23 +1028,19 @@ mod tests {
     fn apply_through(stage: &mut Stage, edits: &[TextEdit], snippet: bool) -> (usize, usize) {
         let buffer_id = stage.buffer().id();
         let base_epoch =
-            stage.env().buffers.get_from_handle(stage.buffer()).read().history.mutation_epoch();
+            stage.env().buffers().get_from_handle(stage.buffer()).read().history().mutation_epoch();
         let edits = serde_json::to_string(edits).expect("json");
         let args = ApplyEditsArgs { buffer_id, base_epoch, edits, snippet };
-        let editor_id = stage.window().main_widget_info().id.widget_id();
-        stage
-            .act_on(editor_id, |widget, ctx| {
-                let editor = widget.as_any_mut().downcast_mut::<Editor>().expect("the editor");
-                let applied = apply_edits(editor, editor_id, &ParsedActionParams::new(args), ctx);
-                assert!(applied.is_ok());
-                let primary = editor.document.selection().primary();
-                (primary.anchor, primary.head)
-            })
-            .expect("the editor")
+        stage.act_on(stage.main::<Editor>(), |editor, ctx| {
+            let applied = apply_edits(editor, &ClapParams::new(args), ctx);
+            assert!(applied.is_ok());
+            let primary = editor.document().selection().primary();
+            (primary.anchor, primary.head)
+        })
     }
 
     fn staged_text(stage: &Stage) -> String {
-        stage.env().buffers.get_from_handle(stage.buffer()).read().rope.to_string()
+        stage.env().buffers().get_from_handle(stage.buffer()).read().rope().to_string()
     }
 
     #[test]
@@ -1069,11 +1051,8 @@ mod tests {
 
         assert_eq!(staged_text(&stage), "f(a, b)\n");
         assert_eq!(selected, (2, 3));
-        let sessions = stage.handle(|ctx| {
-            let window = ctx.current_window().expect("a window");
-            let editor = window.main_widget().typed::<Editor>().expect("the editor").handle;
-            window.attached::<SnippetSession>(editor).count()
-        });
+        let editor = stage.main::<Editor>();
+        let sessions = stage.read_only(|ctx| ctx.attached::<SnippetSession>(editor).count());
         assert_eq!(sessions, 1, "Tab moves on to `b`");
     }
 
@@ -1320,6 +1299,9 @@ mod tests {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
+    use keydo_core::buffer::events::BufferRetargeted;
+    use keydo_core::buffer::events::Retarget;
+    use keydo_core::buffer::store::BufferStore;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use serde_json::json;
@@ -1327,34 +1309,54 @@ mod tests {
     use crate::wire::jsonrpc::Message;
     use crate::wire::jsonrpc::RequestId;
 
-    /// Every notification the editor was asked to show the user.
+    /// Every notification the editor was asked to show the user, and every move announced.
     #[derive(Default)]
-    struct Reported(Mutex<Vec<Notification>>);
+    struct Reported {
+        notifications: Mutex<Vec<Notification>>,
+        retargeted: Mutex<Vec<Retarget>>,
+    }
 
     impl DispatchSink for Reported {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Ok(notification) = event.payload.downcast::<Notification>() {
-                self.0.lock().expect("not poisoned").push(*notification);
+            match event.into_payload::<UserNotification>() {
+                Ok(notification) => {
+                    self.notifications.lock().expect("not poisoned").push(notification);
+                }
+                Err(event) => {
+                    if let Ok(retarget) = event.into_payload::<BufferRetargeted>() {
+                        self.retargeted.lock().expect("not poisoned").push(retarget);
+                    }
+                }
             }
         }
     }
 
-    /// The handles a workspace edit reads.
-    struct Ctx {
-        buffers: Arc<BufferStore>,
-        dispatch: DispatchBus,
+    /// A runtime for workspace edits to land in, keeping what the user was told.
+    struct Bench {
+        stage: Stage,
         reported: Arc<Reported>,
     }
 
-    impl Ctx {
+    impl Bench {
         fn new() -> Self {
             let reported = Arc::new(Reported::default());
-            Self {
-                buffers: Arc::new(BufferStore::new()),
-                dispatch: DispatchBus::new(reported.clone()),
-                reported,
-            }
+            let scratch = Buffer::from_rope_with_source(
+                BufferSource::Memory { name: "scratch".into() },
+                Rope::new(),
+                None,
+            );
+            let env = runtime::env(EditorConfig::default());
+            Self { stage: Stage::new(env, scratch, reported.clone()), reported }
+        }
+
+        fn buffers(&self) -> &Arc<BufferStore> {
+            self.stage.env().buffers()
+        }
+
+        /// The moves announced since last asked.
+        fn retargeted(&self) -> Vec<Retarget> {
+            std::mem::take(&mut *self.reported.retargeted.lock().expect("not poisoned"))
         }
 
         /// Opens `path` in a buffer at mutation epoch 0, the way a `didOpen` would have.
@@ -1364,22 +1366,22 @@ mod tests {
                 Rope::from_str("let count = 1;\n"),
                 None,
             );
-            let id = buffer.id;
-            self.buffers.insert(buffer);
+            let id = buffer.id();
+            self.buffers().insert(buffer);
             id
         }
 
         fn text(&self, buffer_id: BufferId) -> String {
-            self.buffers.get(buffer_id).expect("open").read().rope.to_string()
+            self.buffers().get(buffer_id).expect("open").read().rope().to_string()
         }
 
         fn epoch(&self, buffer_id: BufferId) -> u64 {
-            self.buffers.get(buffer_id).expect("open").read().history.mutation_epoch()
+            self.buffers().get(buffer_id).expect("open").read().history().mutation_epoch()
         }
 
         fn reported(&self) -> Vec<String> {
             self.reported
-                .0
+                .notifications
                 .lock()
                 .expect("not poisoned")
                 .iter()
@@ -1388,29 +1390,19 @@ mod tests {
         }
 
         fn put(
-            &self,
+            &mut self,
             origin: Option<Origin>,
             changes: Vec<Change>,
         ) -> Result<HashMap<BufferId, u64>, String> {
             let resolved = ResolvedEdit { edit: WorkspaceEdit { changes }, origin, reply: None };
-            LspPlugin::default().put_edit(
-                &resolved,
-                &self.buffers,
-                &self.dispatch,
-                &Loader::default(),
-            )
+            self.stage.handle_windowless(|ctx| LspPlugin::default().put_edit(&resolved, ctx))
         }
     }
 
-    fn apply(ctx: &mut Ctx, origin: Origin, changes: Vec<Change>) {
+    fn apply(bench: &mut Bench, origin: Origin, changes: Vec<Change>) {
         let resolved =
             ResolvedEdit { edit: WorkspaceEdit { changes }, origin: Some(origin), reply: None };
-        LspPlugin::default().answer_edit(
-            &resolved,
-            &ctx.buffers,
-            &ctx.dispatch,
-            &Loader::default(),
-        );
+        bench.stage.handle_windowless(|ctx| LspPlugin::default().answer_edit(&resolved, ctx));
     }
 
     #[test]
@@ -1420,10 +1412,10 @@ mod tests {
         let bad = dir.join("bad.rs");
         std::fs::write(&good, "let count = 1;\n").expect("write");
         std::fs::write(&bad, "short\n").expect("write");
-        let mut ctx = Ctx::new();
+        let mut bench = Bench::new();
 
         apply(
-            &mut ctx,
+            &mut bench,
             Origin { buffer_id: 1, epoch: 0 },
             vec![
                 Change::Edits {
@@ -1440,7 +1432,7 @@ mod tests {
             "let count = 1;\n",
             "the file that did fit was not written either"
         );
-        let reported = ctx.reported();
+        let reported = bench.reported();
         assert_eq!(reported.len(), 1, "one refusal for the whole edit: {reported:?}");
         assert!(
             reported[0].starts_with("Nothing was changed:"),
@@ -1455,15 +1447,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("scratch dir");
         let path = dir.path().join("gone.rs");
         std::fs::write(&path, "let count = 1;\n").expect("write");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         let delete =
             Change::Delete { path: path.clone(), recursive: false, ignore_if_not_exists: false };
-        ctx.put(None, vec![delete]).expect("deleted");
+        bench.put(None, vec![delete]).expect("deleted");
 
         assert!(!path.exists());
-        assert!(!ctx.buffers.contains(buffer_id), "nothing is left holding a file that is gone");
+        assert!(
+            !bench.buffers().contains(buffer_id),
+            "nothing is left holding a file that is gone"
+        );
     }
 
     #[test]
@@ -1473,15 +1468,19 @@ mod tests {
         let to = dir.path().join("b.rs");
         std::fs::write(&from, "from\n").expect("write");
         std::fs::write(&to, "keep me\n").expect("write");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&from);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&from);
 
         let rename =
             Change::Rename { from: from.clone(), to, overwrite: false, ignore_if_exists: true };
-        ctx.put(None, vec![rename]).expect("forgiven");
+        bench.put(None, vec![rename]).expect("forgiven");
 
-        assert_eq!(ctx.buffers.holding_file(&from), [buffer_id], "it still saves to its own file");
-        assert!(ctx.buffers.take_retargeted().is_empty());
+        assert_eq!(
+            bench.buffers().holding_file(&from),
+            [buffer_id],
+            "it still saves to its own file"
+        );
+        assert!(bench.retargeted().is_empty());
     }
 
     #[test]
@@ -1491,9 +1490,9 @@ mod tests {
         let to = dir.path().join("b.rs");
         std::fs::write(&from, "from\n").expect("write");
         std::fs::write(&to, "keep me\n").expect("write");
-        let mut ctx = Ctx::new();
-        let moving = ctx.open(&from);
-        let held = ctx.open(&to);
+        let mut bench = Bench::new();
+        let moving = bench.open(&from);
+        let held = bench.open(&to);
 
         let rename = Change::Rename {
             from: from.clone(),
@@ -1501,14 +1500,14 @@ mod tests {
             overwrite: true,
             ignore_if_exists: false,
         };
-        let refused = ctx.put(None, vec![rename]);
+        let refused = bench.put(None, vec![rename]);
 
         assert!(refused.is_err());
         assert!(from.exists(), "nothing moved");
         assert_eq!(std::fs::read_to_string(&to).expect("read"), "keep me\n");
-        assert_eq!(ctx.buffers.holding_file(&from), [moving]);
-        assert_eq!(ctx.buffers.holding_file(&to), [held]);
-        assert!(ctx.buffers.take_retargeted().is_empty());
+        assert_eq!(bench.buffers().holding_file(&from), [moving]);
+        assert_eq!(bench.buffers().holding_file(&to), [held]);
+        assert!(bench.retargeted().is_empty());
     }
 
     #[test]
@@ -1518,16 +1517,16 @@ mod tests {
         let to = dir.path().join("b.rs");
         std::fs::write(&from, "from\n").expect("write");
         std::fs::write(&to, "a\nb\n").expect("write");
-        let mut ctx = Ctx::new();
-        let moving = ctx.open(&from);
+        let mut bench = Bench::new();
+        let moving = bench.open(&from);
         let preview = Buffer::builder().from_file(to.clone()).with_line_range(0..1).build();
-        ctx.buffers.insert(preview.expect("a preview"));
+        bench.buffers().insert(preview.expect("a preview"));
 
         let rename =
             Change::Rename { from, to: to.clone(), overwrite: true, ignore_if_exists: false };
-        ctx.put(None, vec![rename]).expect("moved");
+        bench.put(None, vec![rename]).expect("moved");
 
-        assert_eq!(ctx.buffers.holding_file(&to), [moving]);
+        assert_eq!(bench.buffers().holding_file(&to), [moving]);
     }
 
     #[test]
@@ -1538,8 +1537,8 @@ mod tests {
         std::fs::write(real.join("src/main.rs"), "let count = 1;\n").expect("write");
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).expect("a symlink");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&link.join("src/main.rs"));
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&link.join("src/main.rs"));
 
         let rename = Change::Rename {
             from: link.join("src"),
@@ -1547,11 +1546,11 @@ mod tests {
             overwrite: false,
             ignore_if_exists: false,
         };
-        ctx.put(None, vec![rename]).expect("moved");
+        bench.put(None, vec![rename]).expect("moved");
 
         let moved = real.join("lib/main.rs").canonicalize().expect("it is there now");
-        assert_eq!(ctx.buffers.holding_file(&moved), [buffer_id]);
-        let retargeted = ctx.buffers.take_retargeted();
+        assert_eq!(bench.buffers().holding_file(&moved), [buffer_id]);
+        let retargeted = bench.retargeted();
         assert_eq!(retargeted.iter().map(|moved| moved.buffer_id).collect::<Vec<_>>(), [buffer_id]);
         assert_eq!(retargeted[0].to, moved);
     }
@@ -1563,13 +1562,13 @@ mod tests {
         std::fs::create_dir(&sub).expect("mkdir");
         let file = sub.join("inside.rs");
         std::fs::write(&file, "let count = 1;\n").expect("write");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&file);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&file);
 
         let delete = Change::Delete { path: sub, recursive: true, ignore_if_not_exists: false };
-        ctx.put(None, vec![delete]).expect("deleted");
+        bench.put(None, vec![delete]).expect("deleted");
 
-        assert!(!ctx.buffers.contains(buffer_id));
+        assert!(!bench.buffers().contains(buffer_id));
     }
 
     #[test]
@@ -1579,38 +1578,40 @@ mod tests {
         for path in [&gone, &shown] {
             std::fs::write(path, "let count = 1;\n").expect("write");
         }
-        let mut ctx = Ctx::new();
-        let (gone_id, shown_id) = (ctx.open(&gone), ctx.open(&shown));
-        let _window = ctx.buffers.lease(shown_id).expect("open");
+        let mut bench = Bench::new();
+        let (gone_id, shown_id) = (bench.open(&gone), bench.open(&shown));
+        let _window = bench.buffers().lease(shown_id).expect("open");
         let mut plugin = LspPlugin::default();
         for (id, path) in [(gone_id, &gone), (shown_id, &shown)] {
             let path = canonical(path);
             crate::tests::track(&mut plugin, id, path.to_str().expect("utf-8"), Vec::new());
         }
 
-        plugin.close_deleted(&gone, vec![gone_id], &ctx.buffers);
-        plugin.close_deleted(&shown, vec![shown_id], &ctx.buffers);
+        bench.stage.handle_windowless(|ctx| {
+            plugin.close_deleted(&gone, vec![gone_id], ctx);
+            plugin.close_deleted(&shown, vec![shown_id], ctx);
+        });
 
-        assert!(!ctx.buffers.contains(gone_id));
-        assert!(plugin.tracked.contains_key(&gone_id), "left for its `ClosedBuffer` to close");
-        assert!(ctx.buffers.contains(shown_id), "a window still shows it");
+        assert!(!bench.buffers().contains(gone_id));
+        assert!(plugin.tracked.contains_key(&gone_id), "left for its `BufferClosed` to close");
+        assert!(bench.buffers().contains(shown_id), "a window still shows it");
         assert!(!plugin.tracked.contains_key(&shown_id), "so it is closed here");
     }
 
     #[test]
     fn a_version_the_server_named_is_what_the_buffer_is_held_to() {
         let path = PathBuf::from("/w/named.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         // The buffer and the request it answers are both at epoch 0; the server named 9.
         apply(
-            &mut ctx,
+            &mut bench,
             Origin { buffer_id, epoch: 0 },
             vec![Change::Edits { path, version: Some(9), edits: vec![edit(0, 4, 9, "total")] }],
         );
 
-        let reported = ctx.reported();
+        let reported = bench.reported();
         assert_eq!(reported.len(), 1, "expected a refusal: {reported:?}");
         assert!(
             reported[0].contains("changed while the server worked"),
@@ -1622,17 +1623,17 @@ mod tests {
     #[test]
     fn without_a_version_the_asking_buffer_is_held_to_the_epoch_it_asked_at() {
         let path = PathBuf::from("/w/asking.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         // The buffer is at epoch 0, so it has moved on since the question went out at 9.
         apply(
-            &mut ctx,
+            &mut bench,
             Origin { buffer_id, epoch: 9 },
             vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
         );
 
-        let reported = ctx.reported();
+        let reported = bench.reported();
         assert_eq!(reported.len(), 1, "expected a refusal: {reported:?}");
         assert!(
             reported[0].contains("changed while the server worked"),
@@ -1644,17 +1645,17 @@ mod tests {
     #[test]
     fn a_moved_buffer_is_reported_as_changed_even_when_the_edits_no_longer_fit() {
         let path = PathBuf::from("/w/moved.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         // Line 40 is past the end of the text as it stands, which a stale edit can easily name.
         apply(
-            &mut ctx,
+            &mut bench,
             Origin { buffer_id, epoch: 9 },
             vec![Change::Edits { path, version: None, edits: vec![edit(40, 0, 1, "x")] }],
         );
 
-        let reported = ctx.reported();
+        let reported = bench.reported();
         assert_eq!(reported.len(), 1, "expected a refusal: {reported:?}");
         assert!(reported[0].contains("changed while the server worked"), "{}", reported[0]);
     }
@@ -1662,63 +1663,63 @@ mod tests {
     #[test]
     fn without_a_version_a_buffer_that_did_not_ask_is_held_to_its_own_epoch() {
         let path = PathBuf::from("/w/bystander.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         // Another buffer asked, and it was at epoch 9; this one is where it has always been.
         apply(
-            &mut ctx,
+            &mut bench,
             Origin { buffer_id: buffer_id + 1, epoch: 9 },
             vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
         );
 
-        assert_eq!(ctx.reported(), Vec::<String>::new());
-        assert_eq!(ctx.text(buffer_id), "let total = 1;\n");
+        assert_eq!(bench.reported(), Vec::<String>::new());
+        assert_eq!(bench.text(buffer_id), "let total = 1;\n");
     }
 
     #[test]
     fn an_open_buffer_takes_the_edit_before_put_returns() {
         let path = PathBuf::from("/w/open.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
-        let base = ctx.epoch(buffer_id);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
+        let base = bench.epoch(buffer_id);
 
-        let produced = ctx
+        let produced = bench
             .put(
                 Some(Origin { buffer_id, epoch: base }),
                 vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
             )
             .expect("made");
 
-        assert_eq!(ctx.text(buffer_id), "let total = 1;\n");
+        assert_eq!(bench.text(buffer_id), "let total = 1;\n");
         assert_eq!(produced, HashMap::from([(buffer_id, base + 1)]), "the version it produced");
-        assert_eq!(ctx.epoch(buffer_id), base + 1);
+        assert_eq!(bench.epoch(buffer_id), base + 1);
     }
 
     #[test]
     fn an_open_buffer_no_window_shows_is_edited() {
         let path = PathBuf::from("/w/hidden.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         // Nothing here has a window, let alone one focused on this buffer.
-        let produced = ctx
+        let produced = bench
             .put(None, vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "n")] }])
             .expect("made");
 
-        assert_eq!(ctx.text(buffer_id), "let n = 1;\n");
+        assert_eq!(bench.text(buffer_id), "let n = 1;\n");
         assert!(produced.contains_key(&buffer_id));
-        assert_eq!(ctx.reported(), Vec::<String>::new());
+        assert_eq!(bench.reported(), Vec::<String>::new());
     }
 
     #[test]
     fn a_stale_open_buffer_is_reported_and_another_is_still_edited() {
         let (stale, fresh) = (PathBuf::from("/w/stale.rs"), PathBuf::from("/w/fresh.rs"));
-        let mut ctx = Ctx::new();
-        let stale_id = ctx.open(&stale);
-        let fresh_id = ctx.open(&fresh);
+        let mut bench = Bench::new();
+        let stale_id = bench.open(&stale);
+        let fresh_id = bench.open(&fresh);
 
-        let refused = ctx.put(
+        let refused = bench.put(
             None,
             vec![
                 Change::Edits { path: stale, version: Some(9), edits: vec![edit(0, 4, 9, "a")] },
@@ -1726,43 +1727,38 @@ mod tests {
             ],
         );
 
-        let reported = ctx.reported();
+        let reported = bench.reported();
         assert_eq!(reported.len(), 1, "one failure: {reported:?}");
         assert!(reported[0].contains("stale.rs changed while the server worked"), "{reported:?}");
         assert_eq!(refused, Err(reported[0].clone()));
-        assert_eq!(ctx.text(stale_id), "let count = 1;\n", "the stale buffer is left alone");
-        assert_eq!(ctx.text(fresh_id), "let b = 1;\n", "and does not stop the other");
+        assert_eq!(bench.text(stale_id), "let count = 1;\n", "the stale buffer is left alone");
+        assert_eq!(bench.text(fresh_id), "let b = 1;\n", "and does not stop the other");
     }
 
     #[test]
     fn an_edit_that_changes_an_open_buffer_not_at_all_is_not_a_failure() {
         let path = PathBuf::from("/w/same.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
-        let base = ctx.epoch(buffer_id);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
+        let base = bench.epoch(buffer_id);
 
         let produced =
-            ctx.put(None, vec![Change::Edits { path, version: None, edits: Vec::new() }]);
+            bench.put(None, vec![Change::Edits { path, version: None, edits: Vec::new() }]);
 
         assert_eq!(produced, Ok(HashMap::new()), "nothing for a command to wait on");
-        assert_eq!(ctx.epoch(buffer_id), base, "no undo step for nothing");
-        assert_eq!(ctx.reported(), Vec::<String>::new());
+        assert_eq!(bench.epoch(buffer_id), base, "no undo step for nothing");
+        assert_eq!(bench.reported(), Vec::<String>::new());
     }
 
     /// Applies an edit a server asked for, and hands back every answer it was sent.
-    fn answers(ctx: &mut Ctx, changes: Vec<Change>) -> Vec<Message> {
+    fn answers(bench: &mut Bench, changes: Vec<Change>) -> Vec<Message> {
         let (outgoing, mut wire) = tokio::sync::mpsc::unbounded_channel();
         let resolved = ResolvedEdit {
             edit: WorkspaceEdit { changes },
             origin: None,
             reply: Some(EditReply::new(RequestId::Number(7), outgoing)),
         };
-        LspPlugin::default().answer_edit(
-            &resolved,
-            &ctx.buffers,
-            &ctx.dispatch,
-            &Loader::default(),
-        );
+        bench.stage.handle_windowless(|ctx| LspPlugin::default().answer_edit(&resolved, ctx));
         drop(resolved);
         std::iter::from_fn(|| wire.try_recv().ok()).collect()
     }
@@ -1772,10 +1768,10 @@ mod tests {
         let dir = scratch("told-made");
         let path = dir.join("closed.rs");
         std::fs::write(&path, "let count = 1;\n").expect("write");
-        let mut ctx = Ctx::new();
+        let mut bench = Bench::new();
 
         let answers = answers(
-            &mut ctx,
+            &mut bench,
             vec![Change::Edits {
                 path: path.clone(),
                 version: None,
@@ -1793,7 +1789,7 @@ mod tests {
         let dir = scratch("previewed");
         let path = dir.join("previewed.rs");
         std::fs::write(&path, "let count = 1;\n").expect("write");
-        let mut ctx = Ctx::new();
+        let mut bench = Bench::new();
         let preview = Buffer::from_rope_with_source(
             BufferSource::File {
                 path: path.clone(),
@@ -1802,11 +1798,11 @@ mod tests {
             Rope::from_str("let count = 1;\n"),
             None,
         );
-        let preview_id = preview.id;
-        ctx.buffers.insert(preview);
+        let preview_id = preview.id();
+        bench.buffers().insert(preview);
 
         let answers = answers(
-            &mut ctx,
+            &mut bench,
             vec![Change::Edits {
                 path: path.clone(),
                 version: None,
@@ -1815,7 +1811,11 @@ mod tests {
         );
 
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "let total = 1;\n");
-        assert_eq!(ctx.text(preview_id), "let count = 1;\n", "a slice of the file is not the file");
+        assert_eq!(
+            bench.text(preview_id),
+            "let count = 1;\n",
+            "a slice of the file is not the file"
+        );
         assert_eq!(answers, [Message::ok(RequestId::Number(7), json!({ "applied": true }))]);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1825,14 +1825,14 @@ mod tests {
         let dir = scratch("told-refused");
         let path = dir.join("short.rs");
         std::fs::write(&path, "short\n").expect("write");
-        let mut ctx = Ctx::new();
+        let mut bench = Bench::new();
 
         let answers = answers(
-            &mut ctx,
+            &mut bench,
             vec![Change::Edits { path, version: None, edits: vec![edit(99, 0, 1, "?")] }],
         );
 
-        let reported = ctx.reported();
+        let reported = bench.reported();
         assert_eq!(reported.len(), 1, "the user is told as before: {reported:?}");
         let expected = json!({ "applied": false, "failureReason": reported[0] });
         assert_eq!(answers, [Message::ok(RequestId::Number(7), expected)]);
@@ -1842,34 +1842,34 @@ mod tests {
     #[test]
     fn a_server_is_told_applied_only_after_the_open_buffer_changed() {
         let path = PathBuf::from("/w/told.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         let answers = answers(
-            &mut ctx,
+            &mut bench,
             vec![Change::Edits { path, version: Some(0), edits: vec![edit(0, 4, 9, "total")] }],
         );
 
         assert_eq!(answers, [Message::ok(RequestId::Number(7), json!({ "applied": true }))]);
-        assert_eq!(ctx.text(buffer_id), "let total = 1;\n", "the buffer holds what was said");
+        assert_eq!(bench.text(buffer_id), "let total = 1;\n", "the buffer holds what was said");
     }
 
     #[test]
     fn a_server_is_told_not_applied_when_an_open_buffer_moved_on() {
         let path = PathBuf::from("/w/moved.rs");
-        let mut ctx = Ctx::new();
-        let buffer_id = ctx.open(&path);
+        let mut bench = Bench::new();
+        let buffer_id = bench.open(&path);
 
         let answers = answers(
-            &mut ctx,
+            &mut bench,
             vec![Change::Edits { path, version: Some(9), edits: vec![edit(0, 4, 9, "total")] }],
         );
 
-        let reported = ctx.reported();
+        let reported = bench.reported();
         assert_eq!(reported.len(), 1, "{reported:?}");
         assert!(reported[0].contains("changed while the server worked"), "{reported:?}");
         let expected = json!({ "applied": false, "failureReason": reported[0] });
         assert_eq!(answers, [Message::ok(RequestId::Number(7), expected)]);
-        assert_eq!(ctx.text(buffer_id), "let count = 1;\n");
+        assert_eq!(bench.text(buffer_id), "let count = 1;\n");
     }
 }

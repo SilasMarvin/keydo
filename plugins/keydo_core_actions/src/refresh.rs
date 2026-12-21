@@ -1,13 +1,11 @@
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::register_action;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -15,7 +13,7 @@ use crate::CoreActionsPlugin;
 
 pub struct RefreshBuffer;
 
-impl KeydoAction for RefreshBuffer {
+impl Action for RefreshBuffer {
     const ID: &'static str = "keydo_core_actions.refresh_buffer";
     const TITLE: &'static str = "Refresh Buffer";
     const DESCRIPTION: &'static str =
@@ -25,11 +23,11 @@ impl KeydoAction for RefreshBuffer {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(RefreshBuffer, *, refresh_buffer);
+register_action!(RefreshBuffer, in *, refresh_buffer);
 
 pub struct RefreshAll;
 
-impl KeydoAction for RefreshAll {
+impl Action for RefreshAll {
     const ID: &'static str = "keydo_core_actions.refresh_all";
     const TITLE: &'static str = "Refresh All";
     const DESCRIPTION: &'static str =
@@ -43,22 +41,22 @@ register_action!(RefreshAll, refresh_all);
 
 fn refresh_buffer(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    document::refresh::refresh_buffer(&editor.document.buffer, ctx.runtime(), ctx.dispatch());
-    Ok(WidgetActionOutcome::Done)
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    document::refresh::refresh_buffer(editor.document().buffer(), ctx.runtime(), ctx.dispatch());
+    Ok(WidgetActionOutcome::done())
 }
 
 fn refresh_all(
+    _: &mut CoreActionsPlugin,
     _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginActionResult {
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
     let dispatch = ctx.dispatch();
     let runtime = ctx.runtime();
     for buffer in ctx.buffers().values() {
         document::refresh::refresh_buffer(&buffer, runtime, dispatch);
     }
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }

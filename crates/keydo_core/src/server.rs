@@ -17,6 +17,7 @@ impl LoggingInfo {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ServerSnapshot {
     pub id: ServerId,
     pub logging: LoggingInfo,

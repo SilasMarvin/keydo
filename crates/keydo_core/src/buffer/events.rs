@@ -1,26 +1,30 @@
 use std::path::PathBuf;
 
 use super::BufferId;
-use crate::event::KeydoEvent;
+use crate::context::Global;
+use crate::event::Event;
 use crate::mode::ModeId;
 use crate::transaction::ChangeSet;
 use crate::window::WindowId;
 
-pub struct OpenedBuffer;
+pub struct BufferOpened;
 
-impl KeydoEvent for OpenedBuffer {
+impl Event for BufferOpened {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
 /// A buffer left the store: removed, or a while-held buffer's last handle dropped.
-pub struct ClosedBuffer;
+pub struct BufferClosed;
 
-impl KeydoEvent for ClosedBuffer {
+impl Event for BufferClosed {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
-/// A buffer pointed at a new path, carried by [`RetargetedBuffer`].
+/// A buffer pointed at a new path, carried by [`BufferRetargeted`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Retarget {
     pub buffer_id: BufferId,
     /// As the buffer held it.
@@ -29,53 +33,73 @@ pub struct Retarget {
     pub to: PathBuf,
 }
 
+impl Retarget {
+    pub fn new(buffer_id: BufferId, from: PathBuf, to: PathBuf) -> Self {
+        Self { buffer_id, from, to }
+    }
+}
+
 /// A buffer now holds a different path: its file, or a directory above it, was renamed.
-pub struct RetargetedBuffer;
+pub struct BufferRetargeted;
 
-impl KeydoEvent for RetargetedBuffer {
+impl Event for BufferRetargeted {
     type Payload = Retarget;
+    type Scope = Global;
 }
 
-pub struct FocusedBuffer;
+pub struct BufferFocused;
 
-impl KeydoEvent for FocusedBuffer {
+impl Event for BufferFocused {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
-pub struct UnfocusedBuffer;
+pub struct BufferUnfocused;
 
-impl KeydoEvent for UnfocusedBuffer {
+impl Event for BufferUnfocused {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
-pub struct SavedBuffer;
+pub struct BufferSaved;
 
-impl KeydoEvent for SavedBuffer {
+impl Event for BufferSaved {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
-pub struct RefreshedBuffer;
+pub struct BufferRefreshed;
 
-impl KeydoEvent for RefreshedBuffer {
+impl Event for BufferRefreshed {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
-/// A buffer gained or lost unsaved changes, carried by [`ModifiedChanged`].
+/// A buffer gained or lost unsaved changes, carried by [`BufferModifiedChanged`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModifiedChange {
     pub buffer_id: BufferId,
     pub modified: bool,
 }
 
-/// Fired when an edit, undo, save or reload changes whether a buffer is modified.
-pub struct ModifiedChanged;
-
-impl KeydoEvent for ModifiedChanged {
-    type Payload = ModifiedChange;
+impl ModifiedChange {
+    pub fn new(buffer_id: BufferId, modified: bool) -> Self {
+        Self { buffer_id, modified }
+    }
 }
 
-/// One applied transaction, carried by [`EditedBuffer`].
+/// Fired when an edit, undo, save or reload changes whether a buffer is modified.
+pub struct BufferModifiedChanged;
+
+impl Event for BufferModifiedChanged {
+    type Payload = ModifiedChange;
+    type Scope = Global;
+}
+
+/// One applied transaction, carried by [`BufferEdited`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct BufferEdit {
     pub buffer_id: BufferId,
     /// The applied changes, in char coordinates.
@@ -90,9 +114,22 @@ pub struct BufferEdit {
     pub typed_in: Option<ModeId>,
 }
 
-/// Fired once per applied transaction, including undo/redo.
-pub struct EditedBuffer;
+impl BufferEdit {
+    pub fn new(
+        buffer_id: BufferId,
+        changes: ChangeSet,
+        version: u64,
+        window: Option<WindowId>,
+        typed_in: Option<ModeId>,
+    ) -> Self {
+        Self { buffer_id, changes, version, window, typed_in }
+    }
+}
 
-impl KeydoEvent for EditedBuffer {
+/// Fired once per applied transaction, including undo/redo.
+pub struct BufferEdited;
+
+impl Event for BufferEdited {
     type Payload = BufferEdit;
+    type Scope = Global;
 }

@@ -6,7 +6,7 @@ use std::num::ParseIntError;
 use std::str::FromStr;
 
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::store::BufferStore;
+use keydo_core::buffer::store::BufferReads;
 use keydo_core::mark::MarkId;
 use keydo_core::movement::Direction;
 use keydo_core::selection::Range;
@@ -66,10 +66,10 @@ impl Jump {
     }
 
     /// Where the jump is now, or `None` once its buffer has closed.
-    pub fn resolve(&self, buffers: &BufferStore) -> Option<Location> {
+    pub fn resolve(&self, buffers: &BufferReads) -> Option<Location> {
         let buffer = buffers.get(self.buffer)?;
         let guard = buffer.read();
-        let tree = guard.marks.get::<Jumps>()?;
+        let tree = guard.marks().get::<Jumps>()?;
         let ranges = self
             .ranges
             .iter()

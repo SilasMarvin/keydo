@@ -1,5 +1,5 @@
+use std::any::Any;
 use std::any::TypeId;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -8,35 +8,44 @@ use snafu::Location;
 use snafu::OptionExt;
 use snafu::ResultExt;
 use snafu::Snafu;
-use snafu::location;
 use tracing::warn;
 
+use crate::action::Action;
+use crate::action::ActionId;
 use crate::action::ActionParams;
 use crate::action::ActionParamsDecoder;
 use crate::action::ActionParamsHelp;
 use crate::action::ActionParamsParser;
-use crate::action::KeydoAction;
+use crate::action::ErasedWidgetActionOutcome;
 use crate::action::PluginTargetOf;
+use crate::action::WidgetActionOutcome;
 use crate::action::WidgetTargetOf;
-use crate::action::decode_params_for_action;
-use crate::action::metadata::ActionId;
+use crate::action::invocation::ActionInvocation;
 use crate::action::metadata::ActionMetadata;
 use crate::action::metadata::ActionParamsError;
+use crate::action::metadata::decode_params_for_action;
 use crate::action::metadata::parse_params_for_action;
+use crate::action::registration::WidgetOf;
+use crate::action::registration::register_linked;
 use crate::action::search::ActionSearch;
 use crate::action::search::ActionSearchError;
 use crate::action::search::ActionSearchResult;
+use crate::attachment::Attachment;
 use crate::attachment::AttachmentActionHandler;
+use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::attachment::AttachmentTargetOf;
+use crate::context::CtxMut;
+use crate::context::Of;
+use crate::context::Target;
+
+type AttachmentOf<A> = <<A as Action>::Target as AttachmentTargetOf>::Attachment;
 
 type WidgetActionFn = Arc<
-    dyn Fn(
-            &mut dyn crate::tui::widget::Focusable,
-            crate::tui::widget::WidgetId,
-            &(dyn std::any::Any + Send + Sync),
-            &mut dyn crate::context::ExecutionContext,
-        ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
+    dyn for<'t> Fn(
+            Target<'t, Focus>,
+            &(dyn Any + Send + Sync),
+        ) -> anyhow::Result<ErasedWidgetActionOutcome>
         + Send
         + Sync,
 >;
@@ -45,30 +54,22 @@ use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::dangerous_chord_reason;
 use crate::mode::ModeId;
+use crate::tui::widget::Focus;
 use crate::window::FocusId;
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum RegisterActionError {
     #[snafu(display("ActionId already exists: {action_id:?}"))]
+    #[non_exhaustive]
     DuplicateActionId {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
     },
-    #[snafu(display("Widget action registered without any bindings: {action_id:?}"))]
-    MissingWidgetBindings {
-        #[snafu(implicit)]
-        location: Location,
-        action_id: ActionId,
-    },
-    #[snafu(display("Widget action has bindings with conflicting widget types: {action_id:?}"))]
-    ConflictingWidgetType {
-        #[snafu(implicit)]
-        location: Location,
-        action_id: ActionId,
-    },
     #[snafu(display("Duplicate widget binding for {action_id:?} in mode {mode:?}"))]
+    #[non_exhaustive]
     DuplicateWidgetBinding {
         #[snafu(implicit)]
         location: Location,
@@ -78,12 +79,15 @@ pub enum RegisterActionError {
 }
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum ActionRegistryError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     Register { source: RegisterActionError },
 
     #[snafu(display("Invalid command line: {input}"))]
+    #[non_exhaustive]
     InvalidCommandLine {
         #[snafu(implicit)]
         location: Location,
@@ -91,6 +95,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Unknown action: {action}"))]
+    #[non_exhaustive]
     UnknownAction {
         #[snafu(implicit)]
         location: Location,
@@ -98,6 +103,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Action resolved to missing registration: {action:?}"))]
+    #[non_exhaustive]
     MissingRegistration {
         #[snafu(implicit)]
         location: Location,
@@ -105,6 +111,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Failed to parse action params: {source}"))]
+    #[non_exhaustive]
     ParseParams {
         #[snafu(implicit)]
         location: Location,
@@ -112,6 +119,7 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(display("Failed to build action search index: {source}"))]
+    #[non_exhaustive]
     BuildSearch {
         #[snafu(implicit)]
         location: Location,
@@ -119,19 +127,23 @@ pub enum ActionRegistryError {
     },
 
     #[snafu(transparent)]
+    #[non_exhaustive]
     Search { source: ActionSearchError },
 }
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum KeymapValidationError {
     #[snafu(display("Keybinding references unknown action: {action_id:?}"))]
+    #[non_exhaustive]
     UnknownActionId {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
     },
     #[snafu(display("Action {action_id:?} bound in {scope:?} but not registered there"))]
+    #[non_exhaustive]
     UnregisteredWidgetBinding {
         #[snafu(implicit)]
         location: Location,
@@ -140,14 +152,10 @@ pub enum KeymapValidationError {
     },
 }
 
-pub struct WidgetActionRegistration {
-    pub register: fn(&mut ActionRegistryBuilder) -> Result<(), ActionRegistryError>,
-}
-
-inventory::collect!(WidgetActionRegistration);
-
+/// A widget action's handler with its types erased.
+#[doc(hidden)]
 #[derive(Clone)]
-pub struct WidgetActionHandler(pub WidgetActionFn);
+pub struct WidgetActionHandler(WidgetActionFn);
 
 impl std::fmt::Debug for WidgetActionHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,26 +163,53 @@ impl std::fmt::Debug for WidgetActionHandler {
     }
 }
 
-impl std::ops::Deref for WidgetActionHandler {
-    type Target = Arc<
-        dyn Fn(
-                &mut dyn crate::tui::widget::Focusable,
-                crate::tui::widget::WidgetId,
-                &(dyn std::any::Any + Send + Sync),
-                &mut dyn crate::context::ExecutionContext,
-            ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
-            + Send
-            + Sync,
-    >;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl WidgetActionHandler {
+    /// Runs the handler on `widget`.
+    pub fn call(
+        &self,
+        widget: Target<'_, Focus>,
+        params: &(dyn Any + Send + Sync),
+    ) -> anyhow::Result<ErasedWidgetActionOutcome> {
+        (self.0)(widget, params)
     }
 }
 
+/// A widget action's handlers: one for each mode it is registered in, or one for every mode.
+#[derive(Debug)]
+pub struct WidgetHandlers {
+    widget_type: TypeId,
+    by_mode: Vec<(Option<ModeId>, WidgetActionHandler)>,
+}
+
+impl WidgetHandlers {
+    /// The type of widget it runs on.
+    pub fn widget_type(&self) -> TypeId {
+        self.widget_type
+    }
+
+    /// Whether it runs on a widget of `widget_type` in `mode`.
+    pub fn runs_in(&self, widget_type: TypeId, mode: ModeId) -> bool {
+        self.handler(widget_type, mode).is_some()
+    }
+
+    /// The handler for a widget of `widget_type` in `mode`: the one registered for `mode`, else the
+    /// one for every mode.
+    #[doc(hidden)]
+    pub fn handler(&self, widget_type: TypeId, mode: ModeId) -> Option<&WidgetActionHandler> {
+        if widget_type != self.widget_type {
+            return None;
+        }
+        let for_mode = |wanted: Option<ModeId>| {
+            self.by_mode.iter().find(|(registered, _)| *registered == wanted)
+        };
+        for_mode(Some(mode)).or_else(|| for_mode(None)).map(|(_, handler)| handler)
+    }
+}
+
+#[non_exhaustive]
 pub enum ActionKind {
     Plugin { owner: TypeId, owner_name: &'static str },
-    Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
+    Widget(WidgetHandlers),
     Attachment { handler: AttachmentActionHandler, attachment_type: TypeId },
 }
 
@@ -182,11 +217,7 @@ impl std::fmt::Debug for ActionKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Plugin { owner_name, .. } => f.debug_tuple("Plugin").field(owner_name).finish(),
-            Self::Widget { handler, bindings } => f
-                .debug_struct("Widget")
-                .field("handler", handler)
-                .field("bindings", bindings)
-                .finish(),
+            Self::Widget(handlers) => f.debug_tuple("Widget").field(handlers).finish(),
             Self::Attachment { handler, .. } => {
                 f.debug_struct("Attachment").field("handler", handler).finish()
             }
@@ -201,7 +232,7 @@ impl ActionKind {
 
     /// Whether it runs on a widget, directly or through one of its attachments.
     pub fn is_widget(&self) -> bool {
-        matches!(self, Self::Widget { .. } | Self::Attachment { .. })
+        matches!(self, Self::Widget(_) | Self::Attachment { .. })
     }
 }
 
@@ -235,35 +266,36 @@ pub enum WidgetDispatch {
     Attachment(AttachmentId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct WidgetActionBinding {
-    pub widget_type: TypeId,
-    pub mode: Option<ModeId>,
-}
-
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RegisteredAction {
+    action_type: TypeId,
     pub id: ActionId,
     pub metadata: ActionMetadata,
-    pub params_type: TypeId,
-    pub parse_params: ActionParamsParser,
-    pub decode_params: ActionParamsDecoder,
+    pub(crate) params_type: TypeId,
+    pub(crate) parse_params: ActionParamsParser,
+    pub(crate) decode_params: ActionParamsDecoder,
     pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
-    pub searchable: bool,
-    // TODO: Move this / think through this? -- Should this be an optional argument in the register
-    // wedget action path?
-    //
-    // For widget actions, dispatch is the method by which the widget that should handle the action
-    // is found. When dispatching actions, we allow for optionally specifying the dispatch method
-    // defaulting to this default
-    pub dispatch: Option<WidgetDispatch>,
+    pub(crate) searchable: bool,
+    /// How a widget action finds its widget when its invocation does not say.
+    pub(crate) dispatch: Option<WidgetDispatch>,
+}
+
+impl RegisteredAction {
+    #[doc(hidden)]
+    pub fn params_type(&self) -> TypeId {
+        self.params_type
+    }
+
+    #[doc(hidden)]
+    pub fn default_dispatch(&self) -> Option<WidgetDispatch> {
+        self.dispatch
+    }
 }
 
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
-    pub default_widget_dispatch: WidgetDispatch,
-    inventory_registered: bool,
 }
 
 impl Default for ActionRegistryBuilder {
@@ -274,158 +306,138 @@ impl Default for ActionRegistryBuilder {
 
 impl ActionRegistryBuilder {
     pub fn new() -> Self {
-        Self {
-            actions: AHashMap::new(),
-            default_widget_dispatch: WidgetDispatch::Focused,
-            inventory_registered: false,
+        Self { actions: AHashMap::new() }
+    }
+
+    /// `A` registered as `kind`.
+    fn registered<A: Action>(&self, kind: ActionKind) -> RegisteredAction {
+        let widget = kind.is_widget();
+        RegisteredAction {
+            action_type: TypeId::of::<A>(),
+            id: ActionId::of::<A>(),
+            metadata: ActionMetadata::from_action::<A>(),
+            params_type: TypeId::of::<A::Params>(),
+            parse_params: parse_params_for_action::<A>,
+            decode_params: decode_params_for_action::<A>,
+            args_help: <A::Params as ActionParams>::help(),
+            kind,
+            searchable: A::SEARCHABLE,
+            dispatch: widget.then_some(WidgetDispatch::Focused),
         }
     }
 
+    fn insert_new(&mut self, action: RegisteredAction) -> Result<(), ActionRegistryError> {
+        if self.actions.contains_key(&action.id) {
+            return DuplicateActionIdSnafu { action_id: action.id }
+                .fail()
+                .map_err(|source| ActionRegistryError::Register { source });
+        }
+        self.actions.insert(action.id, action);
+        Ok(())
+    }
+
+    #[doc(hidden)]
     pub fn register_plugin_action<A>(&mut self) -> Result<(), ActionRegistryError>
     where
-        A: crate::action::KeydoAction,
+        A: Action,
         A::Target: PluginTargetOf,
     {
-        let id = ActionId::new(A::ID);
-        if self.actions.contains_key(&id) {
-            return Err(ActionRegistryError::Register {
-                source: RegisterActionError::DuplicateActionId {
-                    location: location!(),
-                    action_id: id,
-                },
-            });
-        }
-
-        let owner: TypeId = TypeId::of::<<A::Target as PluginTargetOf>::Plugin>();
-        let owner_name: &'static str =
-            std::any::type_name::<<A::Target as PluginTargetOf>::Plugin>();
-
-        let action = RegisteredAction {
-            id,
-            metadata: ActionMetadata::from_action::<A>(),
-            params_type: TypeId::of::<A::Params>(),
-            parse_params: parse_params_for_action::<A>,
-            decode_params: decode_params_for_action::<A>,
-            args_help: <A::Params as ActionParams>::help(),
-            kind: ActionKind::Plugin { owner, owner_name },
-            searchable: A::SEARCHABLE,
-            dispatch: None,
-        };
-        self.actions.insert(id, action);
-        Ok(())
+        type Owner<A> = <<A as Action>::Target as PluginTargetOf>::Plugin;
+        let owner = TypeId::of::<Owner<A>>();
+        let owner_name = std::any::type_name::<Owner<A>>();
+        self.insert_new(self.registered::<A>(ActionKind::Plugin { owner, owner_name }))
     }
 
+    /// Registers `handler` for `A` in `mode`, or in every mode for `None`. An action registered in
+    /// several modes has a handler for each.
+    #[doc(hidden)]
     pub fn register_widget_action<A>(
         &mut self,
-        handler: WidgetActionHandler,
-        bindings: Vec<WidgetActionBinding>,
+        mode: Option<ModeId>,
+        handler: impl Fn(
+            &mut WidgetOf<A>,
+            &A::Params,
+            &mut CtxMut<'_, Of<WidgetOf<A>>>,
+        ) -> anyhow::Result<WidgetActionOutcome<WidgetOf<A>>>
+        + Send
+        + Sync
+        + 'static,
     ) -> Result<(), ActionRegistryError>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: WidgetTargetOf,
     {
-        let id = ActionId::new(A::ID);
-        if self.actions.contains_key(&id) {
-            return Err(ActionRegistryError::Register {
-                source: RegisterActionError::DuplicateActionId {
-                    location: location!(),
-                    action_id: id,
-                },
-            });
-        }
-        if bindings.is_empty() {
-            return Err(ActionRegistryError::Register {
-                source: RegisterActionError::MissingWidgetBindings {
-                    location: location!(),
-                    action_id: id,
-                },
-            });
-        }
-
-        let widget_type = bindings[0].widget_type;
-        for ctx in &bindings {
-            if ctx.widget_type != widget_type {
-                return Err(ActionRegistryError::Register {
-                    source: RegisterActionError::ConflictingWidgetType {
-                        location: location!(),
-                        action_id: id,
-                    },
-                });
-            }
-        }
-
-        let mut seen = HashSet::new();
-        for ctx in &bindings {
-            if !seen.insert((ctx.mode, ctx.widget_type)) {
-                return Err(ActionRegistryError::Register {
-                    source: RegisterActionError::DuplicateWidgetBinding {
-                        location: location!(),
-                        action_id: id,
-                        mode: ctx.mode,
-                    },
-                });
-            }
-        }
-
-        let action = RegisteredAction {
-            id,
-            metadata: ActionMetadata::from_action::<A>(),
-            params_type: TypeId::of::<A::Params>(),
-            parse_params: parse_params_for_action::<A>,
-            decode_params: decode_params_for_action::<A>,
-            args_help: <A::Params as ActionParams>::help(),
-            kind: ActionKind::Widget { handler, bindings },
-            searchable: A::SEARCHABLE,
-            dispatch: Some(self.default_widget_dispatch),
+        let erased = WidgetActionHandler(Arc::new(move |widget, params| {
+            let params = params
+                .downcast_ref::<A::Params>()
+                .ok_or_else(|| anyhow::anyhow!("Action payload type mismatch for {}", A::ID))?;
+            let outcome = widget
+                .run::<WidgetOf<A>, _>(|widget, ctx| handler(widget, params, ctx))
+                .ok_or_else(|| anyhow::anyhow!("Widget type mismatch for {}", A::ID))?;
+            Ok(outcome?.erase())
+        }));
+        let id = ActionId::of::<A>();
+        let widget_type = TypeId::of::<WidgetOf<A>>();
+        let Some(existing) = self.actions.get_mut(&id) else {
+            let handlers = WidgetHandlers { widget_type, by_mode: vec![(mode, erased)] };
+            return self.insert_new(self.registered::<A>(ActionKind::Widget(handlers)));
         };
-
-        self.actions.insert(id, action);
-        Ok(())
+        let error = match &mut existing.kind {
+            ActionKind::Widget(handlers) if existing.action_type == TypeId::of::<A>() => {
+                // An any-mode handler overlaps every mode.
+                let overlaps = |registered: &Option<ModeId>| {
+                    registered.is_none() || mode.is_none() || *registered == mode
+                };
+                if handlers.by_mode.iter().any(|(registered, _)| overlaps(registered)) {
+                    DuplicateWidgetBindingSnafu { action_id: id, mode }.build()
+                } else {
+                    handlers.by_mode.push((mode, erased));
+                    return Ok(());
+                }
+            }
+            _ => DuplicateActionIdSnafu { action_id: id }.build(),
+        };
+        Err(ActionRegistryError::Register { source: error })
     }
 
+    #[doc(hidden)]
     pub fn register_attachment_action<A>(
         &mut self,
-        handler: AttachmentActionHandler,
+        handler: impl Fn(
+            &mut AttachmentOf<A>,
+            &mut <AttachmentOf<A> as Attachment>::Widget,
+            &A::Params,
+            &mut CtxMut<'_, Of<<AttachmentOf<A> as Attachment>::Widget>>,
+        ) -> anyhow::Result<AttachmentFlow>
+        + Send
+        + Sync
+        + 'static,
     ) -> Result<(), ActionRegistryError>
     where
-        A: KeydoAction,
+        A: Action,
         A::Target: AttachmentTargetOf,
     {
-        let id = ActionId::new(A::ID);
-        if self.actions.contains_key(&id) {
-            return Err(ActionRegistryError::Register {
-                source: RegisterActionError::DuplicateActionId {
-                    location: location!(),
-                    action_id: id,
-                },
-            });
-        }
-        let attachment_type = TypeId::of::<<A::Target as AttachmentTargetOf>::Attachment>();
-        let action = RegisteredAction {
-            id,
-            metadata: ActionMetadata::from_action::<A>(),
-            params_type: TypeId::of::<A::Params>(),
-            parse_params: parse_params_for_action::<A>,
-            decode_params: decode_params_for_action::<A>,
-            args_help: <A::Params as ActionParams>::help(),
-            kind: ActionKind::Attachment { handler, attachment_type },
-            searchable: A::SEARCHABLE,
-            dispatch: Some(self.default_widget_dispatch),
-        };
-        self.actions.insert(id, action);
-        Ok(())
+        type Host<A> = <AttachmentOf<A> as Attachment>::Widget;
+        let erased = AttachmentActionHandler::new(move |attachment, widget, params| {
+            let params = params
+                .downcast_ref::<A::Params>()
+                .ok_or_else(|| anyhow::anyhow!("Action payload type mismatch for {}", A::ID))?;
+            let attachment = attachment
+                .downcast_mut::<AttachmentOf<A>>()
+                .ok_or_else(|| anyhow::anyhow!("Attachment type mismatch for {}", A::ID))?;
+            widget
+                .run::<Host<A>, _>(|widget, ctx| handler(attachment, widget, params, ctx))
+                .ok_or_else(|| anyhow::anyhow!("Widget type mismatch for {}", A::ID))?
+        });
+        let attachment_type = TypeId::of::<AttachmentOf<A>>();
+        let kind = ActionKind::Attachment { handler: erased, attachment_type };
+        self.insert_new(self.registered::<A>(kind))
     }
 
-    /// Registers all widget actions submitted via inventory. Safe to call multiple times.
-    pub fn register_inventory_widget_actions(&mut self) -> Result<(), ActionRegistryError> {
-        if self.inventory_registered {
-            return Ok(());
-        }
-        for registration in crate::action::__inventory::iter::<WidgetActionRegistration> {
-            (registration.register)(self)?;
-        }
-        self.inventory_registered = true;
-        Ok(())
+    /// Registers every widget and attachment action linked into the binary.
+    #[doc(hidden)]
+    pub fn register_linked(&mut self) -> anyhow::Result<()> {
+        register_linked(self)
     }
 
     pub fn finish(self) -> Result<ActionRegistry, ActionRegistryError> {
@@ -461,16 +473,13 @@ impl ActionRegistry {
         query: &str,
         limit: usize,
     ) -> Result<Vec<ActionSearchResult<'a>>, ActionRegistryError> {
-        // TODO: add search options for dispatch relevance (focused-first, main-first,
-        // focus-stack-most-recent) so discovery can surface the most likely-targetable
-        // actions without hiding others.
         Ok(self.search.search_actions(&self.actions, query, limit)?)
     }
 
     pub fn parse_command_line(
         &self,
         input: &str,
-    ) -> Result<Option<crate::action::ActionInvocation>, ActionRegistryError> {
+    ) -> Result<Option<ActionInvocation>, ActionRegistryError> {
         let mut trimmed = input.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -496,11 +505,7 @@ impl ActionRegistry {
         };
 
         let params = (registered.parse_params)(argv).context(ParseParamsSnafu)?;
-        Ok(Some(crate::action::ActionInvocation {
-            action: action_id,
-            params,
-            dispatch: registered.dispatch,
-        }))
+        Ok(Some(ActionInvocation::new(action_id, params, registered.dispatch)))
     }
 
     pub fn args_help(&self, id: &ActionId) -> Option<&ActionParamsHelp> {
@@ -523,7 +528,7 @@ impl ActionRegistry {
                             crate::keymap::BindingInvocation::Action(invocation) => {
                                 warn!(
                                     layer = ?layer.id,
-                                    action = ?invocation.action,
+                                    action = ?invocation.action(),
                                     chord = ?chord,
                                     "{reason}"
                                 );
@@ -541,36 +546,29 @@ impl ActionRegistry {
                 }
 
                 if let crate::keymap::BindingInvocation::Action(invocation) = &binding.invocation {
-                    let action_id = &invocation.action;
-                    if !self.actions.contains_key(action_id) {
-                        return UnknownActionIdSnafu { action_id: *action_id }.fail();
+                    let action_id = invocation.action();
+                    if !self.actions.contains_key(&action_id) {
+                        return UnknownActionIdSnafu { action_id }.fail();
                     }
 
                     let found =
-                        match (self.actions.get(action_id).map(|it| &it.kind), binding.scope) {
+                        match (self.actions.get(&action_id).map(|it| &it.kind), binding.scope) {
                             (
-                                Some(ActionKind::Widget { bindings, .. }),
+                                Some(ActionKind::Widget(handlers)),
                                 KeyScope::Mode { widget_type, mode },
-                            ) => bindings.iter().any(|ctx| {
-                                ctx.widget_type == widget_type
-                                    && (ctx.mode.is_none() || ctx.mode == Some(mode))
-                            }),
+                            ) => handlers.runs_in(widget_type, mode),
                             (
                                 Some(ActionKind::Attachment { attachment_type, .. }),
                                 KeyScope::Attachment { attachment_type: bound, .. },
                             ) => *attachment_type == bound,
                             (Some(ActionKind::Plugin { .. }) | None, _) => true,
-                            (
-                                Some(ActionKind::Widget { .. } | ActionKind::Attachment { .. }),
-                                _,
-                            ) => false,
+                            (Some(ActionKind::Widget(_) | ActionKind::Attachment { .. }), _) => {
+                                false
+                            }
                         };
                     if !found {
-                        return UnregisteredWidgetBindingSnafu {
-                            action_id: *action_id,
-                            scope: binding.scope,
-                        }
-                        .fail();
+                        return UnregisteredWidgetBindingSnafu { action_id, scope: binding.scope }
+                            .fail();
                     }
                 }
             }
@@ -584,67 +582,62 @@ impl ActionRegistry {
 // them effectively unbindable (or indistinguishable from another key). Keep this list small and
 // warn early so users are not surprised when a binding never fires.
 
-// TODO: Add a few more sanity tests here
 #[cfg(test)]
 mod tests {
     use std::any::TypeId;
-    use std::sync::Arc;
 
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use crate::action::Action;
     use crate::action::ActionId;
-    use crate::action::ActionKind;
-    use crate::action::ActionRegistryBuilder;
-    use crate::action::KeydoAction;
     use crate::action::PluginTarget;
-    use crate::action::WidgetActionBinding;
-    use crate::action::WidgetActionHandler;
+    use crate::action::WidgetActionOutcome;
     use crate::action::WidgetTarget;
+    use crate::action::registry::ActionKind;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
+    use crate::action::registry::ActionRegistryError;
+    use crate::action::registry::RegisterActionError;
+    use crate::action::registry::WidgetHandlers;
+    use crate::context::Ctx;
+    use crate::context::CtxMut;
+    use crate::context::Of;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::LayerId;
-    use crate::mode::register_mode;
+    use crate::mode::Mode;
+    use crate::mode::ModeId;
     use crate::plugin::Plugin;
-    use crate::tui::widget::CurrentWidgetContext;
+    use crate::register_mode;
+    use crate::tui::widget::Focus;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::Renderable;
-    use crate::tui::widget::ViewContext;
 
     #[derive(Default)]
     struct TestWidget;
 
     impl Renderable for TestWidget {
-        fn render(
-            &mut self,
-            _area: ratatui::layout::Rect,
-            _buf: &mut ratatui::buffer::Buffer,
-            _ctx: &ViewContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-        }
+        type Mount = Focus;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
     }
 
     impl Focusable for TestWidget {}
 
     struct TestMode;
 
-    register_mode! {
-        TestMode {
-            const ID: &'static str = "test.mode";
-            const TITLE: &'static str = "Test Mode";
-            const DESCRIPTION: &'static str = "Test mode for any-mode bindings.";
-            type Widget = TestWidget;
-        }
+    impl Mode for TestMode {
+        const ID: &'static str = "test.mode";
+        const TITLE: &'static str = "Test Mode";
+        const DESCRIPTION: &'static str = "Test mode for any-mode bindings.";
+        type Widget = TestWidget;
     }
+
+    register_mode!(TestMode);
 
     struct TestAction;
 
-    impl KeydoAction for TestAction {
+    impl Action for TestAction {
         const ID: &'static str = "test.action";
         const TITLE: &'static str = "Test Action";
         const DESCRIPTION: &'static str = "Test action for any-mode bindings.";
@@ -653,20 +646,47 @@ mod tests {
         type Target = WidgetTarget<TestWidget>;
     }
 
+    struct OtherMode;
+
+    impl Mode for OtherMode {
+        const ID: &'static str = "test.other_mode";
+        const TITLE: &'static str = "Other Test Mode";
+        const DESCRIPTION: &'static str = "A second mode of the test widget.";
+        type Widget = TestWidget;
+    }
+
+    register_mode!(OtherMode);
+
+    struct ThirdMode;
+
+    impl Mode for ThirdMode {
+        const ID: &'static str = "test.third_mode";
+        const TITLE: &'static str = "Third Test Mode";
+        const DESCRIPTION: &'static str = "A mode the test action is not registered in.";
+        type Widget = TestWidget;
+    }
+
+    register_mode!(ThirdMode);
+
     impl crate::action::WidgetActionIn<TestMode> for TestAction {}
+
+    type Outcome = anyhow::Result<WidgetActionOutcome<TestWidget>>;
+
+    fn done(_: &mut TestWidget, _: &(), _: &mut CtxMut<'_, Of<TestWidget>>) -> Outcome {
+        Ok(WidgetActionOutcome::done())
+    }
+
+    fn widget_handlers(registry: &ActionRegistry) -> &WidgetHandlers {
+        match &registry.get(&ActionId::of::<TestAction>()).expect("registered").kind {
+            ActionKind::Widget(handlers) => handlers,
+            other => panic!("expected a widget action, got {other:?}"),
+        }
+    }
 
     #[test]
     fn any_mode_binding_allows_keymap_validation() {
-        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
-            Ok(crate::action::ErasedWidgetActionOutcome::Done)
-        }));
         let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_widget_action::<TestAction>(
-                handler,
-                vec![WidgetActionBinding { widget_type: TypeId::of::<TestWidget>(), mode: None }],
-            )
-            .unwrap();
+        builder.register_widget_action::<TestAction>(None, done).unwrap();
         let registry = builder.finish().unwrap();
 
         let mut keymaps = KeymapRegistry::new();
@@ -679,14 +699,79 @@ mod tests {
         registry.validate_keymaps(&keymaps).unwrap();
     }
 
+    #[test]
+    fn an_action_registered_in_two_modes_runs_in_both_and_no_other() {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_widget_action::<TestAction>(Some(ModeId::of::<TestMode>()), done).unwrap();
+        builder
+            .register_widget_action::<TestAction>(Some(ModeId::of::<OtherMode>()), done)
+            .unwrap();
+        let registry = builder.finish().unwrap();
+
+        let handlers = widget_handlers(&registry);
+        let widget = TypeId::of::<TestWidget>();
+        assert!(handlers.runs_in(widget, ModeId::of::<TestMode>()));
+        assert!(handlers.runs_in(widget, ModeId::of::<OtherMode>()));
+        assert!(!handlers.runs_in(widget, ModeId::of::<ThirdMode>()));
+    }
+
+    #[test]
+    fn an_action_registered_twice_in_one_mode_is_refused() {
+        let mut builder = ActionRegistryBuilder::new();
+        let mode = Some(ModeId::of::<TestMode>());
+        builder.register_widget_action::<TestAction>(mode, done).unwrap();
+
+        let again = builder.register_widget_action::<TestAction>(mode, done);
+
+        assert!(
+            matches!(
+                again,
+                Err(ActionRegistryError::Register {
+                    source: RegisterActionError::DuplicateWidgetBinding { .. },
+                })
+            ),
+            "got {again:?}"
+        );
+    }
+
+    #[test]
+    fn an_action_cannot_run_in_any_mode_and_in_one_mode_too() {
+        let one_mode = Some(ModeId::of::<TestMode>());
+        let mut any_first = ActionRegistryBuilder::new();
+        any_first.register_widget_action::<TestAction>(None, done).unwrap();
+        let mut one_first = ActionRegistryBuilder::new();
+        one_first.register_widget_action::<TestAction>(one_mode, done).unwrap();
+
+        let refusals = [
+            any_first.register_widget_action::<TestAction>(one_mode, done),
+            one_first.register_widget_action::<TestAction>(None, done),
+        ];
+
+        for refused in refusals {
+            assert!(
+                matches!(
+                    refused,
+                    Err(ActionRegistryError::Register {
+                        source: RegisterActionError::DuplicateWidgetBinding { .. },
+                    })
+                ),
+                "got {refused:?}"
+            );
+        }
+    }
+
     struct PluginA;
-    impl Plugin for PluginA {}
+    impl Plugin for PluginA {
+        type Requires = ();
+    }
 
     struct PluginB;
-    impl Plugin for PluginB {}
+    impl Plugin for PluginB {
+        type Requires = ();
+    }
 
     struct PluginAAction;
-    impl KeydoAction for PluginAAction {
+    impl Action for PluginAAction {
         const ID: &'static str = "test.plugin_a.action";
         const TITLE: &'static str = "Plugin A Action";
         const DESCRIPTION: &'static str = "Owned by PluginA";
@@ -696,7 +781,7 @@ mod tests {
     }
 
     struct PluginBAction;
-    impl KeydoAction for PluginBAction {
+    impl Action for PluginBAction {
         const ID: &'static str = "test.plugin_b.action";
         const TITLE: &'static str = "Plugin B Action";
         const DESCRIPTION: &'static str = "Owned by PluginB";

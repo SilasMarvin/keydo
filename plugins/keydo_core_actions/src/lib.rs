@@ -12,8 +12,7 @@ pub use buffers::OpenFileArgs;
 pub use buffers::ShowBuffer;
 pub use buffers::ShowBufferArgs;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::registrar::PluginRegistrar;
 pub use redo::Redo;
 pub use refresh::RefreshAll;
 pub use refresh::RefreshBuffer;
@@ -38,7 +37,9 @@ impl CoreActionsPlugin {
 }
 
 impl Plugin for CoreActionsPlugin {
-    fn setup(&mut self, _registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    type Requires = ();
+
+    fn setup(&mut self, _registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         Ok(())
     }
 }

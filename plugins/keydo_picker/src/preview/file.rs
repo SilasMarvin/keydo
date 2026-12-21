@@ -11,26 +11,24 @@ use keydo_core::buffer::core::BufferBuilderError;
 use keydo_core::buffer::disk::FileReadError;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
-use keydo_core::context::ExecutionContext;
-use keydo_core::dispatch::DispatchBus;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::InWindow;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::plugin::deps::ratatui::widgets::Block;
-use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
-use keydo_core::syntax::Loader;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
+use keydo_core::syntax::LanguageRegistry;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
 use crate::PickerItem;
-use crate::PickerRefresh;
+use crate::PickerRefresher;
 use crate::PreviewWidget;
+use crate::preview::frame;
 
 const PREVIEW_MAX_BYTES: usize = 256 * 1024;
 const PREVIEW_MAX_LINES: usize = 400;
@@ -64,15 +62,12 @@ impl PreviewResult {
     }
 }
 
+#[derive(Default)]
 struct PreviewShared {
     current_generation: u64,
     latest: Option<PreviewResult>,
-}
-
-impl PreviewShared {
-    fn new() -> Self {
-        Self { current_generation: 0, latest: None }
-    }
+    /// Refreshes the picker once there is a result to apply.
+    refresh: Option<PickerRefresher>,
 }
 
 struct PreviewRequest {
@@ -82,7 +77,6 @@ struct PreviewRequest {
 
 fn preview_worker_loop(
     rx: Receiver<PreviewRequest>,
-    dispatch: DispatchBus,
     generation: Arc<AtomicU64>,
     shared: Arc<parking_lot::Mutex<PreviewShared>>,
     settings: LiveConfig,
@@ -97,7 +91,7 @@ fn preview_worker_loop(
         }
 
         let configured = settings.load();
-        let loader = configured.runtime.syntax_loader();
+        let loader = configured.runtime.languages();
         let result = load_preview(request.target, request.generation, &generation, loader);
         let Some(result) = result else {
             continue;
@@ -107,14 +101,17 @@ fn preview_worker_loop(
             continue;
         }
 
-        {
+        let refresh = {
             let mut shared = shared.lock();
             if result.generation != shared.current_generation {
                 continue;
             }
             shared.latest = Some(result);
+            shared.refresh.clone()
+        };
+        if let Some(refresh) = refresh {
+            refresh.refresh();
         }
-        dispatch.dispatch_event::<PickerRefresh>(());
     }
 }
 
@@ -122,7 +119,7 @@ fn load_preview(
     target: FileTarget,
     generation: u64,
     generation_token: &AtomicU64,
-    loader: &Loader,
+    loader: &LanguageRegistry,
 ) -> Option<PreviewResult> {
     if generation_token.load(Ordering::Relaxed) != generation {
         return None;
@@ -139,7 +136,7 @@ fn load_preview(
     let local_center_line = target.center_line.map(|src_line| src_line - line_range.start);
 
     let buffer = match BufferCore::builder()
-        .with_loader(loader)
+        .with_languages(loader)
         .with_tag(tags::PREVIEW)
         .while_held()
         .from_file(target.path.clone())
@@ -191,28 +188,54 @@ pub struct FilePreviewWidget<T: PickerItem> {
 }
 
 impl<T: PickerItem> FilePreviewWidget<T> {
-    pub fn new(
+    /// Takes in what the last load finished, once it has.
+    fn take_update(&mut self, ctx: &mut CtxMut<'_, InWindow>) {
+        let generation = match self.preview_state {
+            PreviewState::Loading(generation) => generation,
+            _ => return,
+        };
+
+        if let Some(result) = self.shared.lock().latest.take()
+            && result.generation == generation
+        {
+            if result.binary {
+                self.preview_state = PreviewState::Binary;
+            } else if let Some(error) = result.error {
+                self.preview_state = PreviewState::Error(error);
+            } else if let Some(buffer) = result.buffer {
+                let handle = ctx.insert_buffer(buffer);
+                let buffer_arc = ctx.buffers().get_from_handle(&handle);
+
+                let center_line_char = result
+                    .center_line
+                    .and_then(|line| buffer_arc.read().rope().try_line_to_char(line).ok());
+
+                let mut builder = DocumentBuilder::new(buffer_arc, Arc::clone(ctx.layouts()));
+                if let Some(center_line_char) = center_line_char {
+                    builder =
+                        builder.selection(Selection::point(center_line_char)).center_on_selection();
+                }
+                let document = builder.build();
+                self.preview_state = PreviewState::Ready { document, _handle: handle };
+            }
+        }
+    }
+
+    pub fn new<S: CtxScope>(
         item_to_file_target: Box<dyn Fn(&T) -> FileTarget + Send + Sync + 'static>,
-        ctx: &dyn ExecutionContext,
+        ctx: Ctx<'_, S>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
-        let shared = Arc::new(parking_lot::Mutex::new(PreviewShared::new()));
+        let shared = Arc::new(parking_lot::Mutex::new(PreviewShared::default()));
         let generation_for_worker = Arc::clone(&generation);
         let shared_for_worker = Arc::clone(&shared);
         let settings = ctx.live_config().clone();
 
-        let dispatch_bus = ctx.dispatch().clone();
         std::thread::Builder::new()
             .name("keydo.picker-preview".into())
             .spawn(move || {
-                preview_worker_loop(
-                    rx,
-                    dispatch_bus,
-                    generation_for_worker,
-                    shared_for_worker,
-                    settings,
-                );
+                preview_worker_loop(rx, generation_for_worker, shared_for_worker, settings);
             })
             .expect("failed to spawn preview worker");
 
@@ -221,6 +244,10 @@ impl<T: PickerItem> FilePreviewWidget<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
+    fn bind_refresher(&mut self, refresh: PickerRefresher) {
+        self.shared.lock().refresh = Some(refresh);
+    }
+
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         match item {
             Some(item) => {
@@ -247,60 +274,11 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         }
     }
 
-    fn apply_update(&mut self, ctx: &mut dyn ExecutionContext) {
-        let generation = match self.preview_state {
-            PreviewState::Loading(generation) => generation,
-            _ => return,
-        };
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
+        let preview_area = frame().inner(area);
+        frame().render(area, buf);
 
-        if let Some(result) = self.shared.lock().latest.take()
-            && result.generation == generation
-        {
-            if result.binary {
-                self.preview_state = PreviewState::Binary;
-            } else if let Some(error) = result.error {
-                self.preview_state = PreviewState::Error(error);
-            } else if let Some(buffer) = result.buffer {
-                let handle = match keydo_core::context::insert_buffer(ctx, buffer, false) {
-                    Ok(handle) => handle,
-                    Err(e) => {
-                        self.preview_state =
-                            PreviewState::Error(format!("Failed to insert buffer: {e}"));
-                        return;
-                    }
-                };
-                let buffer_id = handle.id();
-                let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
-
-                let center_line_char = result
-                    .center_line
-                    .and_then(|line| buffer_arc.read().rope.try_line_to_char(line).ok());
-
-                let mut builder = DocumentBuilder::new(buffer_arc, Arc::clone(ctx.layouts()));
-                if let Some(center_line_char) = center_line_char {
-                    builder =
-                        builder.selection(Selection::point(center_line_char)).center_on_selection();
-                }
-                let document = builder.build();
-                self.preview_state = PreviewState::Ready { document, _handle: handle };
-            }
-        }
-    }
-}
-
-impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
-        let preview_block = Block::default().borders(Borders::ALL).title("Preview");
-        let preview_area = preview_block.inner(area);
-        preview_block.render(area, buf);
-
-        match &mut self.preview_state {
+        match &self.preview_state {
             PreviewState::Idle => {
                 Paragraph::new("No selection.").render(preview_area, buf);
             }
@@ -318,27 +296,19 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
                 Paragraph::new("Binary file").render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.render_with_context(preview_area, buf, ctx, None);
+                document.laid(preview_area, None, ctx).paint(buf, None);
             }
         }
     }
 
-    fn settle(
-        &mut self,
-        ctx: &mut dyn ExecutionContext,
-        current_widget_context: CurrentWidgetContext,
-    ) {
+    fn settle(&mut self, area: Option<Rect>, ctx: &mut CtxMut<'_, InWindow>) {
+        self.take_update(ctx);
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
-            document.settle(ctx, current_widget_context);
+            document.clamp_selection();
+            if let Some(area) = area {
+                document.settle_view(frame().inner(area), None, ctx.read_only());
+            }
         }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 
@@ -354,7 +324,7 @@ mod tests {
         std::fs::write(&path, "fn main() {}\n").expect("write");
         let target = FileTarget::new(path.clone(), None);
 
-        let result = load_preview(target, 0, &AtomicU64::new(0), &Loader::default());
+        let result = load_preview(target, 0, &AtomicU64::new(0), &LanguageRegistry::default());
         std::fs::remove_file(&path).ok();
 
         let buffer = result.and_then(|result| result.buffer).expect("a preview");

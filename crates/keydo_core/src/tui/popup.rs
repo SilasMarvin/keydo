@@ -18,7 +18,6 @@ use crate::tui::markdown::Header;
 use crate::tui::markdown::MarkdownStyles;
 use crate::tui::markdown::NoHighlight;
 use crate::tui::markdown::Prose;
-use crate::tui::widget::FloatSpace;
 
 /// A popup's least useful height: a border either side of one row.
 const LEAST_HEIGHT: u16 = 3;
@@ -46,71 +45,62 @@ impl Side {
     }
 }
 
-impl FloatSpace<'_> {
-    /// `size` against the line of `anchor`, from its column, within the main area: on `prefer`'s
-    /// side unless that is short and the other has more room, or the other keeps clear of the
-    /// floats beneath and this does not; shrunk to the room there, and moved left to fit. With no
-    /// anchor in the main area, the bottom-left corner. It can come back shorter than `size`, even
-    /// empty.
-    pub fn beside(&self, anchor: Option<Position>, size: Size, prefer: Side) -> Rect {
-        let bounds = self.main;
-        let Some(anchor) = anchor.filter(|anchor| bounds.contains(*anchor)) else {
-            return self.bottom_left(size);
-        };
-        if size.height == 0 {
-            return Rect { x: anchor.x, y: anchor.y, width: 0, height: 0 };
-        }
-        let room = |side| match side {
-            Side::Above => anchor.y.saturating_sub(bounds.y),
-            Side::Below => bounds.bottom().saturating_sub(anchor.y + 1),
-        };
-        let width = size.width.min(bounds.width);
-        let x = anchor.x.min(bounds.right() - width).max(bounds.x);
-        let place = |side| {
-            let height = size.height.min(room(side));
-            let y = match side {
-                Side::Above => anchor.y - height,
-                Side::Below => anchor.y + 1,
-            };
-            Rect { x, y, width, height }
-        };
-        let short = room(prefer) < size.height && room(prefer.other()) > room(prefer);
-        let side = if short { prefer.other() } else { prefer };
-        let placed = place(side);
-        let clear = |rect: Rect| !self.beneath.iter().any(|taken| taken.intersects(rect));
-        let other = place(side.other());
-        if !clear(placed) && clear(other) && other.height >= LEAST_HEIGHT.min(size.height) {
-            return other;
-        }
-        placed
+/// `size` against the line of `anchor`, from its column, within `bounds`: on `prefer`'s side
+/// unless that is short and the other has more room, or the other keeps clear of `avoid` and this
+/// does not; shrunk to the room there, and moved left to fit. With no anchor in `bounds`, the
+/// bottom-left corner. It can come back shorter than `size`, even empty.
+pub fn beside(
+    bounds: Rect,
+    avoid: impl IntoIterator<Item = Rect>,
+    anchor: Option<Position>,
+    size: Size,
+    prefer: Side,
+) -> Rect {
+    let Some(anchor) = anchor.filter(|anchor| bounds.contains(*anchor)) else {
+        return bottom_left(bounds, size);
+    };
+    if size.height == 0 {
+        return Rect { x: anchor.x, y: anchor.y, width: 0, height: 0 };
     }
+    let room = |side| match side {
+        Side::Above => anchor.y.saturating_sub(bounds.y),
+        Side::Below => bounds.bottom().saturating_sub(anchor.y + 1),
+    };
+    let width = size.width.min(bounds.width);
+    let x = anchor.x.min(bounds.right() - width).max(bounds.x);
+    let place = |side| {
+        let height = size.height.min(room(side));
+        let y = match side {
+            Side::Above => anchor.y - height,
+            Side::Below => anchor.y + 1,
+        };
+        Rect { x, y, width, height }
+    };
+    let short = room(prefer) < size.height && room(prefer.other()) > room(prefer);
+    let side = if short { prefer.other() } else { prefer };
+    let placed = place(side);
+    let avoid: Vec<Rect> = avoid.into_iter().collect();
+    let clear = |rect: Rect| !avoid.iter().any(|taken| taken.intersects(rect));
+    let other = place(side.other());
+    if !clear(placed) && clear(other) && other.height >= LEAST_HEIGHT.min(size.height) {
+        return other;
+    }
+    placed
+}
 
-    /// `size` in the top-right corner of the main area, no wider or taller than it.
-    pub fn top_right(&self, size: Size) -> Rect {
-        let bounds = self.main;
-        let width = size.width.min(bounds.width);
-        Rect {
-            x: bounds.right() - width,
-            y: bounds.y,
-            width,
-            height: size.height.min(bounds.height),
-        }
-    }
+/// `size` in the top-right corner of `bounds`, no wider or taller than it.
+pub fn top_right(bounds: Rect, size: Size) -> Rect {
+    let width = size.width.min(bounds.width);
+    Rect { x: bounds.right() - width, y: bounds.y, width, height: size.height.min(bounds.height) }
+}
 
-    /// `size` in the bottom-left corner of the main area, no wider or taller than it.
-    pub fn bottom_left(&self, size: Size) -> Rect {
-        let bounds = self.main;
-        let height = size.height.min(bounds.height);
-        if height == 0 {
-            return Rect { x: bounds.x, y: bounds.y, width: 0, height: 0 };
-        }
-        Rect {
-            x: bounds.x,
-            y: bounds.bottom() - height,
-            width: size.width.min(bounds.width),
-            height,
-        }
+/// `size` in the bottom-left corner of `bounds`, no wider or taller than it.
+pub fn bottom_left(bounds: Rect, size: Size) -> Rect {
+    let height = size.height.min(bounds.height);
+    if height == 0 {
+        return Rect { x: bounds.x, y: bounds.y, width: 0, height: 0 };
     }
+    Rect { x: bounds.x, y: bounds.bottom() - height, width: size.width.min(bounds.width), height }
 }
 
 /// The frame popups are drawn in: a rounded border and a column of padding inside it.
@@ -181,45 +171,39 @@ pub enum ScrollDirection {
     Down,
 }
 
-/// How far a popup's text is scrolled, and how much of it the last draw showed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// How far a popup's text is scrolled: where it was last settled, and the moves asked for since.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Scroll {
     top: u16,
-    shown: u16,
-    total: u16,
+    asked: Vec<ScrollDirection>,
 }
 
 impl Scroll {
-    /// The first row shown.
-    pub fn top(&self) -> u16 {
-        self.top
+    /// The first row shown when `shown` of `total` rows fit: each move asked for goes half the
+    /// rows shown, no further than the last row reaching the bottom.
+    pub fn top(&self, shown: u16, total: u16) -> u16 {
+        let half = (shown / 2).max(1);
+        let last = total.saturating_sub(shown);
+        self.asked.iter().fold(self.top.min(last), |top, direction| match direction {
+            ScrollDirection::Down => top.saturating_add(half).min(last),
+            ScrollDirection::Up => top.saturating_sub(half),
+        })
     }
 
-    /// Records that a draw showed `shown` of `total` rows, keeping the last row from rising
-    /// above the bottom.
-    pub fn fit(&mut self, shown: u16, total: u16) {
-        self.shown = shown;
-        self.total = total;
-        self.top = self.top.min(total.saturating_sub(shown));
+    /// Asks to move half the rows shown. Takes no size, so anything can ask.
+    pub fn ask(&mut self, direction: ScrollDirection) {
+        self.asked.push(direction);
     }
 
-    /// Whether there is anything to scroll to in `direction`.
-    pub fn can_scroll(&self, direction: ScrollDirection) -> bool {
-        match direction {
-            ScrollDirection::Up => self.top > 0,
-            ScrollDirection::Down => self.top < self.total.saturating_sub(self.shown),
-        }
+    /// Whether a move was asked for and not yet settled.
+    pub fn is_asked(&self) -> bool {
+        !self.asked.is_empty()
     }
 
-    /// Moves half the rows shown, no further than the last row reaching the bottom.
-    pub fn by_half(&mut self, direction: ScrollDirection) {
-        let half = (self.shown / 2).max(1);
-        self.top = match direction {
-            ScrollDirection::Down => {
-                self.top.saturating_add(half).min(self.total.saturating_sub(self.shown))
-            }
-            ScrollDirection::Up => self.top.saturating_sub(half),
-        };
+    /// Saves where the moves asked for leave it when `shown` of `total` rows fit.
+    pub fn settle(&mut self, shown: u16, total: u16) {
+        self.top = self.top(shown, total);
+        self.asked.clear();
     }
 }
 
@@ -256,20 +240,21 @@ impl<'a> MarkdownPanel<'a> {
         if shown == 0 { 0 } else { shown + PopupFrame::CHROME.height }
     }
 
-    /// Where the panel goes against the line of `text`, its text starting in that column, at most
-    /// `max` big, on the side `FloatSpace::beside` picks; as tall as the room it gets allows, so
-    /// its last row shown is neither blank nor a heading.
+    /// Where the panel goes within `bounds` against the line of `text`, its text starting in that
+    /// column, at most `max` big, on the side [`beside`] picks; as tall as the room it gets
+    /// allows, so its last row shown is neither blank nor a heading.
     pub fn beside(
         &self,
-        space: &FloatSpace<'_>,
+        bounds: Rect,
+        avoid: impl IntoIterator<Item = Rect>,
         text: Option<Position>,
         max: Size,
         prefer: Side,
     ) -> Rect {
-        let width = self.wanted_width().min(max.width).min(space.main.width);
-        let height = self.height(width, max.height.min(space.main.height));
-        let anchor = text.map(|text| PopupFrame::origin_for_text_at(text, space.main));
-        let placed = space.beside(anchor, Size { width, height }, prefer);
+        let width = self.wanted_width().min(max.width).min(bounds.width);
+        let height = self.height(width, max.height.min(bounds.height));
+        let anchor = text.map(|text| PopupFrame::origin_for_text_at(text, bounds));
+        let placed = beside(bounds, avoid, anchor, Size { width, height }, prefer);
         if placed.height >= height {
             return placed;
         }
@@ -293,7 +278,7 @@ impl<'a> MarkdownPanel<'a> {
         buf: &mut Buffer,
         theme: &Theme,
         highlight: &dyn CodeHighlighter,
-        scroll: Option<&mut Scroll>,
+        scroll: Option<&Scroll>,
     ) {
         let text = PopupFrame::inner(area);
         let styles = MarkdownStyles::from_theme(theme);
@@ -302,11 +287,18 @@ impl<'a> MarkdownPanel<'a> {
         let total = u16::try_from(prose.lines().len()).unwrap_or(u16::MAX);
         PopupFrame::block(theme).render(area, buf);
         let top = scroll.map_or(0, |scroll| {
-            scroll.fit(text.height, total);
-            PopupFrame::scrollbar(area, buf, theme, total, scroll.top());
-            scroll.top()
+            let top = scroll.top(text.height, total);
+            PopupFrame::scrollbar(area, buf, theme, total, top);
+            top
         });
         prose.render_from(top, text, buf);
+    }
+
+    /// The rows of text `area` shows and the rows there are, for a [`Scroll`].
+    pub fn rows(&self, area: Rect) -> (u16, u16) {
+        let text = PopupFrame::inner(area);
+        let total = self.laid_out(Some(text.width)).lines().len();
+        (text.height, u16::try_from(total).unwrap_or(u16::MAX))
     }
 
     fn laid_out(&self, width: Option<u16>) -> Prose {
@@ -319,13 +311,20 @@ impl<'a> MarkdownPanel<'a> {
 mod tests {
     use super::*;
 
-    /// A 100 by 40 window, nothing docked, with the cursor drawn at `cursor`.
-    fn space(cursor: Option<Position>) -> FloatSpace<'static> {
-        FloatSpace { cursor, ..FloatSpace::bare(Rect::new(0, 0, 100, 40)) }
+    /// Where a popup goes: the main area, the cursor, and what to keep clear of.
+    struct Space {
+        main: Rect,
+        cursor: Option<Position>,
+        avoid: Vec<Rect>,
     }
 
-    fn beside_cursor(space: FloatSpace<'_>, width: u16, height: u16, side: Side) -> Rect {
-        space.beside(space.cursor, Size { width, height }, side)
+    /// A 100 by 40 window, nothing docked, with the cursor drawn at `cursor`.
+    fn space(cursor: Option<Position>) -> Space {
+        Space { main: Rect::new(0, 0, 100, 40), cursor, avoid: Vec::new() }
+    }
+
+    fn beside_cursor(space: Space, width: u16, height: u16, side: Side) -> Rect {
+        beside(space.main, space.avoid, space.cursor, Size { width, height }, side)
     }
 
     fn at(x: u16, y: u16) -> Option<Position> {
@@ -334,16 +333,16 @@ mod tests {
 
     #[test]
     fn a_top_right_popup_sits_in_the_corner_of_the_main_area() {
-        let docked = FloatSpace { main: Rect::new(0, 1, 100, 38), ..space(None) };
+        let docked = Space { main: Rect::new(0, 1, 100, 38), ..space(None) };
 
-        assert_eq!(docked.top_right(Size { width: 30, height: 5 }), Rect::new(70, 1, 30, 5));
+        assert_eq!(top_right(docked.main, Size { width: 30, height: 5 }), Rect::new(70, 1, 30, 5));
     }
 
     #[test]
     fn a_top_right_popup_shrinks_to_the_main_area() {
-        let small = FloatSpace { main: Rect::new(2, 0, 20, 4), ..space(None) };
+        let small = Space { main: Rect::new(2, 0, 20, 4), ..space(None) };
 
-        assert_eq!(small.top_right(Size { width: 30, height: 9 }), Rect::new(2, 0, 20, 4));
+        assert_eq!(top_right(small.main, Size { width: 30, height: 9 }), Rect::new(2, 0, 20, 4));
     }
 
     #[test]
@@ -378,22 +377,21 @@ mod tests {
 
     #[test]
     fn a_popup_keeps_out_of_the_docked_widgets() {
-        let docked = FloatSpace { main: Rect::new(0, 0, 100, 39), ..space(at(0, 36)) };
+        let docked = Space { main: Rect::new(0, 0, 100, 39), ..space(at(0, 36)) };
 
         assert_eq!(beside_cursor(docked, 30, 5, Side::Below).y, 31, "above, clear of the last row");
     }
 
     #[test]
     fn an_anchor_in_a_docked_widget_is_no_anchor() {
-        let docked = FloatSpace { main: Rect::new(0, 0, 100, 39), ..space(at(10, 39)) };
+        let docked = Space { main: Rect::new(0, 0, 100, 39), ..space(at(10, 39)) };
 
         assert_eq!(beside_cursor(docked, 30, 5, Side::Above), Rect::new(0, 34, 30, 5));
     }
 
     #[test]
     fn a_popup_keeps_clear_of_one_already_up_when_the_other_side_holds_it() {
-        let signature = [Rect::new(0, 30, 70, 3)];
-        let space = FloatSpace { beneath: &signature, ..space(at(0, 33)) };
+        let space = Space { avoid: vec![Rect::new(0, 30, 70, 3)], ..space(at(0, 33)) };
 
         let completion = beside_cursor(space, 60, 12, Side::Below);
 
@@ -402,15 +400,14 @@ mod tests {
 
     #[test]
     fn a_popup_with_nowhere_clear_to_go_takes_its_own_side() {
-        let signature = [Rect::new(0, 2, 70, 3)];
-        let space = FloatSpace { beneath: &signature, ..space(at(0, 1)) };
+        let space = Space { avoid: vec![Rect::new(0, 2, 70, 3)], ..space(at(0, 1)) };
 
         assert_eq!(beside_cursor(space, 60, 12, Side::Below).y, 2, "one row above holds nothing");
     }
 
     #[test]
     fn a_popup_stays_inside_a_window_that_does_not_start_at_the_origin() {
-        let space = FloatSpace { cursor: at(12, 6), ..FloatSpace::bare(Rect::new(10, 5, 50, 20)) };
+        let space = Space { main: Rect::new(10, 5, 50, 20), ..space(at(12, 6)) };
 
         let area = beside_cursor(space, 80, 5, Side::Above);
 
@@ -433,14 +430,14 @@ mod tests {
     #[test]
     fn scrolling_by_half_stops_at_either_end() {
         let mut scroll = Scroll::default();
-        scroll.fit(10, 25);
 
-        scroll.by_half(ScrollDirection::Down);
-        scroll.by_half(ScrollDirection::Down);
-        scroll.by_half(ScrollDirection::Down);
-        assert_eq!(scroll.top(), 15, "the last row at the bottom");
-        scroll.by_half(ScrollDirection::Up);
-        assert_eq!(scroll.top(), 10);
+        scroll.ask(ScrollDirection::Down);
+        scroll.ask(ScrollDirection::Down);
+        scroll.ask(ScrollDirection::Down);
+        assert_eq!(scroll.top(10, 25), 15, "the last row at the bottom");
+        scroll.settle(10, 25);
+        scroll.ask(ScrollDirection::Up);
+        assert_eq!(scroll.top(10, 25), 10);
     }
 
     fn panel<'a>(header: Option<&'a str>, markdown: &'a str) -> MarkdownPanel<'a> {
@@ -473,9 +470,15 @@ mod tests {
     #[test]
     fn a_panel_cut_short_by_the_room_still_ends_on_text() {
         let shown = panel(None, "one\n\ntwo\n\nthree");
-        let space = FloatSpace { main: Rect::new(0, 0, 40, 6), ..space(at(2, 0)) };
+        let space = Space { main: Rect::new(0, 0, 40, 6), ..space(at(2, 0)) };
 
-        let area = shown.beside(&space, space.cursor, Size { width: 40, height: 40 }, Side::Below);
+        let area = shown.beside(
+            space.main,
+            space.avoid,
+            space.cursor,
+            Size { width: 40, height: 40 },
+            Side::Below,
+        );
 
         assert_eq!(area.height, 3 + PopupFrame::CHROME.height, "one, blank, two; not a blank last");
         assert_eq!(area.y, 1);
@@ -484,23 +487,46 @@ mod tests {
     #[test]
     fn a_panel_above_its_line_stays_against_it_when_cut_short() {
         let shown = panel(None, "one\n\ntwo\n\nthree");
-        let space = FloatSpace { main: Rect::new(0, 0, 40, 7), ..space(at(2, 6)) };
+        let space = Space { main: Rect::new(0, 0, 40, 7), ..space(at(2, 6)) };
 
-        let area = shown.beside(&space, space.cursor, Size { width: 40, height: 40 }, Side::Above);
+        let area = shown.beside(
+            space.main,
+            space.avoid,
+            space.cursor,
+            Size { width: 40, height: 40 },
+            Side::Above,
+        );
 
         assert_eq!(area.bottom(), 6);
         assert_eq!(area.height, 3 + PopupFrame::CHROME.height);
     }
 
     #[test]
-    fn a_scroll_knows_which_way_it_can_go() {
+    fn moves_asked_for_are_taken_in_turn_each_stopping_at_an_end() {
         let mut scroll = Scroll::default();
-        scroll.fit(10, 25);
+        scroll.ask(ScrollDirection::Down);
+        scroll.settle(10, 25);
 
-        assert!(scroll.can_scroll(ScrollDirection::Down));
-        assert!(!scroll.can_scroll(ScrollDirection::Up));
-        scroll.by_half(ScrollDirection::Down);
-        assert!(scroll.can_scroll(ScrollDirection::Up));
+        // The first has nowhere to go; netted against the second, neither would move.
+        scroll.ask(ScrollDirection::Up);
+        scroll.ask(ScrollDirection::Up);
+        scroll.ask(ScrollDirection::Down);
+
+        assert_eq!(scroll.top(10, 25), 5);
+        assert!(scroll.is_asked());
+        scroll.settle(10, 25);
+        assert!(!scroll.is_asked());
+        assert_eq!(scroll.top(10, 25), 5);
+    }
+
+    #[test]
+    fn a_scroll_past_the_end_of_shorter_text_shows_its_last_rows() {
+        let mut scroll = Scroll::default();
+        scroll.ask(ScrollDirection::Down);
+        scroll.ask(ScrollDirection::Down);
+        scroll.settle(10, 25);
+
+        assert_eq!(scroll.top(10, 12), 2);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod input;
 pub mod keymap;
 pub mod line_ending;
 pub mod live_config;
+#[doc(hidden)]
 pub mod logging;
 pub mod mark;
 pub mod mode;
@@ -38,6 +39,18 @@ pub mod tui;
 pub mod watch;
 pub mod whitespace;
 pub mod window;
-pub mod workspace;
+mod workspace;
+
+/// What the macros expand to. Not part of the API: it changes without notice.
+#[doc(hidden)]
+pub mod __private {
+    pub use inventory;
+
+    pub use crate::action::registration::Registration;
+    pub use crate::action::registration::WidgetOf;
+    pub use crate::action::registration::register;
+    pub use crate::action::registration::register_any_mode;
+    pub use crate::action::registration::register_in;
+}
 
 pub type Tendril = smartstring::SmartString<smartstring::LazyCompact>;

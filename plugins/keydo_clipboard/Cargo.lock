@@ -1134,6 +1134,7 @@ dependencies = [
 name = "keydo_clipboard"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "keydo_stdx",
  "libc",

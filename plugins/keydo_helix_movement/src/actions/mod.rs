@@ -4,6 +4,9 @@
 //! modes (the mode-gating happens in the keymap layer), so users can rebind
 //! any of them in whichever mode they like.
 
+use keydo_core::context::Ctx;
+use keydo_core::context::Windowed;
+
 pub mod case;
 pub mod edit;
 pub mod extend;
@@ -33,13 +36,23 @@ pub use view::*;
 /// Define a unit-payload editor action, register it for all editor modes,
 /// and handle it with the inline body. The handler returns `Ok(())` after
 /// the body runs, so fallible calls in the body use `?`.
-#[rustfmt::skip] // rustfmt mis-indents the `register_widget_action_in!` statement.
+#[rustfmt::skip] // rustfmt mis-indents the `register_action!` statement.
 macro_rules! editor_action {
+    // Two more names take where the editor is drawn and its mode; drawn nowhere, it does nothing.
+    ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
+     |$editor:ident, $ctx:ident, $area:ident, $mode:ident| $body:expr) => {
+        $crate::actions::editor_action!($action, $id, $title, $desc, $category, |$editor, $ctx| {
+            let $mode = Some($ctx.mode());
+            if let Some($area) = $ctx.area() {
+                $body
+            }
+        });
+    };
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
      |$editor:ident, $ctx:ident| $body:expr) => {
         pub struct $action;
 
-        impl ::keydo_core::action::KeydoAction for $action {
+        impl ::keydo_core::action::Action for $action {
             const ID: &'static str = $id;
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
@@ -52,14 +65,16 @@ macro_rules! editor_action {
         const _: () = {
             fn handler(
                 $editor: &mut ::keydo_core::tui::widget::editor::Editor,
-                _widget_id: ::keydo_core::tui::widget::WidgetId,
                 _payload: &(),
-                $ctx: &mut dyn ::keydo_core::context::ExecutionContext,
-            ) -> ::keydo_core::action::WidgetActionResult<::keydo_core::tui::widget::editor::Editor> {
+                $ctx: &mut ::keydo_core::context::CtxMut<
+                    '_,
+                    ::keydo_core::context::Of<::keydo_core::tui::widget::editor::Editor>,
+                >,
+            ) -> ::anyhow::Result<::keydo_core::action::WidgetActionOutcome<::keydo_core::tui::widget::editor::Editor>> {
                 $body;
-                Ok(::keydo_core::action::WidgetActionOutcome::Done)
+                Ok(::keydo_core::action::WidgetActionOutcome::done())
             }
-            ::keydo_core::register_widget_action_in!($action, *, handler);
+            ::keydo_core::register_action!($action, in *, handler);
         };
     };
 }
@@ -67,8 +82,6 @@ macro_rules! editor_action {
 pub(crate) use editor_action;
 
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
-pub(crate) fn count(ctx: &mut dyn keydo_core::context::ExecutionContext) -> u16 {
-    ctx.current_window()
-        .and_then(|window| window.pending_keys().count)
-        .map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
+pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
+    ctx.pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
 }

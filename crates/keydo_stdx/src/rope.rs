@@ -1,30 +1,103 @@
 //! Functions and types for working with [RopeSlice]
 use std::fmt;
-use std::ops::Bound;
-use std::ops::RangeBounds;
+use std::ops::Range;
 
 use regex_cursor::Input as RegexInput;
 use regex_cursor::RopeyCursor;
-pub use regex_cursor::engines::meta::Builder as RegexBuilder;
-pub use regex_cursor::engines::meta::Regex;
-pub use regex_cursor::regex_automata::util::syntax::Config;
+use regex_cursor::engines::meta;
+use regex_cursor::regex_automata::util::syntax::Config;
 use ropey::RopeSlice;
 use ropey::iter::Chunks;
 use unicode_segmentation::GraphemeCursor;
 use unicode_segmentation::GraphemeIncomplete;
 
+/// A regular expression that searches a [`RopeSlice`] in place. Ranges are in bytes.
+#[derive(Debug, Clone)]
+pub struct RopeRegex(meta::Regex);
+
+/// How a [`RopeRegex`] reads its pattern.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RegexOptions {
+    pub case_insensitive: bool,
+    /// `^` and `$` match at line starts and ends, not only the text's.
+    pub multi_line: bool,
+}
+
+impl RegexOptions {
+    pub fn with_case_insensitive(mut self, case_insensitive: bool) -> Self {
+        self.case_insensitive = case_insensitive;
+        self
+    }
+
+    pub fn with_multi_line(mut self, multi_line: bool) -> Self {
+        self.multi_line = multi_line;
+        self
+    }
+}
+
+/// A pattern that is not a regular expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegexError(String);
+
+impl fmt::Display for RegexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RegexError {}
+
+impl RopeRegex {
+    pub fn new(pattern: &str) -> Result<Self, RegexError> {
+        Self::with_options(pattern, RegexOptions::default())
+    }
+
+    pub fn with_options(pattern: &str, options: RegexOptions) -> Result<Self, RegexError> {
+        let syntax =
+            Config::new().case_insensitive(options.case_insensitive).multi_line(options.multi_line);
+        meta::Builder::new()
+            .syntax(syntax)
+            .build(pattern)
+            .map(Self)
+            .map_err(|err| RegexError(err.to_string()))
+    }
+
+    /// Whether it matches within `byte_range` of `text`.
+    pub fn is_match(&self, text: RopeSlice<'_>, byte_range: Range<usize>) -> bool {
+        self.0.is_match(input(text, byte_range))
+    }
+
+    /// The first match within `byte_range` of `text`.
+    pub fn find(&self, text: RopeSlice<'_>, byte_range: Range<usize>) -> Option<Range<usize>> {
+        self.0.find(input(text, byte_range)).map(|found| found.range())
+    }
+
+    /// Every match within `byte_range` of `text`, in order.
+    pub fn find_iter<'r, 't>(
+        &'r self,
+        text: RopeSlice<'t>,
+        byte_range: Range<usize>,
+    ) -> impl Iterator<Item = Range<usize>> + use<'r, 't> {
+        self.0.find_iter(input(text, byte_range)).map(|found| found.range())
+    }
+}
+
+fn input(text: RopeSlice<'_>, byte_range: Range<usize>) -> RegexInput<RopeyCursor<'_>> {
+    RegexInput::new(RopeyCursor::at(text, byte_range.start)).range(byte_range)
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl<'a> sealed::Sealed for RopeSlice<'a> {}
+
 /// Additional utility functions for [RopeSlice]
-pub trait RopeSliceExt<'a>: Sized {
+pub trait RopeSliceExt<'a>: sealed::Sealed + Sized {
     fn ends_with(self, text: &str) -> bool;
     fn starts_with(self, text: &str) -> bool;
-    fn regex_input(self) -> RegexInput<RopeyCursor<'a>>;
-    fn regex_input_at_bytes<R: RangeBounds<usize>>(
-        self,
-        byte_range: R,
-    ) -> RegexInput<RopeyCursor<'a>>;
-    fn regex_input_at<R: RangeBounds<usize>>(self, char_range: R) -> RegexInput<RopeyCursor<'a>>;
     fn first_non_whitespace_char(self) -> Option<usize>;
-    fn last_non_whitespace_char(self) -> Option<usize>;
     /// Finds the closest byte index not exceeding `byte_idx` which lies on a character boundary.
     ///
     /// If `byte_idx` already lies on a character boundary then it is returned as-is. When
@@ -298,43 +371,8 @@ impl<'a> RopeSliceExt<'a> for RopeSlice<'a> {
         self.get_byte_slice(..text.len()).is_some_and(|start| start == text)
     }
 
-    fn regex_input(self) -> RegexInput<RopeyCursor<'a>> {
-        RegexInput::new(self)
-    }
-
-    fn regex_input_at<R: RangeBounds<usize>>(self, char_range: R) -> RegexInput<RopeyCursor<'a>> {
-        let start_bound = match char_range.start_bound() {
-            Bound::Included(&val) => Bound::Included(self.char_to_byte(val)),
-            Bound::Excluded(&val) => Bound::Excluded(self.char_to_byte(val)),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        let end_bound = match char_range.end_bound() {
-            Bound::Included(&val) => Bound::Included(self.char_to_byte(val)),
-            Bound::Excluded(&val) => Bound::Excluded(self.char_to_byte(val)),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        self.regex_input_at_bytes((start_bound, end_bound))
-    }
-    fn regex_input_at_bytes<R: RangeBounds<usize>>(
-        self,
-        byte_range: R,
-    ) -> RegexInput<RopeyCursor<'a>> {
-        let input = match byte_range.start_bound() {
-            Bound::Included(&pos) | Bound::Excluded(&pos) => {
-                RegexInput::new(RopeyCursor::at(self, pos))
-            }
-            Bound::Unbounded => RegexInput::new(self),
-        };
-        input.range(byte_range)
-    }
     fn first_non_whitespace_char(self) -> Option<usize> {
         self.chars().position(|ch| !ch.is_whitespace())
-    }
-    fn last_non_whitespace_char(self) -> Option<usize> {
-        self.chars_at(self.len_chars())
-            .reversed()
-            .position(|ch| !ch.is_whitespace())
-            .map(|pos| self.len_chars() - pos - 1)
     }
 
     // These three are adapted from std:
@@ -753,7 +791,57 @@ impl<'a> Iterator for RopeGraphemeIndices<'a> {
 mod tests {
     use ropey::RopeSlice;
 
+    use crate::rope::RegexOptions;
+    use crate::rope::RopeRegex;
     use crate::rope::RopeSliceExt;
+
+    #[test]
+    fn a_search_stays_inside_its_byte_range_and_reports_absolute_offsets() {
+        let text = ropey::Rope::from_str("ab ab ab");
+        let re = RopeRegex::new("ab").unwrap();
+
+        let found: Vec<_> = re.find_iter(text.slice(..), 2..8).collect();
+
+        assert_eq!(found, [3..5, 6..8]);
+        assert_eq!(re.find(text.slice(..), 4..8), Some(6..8));
+        assert!(!re.is_match(text.slice(..), 2..3));
+    }
+
+    #[test]
+    fn anchors_see_the_text_before_the_range() {
+        let text = ropey::Rope::from_str("one two");
+        let inside_word = RopeRegex::new(r"\bwo").unwrap();
+        let start = RopeRegex::new("^two").unwrap();
+
+        assert_eq!(inside_word.find(text.slice(..), 5..7), None);
+        assert_eq!(start.find(text.slice(..), 4..7), None);
+        assert_eq!(RopeRegex::new(r"\btwo").unwrap().find(text.slice(..), 4..7), Some(4..7));
+    }
+
+    #[test]
+    fn multi_line_anchors_match_at_each_line() {
+        let text = ropey::Rope::from_str("a\nb\n");
+        let options = RegexOptions::default().with_multi_line(true);
+        let start = RopeRegex::with_options("^", options).unwrap();
+
+        let found: Vec<_> = start.find_iter(text.slice(..), 0..text.len_bytes()).collect();
+
+        assert_eq!(found, [0..0, 2..2, 4..4]);
+    }
+
+    #[test]
+    fn case_insensitive_matches_either_case() {
+        let text = ropey::Rope::from_str("Hello");
+        let options = RegexOptions::default().with_case_insensitive(true);
+
+        assert!(RopeRegex::with_options("hello", options).unwrap().is_match(text.slice(..), 0..5));
+        assert!(!RopeRegex::new("hello").unwrap().is_match(text.slice(..), 0..5));
+    }
+
+    #[test]
+    fn a_pattern_that_is_not_a_regex_is_an_error() {
+        assert!(RopeRegex::new("(").is_err());
+    }
 
     #[test]
     fn starts_with() {

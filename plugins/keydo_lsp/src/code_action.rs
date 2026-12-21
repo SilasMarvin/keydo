@@ -16,31 +16,26 @@ use gen_lsp_types::ExecuteCommandParams;
 use gen_lsp_types::ExecuteCommandRequest;
 use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
+use keydo_core::event::Event;
+use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow;
-use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
-use keydo_core::window::WindowId;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
@@ -67,12 +62,12 @@ use crate::wire::workspace::WorkspaceEdit;
 /// Every server asked has answered a code action request.
 pub(crate) struct CodeActionsResolved;
 
-impl KeydoEvent for CodeActionsResolved {
+impl Event for CodeActionsResolved {
     type Payload = ResolvedCodeActions;
+    type Scope = InWindow;
 }
 
 pub(crate) struct ResolvedCodeActions {
-    pub window_id: WindowId,
     pub origin: Origin,
     pub gathered: Gathered<Vec<Offered>>,
 }
@@ -80,8 +75,9 @@ pub(crate) struct ResolvedCodeActions {
 /// A server filled in the action that was chosen.
 pub(crate) struct CodeActionResolved;
 
-impl KeydoEvent for CodeActionResolved {
+impl Event for CodeActionResolved {
     type Payload = Resolution;
+    type Scope = Global;
 }
 
 /// What a resolved action turned out to be, with who to ask to run the command half and the
@@ -307,17 +303,17 @@ pub(crate) type CodeActionsWidget = PickerWidget<NucleoMatcher<Choice>, Choice>;
 
 pub(crate) struct CodeActionsMode;
 
-register_mode! {
-    CodeActionsMode {
-        const ID: &'static str = "keydo_lsp.code_actions";
-        const TITLE: &'static str = "Code Actions";
-        const DESCRIPTION: &'static str = "Pick something for the server to do here.";
-        type Widget = CodeActionsWidget;
-    }
+impl Mode for CodeActionsMode {
+    const ID: &'static str = "keydo_lsp.code_actions";
+    const TITLE: &'static str = "Code Actions";
+    const DESCRIPTION: &'static str = "Pick something for the server to do here.";
+    type Widget = CodeActionsWidget;
 }
 
+register_mode!(CodeActionsMode);
+
 /// Builds the picker and mounts it as this window's main focus.
-pub(crate) fn mount(ctx: &mut dyn ExecutionContext, choices: Vec<Choice>) {
+pub(crate) fn mount(ctx: &mut CtxMut<'_, InWindow>, choices: Vec<Choice>) {
     let mut columns = vec![ColumnSpec::new("Action", Constraint::Fill(1))];
     let longest = choices
         .iter()
@@ -346,40 +342,32 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, choices: Vec<Choice>) {
         injector.push(choice);
     }
 
-    picker::focus::<CodeActionsMode, _, _>(ctx, widget, "code actions");
+    widget.open::<CodeActionsMode>(ctx);
 }
 
 /// Asks the plugin to perform the selected action.
 fn apply_selected(
     picker: &mut CodeActionsWidget,
-    widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
-) -> WidgetActionResult<CodeActionsWidget> {
-    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    ctx: &mut CtxMut<'_, Of<CodeActionsWidget>>,
+) -> anyhow::Result<WidgetActionOutcome<CodeActionsWidget>> {
+    let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed_plugin::<ApplyCodeAction, _>(ChoiceArgs {
-            batch: item.batch,
-            index: item.index,
-        })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        ctx.dispatch_action_in::<ApplyCodeAction>(
+            origin,
+            ChoiceArgs { batch: item.batch, index: item.index },
+        );
     }
     picker.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
-    Ok(WidgetActionOutcome::Done)
+    ctx.remove();
+    Ok(WidgetActionOutcome::done())
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 
 pub struct CodeActions;
 
-impl KeydoAction for CodeActions {
+impl Action for CodeActions {
     const ID: &'static str = "keydo_lsp.code_actions";
     const TITLE: &'static str = "Code Actions";
     const DESCRIPTION: &'static str = "Offer what the server can do to the code under the cursor.";
@@ -392,13 +380,13 @@ register_action!(CodeActions, crate::LspPlugin::code_actions);
 
 pub(crate) struct OpenCodeActions;
 
-impl KeydoAction for OpenCodeActions {
+impl Action for OpenCodeActions {
     const ID: &'static str = "keydo_lsp.open_code_actions";
     const TITLE: &'static str = "Open Code Actions";
     const DESCRIPTION: &'static str = "Open the code actions picker in a floating client.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -406,13 +394,13 @@ register_action!(OpenCodeActions, crate::LspPlugin::open_code_actions);
 
 pub(crate) struct ShowCodeActions;
 
-impl KeydoAction for ShowCodeActions {
+impl Action for ShowCodeActions {
     const ID: &'static str = "keydo_lsp.show_code_actions";
     const TITLE: &'static str = "Show Code Actions";
     const DESCRIPTION: &'static str = "Mount the code actions picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<picker::BatchArgs>;
+    type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -426,26 +414,26 @@ pub(crate) struct ChoiceArgs {
 
 pub(crate) struct ApplyCodeAction;
 
-impl KeydoAction for ApplyCodeAction {
+impl Action for ApplyCodeAction {
     const ID: &'static str = "keydo_lsp.apply_code_action";
     const TITLE: &'static str = "Apply Code Action";
     const DESCRIPTION: &'static str = "Apply the chosen code action's edits.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<ChoiceArgs>;
+    type Params = ClapParams<ChoiceArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
 register_action!(ApplyCodeAction, crate::LspPlugin::apply_code_action);
 
 /// Launches the floating client that will run [`ShowCodeActions`].
-pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, batch: u64) -> PluginActionResult {
+pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, batch: u64) -> anyhow::Result<()> {
     picker::spawn_float(ctx, format!("{} {batch}", ShowCodeActions::ID))
 }
 
 pub(crate) struct ApplyCodeActionSelection;
 
-impl KeydoAction for ApplyCodeActionSelection {
+impl Action for ApplyCodeActionSelection {
     const ID: &'static str = "keydo_lsp.code_actions.apply";
     const TITLE: &'static str = "Apply Code Action";
     const DESCRIPTION: &'static str = "Apply the selected action.";
@@ -455,11 +443,11 @@ impl KeydoAction for ApplyCodeActionSelection {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(ApplyCodeActionSelection, CodeActionsMode, apply_selected);
+register_action!(ApplyCodeActionSelection, in CodeActionsMode, apply_selected);
 
 pub(crate) struct NextCodeAction;
 
-impl KeydoAction for NextCodeAction {
+impl Action for NextCodeAction {
     const ID: &'static str = "keydo_lsp.code_actions.next";
     const TITLE: &'static str = "Next Code Action";
     const DESCRIPTION: &'static str = "Move selection down.";
@@ -469,11 +457,11 @@ impl KeydoAction for NextCodeAction {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(NextCodeAction, CodeActionsMode, CodeActionsWidget::select_next);
+register_action!(NextCodeAction, in CodeActionsMode, CodeActionsWidget::select_next);
 
 pub(crate) struct PrevCodeAction;
 
-impl KeydoAction for PrevCodeAction {
+impl Action for PrevCodeAction {
     const ID: &'static str = "keydo_lsp.code_actions.prev";
     const TITLE: &'static str = "Previous Code Action";
     const DESCRIPTION: &'static str = "Move selection up.";
@@ -483,11 +471,11 @@ impl KeydoAction for PrevCodeAction {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(PrevCodeAction, CodeActionsMode, CodeActionsWidget::select_prev);
+register_action!(PrevCodeAction, in CodeActionsMode, CodeActionsWidget::select_prev);
 
 pub(crate) struct CancelCodeActions;
 
-impl KeydoAction for CancelCodeActions {
+impl Action for CancelCodeActions {
     const ID: &'static str = "keydo_lsp.code_actions.cancel";
     const TITLE: &'static str = "Cancel Code Actions";
     const DESCRIPTION: &'static str = "Close the picker.";
@@ -497,7 +485,7 @@ impl KeydoAction for CancelCodeActions {
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_widget_action_in!(CancelCodeActions, CodeActionsMode, CodeActionsWidget::cancel);
+register_action!(CancelCodeActions, in CodeActionsMode, CodeActionsWidget::cancel);
 
 /// Every server's code actions, waiting for someone to choose from them.
 pub(crate) struct ParkedActions {
@@ -511,24 +499,23 @@ impl LspPlugin {
     pub(crate) fn code_actions(
         &mut self,
         _payload: &(),
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginActionResult {
-        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::CodeAction, window_id);
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
-        else {
-            return Ok(PluginActionOutcome::Done);
+        let Some(buffer_id) = ctx.active_buffer_id() else {
+            return Ok(());
         };
-        let Some(at) = self.selected(window_id, buffer_id, ctx) else {
-            return Ok(PluginActionOutcome::Done);
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
+            return Ok(());
         };
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
-        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history().mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Ok(());
         };
         let params = CodeActionParams {
             text_document: tracked.document(),
@@ -548,11 +535,10 @@ impl LspPlugin {
             params,
             offered_from,
             move |gathered| {
-                dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
+                dispatch.dispatch_event_in::<CodeActionsResolved>(
                     window_id,
-                    origin,
-                    gathered,
-                });
+                    ResolvedCodeActions { origin, gathered },
+                );
             },
         )
     }
@@ -561,10 +547,10 @@ impl LspPlugin {
     pub(crate) fn on_code_actions_resolved(
         &mut self,
         resolved: &ResolvedCodeActions,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
         let gathered = &resolved.gathered;
-        if !self.take_gathered(Feature::CodeAction, resolved.window_id, gathered.id) {
+        if !self.take_gathered(Feature::CodeAction, ctx.window_id(), gathered.id) {
             return Ok(());
         }
         gathered.log_failures();
@@ -576,62 +562,60 @@ impl LspPlugin {
             return Ok(());
         }
         let batch = self.code_actions.park(ParkedActions { origin: resolved.origin, offered });
-        let request =
-            ActionRequest::typed_plugin::<OpenCodeActions, _>(picker::BatchArgs { batch })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
-        }
+        ctx.dispatch_action_here::<OpenCodeActions>(picker::BatchArgs { batch });
         Ok(())
     }
 
     /// Launches the floating client that will hold the picker.
     pub(crate) fn open_code_actions(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginActionResult {
-        spawn_float(ctx, payload.params.batch)
+        payload: &ClapParams<picker::BatchArgs>,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        spawn_float(ctx.read_only(), payload.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_code_actions(
         &mut self,
-        payload: &ParsedActionParams<picker::BatchArgs>,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginActionResult {
-        let Some(parked) = self.code_actions.peek(payload.params.batch) else {
-            return Ok(PluginActionOutcome::Done);
+        payload: &ClapParams<picker::BatchArgs>,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let Some(parked) = self.code_actions.peek(payload.batch) else {
+            return Ok(());
         };
-        mount(ctx, choices(payload.params.batch, &parked.offered));
-        Ok(PluginActionOutcome::Done)
+        mount(ctx, choices(payload.batch, &parked.offered));
+        Ok(())
     }
 
     /// Performs the action the picker settled on.
     pub(crate) fn apply_code_action(
         &mut self,
-        payload: &ParsedActionParams<ChoiceArgs>,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginActionResult {
-        let Some(mut parked) = self.code_actions.claim(payload.params.batch) else {
-            return Ok(PluginActionOutcome::Done);
+        payload: &ClapParams<ChoiceArgs>,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let Some(mut parked) = self.code_actions.claim(payload.batch) else {
+            return Ok(());
         };
-        if payload.params.index >= parked.offered.len() {
-            return Ok(PluginActionOutcome::Done);
+        if payload.index >= parked.offered.len() {
+            return Ok(());
         }
-        let chosen = parked.offered.swap_remove(payload.params.index);
+        let chosen = parked.offered.swap_remove(payload.index);
         tracing::info!(server = %chosen.server.name, "applying code action: {}", chosen.title);
         match next_step(&chosen, self.resolves(&chosen.server)) {
             Step::Resolve => self.resolve_code_action(parked.origin, chosen, ctx.dispatch()),
             Step::Refuse => {
                 refuse(ctx.dispatch(), format!("{} cannot be applied here", chosen.title));
-                Ok(PluginActionOutcome::Done)
+                Ok(())
             }
             Step::Perform => {
                 let Offered { server, edit, command, .. } = chosen;
-                if let Err(err) = self.perform(&server, parked.origin, edit, command, ctx) {
+                if let Err(err) =
+                    self.perform(&server, parked.origin, edit, command, &mut ctx.global_mut())
+                {
                     refuse(ctx.dispatch(), err.to_string());
                 }
-                Ok(PluginActionOutcome::Done)
+                Ok(())
             }
         }
     }
@@ -640,8 +624,8 @@ impl LspPlugin {
     pub(crate) fn on_code_action_resolved(
         &mut self,
         resolution: &Resolution,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let (edit, command) = (resolution.edit.clone(), resolution.command.clone());
         if let Err(err) = self.perform(&resolution.server, resolution.origin, edit, command, ctx) {
             refuse(ctx.dispatch(), err.to_string());
@@ -656,8 +640,8 @@ impl LspPlugin {
         origin: Origin,
         edit: Option<WorkspaceEdit>,
         command: Option<Command>,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let runs = self.runs(attached, edit.is_some(), command.as_ref())?;
         let to_run = command.filter(|_| runs);
         let awaiting = match edit {
@@ -665,8 +649,7 @@ impl LspPlugin {
             // that the command was skipped because of it has not.
             Some(edit) => {
                 let resolved = ResolvedEdit { edit, origin: Some(origin), reply: None };
-                let loader = ctx.runtime().syntax_loader();
-                match self.put_edit(&resolved, ctx.buffers(), ctx.dispatch(), loader) {
+                match self.put_edit(&resolved, ctx) {
                     Ok(awaiting) => awaiting,
                     Err(_) => {
                         if let Some(command) = &to_run {
@@ -783,9 +766,9 @@ impl LspPlugin {
         origin: Origin,
         chosen: Offered,
         dispatch: &DispatchBus,
-    ) -> PluginActionResult {
+    ) -> anyhow::Result<()> {
         // `next_step` resolves only an action that carries what to resolve it by.
-        let Some(action) = chosen.resolve else { return Ok(PluginActionOutcome::Done) };
+        let Some(action) = chosen.resolve else { return Ok(()) };
         let dispatch = dispatch.clone();
         let title = chosen.title.clone();
         let server_name = chosen.server.name.clone();
@@ -821,7 +804,7 @@ impl LspPlugin {
                 }
             }),
         );
-        Ok(PluginActionOutcome::Done)
+        Ok(())
     }
 }
 
@@ -1263,7 +1246,7 @@ mod tests {
     impl DispatchSink for Resolved {
         fn dispatch(&self, message: DispatchMessage) {
             let DispatchMessage::Event(event) = message else { return };
-            if let Some(resolution) = event.payload.downcast_ref::<Resolution>() {
+            if let Some(resolution) = event.payload::<CodeActionResolved>() {
                 self.0.lock().expect("not poisoned").push(resolution.server.clone());
             }
         }

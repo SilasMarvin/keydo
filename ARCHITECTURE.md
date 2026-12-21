@@ -26,14 +26,14 @@ Actions are the connective tissue between keymaps, widgets, and plugins.
 
 Widgets are either render‑only or focusable:
 
-- **Render‑only widgets** draw but never receive input.
+- **Render‑only widgets** draw and hear events, but never receive keys, pastes or the mouse.
 - **Focusable widgets** receive input and always have an active mode.
 
 The window maintains a focus stack of widget ids. This makes “most recently focused” explicit
 and enables dispatch strategies beyond “currently focused.”
 
 Only focus changes allow input routing: user keybindings resolve against the focused widget’s
-mode and therefore can never target an unfocused widget.
+mode, and those of the widgets attached to it, which lie over it without taking focus.
 
 ## Modes
 
@@ -82,9 +82,9 @@ Dispatch is explicit so we can always answer: “Which widget did this action ru
 
 ### User keybindings vs programmatic dispatch
 
-User keybindings always resolve against the **focused** widget. The keymap trie is selected by
-the focused widget’s type + active mode, so a key binding can only yield actions that are valid
-for that widget/mode pair.
+User keybindings resolve against the **focused** widget and the floats attached to it. Each
+keymap trie is selected by its widget’s type + active mode, so a key binding can only yield actions
+that are valid for that widget/mode pair.
 
 Because keymaps are built per widget type + mode, it is impossible for a user keybinding to
 resolve to an action that cannot handle the focused widget.
@@ -111,15 +111,18 @@ Keydo uses the Rust `inventory` crate to collect registrations at compile time.
 
 In keydo:
 
-- Widget actions use `register_widget_action_in!` to submit bindings into inventory.
-- Plugin actions use `register_plugin_action!` to submit plugin actions into inventory.
+- Every action registers with `register_action!`: `register_action!(A, handler)` for a plugin
+  or attachment action, `register_action!(A, in Mode, handler)` or `register_action!(A, in *,
+  handler)` for a widget action. An action may be registered in several modes, each with its own
+  handler.
 
 This keeps registrations local to the feature code while still producing a centralized,
 validated registry at runtime.
 
 Registration flow:
 
-1. Register all widget actions collected via inventory before plugins configure keymaps.
+1. `KeydoBuilder::new` registers every widget and attachment action collected via inventory; an
+   error is reported by `build`.
 2. For each plugin, register inventory‑provided plugin actions.
 3. Let the plugin set up listeners, actions, and keymaps.
 
@@ -158,16 +161,16 @@ We accept these tradeoffs because they preserve modularity and keep feature code
 Everything reaches the server's main loop as a message on one channel: keys and other terminal
 input, `kdc --action` requests, what the file watcher finds, and what code sends with
 `DispatchBus`. Code that handles one message often sends more: picking a completion sends the
-edit, `j k` sends leaving insert mode and then a save, an edit sends `EditedBuffer`.
+edit, `j k` sends leaving insert mode and then a save, an edit sends `BufferEdited`.
 
 What the bus sends is one of two kinds, and the kind decides the order. An **event** reports what
-has happened (`EditedBuffer`, `SavedBuffer`; a redraw is ordered as one). An **action** asks for
+has happened (`BufferEdited`, `BufferSaved`; a redraw is ordered as one). An **action** asks for
 something to be done: an action for a window, a server action, a setting change.
 
 **Guarantees** (enforced in `ServerRunner::run_batch` and `RunnerDispatchSink`), for what code on
 the loop sends — a handler, a settle, a widget's `Drop`, the runner announcing edits:
 
-- Events are handled in the order sent. Edits reach `EditedBuffer` handlers in the order they
+- Events are handled in the order sent. Edits reach `BufferEdited` handlers in the order they
   were made.
 - Every event is handled before the next action starts, so no action runs while a handler has
   yet to hear what the last one did. A handler that edits and sends an action has the edit
@@ -224,7 +227,7 @@ session only. Each part of `GlobalConfig` that can change has an action in
 params:
 
 ```rust
-layer.bind::<EditorNormal>().action_with_payload::<SetSoftWrap, _>(Switch::Toggle);
+layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle);
 ```
 
 From the palette or `kdc --action` the same action reads its params as typed:
@@ -251,7 +254,7 @@ The config and the runtime built for it live in a `keydo_core::live_config::Live
 - A toggle reads the config it is applied to, so two queued toggles cancel out.
 - Only a theme can fail, to load; `GlobalRuntime::with_theme` loads it before anything moves, and
   on a failure the config stays as it was and the user gets a `UserNotification`.
-- The theme switches on the same syntax loader and changes nothing in it. Each grammar capture
+- The theme switches on the same languages and changes nothing in them. Each grammar capture
   is an interned `ScopeId` (`keydo_core::syntax::scope`) fixed when its queries compile, and each
   `Theme` resolves an id to the style of the nearest scope it defines as it draws, so a highlight
   from any snapshot draws in the current theme's colours.

@@ -13,12 +13,14 @@ where
 }
 
 #[derive(Debug, Deserialize)]
+#[non_exhaustive]
 pub struct Configuration {
     #[serde(default)]
     pub language: Vec<LanguageConfiguration>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[non_exhaustive]
 pub struct LanguageConfiguration {
     pub name: String,
     #[serde(default)]
@@ -30,7 +32,7 @@ pub struct LanguageConfiguration {
     pub shebangs: Vec<String>,
 
     #[serde(default, skip_serializing, deserialize_with = "deserialize_regex")]
-    pub injection_regex: Option<meta::Regex>,
+    pub(crate) injection_regex: Option<meta::Regex>,
 
     #[serde(default)]
     pub editor: EditorConfigOverride,

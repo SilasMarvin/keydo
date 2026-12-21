@@ -4,21 +4,18 @@
 use std::any::Any;
 use std::path::PathBuf;
 
-use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
+use keydo_core::mode::Mode;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::ColumnSpec;
@@ -63,23 +60,23 @@ pub type ChangedFilesWidget = PickerWidget<NucleoMatcher<GitStatusItem>, GitStat
 
 pub struct ChangedFilesMode;
 
-register_mode! {
-    ChangedFilesMode {
-        const ID: &'static str = "keydo_git.changed_files";
-        const TITLE: &'static str = "Changed Files";
-        const DESCRIPTION: &'static str = "Git changed-files picker.";
-        type Widget = ChangedFilesWidget;
-    }
+impl Mode for ChangedFilesMode {
+    const ID: &'static str = "keydo_git.changed_files";
+    const TITLE: &'static str = "Changed Files";
+    const DESCRIPTION: &'static str = "Git changed-files picker.";
+    type Widget = ChangedFilesWidget;
 }
 
+register_mode!(ChangedFilesMode);
+
 /// Build and mount the picker in the current (floating) window.
-fn show(ctx: &mut dyn ExecutionContext, base: DiffBase) {
+fn show(ctx: &mut CtxMut<'_, InWindow>, base: DiffBase) {
     let preview_base = base.clone();
     let preview = GitDiffPreview::new(
         Box::new(move |item: &GitStatusItem| {
             Some(DiffTarget { path: item.path.clone(), base: preview_base.clone(), focus: None })
         }),
-        &*ctx,
+        ctx.read_only(),
     );
     let config = PickerConfig {
         title: "Changed Files".into(),
@@ -110,77 +107,71 @@ fn spawn_status_walker(root: PathBuf, base: DiffBase, injector: PickerInjector<G
 
 fn open_selected(
     picker: &mut ChangedFilesWidget,
-    widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
-) -> WidgetActionResult<ChangedFilesWidget> {
-    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    ctx: &mut CtxMut<'_, Of<ChangedFilesWidget>>,
+) -> anyhow::Result<WidgetActionOutcome<ChangedFilesWidget>> {
+    let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
-            path: item.path,
-            position: None,
-        })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
+        ctx.dispatch_action_in::<OpenFile>(
+            origin,
+            OpenFileArgs { path: item.path, position: None },
+        );
     }
     picker.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
-    Ok(WidgetActionOutcome::Done)
+    ctx.remove();
+    Ok(WidgetActionOutcome::done())
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 
 pub struct OpenChangedFiles;
 
-impl KeydoAction for OpenChangedFiles {
+impl Action for OpenChangedFiles {
     const ID: &'static str = "keydo_git.changed_files";
     const TITLE: &'static str = "Changed Files";
     const DESCRIPTION: &'static str =
         "Open the git changed-files picker in a floating client, comparing against the given base.";
     const CATEGORY: &'static str = "Git";
-    type Params = ParsedActionParams<BaseArgs>;
+    type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
 register_action!(OpenChangedFiles, open_changed_files);
 
 fn open_changed_files(
-    params: &ParsedActionParams<BaseArgs>,
-    ctx: &mut dyn ExecutionContext,
-) -> PluginActionResult {
-    spawn_float_picker(ctx, "keydo_git.show_changed_files", &params.params.base)
+    _: &mut GitPlugin,
+    params: &ClapParams<BaseArgs>,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    spawn_float_picker(ctx, "keydo_git.show_changed_files", &params.base)
 }
 
 pub struct ShowChangedFiles;
 
-impl KeydoAction for ShowChangedFiles {
+impl Action for ShowChangedFiles {
     const ID: &'static str = "keydo_git.show_changed_files";
     const TITLE: &'static str = "Show Changed Files";
     const DESCRIPTION: &'static str = "Mount the changed-files picker in the current window.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<BaseArgs>;
+    type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
 register_action!(ShowChangedFiles, show_changed_files);
 
 fn show_changed_files(
-    params: &ParsedActionParams<BaseArgs>,
-    ctx: &mut dyn ExecutionContext,
-) -> PluginActionResult {
-    show(ctx, DiffBase::parse(&params.params.base));
-    Ok(PluginActionOutcome::Done)
+    _: &mut GitPlugin,
+    params: &ClapParams<BaseArgs>,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    show(ctx, DiffBase::parse(&params.base));
+    Ok(())
 }
 
 pub struct OpenChangedFileSelection;
 
-impl KeydoAction for OpenChangedFileSelection {
+impl Action for OpenChangedFileSelection {
     const ID: &'static str = "keydo_git.open_changed_file";
     const TITLE: &'static str = "Open Changed File";
     const DESCRIPTION: &'static str = "Open the selected changed file in the originating window.";
@@ -190,11 +181,11 @@ impl KeydoAction for OpenChangedFileSelection {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(OpenChangedFileSelection, ChangedFilesMode, open_selected);
+register_action!(OpenChangedFileSelection, in ChangedFilesMode, open_selected);
 
 pub struct NextChangedFile;
 
-impl KeydoAction for NextChangedFile {
+impl Action for NextChangedFile {
     const ID: &'static str = "keydo_git.changed_files.next";
     const TITLE: &'static str = "Next Changed File";
     const DESCRIPTION: &'static str = "Move selection down.";
@@ -204,11 +195,11 @@ impl KeydoAction for NextChangedFile {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(NextChangedFile, ChangedFilesMode, ChangedFilesWidget::select_next);
+register_action!(NextChangedFile, in ChangedFilesMode, ChangedFilesWidget::select_next);
 
 pub struct PrevChangedFile;
 
-impl KeydoAction for PrevChangedFile {
+impl Action for PrevChangedFile {
     const ID: &'static str = "keydo_git.changed_files.prev";
     const TITLE: &'static str = "Previous Changed File";
     const DESCRIPTION: &'static str = "Move selection up.";
@@ -218,11 +209,11 @@ impl KeydoAction for PrevChangedFile {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(PrevChangedFile, ChangedFilesMode, ChangedFilesWidget::select_prev);
+register_action!(PrevChangedFile, in ChangedFilesMode, ChangedFilesWidget::select_prev);
 
 pub struct CancelChangedFiles;
 
-impl KeydoAction for CancelChangedFiles {
+impl Action for CancelChangedFiles {
     const ID: &'static str = "keydo_git.changed_files.cancel";
     const TITLE: &'static str = "Cancel Changed Files";
     const DESCRIPTION: &'static str = "Close the picker.";
@@ -232,4 +223,4 @@ impl KeydoAction for CancelChangedFiles {
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_widget_action_in!(CancelChangedFiles, ChangedFilesMode, ChangedFilesWidget::cancel);
+register_action!(CancelChangedFiles, in ChangedFilesMode, ChangedFilesWidget::cancel);

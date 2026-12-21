@@ -1,12 +1,12 @@
 use clap::Parser;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::movement::Movement;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 use serde::Deserialize;
 use serde::Serialize;
@@ -27,25 +27,27 @@ pub struct MoveLineDownPayload {
     pub count: u16,
 }
 
-impl KeydoAction for MoveLineDown {
+impl Action for MoveLineDown {
     const ID: &'static str = "keydo_simple_movement.move_line_down";
     const TITLE: &'static str = "Move Line Down";
     const DESCRIPTION: &'static str = "Move the cursor down by the given line count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveLineDownPayload>;
+    type Params = ClapParams<MoveLineDownPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveLineDown, EditorNormal, move_line_down);
+register_action!(MoveLineDown, in EditorNormal, move_line_down);
 
 pub fn move_line_down(
     editor: &mut Editor,
-    _widget_id: WidgetId,
-    payload: &ParsedActionParams<MoveLineDownPayload>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    editor.move_line_down(payload.params.count, Movement::Move, &ctx.config().editor);
-    Ok(WidgetActionOutcome::Done)
+    payload: &ClapParams<MoveLineDownPayload>,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    if let Some(area) = ctx.area() {
+        let mode = Some(ctx.mode());
+        editor.move_line_down(payload.count, Movement::Move, area, mode, ctx.in_window());
+    }
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct MoveLineUp;
@@ -62,25 +64,27 @@ pub struct MoveLineUpPayload {
     pub count: u16,
 }
 
-impl KeydoAction for MoveLineUp {
+impl Action for MoveLineUp {
     const ID: &'static str = "keydo_simple_movement.move_line_up";
     const TITLE: &'static str = "Move Line Up";
     const DESCRIPTION: &'static str = "Move the cursor up by the given line count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveLineUpPayload>;
+    type Params = ClapParams<MoveLineUpPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveLineUp, EditorNormal, move_line_up);
+register_action!(MoveLineUp, in EditorNormal, move_line_up);
 
 pub fn move_line_up(
     editor: &mut Editor,
-    _widget_id: WidgetId,
-    payload: &ParsedActionParams<MoveLineUpPayload>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    editor.move_line_up(payload.params.count, Movement::Move, &ctx.config().editor);
-    Ok(WidgetActionOutcome::Done)
+    payload: &ClapParams<MoveLineUpPayload>,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    if let Some(area) = ctx.area() {
+        let mode = Some(ctx.mode());
+        editor.move_line_up(payload.count, Movement::Move, area, mode, ctx.in_window());
+    }
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct MoveCharLeft;
@@ -97,46 +101,44 @@ pub struct MoveCharPayload {
     pub count: u16,
 }
 
-impl KeydoAction for MoveCharLeft {
+impl Action for MoveCharLeft {
     const ID: &'static str = "keydo_simple_movement.move_char_left";
     const TITLE: &'static str = "Move Character Left";
     const DESCRIPTION: &'static str = "Move the cursor left by the given character count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveCharPayload>;
+    type Params = ClapParams<MoveCharPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveCharLeft, EditorNormal, move_char_left);
+register_action!(MoveCharLeft, in EditorNormal, move_char_left);
 
 pub fn move_char_left(
     editor: &mut Editor,
-    _widget_id: WidgetId,
-    payload: &ParsedActionParams<MoveCharPayload>,
-    _ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    editor.move_char_left(payload.params.count, Movement::Move);
-    Ok(WidgetActionOutcome::Done)
+    payload: &ClapParams<MoveCharPayload>,
+    _ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    editor.move_char_left(payload.count, Movement::Move);
+    Ok(WidgetActionOutcome::done())
 }
 
 pub struct MoveCharRight;
 
-impl KeydoAction for MoveCharRight {
+impl Action for MoveCharRight {
     const ID: &'static str = "keydo_simple_movement.move_char_right";
     const TITLE: &'static str = "Move Character Right";
     const DESCRIPTION: &'static str = "Move the cursor right by the given character count.";
     const CATEGORY: &'static str = "Movement";
-    type Params = ParsedActionParams<MoveCharPayload>;
+    type Params = ClapParams<MoveCharPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(MoveCharRight, EditorNormal, move_char_right);
+register_action!(MoveCharRight, in EditorNormal, move_char_right);
 
 pub fn move_char_right(
     editor: &mut Editor,
-    _widget_id: WidgetId,
-    payload: &ParsedActionParams<MoveCharPayload>,
-    _ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    editor.move_char_right(payload.params.count, Movement::Move);
-    Ok(WidgetActionOutcome::Done)
+    payload: &ClapParams<MoveCharPayload>,
+    _ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    editor.move_char_right(payload.count, Movement::Move);
+    Ok(WidgetActionOutcome::done())
 }

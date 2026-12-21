@@ -1,6 +1,12 @@
 use ratatui::layout::Rect;
 
-pub trait RectExt {
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for Rect {}
+
+pub trait RectExt: sealed::Sealed {
     fn clip_top(self, height: u16) -> Rect;
 }
 

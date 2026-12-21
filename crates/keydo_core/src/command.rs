@@ -1,20 +1,25 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::process::Output;
 
 use snafu::Location;
 use snafu::OptionExt;
-use snafu::ResultExt;
 use snafu::Snafu;
 
-use crate::context::ExecutionContext;
-use crate::multiplexer::CommandTemplateVars;
+use crate::context::Ctx;
+use crate::context::CtxScope;
+use crate::context::InWindow;
+use crate::multiplexer::LaunchMode;
+use crate::multiplexer::MultiplexerError;
+use crate::multiplexer::PaneRequest;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum CommandError {
     #[snafu(display("{context} is not valid UTF-8: {input:?}"))]
+    #[non_exhaustive]
     InvalidUtf8 {
         #[snafu(implicit)]
         location: Location,
@@ -23,69 +28,44 @@ pub enum CommandError {
     },
 
     #[snafu(transparent)]
-    Multiplexer { source: crate::multiplexer::MultiplexerError },
-
-    #[snafu(display("Failed to run multiplexer command"))]
-    RunMultiplexer {
-        #[snafu(implicit)]
-        location: Location,
-        source: std::io::Error,
-    },
-
-    #[snafu(display("A pane is launched from a window, and this handler ran for none"))]
-    NoWindow {
-        #[snafu(implicit)]
-        location: Location,
-    },
+    #[non_exhaustive]
+    Multiplexer { source: MultiplexerError },
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum LaunchMode {
-    Float,
-    NewPane,
+mod sealed {
+    pub trait Sealed {}
 }
 
-// This would ideally live in keydo_stdx as a `Command` extension, but keydo_core depends on
-// keydo_stdx (and `ExecutionContext` lives here), so placing it there would create a cycle.
-pub trait CommandExt {
+impl sealed::Sealed for Command {}
+
+pub trait CommandExt: sealed::Sealed {
     /// Injects Keydo runtime context into the command's environment.
     ///
     /// This always overwrites `KEYDO_SERVER_ID`, `KEYDO_WINDOW_ID`, `KEYDO_ORIGIN_WINDOW_ID`,
     /// and `KEYDO_LOG_PATH`.
     /// If the active buffer has a file-backed path, `KEYDO_BUFFER_PATH` is set as well.
     ///
-    /// If the command has no working directory configured, this sets it to the parent directory
-    /// of the active buffer's path (when available).
-    fn add_keydo_context<C: ExecutionContext + ?Sized>(
-        &mut self,
-        ctx: &mut C,
-    ) -> Result<&mut Self, CommandError>;
+    /// Keeps an explicit working directory, otherwise uses the active file's directory or
+    /// [`Ctx::cwd`] when the window has no file.
+    fn add_keydo_context(&mut self, ctx: Ctx<'_, InWindow>) -> Result<&mut Self, CommandError>;
 
     /// Adds `--server <id>` argument for spawning a kdc instance.
-    fn add_server_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self;
+    fn add_server_arg<S: CtxScope>(&mut self, ctx: Ctx<'_, S>) -> &mut Self;
 
     /// Adds `--origin-window <id>` argument for spawning a kdc widget.
-    fn add_origin_window_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self;
+    fn add_origin_window_arg(&mut self, ctx: Ctx<'_, InWindow>) -> &mut Self;
 
-    /// Launches the command via the configured multiplexer.
+    /// Opens a pane running the command through the configured multiplexer.
     ///
-    /// The returned `Output` is from the multiplexer invocation, not the target process.
-    /// It can be used to detect launch failures, but does not capture the target process output.
-    fn run_in_pane<C: ExecutionContext + ?Sized>(
-        self,
-        ctx: &mut C,
-        mode: LaunchMode,
-    ) -> Result<Output, CommandError>;
+    /// Returns once the pane is requested; the command's own exit is not reported.
+    fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError>;
 }
 
 impl CommandExt for Command {
-    fn add_keydo_context<C: ExecutionContext + ?Sized>(
-        &mut self,
-        ctx: &mut C,
-    ) -> Result<&mut Self, CommandError> {
+    fn add_keydo_context(&mut self, ctx: Ctx<'_, InWindow>) -> Result<&mut Self, CommandError> {
         let server_id = ctx.server().id;
-        let window_id = ctx.current_window_id().context(NoWindowSnafu)?;
-        let origin_window_id = ctx.current_window().context(NoWindowSnafu)?.origin().window_id;
+        let window_id = ctx.window_id();
+        let origin_window_id = ctx.origin().window_id;
         let log_path = &ctx.server().logging.path;
         let log_path_str = os_to_string(log_path.as_os_str(), "KEYDO_LOG_PATH")?;
 
@@ -94,59 +74,37 @@ impl CommandExt for Command {
         self.env("KEYDO_ORIGIN_WINDOW_ID", origin_window_id.to_string());
         self.env("KEYDO_LOG_PATH", log_path_str);
 
-        if let Some(buffer_path) = active_buffer_path(ctx) {
-            let buffer_path_str = os_to_string(buffer_path.as_os_str(), "Buffer path")?;
-            self.env("KEYDO_BUFFER_PATH", buffer_path_str);
-
-            if self.get_current_dir().is_none()
-                && let Some(parent) = buffer_path.parent()
-            {
-                self.current_dir(parent);
-            }
+        let buffer_path = active_buffer_path(ctx);
+        if let Some(path) = &buffer_path {
+            self.env("KEYDO_BUFFER_PATH", os_to_string(path.as_os_str(), "Buffer path")?);
         }
-
-        // TODO: Inject workspace roots + editor CWD once those are defined.
+        if self.get_current_dir().is_none() {
+            self.current_dir(buffer_path.as_deref().and_then(Path::parent).unwrap_or(ctx.cwd()));
+        }
 
         Ok(self)
     }
 
-    fn add_server_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self {
+    fn add_server_arg<S: CtxScope>(&mut self, ctx: Ctx<'_, S>) -> &mut Self {
         self.arg("--server").arg(ctx.server().id.to_string());
         self
     }
 
-    fn add_origin_window_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self {
-        if let Some(window) = ctx.current_window() {
-            let origin = window.origin().window_id;
-            self.arg("--origin-window").arg(origin.to_string());
-        }
+    fn add_origin_window_arg(&mut self, ctx: Ctx<'_, InWindow>) -> &mut Self {
+        self.arg("--origin-window").arg(ctx.origin().window_id.to_string());
         self
     }
 
-    fn run_in_pane<C: ExecutionContext + ?Sized>(
-        mut self,
-        ctx: &mut C,
-        mode: LaunchMode,
-    ) -> Result<Output, CommandError> {
+    fn run_in_pane(mut self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError> {
         self.add_keydo_context(ctx)?;
         let script = command_to_script(&self)?;
-        let mux_vars = CommandTemplateVars { script: &script };
-        let command = match mode {
-            LaunchMode::Float => ctx.config().multiplexer.render_float(&mux_vars),
-            LaunchMode::NewPane => ctx.config().multiplexer.render_new_window(&mux_vars),
-        };
-
-        let output = Command::new(command.program)
-            .args(&command.args)
-            .output()
-            .context(RunMultiplexerSnafu)?;
-
-        Ok(output)
+        ctx.config().multiplexer.open_pane(PaneRequest::new(mode, &script))?;
+        Ok(())
     }
 }
 
-fn active_buffer_path<C: ExecutionContext + ?Sized>(ctx: &mut C) -> Option<PathBuf> {
-    let buffer_id = ctx.current_window()?.active_buffer_id()?;
+fn active_buffer_path(ctx: Ctx<'_, InWindow>) -> Option<PathBuf> {
+    let buffer_id = ctx.active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
     match &buffer.source {
@@ -225,8 +183,71 @@ fn shell_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::env;
+    use std::sync::Arc;
 
     use super::*;
+    use crate::buffer::core::Buffer;
+    use crate::buffer::core::BufferSource;
+    use crate::config::EditorConfig;
+    use crate::test::runtime;
+    use crate::test::runtime::NoopDispatchSink;
+    use crate::test::runtime::RecordingMultiplexer;
+    use crate::test::runtime::Stage;
+    use crate::test::runtime::env_with_multiplexer;
+
+    #[test]
+    fn run_in_pane_asks_the_multiplexer_for_the_mode_and_script() {
+        let multiplexer = Arc::new(RecordingMultiplexer::default());
+        let env = env_with_multiplexer(EditorConfig::default(), multiplexer.clone());
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "pane".into() },
+            ropey::Rope::new(),
+            None,
+        );
+        let stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
+
+        stage
+            .read_only(|ctx| {
+                let mut command = Command::new("yazi");
+                command.arg("a b");
+                command.run_in_pane(ctx, LaunchMode::Float)
+            })
+            .expect("pane opens");
+
+        let panes = multiplexer.panes();
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].0, LaunchMode::Float);
+        assert!(panes[0].1.ends_with("exec 'yazi' 'a b'"), "{}", panes[0].1);
+        assert!(panes[0].1.contains("export KEYDO_WINDOW_ID="), "{}", panes[0].1);
+    }
+
+    #[test]
+    fn commands_without_a_file_start_in_keydos_working_directory() {
+        runtime::viewing(EditorConfig::default(), |ctx| {
+            let mut command = Command::new("picker");
+            command.add_keydo_context(ctx).unwrap();
+            assert_eq!(command.get_current_dir(), Some(ctx.cwd()));
+        });
+    }
+
+    #[test]
+    fn commands_prefer_the_file_directory_unless_the_caller_sets_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let path = file.path().canonicalize().unwrap();
+        let buffer = Buffer::builder().from_file(path.clone()).build().unwrap();
+        let stage =
+            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+        stage.read_only(|ctx| {
+            let mut command = Command::new("picker");
+            command.add_keydo_context(ctx).unwrap();
+            assert_eq!(command.get_current_dir(), path.parent());
+
+            command.current_dir("override");
+            command.add_keydo_context(ctx).unwrap();
+            assert_eq!(command.get_current_dir(), Some(Path::new("override")));
+        });
+    }
 
     #[test]
     fn command_to_script_basic_exec() {

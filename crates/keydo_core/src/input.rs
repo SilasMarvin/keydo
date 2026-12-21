@@ -9,10 +9,6 @@
 
 use std::sync::Arc;
 
-use crossterm::event::KeyCode;
-use crossterm::event::KeyEvent;
-use crossterm::event::KeyEventKind;
-use crossterm::event::KeyModifiers;
 use ropey::Rope;
 use smallvec::SmallVec;
 
@@ -21,11 +17,14 @@ use crate::config::EditorConfig;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::indent::IndentStyle;
+use crate::keymap::KeyChord;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::normalize_line_endings;
 use crate::selection::Range;
 use crate::selection::Selection;
+use crate::term::KeyCode;
+use crate::term::KeyModifiers;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
@@ -144,6 +143,7 @@ fn replace_ranges(doc: &Rope, selection: &Selection, text: Option<Tendril>) -> T
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct TextInputConfig {
     /// Whether Tab should be translated into a text intent. Widgets like the
     /// command palette may want to reserve Tab for focus traversal.
@@ -154,6 +154,13 @@ pub struct TextInputConfig {
     /// Predicate to decide if a character is allowed. Defaults to accepting
     /// everything printable.
     pub allow_char: Arc<dyn Fn(char) -> bool + Send + Sync>,
+}
+
+impl TextInputConfig {
+    /// One line of text: no Tab, no Enter.
+    pub fn single_line() -> Self {
+        Self { allow_tab: false, allow_enter: false, ..Self::default() }
+    }
 }
 
 impl Default for TextInputConfig {
@@ -181,14 +188,12 @@ impl TextInputMapper {
         }
     }
 
-    fn map_key(&self, key: &KeyEvent) -> Option<TextIntent> {
-        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return None;
-        }
-
-        // Reject control/alt combinations for now; Shift is allowed for
-        // uppercase characters but modifiers do not affect non-char keys.
-        let modifiers = key.modifiers - KeyModifiers::SHIFT;
+    fn map_key(&self, key: &KeyChord) -> Option<TextIntent> {
+        // A typed character carries its own shift; Shift+Tab is not a tab.
+        let modifiers = match key.code {
+            KeyCode::Tab => key.modifiers,
+            _ => key.modifiers - KeyModifiers::SHIFT,
+        };
         if !modifiers.is_empty() {
             return None;
         }
@@ -301,20 +306,23 @@ fn plan_delete(doc: &Rope, selection: &Selection) -> Option<Transaction> {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyEvent;
-    use crossterm::event::KeyEventKind;
-    use crossterm::event::KeyEventState;
-
     use super::*;
 
-    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
-        KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: KeyEventState::NONE }
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyChord {
+        KeyChord { code, modifiers }
     }
 
     #[test]
     fn mapper_rejects_ctrl() {
         let mapper = TextInputMapper::default();
         let input = TerminalInput::Key(key(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(mapper.map(&input), None);
+    }
+
+    #[test]
+    fn mapper_takes_shift_tab_for_no_text() {
+        let mapper = TextInputMapper::default();
+        let input = TerminalInput::Key(key(KeyCode::Tab, KeyModifiers::SHIFT));
         assert_eq!(mapper.map(&input), None);
     }
 

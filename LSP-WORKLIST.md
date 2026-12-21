@@ -78,9 +78,10 @@ what needs it; items here name those by TODO number.
 - [x] 30. Done: semantic tokens are drawn into syntax highlighting as scope highlights, each type
   refining or replacing tree-sitter's capture, as plans/semantic-tokens.md describes.
 - [x] 19. Done: floating widgets are placed knowing the cursor, the panels beneath them and the
-  widget they are attached to (`FloatSpace`). The completion list sits under the line with its
-  labels under the name being completed, as Neovim's does, and hover and the signature panel sit
-  over the cursor's line, each turning to the roomier side and keeping clear of a panel already up.
+  widget they are attached to (`ctx.cursor()`, `ctx.placed()`, `ctx.host()`). The completion list
+  sits under the line with its labels under the name being completed, as Neovim's does, and hover
+  and the signature panel sit over the cursor's line, each turning to the roomier side and keeping
+  clear of a panel already up.
 - [x] 20. Done: a move while a signature shows asks its server again on `SelectionChanged`
   (TODO 21), and the panel closes when the server answers that the cursor left the call.
 - [x] 21. Done: hover keeps the server's whole answer in a popup attached to the editor, in its own

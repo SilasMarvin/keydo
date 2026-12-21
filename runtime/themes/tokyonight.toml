@@ -82,6 +82,10 @@ hint = { fg = "hint" }
 "ui.popup" = { bg = "bg-menu", fg = "border-highlight" }
 "ui.selection" = { bg = "bg-selection" }
 "ui.selection.primary" = { bg = "bg-selection" }
+"ui.splash.shadow" = "black"
+"ui.splash.header" = "purple"
+"ui.splash.highlight" = "fg"
+"ui.splash.positive" = "light-green"
 "ui.statusline" = { bg = "bg-menu", fg = "fg-dark" }
 "ui.statusline.inactive" = { bg = "bg-menu", fg = "fg-gutter" }
 "ui.statusline.normal" = { bg = "blue", fg = "bg", modifiers = ["bold"] }

@@ -1,11 +1,12 @@
 [package]
 name = "keydo"
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 
 [dependencies]
-keydo_core = { path = "../keydo_core" }
+keydo_core = { path = "../keydo_core", features = ["runner"] }
 keydo_loader = { path = "../keydo_loader" }
 keydo_server_common = { path = "../keydo_server_common" }
 
@@ -22,7 +23,7 @@ tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio-serde.workspace = true
 futures.workspace = true
 rand.workspace = true
-ratatui = { workspace = true, features = ["unstable-widget-ref"] }
+ratatui.workspace = true
 crossterm.workspace = true
 anyhow.workspace = true
 
