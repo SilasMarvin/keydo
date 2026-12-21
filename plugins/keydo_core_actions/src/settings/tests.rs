@@ -84,11 +84,9 @@ fn text_takes_one_argument_as_typed() {
 }
 
 #[test]
-fn comment_continuation_and_smart_tab_switch_off() {
+fn comment_continuation_switches_off() {
     let mut config = config();
 
     assert!(SettingChange::new::<SetContinueComments>(Switch::Off).apply(&mut config));
-    assert!(SettingChange::new::<SetSmartTab>(Switch::Off).apply(&mut config));
     assert!(!config.editor.continue_comments);
-    assert!(!config.editor.smart_tab);
 }

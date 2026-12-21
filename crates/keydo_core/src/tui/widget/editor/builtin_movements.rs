@@ -817,8 +817,6 @@ impl Editor {
         let (changes, any_change) = {
             let buffer_guard = self.document.buffer.read();
             let indentation = buffer_guard.indentation(config);
-            let tab_width = indentation.tab_width();
-            let level_width = indentation.level_width() as u16;
             let slice = buffer_guard.rope.slice(..);
             let selection = self.document.selection();
             let mut changes: Vec<Change> = Vec::new();
@@ -835,9 +833,8 @@ impl Editor {
                         let Some(chars_to_drop) = crate::movement::indent::unindent_leading_chars(
                             slice,
                             line,
-                            tab_width,
+                            &indentation,
                             count,
-                            level_width,
                         ) else {
                             continue;
                         };
@@ -848,12 +845,9 @@ impl Editor {
                         changes.push((start, start + chars_to_drop, None));
                         any_change = true;
                     } else {
-                        let Some(unit) = crate::movement::indent::indent_unit(
-                            slice,
-                            line,
-                            indentation.style(),
-                            count,
-                        ) else {
+                        let Some(unit) =
+                            crate::movement::indent::indent_unit(slice, line, &indentation, count)
+                        else {
                             continue;
                         };
                         let pos = slice.line_to_char(line);
@@ -918,6 +912,9 @@ mod test {
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
     use crate::indent::IndentStyle;
+    use crate::indent::IndentWidth;
+    use crate::indent::Indentation;
+    use crate::indent::TabWidth;
     use crate::keymap::default_leader_sequence;
     use crate::position::Position;
     use crate::test::runtime;
@@ -1803,7 +1800,8 @@ mod test {
 
     #[test]
     fn test_indent_with_tabs_style_inserts_a_tab() {
-        let config = EditorConfig { indent_style: IndentStyle::Tabs, ..EditorConfig::default() };
+        let tabs = Indentation::tabs(TabWidth::new(4).expect("1 to 16"));
+        let config = EditorConfig { indentation: tabs, ..EditorConfig::default() };
         let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.indent(1, &config, test_runtime()));
@@ -1813,8 +1811,8 @@ mod test {
 
     #[test]
     fn test_indent_with_spaces_uses_indent_width() {
-        let config =
-            EditorConfig { indent_style: IndentStyle::Spaces(2), ..EditorConfig::default() };
+        let spaces = Indentation::spaces(IndentWidth::new(2).expect("1 to 16"));
+        let config = EditorConfig { indentation: spaces, ..EditorConfig::default() };
         let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.indent(1, &config, test_runtime()));
@@ -1883,7 +1881,7 @@ mod test {
     #[test]
     fn test_unindent_with_spaces_removes_indent_width() {
         let mut ed = editor("    hello");
-        ed.document.buffer.write().set_indent_override(Some(IndentStyle::Spaces(2)));
+        ed.document.buffer.write().set_indent_override(Some(IndentStyle::spaces(2)));
         ed.set_selection(Selection::point(4));
         assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();

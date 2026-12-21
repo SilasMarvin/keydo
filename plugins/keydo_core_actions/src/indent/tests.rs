@@ -37,6 +37,7 @@ fn an_indent_style_reads_tabs_or_a_number_of_spaces() {
     }
     assert_eq!(parse(&["2"]).unwrap(), IndentStyleChoice::Spaces(2));
     assert_eq!(parse(&["16"]).unwrap(), IndentStyleChoice::Spaces(16));
+    assert_eq!(parse(&["auto"]).unwrap(), IndentStyleChoice::Auto);
     assert!(parse(&["17"]).is_err());
     assert!(parse(&["spaces"]).is_err());
     assert!(parse(&["2", "4"]).is_err());
@@ -65,4 +66,24 @@ fn showing_the_indent_style_says_what_it_is() {
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].message, "Indenting with 2 spaces");
     assert_eq!(text(&stage), "a\n  b\n", "nothing changes");
+}
+
+#[test]
+fn auto_goes_back_to_the_files_indent_style() {
+    let recorder = Arc::new(Recorder::default());
+    let mut stage = stage("a\n  b\n", recorder.clone());
+    let show = IndentStyleChoice::Show;
+
+    stage
+        .act(|editor: &mut Editor, ctx| set_indent_style(editor, &IndentStyleChoice::Tabs, ctx))
+        .unwrap();
+    stage.act(|editor: &mut Editor, ctx| set_indent_style(editor, &show, ctx)).unwrap();
+    stage
+        .act(|editor: &mut Editor, ctx| set_indent_style(editor, &IndentStyleChoice::Auto, ctx))
+        .unwrap();
+    stage.act(|editor: &mut Editor, ctx| set_indent_style(editor, &show, ctx)).unwrap();
+
+    let shown: Vec<_> =
+        recorder.take_events::<UserNotification>().into_iter().map(|shown| shown.message).collect();
+    assert_eq!(shown, ["Indenting with tabs (set for this buffer)", "Indenting with 2 spaces"]);
 }

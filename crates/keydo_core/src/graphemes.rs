@@ -22,8 +22,8 @@ use crate::chars::char_is_word;
 use crate::line_ending::LineEnding;
 
 #[inline]
-pub fn tab_width_at(visual_x: usize, tab_width: u16) -> usize {
-    tab_width as usize - (visual_x % tab_width as usize)
+pub fn tab_width_at(visual_x: usize, tab_width: usize) -> usize {
+    tab_width - (visual_x % tab_width)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +36,9 @@ pub enum Grapheme<'a> {
 impl<'a> Grapheme<'a> {
     pub fn new(g: GraphemeStr<'a>, visual_x: usize, tab_width: u16) -> Grapheme<'a> {
         match g {
-            g if g == "\t" => Grapheme::Tab { width: tab_width_at(visual_x, tab_width) },
+            g if g == "\t" => {
+                Grapheme::Tab { width: tab_width_at(visual_x, usize::from(tab_width)) }
+            }
             _ if LineEnding::from_str(&g).is_some() => Grapheme::Newline,
             _ => Grapheme::Other { g },
         }
@@ -44,7 +46,7 @@ impl<'a> Grapheme<'a> {
 
     pub fn change_position(&mut self, visual_x: usize, tab_width: u16) {
         if let Grapheme::Tab { width } = self {
-            *width = tab_width_at(visual_x, tab_width)
+            *width = tab_width_at(visual_x, usize::from(tab_width))
         }
     }
 

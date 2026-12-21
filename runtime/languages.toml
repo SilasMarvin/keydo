@@ -4,7 +4,7 @@ scope = "source.rust"
 file_types = ["rs"]
 shebangs = ["rust"]
 language-servers = ["rust-analyzer"]
-indent = { tab_width = 4, unit = "    " }
+indent = { style = "spaces", width = 4, tab_width = 4 }
 comment_tokens = ["//", "///", "//!"]
 block_comment_tokens = [
   { start = "/*", end = "*/" },
@@ -21,7 +21,7 @@ name = "python"
 scope = "source.python"
 file_types = ["py", "pyi"]
 shebangs = ["python"]
-indent = { tab_width = 4, unit = "    " }
+indent = { style = "spaces", width = 4, tab_width = 4 }
 comment_tokens = ["#"]
 
 [[grammar]]
@@ -33,7 +33,7 @@ name = "markdown"
 scope = "source.md"
 injection_regex = "md|markdown"
 file_types = ["md", "markdown", "mkd", "mkdn", "mdwn", "mdown"]
-indent = { tab_width = 2, unit = "  " }
+indent = { style = "spaces", width = 2, tab_width = 2 }
 block_comment_tokens = [{ start = "<!--", end = "-->" }]
 
 [[language]]
@@ -56,7 +56,7 @@ scope = "source.lean"
 file_types = ["lean"]
 language-servers = ["lean"]
 editor = { text_width = 100 }
-indent = { tab_width = 2, unit = "  " }
+indent = { style = "spaces", width = 2, tab_width = 2 }
 comment_tokens = ["--"]
 block_comment_tokens = [{ start = "/-", end = "-/" }]
 

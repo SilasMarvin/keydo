@@ -88,9 +88,12 @@ pub trait EditorMovementFactory: Send + Sync + 'static {
     fn default_mode(&self) -> ModeId;
 }
 
+/// What a movement sees of the editor it handles input for, and the edits it can prepare there.
 pub struct EditorView<'a> {
     pub(crate) buffer: &'a Buffer,
-    pub selection: &'a Selection,
+    pub(crate) selection: &'a Selection,
+    pub(crate) editor: &'a EditorConfig,
+    pub(crate) languages: &'a LanguageRegistry,
     pub(crate) epoch: u64,
     /// The mode the editor is handling input in.
     pub(crate) mode: ModeId,
@@ -103,12 +106,16 @@ impl<'a> EditorView<'a> {
         &self.buffer.rope
     }
 
-    /// How text goes in here under `editor`: with the buffer's line ending and indent style,
-    /// replacing the selection when it is armed to be.
-    pub fn insert_config(&self, editor: &EditorConfig) -> TextInsertConfig {
+    pub fn selection(&self) -> &'a Selection {
+        self.selection
+    }
+
+    /// How text goes in here: with the buffer's line ending and indentation, replacing the
+    /// selection when it is armed to be.
+    pub fn insert_config(&self) -> TextInsertConfig {
         TextInsertConfig {
             line_ending: self.buffer.line_ending,
-            indent_style: self.buffer.indentation(editor).style(),
+            indentation: self.buffer.indentation(self.editor),
             replace_selection: self.replaces_selection,
         }
     }
@@ -116,19 +123,14 @@ impl<'a> EditorView<'a> {
     /// The edit `intent` makes here, or `None` when it changes nothing. Enter indents the new
     /// line, continues a line comment and splits a bracket pair; Tab indents to the next level;
     /// Backspace in leading whitespace deletes back to the previous indent stop.
-    pub fn edit(
-        &self,
-        intent: &TextIntent,
-        editor: &EditorConfig,
-        languages: &LanguageRegistry,
-    ) -> Option<PreparedEdit> {
-        let indent = IndentContext::new(self.buffer, languages, editor);
+    pub fn edit(&self, intent: &TextIntent) -> Option<PreparedEdit> {
+        let indent = IndentContext::new(self.buffer, self.languages, self.editor);
         let replace = self.replaces_selection;
         let txn = match intent {
             TextIntent::Enter => Some(indent.insert_newline(self.selection, replace)),
             TextIntent::Tab if !replace => Some(indent.insert_tab(self.selection, 1)),
             TextIntent::Backspace if !replace => indent.delete_char_backward(self.selection),
-            _ => intent.to_transaction(self.rope(), self.selection, self.insert_config(editor)),
+            _ => intent.to_transaction(self.rope(), self.selection, self.insert_config()),
         }?;
         Some(self.prepare(txn, intent))
     }
@@ -136,8 +138,6 @@ impl<'a> EditorView<'a> {
     /// Stamp `txn`, which carries out `intent`, with this view's epoch for staleness detection; the
     /// intent decides whether it joins the previous undo step and whether it counts as typed in
     /// this view's mode.
-    ///
-    /// This is the only way to construct a `PreparedEdit` from outside the crate.
     pub fn prepare(&self, txn: Transaction, intent: &TextIntent) -> PreparedEdit {
         let mut edit = PreparedEdit::new(txn, self.epoch)
             .allow_history_coalescing(intent.coalesces_with_history());

@@ -26,7 +26,7 @@ editor_action!(
     "Move to Parent Node End",
     "Move each cursor past the end of the syntax node it is in.",
     "Movement",
-    |editor, _ctx| editor.move_parent_node_end(Direction::Forward, Movement::Move)
+    |editor, _ctx| editor.move_to_node_boundary(Direction::Forward, Movement::Move)
 );
 
 editor_action!(
@@ -35,7 +35,7 @@ editor_action!(
     "Move to Parent Node Start",
     "Move each cursor to the start of the syntax node it is in.",
     "Movement",
-    |editor, _ctx| editor.move_parent_node_end(Direction::Backward, Movement::Move)
+    |editor, _ctx| editor.move_to_node_boundary(Direction::Backward, Movement::Move)
 );
 
 editor_action!(
@@ -44,7 +44,7 @@ editor_action!(
     "Extend to Parent Node End",
     "Extend each selection past the end of the syntax node it is in.",
     "Selection",
-    |editor, _ctx| editor.move_parent_node_end(Direction::Forward, Movement::Extend)
+    |editor, _ctx| editor.move_to_node_boundary(Direction::Forward, Movement::Extend)
 );
 
 editor_action!(
@@ -53,7 +53,7 @@ editor_action!(
     "Extend to Parent Node Start",
     "Extend each selection to the start of the syntax node it is in.",
     "Selection",
-    |editor, _ctx| editor.move_parent_node_end(Direction::Backward, Movement::Extend)
+    |editor, _ctx| editor.move_to_node_boundary(Direction::Backward, Movement::Extend)
 );
 
 /// Per-editor stack of selections grown past by [`ExpandSelection`], so

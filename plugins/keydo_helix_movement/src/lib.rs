@@ -96,7 +96,7 @@ impl EditorMovement for HelixMovement {
         input: &TerminalInput,
         view: EditorView<'_>,
         mode: ModeId,
-        ctx: Ctx<'_, InWindow>,
+        _ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome> {
         // Commands are dispatched through mode-scoped keymap bindings before
         // input reaches this handler; only insert-mode text input is left.
@@ -105,7 +105,7 @@ impl EditorMovement for HelixMovement {
         }
 
         let intent = self.mapper.map(input)?;
-        let edit = view.edit(&intent, &ctx.config().editor, ctx.runtime().languages())?;
+        let edit = view.edit(&intent)?;
         Some(MovementOutcome::Edit(edit))
     }
 

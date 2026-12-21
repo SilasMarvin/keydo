@@ -99,7 +99,7 @@ fn sibling_in_direction<'tree>(mut node: Node<'tree>, forward: bool) -> Option<N
 /// instead with [`Movement::Extend`].
 ///
 /// Partly derived from <https://github.com/helix-editor/helix/blob/master/helix-core/src/movement.rs>
-pub fn move_parent_node_end(
+pub fn move_to_node_boundary(
     syntax: &Syntax,
     text: RopeSlice,
     selection: Selection,

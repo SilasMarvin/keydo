@@ -9,7 +9,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::config::EditorConfig;
 use crate::input::TextInputMapper;
+use crate::input::TextInsertConfig;
 use crate::input::TextState;
+use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::term::TerminalInput;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
@@ -48,7 +50,12 @@ impl InputLine {
 
     /// Applies `input` to the line; true if the text or cursor changed.
     pub fn edit(&mut self, input: &TerminalInput, editor: &EditorConfig) -> bool {
-        self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, editor.into()))
+        let insert = TextInsertConfig {
+            line_ending: NATIVE_LINE_ENDING,
+            indentation: editor.indentation,
+            replace_selection: false,
+        };
+        self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, insert))
     }
 
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {

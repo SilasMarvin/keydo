@@ -1,100 +1,127 @@
 //! How text is indented: styles, a buffer's resolved indentation, detecting what a file uses,
-//! and [`IndentContext`], which computes the indentation of new and existing lines.
+//! and the context that computes the indentation of new and existing lines.
 //!
 //! Partly derived from <https://github.com/helix-editor/helix/blob/master/helix-core/src/indent.rs>
 
 mod edit;
 mod engine;
+mod layer;
 pub(crate) mod query;
 
-use std::num::NonZeroU16;
+use std::num::NonZeroU8;
 use std::ops::Range;
-use std::str::FromStr;
 
 pub use edit::LineEdge;
 pub use edit::Open;
 use keydo_stdx::rope::RopeSliceExt;
+pub(crate) use layer::IndentKind;
+pub(crate) use layer::IndentLayer;
+pub(crate) use layer::IndentSources;
 use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
-use snafu::Snafu;
 
 use crate::Tendril;
 use crate::buffer::core::Buffer;
 use crate::chars::char_is_line_ending;
 use crate::chars::char_is_whitespace;
 use crate::config::EditorConfig;
-use crate::editorconfig::EditorConfigProperties;
 use crate::graphemes::tab_width_at;
 use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfiguration;
-use crate::syntax::config::LanguageIndent;
 use crate::transaction::Change;
 
-/// What one level of indentation is made of.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub enum IndentStyle {
-    Tabs,
-    /// `1..=MAX_INDENT` spaces.
-    Spaces(u8),
+/// Columns, 1 to `MAX`: how wide one level of space indentation is, or how far a tab advances.
+macro_rules! columns {
+    ($(#[$meta:meta])* $name:ident, $what:literal) => {
+        $(#[$meta])*
+        #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(NonZeroU8);
+
+        impl $name {
+            pub const MAX: u8 = 16;
+
+            /// `None` unless `columns` is 1 to [`Self::MAX`].
+            pub const fn new(columns: u8) -> Option<Self> {
+                match NonZeroU8::new(columns) {
+                    Some(columns) if columns.get() <= Self::MAX => Some(Self(columns)),
+                    _ => None,
+                }
+            }
+
+            pub const fn get(self) -> u8 {
+                self.0.get()
+            }
+        }
+
+        impl TryFrom<i64> for $name {
+            type Error = String;
+
+            fn try_from(columns: i64) -> Result<Self, Self::Error> {
+                u8::try_from(columns).ok().and_then(Self::new).ok_or_else(|| {
+                    format!(concat!($what, " is 1 to {} columns, not {}"), Self::MAX, columns)
+                })
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let columns = i64::deserialize(deserializer)?;
+                Self::try_from(columns).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+columns!(
+    /// The columns one level of space indentation takes.
+    IndentWidth,
+    "an indent width"
+);
+columns!(
+    /// The columns a tab advances to the next multiple of.
+    TabWidth,
+    "a tab width"
+);
+
+impl IndentWidth {
+    /// A tab width as wide, for a level of spaces as wide as a tab.
+    pub const fn as_tab_width(self) -> TabWidth {
+        TabWidth(self.0)
+    }
+}
+
+impl TabWidth {
+    /// An indent width as wide, for a level of tabs counted in columns.
+    pub const fn as_indent_width(self) -> IndentWidth {
+        IndentWidth(self.0)
+    }
 }
 
 // 16 spaces
 const INDENTS: &str = "                ";
-pub const MAX_INDENT: u8 = 16;
 
-/// A string that is neither one tab nor 1 to [`MAX_INDENT`] spaces.
-#[derive(Debug, Snafu)]
-#[snafu(display("an indent unit is one tab or 1 to {MAX_INDENT} spaces, not {unit:?}"))]
-pub struct InvalidIndentUnit {
-    unit: String,
-}
-
-impl FromStr for IndentStyle {
-    type Err = InvalidIndentUnit;
-
-    /// Reads one level of indentation: `"\t"`, or `"    "` for `Spaces(4)`.
-    fn from_str(unit: &str) -> Result<Self, Self::Err> {
-        match unit {
-            "\t" => Ok(Self::Tabs),
-            _ if !unit.is_empty()
-                && unit.len() <= usize::from(MAX_INDENT)
-                && unit.bytes().all(|b| b == b' ') =>
-            {
-                Ok(Self::Spaces(unit.len() as u8))
-            }
-            _ => InvalidIndentUnitSnafu { unit }.fail(),
-        }
-    }
-}
-
-impl TryFrom<String> for IndentStyle {
-    type Error = InvalidIndentUnit;
-
-    fn try_from(unit: String) -> Result<Self, Self::Error> {
-        unit.parse()
-    }
+/// What one level of indentation is made of.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IndentStyle {
+    Tabs,
+    Spaces(IndentWidth),
 }
 
 impl IndentStyle {
-    /// One level of indentation.
-    #[inline]
-    pub fn as_str(&self) -> &'static str {
-        match *self {
-            IndentStyle::Tabs => "\t",
-            IndentStyle::Spaces(n) => &INDENTS[..usize::from(n.clamp(1, MAX_INDENT))],
-        }
+    /// Levels of `width` spaces, for tests that know `width` is 1 to 16.
+    #[cfg(test)]
+    pub(crate) fn spaces(width: u8) -> Self {
+        Self::Spaces(IndentWidth::new(width).expect("1 to 16"))
     }
 
-    /// The columns one level takes when a tab is `tab_width` columns wide.
-    #[inline]
-    pub fn indent_width(&self, tab_width: usize) -> usize {
-        match *self {
-            IndentStyle::Tabs => tab_width,
-            IndentStyle::Spaces(width) => usize::from(width),
+    pub(crate) fn kind(self) -> IndentKind {
+        match self {
+            IndentStyle::Tabs => IndentKind::Tabs,
+            IndentStyle::Spaces(_) => IndentKind::Spaces,
         }
     }
 }
@@ -117,18 +144,31 @@ pub enum IndentHeuristic {
 ///
 /// Every indentation computation for a buffer goes through one of these, so they all agree.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Indentation {
     style: IndentStyle,
-    tab_width: NonZeroU16,
+    tab_width: TabWidth,
 }
 
 impl Indentation {
-    pub fn new(style: IndentStyle, tab_width: NonZeroU16) -> Self {
+    pub const fn new(style: IndentStyle, tab_width: TabWidth) -> Self {
         Self { style, tab_width }
     }
 
-    pub fn style(&self) -> IndentStyle {
+    /// Levels of `width` spaces, with tabs drawn as wide as a level.
+    pub const fn spaces(width: IndentWidth) -> Self {
+        Self::new(IndentStyle::Spaces(width), width.as_tab_width())
+    }
+
+    /// Levels of one tab, each `tab_width` columns wide.
+    pub const fn tabs(tab_width: TabWidth) -> Self {
+        Self::new(IndentStyle::Tabs, tab_width)
+    }
+
+    pub const fn with_tab_width(self, tab_width: TabWidth) -> Self {
+        Self::new(self.style, tab_width)
+    }
+
+    pub const fn style(&self) -> IndentStyle {
         self.style
     }
 
@@ -139,12 +179,18 @@ impl Indentation {
 
     /// The columns one level of indentation takes.
     pub fn level_width(&self) -> usize {
-        self.style.indent_width(self.tab_width())
+        match self.style {
+            IndentStyle::Tabs => self.tab_width(),
+            IndentStyle::Spaces(width) => usize::from(width.get()),
+        }
     }
 
     /// One level of indentation.
     pub fn unit(&self) -> &'static str {
-        self.style.as_str()
+        match self.style {
+            IndentStyle::Tabs => "\t",
+            IndentStyle::Spaces(width) => &INDENTS[..usize::from(width.get())],
+        }
     }
 
     /// The indentation for `levels` levels.
@@ -166,7 +212,7 @@ impl Indentation {
         let mut original_len = 0;
         for ch in line.chars() {
             match ch {
-                '\t' => len += tab_width_at(len + offset, self.tab_width.get()),
+                '\t' => len += tab_width_at(len + offset, tab_width),
                 ' ' => len += 1,
                 _ => break,
             }
@@ -193,7 +239,7 @@ impl Indentation {
         let mut col = 0;
         let mut end = base.len();
         for (byte, ch) in base.char_indices() {
-            let width = if ch == '\t' { tab_width_at(col, self.tab_width.get()) } else { 1 };
+            let width = if ch == '\t' { tab_width_at(col, tab_width) } else { 1 };
             if col + width > target {
                 end = byte;
                 break;
@@ -210,7 +256,7 @@ impl Indentation {
 /// Built from a buffer, it borrows the buffer's text and syntax tree, so the buffer must not
 /// change while it lives. Positions are char indices into that text.
 #[derive(Clone, Copy)]
-pub struct IndentContext<'a> {
+pub(crate) struct IndentContext<'a> {
     rope: &'a Rope,
     text: RopeSlice<'a>,
     syntax: Option<&'a Syntax>,
@@ -223,7 +269,11 @@ pub struct IndentContext<'a> {
 }
 
 impl<'a> IndentContext<'a> {
-    pub fn new(buffer: &'a Buffer, languages: &'a LanguageRegistry, editor: &EditorConfig) -> Self {
+    pub(crate) fn new(
+        buffer: &'a Buffer,
+        languages: &'a LanguageRegistry,
+        editor: &EditorConfig,
+    ) -> Self {
         let state = buffer.language.as_ref();
         Self {
             rope: &buffer.rope,
@@ -236,11 +286,6 @@ impl<'a> IndentContext<'a> {
             line_ending: buffer.line_ending,
             continue_comments: editor.continue_comments,
         }
-    }
-
-    /// The buffer's indentation, as [`Buffer::indentation`] resolves it.
-    pub fn indentation(&self) -> Indentation {
-        self.indentation
     }
 
     pub(crate) fn rope(&self) -> &'a Rope {
@@ -258,7 +303,12 @@ impl<'a> IndentContext<'a> {
     /// Enter passes the cursor's line and position for both. `o` passes the line's end. `O` passes
     /// the end of the line above and the cursor's line as `fallback_line`; on the first line, `0`
     /// for all three.
-    pub fn indent_for_new_line(&self, line: usize, pos: usize, fallback_line: usize) -> String {
+    pub(crate) fn indent_for_new_line(
+        &self,
+        line: usize,
+        pos: usize,
+        fallback_line: usize,
+    ) -> String {
         if self.heuristic != IndentHeuristic::Simple
             && let Some((syntax, query)) = self.query()
             && let Some(indent) = engine::treesitter_indent_for_pos(
@@ -318,7 +368,7 @@ impl<'a> IndentContext<'a> {
     /// The indentation the existing `line` should have, or `None` when it is blank or the
     /// buffer's language has no indent query. A line inside a multi-line string or comment keeps
     /// its own.
-    pub fn indent_for_line(&self, line: usize) -> Option<String> {
+    pub(crate) fn indent_for_line(&self, line: usize) -> Option<String> {
         let (syntax, query) = self.query()?;
         let first = self.text.line(line).first_non_whitespace_char()?;
         engine::treesitter_indent_for_pos(
@@ -336,7 +386,7 @@ impl<'a> IndentContext<'a> {
 
     /// The changes that give each non-blank line in `lines` the indentation
     /// [`Self::indent_for_line`] computes, leaving those it has none for.
-    pub fn reindent(&self, lines: Range<usize>) -> Vec<Change> {
+    pub(crate) fn reindent(&self, lines: Range<usize>) -> Vec<Change> {
         let lines = lines.start.min(self.text.len_lines())..lines.end.min(self.text.len_lines());
         lines
             .filter_map(|line| {
@@ -351,7 +401,7 @@ impl<'a> IndentContext<'a> {
     }
 
     /// Whether the token at `pos`, first on its line, closes an indent scope, like `}` or `else`.
-    pub fn is_outdent_token_at(&self, pos: usize) -> bool {
+    pub(crate) fn is_outdent_token_at(&self, pos: usize) -> bool {
         self.query().is_some_and(|(syntax, query)| {
             let byte = self.text.char_to_byte(pos) as u32;
             engine::is_outdent_token_at(query, syntax, self.languages, self.text, byte)
@@ -360,7 +410,7 @@ impl<'a> IndentContext<'a> {
 
     /// Whether `pos` is inside a string or comment that began on an earlier line, where leading
     /// whitespace is content rather than indentation.
-    pub fn is_opaque_interior(&self, pos: usize) -> bool {
+    pub(crate) fn is_opaque_interior(&self, pos: usize) -> bool {
         self.query().is_some_and(|(syntax, query)| {
             let byte = self.text.char_to_byte(pos) as u32;
             engine::is_opaque_interior(query, syntax, self.languages, self.text, byte)
@@ -370,7 +420,7 @@ impl<'a> IndentContext<'a> {
     /// The line comment token `line` starts with, to start a new line below it with, from the
     /// languages at the line's first character, innermost first. `None` when the token is not
     /// in a comment there, like `#` in a string, or the line is a shebang.
-    pub fn continued_comment_token(&self, line: usize) -> Option<&'a str> {
+    pub(crate) fn continued_comment_token(&self, line: usize) -> Option<&'a str> {
         if line == 0 && self.text.starts_with("#!") {
             return None;
         }
@@ -389,7 +439,7 @@ impl<'a> IndentContext<'a> {
 
     /// Whether `pos` is in a comment, by the highlights of the languages there; `None` when none
     /// of them highlights comments or there is no syntax tree.
-    pub fn is_comment_at(&self, pos: usize) -> Option<bool> {
+    pub(crate) fn is_comment_at(&self, pos: usize) -> Option<bool> {
         let byte = self.text.char_to_byte(pos) as u32;
         self.syntax?.is_comment_at(self.text, self.languages, byte)
     }
@@ -416,57 +466,12 @@ fn comment_token<'c>(
         .max_by_key(|token| token.len())
 }
 
-/// What each source says about a buffer's indentation.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IndentSources {
-    /// Set by the user for this buffer; outlives reloads.
-    pub(crate) manual: Option<IndentStyle>,
-    pub(crate) editorconfig_style: Option<IndentStyle>,
-    pub(crate) editorconfig_tab_width: Option<NonZeroU16>,
-    /// What the text used when it was last opened or reloaded.
-    pub(crate) detected: Option<IndentStyle>,
-}
-
-impl IndentSources {
-    pub(crate) fn new(text: &Rope, editorconfig: &EditorConfigProperties) -> Self {
-        let mut sources = Self::default();
-        sources.detect(text, editorconfig);
-        sources
-    }
-
-    /// Takes in what `.editorconfig` and `text` say now, keeping the manual style.
-    pub(crate) fn detect(&mut self, text: &Rope, editorconfig: &EditorConfigProperties) {
-        self.editorconfig_style = editorconfig.indent_style;
-        self.editorconfig_tab_width = editorconfig.tab_width;
-        self.detected = auto_detect_indent_style(text);
-    }
-
-    /// The first source with an answer wins: manual, `.editorconfig`, detected, language, editor.
-    pub(crate) fn resolve(
-        &self,
-        language: Option<&LanguageIndent>,
-        editor: &EditorConfig,
-    ) -> Indentation {
-        let style = self
-            .manual
-            .or(self.editorconfig_style)
-            .or(self.detected)
-            .or(language.map(|indent| indent.unit))
-            .unwrap_or(editor.indent_style);
-        let tab_width = self
-            .editorconfig_tab_width
-            .or(language.map(|indent| indent.tab_width))
-            .unwrap_or(editor.tab_width);
-        Indentation::new(style, tab_width)
-    }
-}
-
 /// The columns `line`'s leading spaces and tabs take.
 fn leading_width(line: RopeSlice, tab_width: usize) -> usize {
     let mut len = 0;
     for ch in line.chars() {
         match ch {
-            '\t' => len += tab_width_at(len, tab_width as u16),
+            '\t' => len += tab_width_at(len, tab_width),
             ' ' => len += 1,
             _ => break,
         }
@@ -479,7 +484,7 @@ fn visual_width(text: RopeSlice, tab_width: usize) -> usize {
     let mut col = 0;
     for grapheme in text.graphemes() {
         if grapheme == "\t" {
-            col += tab_width_at(col, tab_width as u16);
+            col += tab_width_at(col, tab_width);
         } else {
             col += crate::graphemes::grapheme_width(&std::borrow::Cow::from(grapheme));
         }
@@ -489,10 +494,10 @@ fn visual_width(text: RopeSlice, tab_width: usize) -> usize {
 
 /// The indent style most of `text`'s first 1000 lines step by, or `None` when no style is clearly
 /// ahead of the others.
-pub fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
+pub(crate) fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
     // Index 0 counts tab increases, index n counts increases of n spaces.
-    let histogram: [usize; MAX_INDENT as usize + 1] = {
-        let mut histogram = [0; MAX_INDENT as usize + 1];
+    let histogram: [usize; IndentWidth::MAX as usize + 1] = {
+        let mut histogram = [0; IndentWidth::MAX as usize + 1];
         let mut prev_line_is_tabs = false;
         let mut prev_line_leading_count = 0usize;
 
@@ -534,7 +539,7 @@ pub fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
                     histogram[0] += 1;
                 } else {
                     let amount = leading_count - prev_line_leading_count;
-                    if amount <= MAX_INDENT as usize {
+                    if amount <= usize::from(IndentWidth::MAX) {
                         histogram[amount] += 1;
                     }
                 }
@@ -565,7 +570,7 @@ pub fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
     if indent_freq >= 1 && (runner_up as f64 / indent_freq as f64) < 0.66 {
         Some(match indent {
             0 => IndentStyle::Tabs,
-            _ => IndentStyle::Spaces(indent as u8),
+            _ => IndentStyle::Spaces(IndentWidth::new(indent as u8)?),
         })
     } else {
         None

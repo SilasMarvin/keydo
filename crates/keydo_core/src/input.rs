@@ -13,13 +13,11 @@ use ropey::Rope;
 use smallvec::SmallVec;
 
 use crate::Tendril;
-use crate::config::EditorConfig;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
-use crate::indent::IndentStyle;
+use crate::indent::Indentation;
 use crate::keymap::KeyChord;
 use crate::line_ending::LineEnding;
-use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::normalize_line_endings;
 use crate::selection::Range;
 use crate::selection::Selection;
@@ -32,20 +30,10 @@ use crate::transaction::Transaction;
 pub struct TextInsertConfig {
     /// Line ending to insert for Enter.
     pub line_ending: LineEnding,
-    /// Indent style
-    pub indent_style: IndentStyle,
+    /// What Tab inserts one level of.
+    pub indentation: Indentation,
     /// Typing replaces each selected range and a deletion deletes them, instead of at cursors.
     pub replace_selection: bool,
-}
-
-impl From<&EditorConfig> for TextInsertConfig {
-    fn from(config: &EditorConfig) -> Self {
-        Self {
-            line_ending: NATIVE_LINE_ENDING,
-            indent_style: config.indent_style,
-            replace_selection: false,
-        }
-    }
 }
 
 /// Apply a transaction and update the selection accordingly.
@@ -98,11 +86,9 @@ impl TextIntent {
                 let text = normalize_line_endings(text, insert.line_ending);
                 Some(Transaction::insert(doc, selection, Tendril::from(text.as_ref())))
             }
-            TextIntent::Tab => Some(Transaction::insert(
-                doc,
-                selection,
-                Tendril::from(insert.indent_style.as_str()),
-            )),
+            TextIntent::Tab => {
+                Some(Transaction::insert(doc, selection, Tendril::from(insert.indentation.unit())))
+            }
             TextIntent::Enter => Some(Transaction::insert(
                 doc,
                 selection,
@@ -120,7 +106,7 @@ impl TextIntent {
             TextIntent::Paste(text) => {
                 Some(Tendril::from(normalize_line_endings(text, insert.line_ending).as_ref()))
             }
-            TextIntent::Tab => Some(Tendril::from(insert.indent_style.as_str())),
+            TextIntent::Tab => Some(Tendril::from(insert.indentation.unit())),
             TextIntent::Enter => Some(Tendril::from(insert.line_ending.as_str())),
             TextIntent::Backspace | TextIntent::Delete => None,
         }
@@ -307,6 +293,18 @@ fn plan_delete(doc: &Rope, selection: &Selection) -> Option<Transaction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::EditorConfig;
+    use crate::line_ending::NATIVE_LINE_ENDING;
+
+    impl From<&EditorConfig> for TextInsertConfig {
+        fn from(config: &EditorConfig) -> Self {
+            Self {
+                line_ending: NATIVE_LINE_ENDING,
+                indentation: config.indentation,
+                replace_selection: false,
+            }
+        }
+    }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyChord {
         KeyChord { code, modifiers }
@@ -384,7 +382,9 @@ mod tests {
         let selection = Selection::point(0);
         let config = EditorConfig::default();
         let insert = TextInsertConfig {
-            indent_style: IndentStyle::Spaces(3),
+            indentation: crate::indent::Indentation::spaces(
+                crate::indent::IndentWidth::new(3).expect("1 to 16"),
+            ),
             ..TextInsertConfig::from(&config)
         };
         let txn = TextIntent::Tab.to_transaction(&rope, &selection, insert).unwrap();

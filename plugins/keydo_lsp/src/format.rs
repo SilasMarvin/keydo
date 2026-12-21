@@ -242,7 +242,6 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
     use std::sync::Arc;
     use std::sync::Mutex;
 
@@ -251,6 +250,8 @@ mod tests {
     use keydo_core::buffer::events::BufferOpened;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::indent::IndentWidth;
+    use keydo_core::indent::TabWidth;
     use keydo_core::selection::Range as SelRange;
     use keydo_core::selection::Selection;
     use serde_json::json;
@@ -447,14 +448,15 @@ let x = 1;
 
     #[test]
     fn a_tab_indented_buffer_asks_the_server_for_tabs() {
-        let indentation = Indentation::new(IndentStyle::Tabs, NonZeroU16::new(8).unwrap());
+        let indentation = Indentation::tabs(TabWidth::new(8).unwrap());
 
         assert_eq!(json!(options_of(indentation)), json!({ "tabSize": 8, "insertSpaces": false }));
     }
 
     #[test]
     fn a_space_indented_buffer_asks_the_server_for_its_level_width() {
-        let indentation = Indentation::new(IndentStyle::Spaces(2), NonZeroU16::new(8).unwrap());
+        let indentation = Indentation::spaces(IndentWidth::new(2).unwrap())
+            .with_tab_width(TabWidth::new(8).unwrap());
 
         assert_eq!(json!(options_of(indentation)), json!({ "tabSize": 2, "insertSpaces": true }));
     }

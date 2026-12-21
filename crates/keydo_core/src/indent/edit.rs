@@ -48,7 +48,7 @@ impl<'a> IndentContext<'a> {
     /// gets its computed indentation, or continues the line comment it breaks, and a break
     /// between a bracket or quote and its close puts the close on a line of its own. A cursor
     /// with only whitespace before it breaks at the start of its line, leaving that line empty.
-    pub fn insert_newline(&self, selection: &Selection, replace: bool) -> Transaction {
+    pub(crate) fn insert_newline(&self, selection: &Selection, replace: bool) -> Transaction {
         let text = self.text;
         let line_ending = self.line_ending.as_str();
         let mut changes: Vec<Change> = Vec::with_capacity(selection.len());
@@ -136,17 +136,17 @@ impl<'a> IndentContext<'a> {
 
     /// One level of indentation at each range's cursor, `count` times; with spaces, the first
     /// level only reaches the next multiple of the level width.
-    pub fn insert_tab(&self, selection: &Selection, count: usize) -> Transaction {
+    pub(crate) fn insert_tab(&self, selection: &Selection, count: usize) -> Transaction {
         let text = self.text;
         let unit = self.indentation.unit().repeat(count.max(1));
         Transaction::change_by_selection(self.rope, selection, |range| {
             let cursor = range.cursor(text);
             let indent = match self.indentation.style() {
-                IndentStyle::Spaces(width) => {
-                    let line_start = text.line_to_char(text.char_to_line(cursor));
-                    &unit[(cursor - line_start) % usize::from(width)..]
-                }
                 IndentStyle::Tabs => unit.as_str(),
+                _ => {
+                    let line_start = text.line_to_char(text.char_to_line(cursor));
+                    &unit[(cursor - line_start) % self.indentation.level_width()..]
+                }
             };
             (cursor, cursor, Some(Tendril::from(indent)))
         })
@@ -154,7 +154,7 @@ impl<'a> IndentContext<'a> {
 
     /// Backspace at each range's cursor. In leading whitespace it deletes back to the previous
     /// indent stop, or one tab; elsewhere one grapheme. `None` when every cursor is at the start.
-    pub fn delete_char_backward(&self, selection: &Selection) -> Option<Transaction> {
+    pub(crate) fn delete_char_backward(&self, selection: &Selection) -> Option<Transaction> {
         let text = self.text;
         let deletions: Vec<(usize, usize)> = selection
             .iter()
@@ -176,8 +176,7 @@ impl<'a> IndentContext<'a> {
         if text.char(pos - 1) == '\t' {
             return Some((pos - 1, pos));
         }
-        let tab_width = self.indentation.tab_width();
-        let width: usize = fragment.chars().map(|ch| if ch == '\t' { tab_width } else { 1 }).sum();
+        let width = super::visual_width(fragment, self.indentation.tab_width());
         let level = self.indentation.level_width();
         let drop = match width % level {
             0 => level,
@@ -195,7 +194,7 @@ impl<'a> IndentContext<'a> {
     /// `count` new lines on the `open` side of each range's line, each indented as computed or,
     /// with `continue_comments` and the editor's setting on, continuing the line's comment, with a
     /// cursor after the indentation of each.
-    pub fn open_lines(
+    pub(crate) fn open_lines(
         &self,
         selection: &Selection,
         open: Open,
@@ -262,7 +261,7 @@ impl<'a> IndentContext<'a> {
 
     /// A cursor per range: on an empty line, after the indentation computed for it; on a line
     /// with text, at its `edge`.
-    pub fn insert_with_indent(&self, selection: &Selection, edge: LineEdge) -> Transaction {
+    pub(crate) fn insert_with_indent(&self, selection: &Selection, edge: LineEdge) -> Transaction {
         let text = self.text;
         let mut changes: Vec<Change> = Vec::new();
         let mut ranges: SmallVec<[Range; 1]> = SmallVec::with_capacity(selection.len());
@@ -306,7 +305,7 @@ impl<'a> IndentContext<'a> {
     /// below it. A joined line loses its leading whitespace, and the comment token it repeats
     /// from the line above, and is separated by a space unless it was blank. With
     /// `select_space`, each separating space is selected. `None` when there is nothing to join.
-    pub fn join_lines(
+    pub(crate) fn join_lines(
         &self,
         selection: &Selection,
         count: usize,

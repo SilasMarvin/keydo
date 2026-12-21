@@ -5,8 +5,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::num::NonZeroU8;
-use std::num::NonZeroU16;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -14,16 +12,17 @@ use encoding_rs::Encoding;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
 
-use crate::indent::IndentStyle;
-use crate::indent::MAX_INDENT;
+use crate::indent::IndentKind;
+use crate::indent::IndentLayer;
+use crate::indent::IndentWidth;
+use crate::indent::TabWidth;
 use crate::line_ending::LineEnding;
 
 /// The properties keydo reads from the `.editorconfig` files that apply to a path; `None` where
 /// none of them says.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EditorConfigProperties {
-    pub(crate) indent_style: Option<IndentStyle>,
-    pub(crate) tab_width: Option<NonZeroU16>,
+    pub(crate) indent: IndentLayer,
     pub(crate) line_ending: Option<LineEnding>,
     pub(crate) encoding: Option<&'static Encoding>,
 }
@@ -65,34 +64,25 @@ impl EditorConfigProperties {
     }
 
     fn from_pairs(pairs: &Pairs) -> Self {
-        enum IndentSize {
-            Tab,
-            Spaces(NonZeroU8),
-        }
-
-        let indent_size = pairs.get("indent_size").and_then(|value| match value.as_ref() {
-            "tab" => Some(IndentSize::Tab),
-            value => value.parse().ok().map(IndentSize::Spaces),
-        });
-        let tab_width = pairs
-            .get("tab_width")
-            .and_then(|value| value.parse::<NonZeroU8>().ok())
-            .or(match indent_size {
-                Some(IndentSize::Spaces(spaces)) => Some(spaces),
-                _ => None,
-            });
-        let indent_style = pairs.get("indent_style").and_then(|value| match value.as_ref() {
-            "tab" => Some(IndentStyle::Tabs),
-            "space" => {
-                let spaces = match indent_size {
-                    Some(IndentSize::Spaces(spaces)) => spaces.get(),
-                    Some(IndentSize::Tab) => tab_width.map_or(4, NonZeroU8::get),
-                    None => 4,
-                };
-                Some(IndentStyle::Spaces(spaces.clamp(1, MAX_INDENT)))
-            }
+        let columns = |key: &str| pairs.get(key).and_then(|value| value.parse::<u8>().ok());
+        let tab_width = columns("tab_width").and_then(TabWidth::new);
+        let size = pairs.get("indent_size").map(AsRef::as_ref);
+        let indent_width = match size {
+            Some("tab") => tab_width.map(TabWidth::as_indent_width),
+            _ => columns("indent_size").and_then(IndentWidth::new),
+        };
+        let kind = pairs.get("indent_style").and_then(|value| match value.as_ref() {
+            "tab" => Some(IndentKind::Tabs),
+            "space" => Some(IndentKind::Spaces),
             _ => None,
         });
+        let indent = IndentLayer {
+            kind,
+            indent_width,
+            // The spec defaults `tab_width` to a numeric `indent_size`.
+            tab_width: tab_width
+                .or(indent_width.filter(|_| size != Some("tab")).map(IndentWidth::as_tab_width)),
+        };
         let line_ending = pairs.get("end_of_line").and_then(|value| match value.as_ref() {
             "lf" => Some(LineEnding::LF),
             "crlf" => Some(LineEnding::Crlf),
@@ -108,7 +98,7 @@ impl EditorConfigProperties {
             _ => None,
         });
 
-        Self { indent_style, tab_width: tab_width.map(NonZeroU16::from), line_ending, encoding }
+        Self { indent, line_ending, encoding }
     }
 }
 
@@ -138,8 +128,10 @@ impl FromStr for Ini {
             }
             if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
                 // globset only takes `**` whole between separators.
-                let mut glob = section.replace("**.", "**/*.");
-                if !is_glob_relative(section) {
+                let relative = is_glob_relative(section);
+                let section = section.strip_prefix('/').unwrap_or(section);
+                let mut glob = escape_unclosed_brackets(&section.replace("**.", "**/*."));
+                if !relative {
                     glob.insert_str(0, "**/");
                 }
                 let glob = GlobBuilder::new(&glob)
@@ -171,6 +163,18 @@ fn is_glob_relative(source: &str) -> bool {
         idx = source[open..].find(']').map_or(source.len(), |close| open + close);
     }
     source[idx..].contains('/')
+}
+
+/// `glob` with each `[` that no `]` closes escaped, since the spec reads it literally.
+fn escape_unclosed_brackets(glob: &str) -> String {
+    let mut escaped = String::with_capacity(glob.len());
+    for (idx, ch) in glob.char_indices() {
+        if ch == '[' && !glob[idx..].contains(']') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 #[cfg(test)]

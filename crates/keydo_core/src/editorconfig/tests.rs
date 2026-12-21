@@ -1,4 +1,3 @@
-use std::num::NonZeroU16;
 use std::path::Path;
 
 use super::*;
@@ -16,9 +15,20 @@ fn properties(path: impl AsRef<Path>, source: &str) -> EditorConfigProperties {
     EditorConfigProperties::from_pairs(&pairs)
 }
 
-fn tab_width(width: u16) -> Option<NonZeroU16> {
-    NonZeroU16::new(width)
+fn layer(kind: Option<IndentKind>, width: Option<u8>, tab: Option<u8>) -> IndentLayer {
+    IndentLayer {
+        kind,
+        indent_width: width.map(|width| IndentWidth::new(width).expect("1 to 16")),
+        tab_width: tab.map(|tab| TabWidth::new(tab).expect("1 to 16")),
+    }
 }
+
+fn indent(path: &str, source: &str) -> IndentLayer {
+    properties(path, source).indent
+}
+
+const SPACES: Option<IndentKind> = Some(IndentKind::Spaces);
+const TABS: Option<IndentKind> = Some(IndentKind::Tabs);
 
 #[test]
 fn is_glob_relative_test() {
@@ -43,16 +53,16 @@ fn parse_test() {
 
     assert_eq!(
         properties("a.txt", source),
-        EditorConfigProperties { indent_style: Some(IndentStyle::Spaces(4)), ..Default::default() }
+        EditorConfigProperties { indent: layer(SPACES, None, None), ..Default::default() }
     );
     assert_eq!(
         properties("pkg/Makefile", source),
-        EditorConfigProperties { indent_style: Some(IndentStyle::Tabs), ..Default::default() }
+        EditorConfigProperties { indent: layer(TABS, None, None), ..Default::default() }
     );
     assert_eq!(
         properties("docs/config/editor.txt", source),
         EditorConfigProperties {
-            indent_style: Some(IndentStyle::Spaces(4)),
+            indent: layer(SPACES, None, None),
             line_ending: Some(LineEnding::Crlf),
             ..Default::default()
         }
@@ -70,25 +80,48 @@ fn empty_alternate_brace_group_test() {
     "#;
 
     for path in ["flake.nix", "config.yml", "flake.nix.foo"] {
-        assert_eq!(properties(path, source).tab_width, tab_width(2), "{path}");
+        assert_eq!(indent(path, source), layer(None, Some(2), Some(2)), "{path}");
     }
-    assert_eq!(properties("main.rs", source).tab_width, tab_width(4));
+    assert_eq!(indent("main.rs", source), layer(None, Some(4), Some(4)));
 }
 
 #[test]
-fn indent_size_sets_the_spaces_and_tab_width_overrides_its_tab_width() {
+fn style_size_and_tab_width_are_read_apart() {
     let source = "[*]\nindent_style = space\nindent_size = 2\ntab_width = 8\n";
-    assert_eq!(
-        properties("a.rs", source),
-        EditorConfigProperties {
-            indent_style: Some(IndentStyle::Spaces(2)),
-            tab_width: tab_width(8),
-            ..Default::default()
-        }
-    );
-
+    assert_eq!(indent("a.rs", source), layer(SPACES, Some(2), Some(8)));
     let source = "[*]\nindent_style = space\nindent_size = tab\ntab_width = 3\n";
-    assert_eq!(properties("a.rs", source).indent_style, Some(IndentStyle::Spaces(3)));
+    assert_eq!(indent("a.rs", source), layer(SPACES, Some(3), Some(3)));
+    assert_eq!(
+        indent("a.rs", "[*]\nindent_size = tab\n"),
+        layer(None, None, None),
+        "`tab` without a tab width says nothing"
+    );
+}
+
+#[test]
+fn a_style_without_a_size_leaves_the_width_to_other_sources() {
+    assert_eq!(indent("a.lean", "[*]\nindent_style = space\n"), layer(SPACES, None, None));
+}
+
+#[test]
+fn widths_outside_one_to_sixteen_are_ignored() {
+    for source in ["[*]\ntab_width = 0\n", "[*]\ntab_width = 40\n", "[*]\nindent_size = 17\n"] {
+        assert_eq!(indent("a", source), IndentLayer::default(), "{source}");
+    }
+}
+
+#[test]
+fn unset_drops_an_inherited_value() {
+    let source = "[*]\nindent_style = tab\n[*.rs]\nindent_style = unset\n";
+    assert_eq!(indent("a.rs", source), IndentLayer::default());
+}
+
+#[test]
+fn a_leading_slash_anchors_and_an_unclosed_bracket_is_literal() {
+    let source = "[/top.rs]\nindent_style = tab\n[a[b.rs]\nindent_style = space\n";
+    assert_eq!(indent("top.rs", source), layer(TABS, None, None));
+    assert_eq!(indent("sub/top.rs", source), IndentLayer::default());
+    assert_eq!(indent("a[b.rs", source), layer(SPACES, None, None));
 }
 
 #[test]
@@ -119,16 +152,15 @@ fn the_closest_file_wins_and_a_root_file_ends_the_search() {
     assert_eq!(
         EditorConfigProperties::find(&inner.join("main.rs")),
         EditorConfigProperties {
-            indent_style: Some(IndentStyle::Spaces(2)),
-            tab_width: tab_width(2),
+            indent: layer(SPACES, Some(2), Some(2)),
             line_ending: Some(LineEnding::LF),
             encoding: None,
         },
         "`end_of_line = cr` sits above the root file"
     );
     assert_eq!(
-        EditorConfigProperties::find(&inner.join("notes.txt")).indent_style,
-        Some(IndentStyle::Tabs)
+        EditorConfigProperties::find(&inner.join("notes.txt")).indent,
+        layer(TABS, None, None)
     );
 }
 
@@ -142,8 +174,8 @@ fn a_relative_glob_is_relative_to_its_file() {
     )
     .expect("write");
 
-    let find = |path: &str| EditorConfigProperties::find(&dir.path().join(path)).indent_style;
-    assert_eq!(find("src/main.rs"), Some(IndentStyle::Tabs));
+    let find = |path: &str| EditorConfigProperties::find(&dir.path().join(path)).indent.kind;
+    assert_eq!(find("src/main.rs"), TABS);
     assert_eq!(find("src/lib/mod.rs"), None, "`*` stops at a separator");
     assert_eq!(find("other/src/main.rs"), None);
 }

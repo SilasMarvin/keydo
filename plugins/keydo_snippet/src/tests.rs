@@ -1,12 +1,11 @@
-use std::num::NonZeroU16;
-
-use keydo_core::indent::IndentStyle;
+use keydo_core::indent::IndentWidth;
+use keydo_core::indent::TabWidth;
 use keydo_stdx::range::Range;
 
 use super::*;
 
 fn spaces(width: u8) -> Indentation {
-    Indentation::new(IndentStyle::Spaces(width), NonZeroU16::new(4).unwrap())
+    Indentation::spaces(IndentWidth::new(width).unwrap()).with_tab_width(TabWidth::new(4).unwrap())
 }
 
 fn expanded(snippet: &str) -> Expansion {
@@ -126,7 +125,7 @@ fn line_breaks_take_the_buffers_ending_and_the_lines_indent() {
 #[test]
 fn a_snippets_own_indentation_takes_the_buffers_style() {
     let snippet = Snippet::parse("if $1 {\n\t$0\n}");
-    let tabs = Indentation::new(IndentStyle::Tabs, NonZeroU16::new(4).unwrap());
+    let tabs = Indentation::tabs(TabWidth::new(4).unwrap());
 
     assert_eq!(snippet.expand("\t", tabs, "\n", |_| Variable::Unknown).text, "if  {\n\t\t\n\t}");
     assert_eq!(

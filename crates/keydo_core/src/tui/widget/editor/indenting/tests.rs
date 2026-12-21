@@ -72,14 +72,17 @@ fn show(editor: &Editor) -> String {
 fn input(editor: &mut Editor, intent: TextIntent) {
     let edit = {
         let buffer = editor.document.buffer.read();
+        let config = EditorConfig::default();
         let view = EditorView {
             buffer: &buffer,
             selection: editor.document.selection(),
+            editor: &config,
+            languages: runtime().languages(),
             epoch: buffer.history.mutation_epoch(),
             mode: ModeId::new("test.insert"),
             replaces_selection: editor.replaces_selection(),
         };
-        view.edit(&intent, &EditorConfig::default(), runtime().languages())
+        view.edit(&intent)
     };
     if let Some(edit) = edit {
         assert!(editor.apply_input(&edit, runtime()), "the editor takes {intent:?}");
@@ -258,13 +261,8 @@ fn smart_tab_moves_every_cursor_when_any_follows_text() {
 }
 
 #[test]
-fn smart_tab_off_or_without_a_tree_inserts_a_tab() {
-    let off = EditorConfig { smart_tab: false, ..config() };
-    let Some(mut editor) = editor(Some("rust"), "fn a() { b|(); }\n") else { return };
-    editor.smart_tab(&off, runtime());
-    assert_eq!(show(&editor), "fn a() { b  |(); }\n");
-
-    let Some(mut editor) = self::editor(None, "ab|c\n") else { return };
+fn smart_tab_without_a_tree_inserts_a_tab() {
+    let Some(mut editor) = editor(None, "ab|c\n") else { return };
     editor.smart_tab(&config(), runtime());
     assert_eq!(show(&editor), "ab  |c\n");
 }
@@ -312,7 +310,7 @@ fn indent_uses_the_buffers_indentation() {
     assert_eq!(editor.document.buffer.read().rope.to_string(), "a\n\tb\n\tc\n");
 
     let Some(mut editor) = self::editor(None, "a\n  b\n    |c\n") else { return };
-    editor.document.buffer.write().set_indent_override(Some(IndentStyle::Spaces(2)));
+    editor.document.buffer.write().set_indent_override(Some(IndentStyle::spaces(2)));
     assert!(editor.unindent(1, &config(), runtime()));
     assert_eq!(editor.document.buffer.read().rope.to_string(), "a\n  b\n  c\n");
 }

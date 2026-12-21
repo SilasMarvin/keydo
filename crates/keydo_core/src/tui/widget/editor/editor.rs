@@ -225,7 +225,7 @@ impl Editor {
 
     /// The changes of the buffer's last revision while it is this editor's own to amend: made
     /// here, the newest, unsaved, and with the selection still where it left it.
-    pub fn own_last_edit(&self) -> Option<ChangeSet> {
+    pub(crate) fn own_last_edit(&self) -> Option<ChangeSet> {
         let buffer = self.document.buffer.read();
         buffer.amendable(self.window, self.document.selection()).map(|txn| txn.changes().clone())
     }
@@ -334,14 +334,17 @@ impl Focusable for Editor {
         let mode = ctx.mode();
         let outcome = {
             let buffer_guard = self.document.buffer.read();
+            let window = ctx.in_window();
             let view = EditorView {
                 buffer: &buffer_guard,
                 selection: self.document.selection(),
+                editor: &window.config().editor,
+                languages: window.runtime().languages(),
                 epoch: buffer_guard.history.mutation_epoch(),
                 mode,
                 replaces_selection: self.replaces_selection(),
             };
-            self.movement.handle_input(input, view, mode, ctx.in_window())
+            self.movement.handle_input(input, view, mode, window)
         };
         let Some(outcome) = outcome else { return };
 
@@ -556,9 +559,12 @@ mod tests {
         };
         let edit = {
             let buffer = editor.document.buffer.read();
+            let config = EditorConfig::default();
             let view = EditorView {
                 buffer: &buffer,
                 selection: editor.document.selection(),
+                editor: &config,
+                languages: test_runtime().languages(),
                 epoch: buffer.history.mutation_epoch(),
                 mode: ModeId::new("test.insert"),
                 replaces_selection: false,
@@ -578,14 +584,17 @@ mod tests {
     fn typed(editor: &Editor, intent: TextIntent) -> PreparedEdit {
         let buffer = editor.document.buffer.read();
         let selection = editor.document.selection();
+        let config = EditorConfig::default();
         let view = EditorView {
             buffer: &buffer,
             selection,
+            editor: &config,
+            languages: test_runtime().languages(),
             epoch: buffer.history.mutation_epoch(),
             mode: ModeId::new("test.insert"),
             replaces_selection: editor.replaces_selection(),
         };
-        let insert = view.insert_config(&EditorConfig::default());
+        let insert = view.insert_config();
         let txn = intent.to_transaction(&buffer.rope, selection, insert).expect("an edit");
         view.prepare(txn, &intent)
     }

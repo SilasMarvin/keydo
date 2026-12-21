@@ -48,11 +48,11 @@ impl EditorMovement for SimpleMovement {
         input: &TerminalInput,
         view: EditorView<'_>,
         _mode: ModeId,
-        ctx: Ctx<'_, InWindow>,
+        _ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome> {
         // Cursor movement is handled via bound actions; this only processes text input.
         let intent = self.mapper.map(input)?;
-        let edit = view.edit(&intent, &ctx.config().editor, ctx.runtime().languages())?;
+        let edit = view.edit(&intent)?;
         Some(MovementOutcome::Edit(edit))
     }
 

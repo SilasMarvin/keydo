@@ -116,9 +116,8 @@ impl Editor {
         }
     }
 
-    /// With [`EditorConfig::smart_tab`] on, a syntax tree, and text before some cursor on its
-    /// line, moves each cursor past the end of the syntax node it is in; otherwise
-    /// [`Self::insert_tab`].
+    /// With a syntax tree and text before some cursor on its line, moves each cursor past the end
+    /// of the syntax node it is in; otherwise [`Self::insert_tab`].
     pub fn smart_tab(&mut self, config: &EditorConfig, runtime: &GlobalRuntime) {
         let moved = {
             let buffer = self.document.buffer.read();
@@ -130,12 +129,12 @@ impl Editor {
                 text.slice(line_start..cursor).chars().any(|ch| !ch.is_whitespace())
             });
             let syntax = buffer.language().and_then(|state| state.syntax.as_ref());
-            syntax.filter(|_| config.smart_tab && after_text).map(|syntax| {
+            syntax.filter(|_| after_text).map(|syntax| {
                 // A cursor between two characters stands for the one after it.
                 let blocks = selection
                     .clone()
                     .transform(|range| Range::point(range.cursor(text)).min_width_1(text));
-                object::move_parent_node_end(
+                object::move_to_node_boundary(
                     syntax,
                     text,
                     blocks,
@@ -153,14 +152,14 @@ impl Editor {
 
     /// Moves every range past the end of the syntax node it is in, or to its start; extends
     /// instead with [`Movement::Extend`]. Without a syntax tree, nothing moves.
-    pub fn move_parent_node_end(&mut self, direction: Direction, movement: Movement) {
+    pub fn move_to_node_boundary(&mut self, direction: Direction, movement: Movement) {
         let moved = {
             let buffer = self.document.buffer.read();
             let Some(syntax) = buffer.language().and_then(|state| state.syntax.as_ref()) else {
                 return;
             };
             let selection = self.document.selection().clone();
-            object::move_parent_node_end(
+            object::move_to_node_boundary(
                 syntax,
                 buffer.rope.slice(..),
                 selection,

@@ -1,26 +1,24 @@
-use std::num::NonZeroU16;
-
 use ropey::Rope;
 use ropey::RopeSlice;
 
 use super::*;
 
-fn tab_width(width: u16) -> NonZeroU16 {
-    NonZeroU16::new(width).expect("not zero")
+fn tab_width(width: u8) -> TabWidth {
+    TabWidth::new(width).expect("1 to 16")
 }
 
-fn spaces(width: u8, tabs: u16) -> Indentation {
-    Indentation::new(IndentStyle::Spaces(width), tab_width(tabs))
+fn spaces(width: u8, tabs: u8) -> Indentation {
+    Indentation::new(IndentStyle::spaces(width), tab_width(tabs))
 }
 
 #[test]
-fn an_indent_unit_is_one_tab_or_up_to_sixteen_spaces() {
-    assert_eq!("\t".parse::<IndentStyle>().unwrap(), IndentStyle::Tabs);
-    assert_eq!("  ".parse::<IndentStyle>().unwrap(), IndentStyle::Spaces(2));
-    assert_eq!(" ".repeat(16).parse::<IndentStyle>().unwrap(), IndentStyle::Spaces(16));
-    for bad in ["", "\t\t", " \t", "x", &" ".repeat(17)] {
-        assert!(bad.parse::<IndentStyle>().is_err(), "{bad:?} is not an indent unit");
-    }
+fn widths_are_one_to_sixteen_columns() {
+    assert_eq!(IndentWidth::new(0), None);
+    assert_eq!(IndentWidth::new(17), None);
+    assert_eq!(TabWidth::new(0), None);
+    assert_eq!(TabWidth::new(17), None);
+    let widest = Indentation::spaces(IndentWidth::new(16).expect("1 to 16"));
+    assert_eq!(widest.unit().len(), widest.level_width());
 }
 
 #[test]
@@ -71,11 +69,11 @@ fn detect(text: &str) -> Option<IndentStyle> {
 
 #[test]
 fn detection_finds_the_step_most_lines_indent_by() {
-    assert_eq!(detect("a {\n  b {\n    c\n  }\n  d\n}\n"), Some(IndentStyle::Spaces(2)));
+    assert_eq!(detect("a {\n  b {\n    c\n  }\n  d\n}\n"), Some(IndentStyle::spaces(2)));
     assert_eq!(detect("a {\n\tb {\n\t\tc\n\t}\n}\n"), Some(IndentStyle::Tabs));
     assert_eq!(
         detect("fn a() {\n    b();\n\n    if c {\n        d();\n    }\n}\n"),
-        Some(IndentStyle::Spaces(4)),
+        Some(IndentStyle::spaces(4)),
         "blank lines don't reset the step"
     );
 }
@@ -90,33 +88,7 @@ fn detection_gives_up_without_a_clear_winner() {
 fn single_space_steps_count_for_half() {
     // Doc comment alignment steps by one space; it shouldn't outvote the code's two.
     let text = "/**\n * a\n */\n/**\n * b\n */\n/**\n * c\n */\nx {\n  y\n}\nz {\n  w\n}\n";
-    assert_eq!(detect(text), Some(IndentStyle::Spaces(2)));
-}
-
-#[test]
-fn every_source_outranks_the_ones_after_it() {
-    let editor = EditorConfig::default();
-    let language = LanguageIndent { tab_width: tab_width(2), unit: IndentStyle::Spaces(2) };
-    let mut sources = IndentSources::default();
-    assert_eq!(
-        sources.resolve(None, &editor),
-        Indentation::new(editor.indent_style, editor.tab_width)
-    );
-    assert_eq!(sources.resolve(Some(&language), &editor), spaces(2, 2));
-
-    sources.detected = Some(IndentStyle::Tabs);
-    assert_eq!(
-        sources.resolve(Some(&language), &editor),
-        Indentation::new(IndentStyle::Tabs, tab_width(2)),
-        "detection decides the style, not the tab width"
-    );
-
-    sources.editorconfig_style = Some(IndentStyle::Spaces(3));
-    sources.editorconfig_tab_width = Some(tab_width(8));
-    assert_eq!(sources.resolve(Some(&language), &editor), spaces(3, 8));
-
-    sources.manual = Some(IndentStyle::Spaces(1));
-    assert_eq!(sources.resolve(Some(&language), &editor), spaces(1, 8));
+    assert_eq!(detect(text), Some(IndentStyle::spaces(2)));
 }
 
 #[test]
@@ -222,7 +194,7 @@ mod with_grammars {
         // Indented two spaces a level, in a buffer that indents by four.
         let text = "fn a() {\n  if b {\n    c();\n  }\n}\n";
         let Some(mut buffer) = buffer("rust", text) else { return };
-        buffer.set_indent_override(Some(IndentStyle::Spaces(4)));
+        buffer.set_indent_override(Some(IndentStyle::spaces(4)));
         let end_of_if = "fn a() {\n  if b {".chars().count();
 
         let indent = |heuristic| context(&buffer, heuristic).indent_for_new_line(1, end_of_if, 1);

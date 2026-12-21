@@ -11,7 +11,6 @@
 //!
 //! Derived from Helix's `xtask indent-check`.
 
-use std::num::NonZeroU16;
 use std::path::Path;
 
 use keydo_stdx::rope::RopeSliceExt;
@@ -19,6 +18,7 @@ use ropey::Rope;
 use ropey::RopeSlice;
 
 use super::IndentContext;
+use super::TabWidth;
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
 use crate::syntax::Language;
@@ -94,8 +94,8 @@ impl Corpus<'_> {
             .build()
             .expect("a memory buffer builds");
         buffer.language().and_then(|state| state.syntax.as_ref())?;
-        let unit = self.languages.language(self.language).config().indent.map(|indent| indent.unit);
-        buffer.set_indent_override(unit);
+        let indent = self.languages.language(self.language).config().indent;
+        buffer.set_indent_override(Some(indent.over(self.editor.indentation).style()));
         Some(buffer)
     }
 
@@ -122,10 +122,9 @@ fn check_file(languages: &LanguageRegistry, path: &Path) -> Option<Tally> {
         .unwrap_or_else(|| panic!("{file}: no language named '{stem}'"));
     let config = languages.language(language).config();
     let comment_tokens = config.comment_tokens.clone();
-    let editor = EditorConfig {
-        tab_width: NonZeroU16::new(TAB_WIDTH as u16).expect("not zero"),
-        ..EditorConfig::default()
-    };
+    let tab_width = TabWidth::new(TAB_WIDTH as u8).expect("1 to 16");
+    let indentation = EditorConfig::default().indentation.with_tab_width(tab_width);
+    let editor = EditorConfig { indentation, ..EditorConfig::default() };
     let corpus = Corpus { languages, language, editor };
 
     let mut source = String::new();

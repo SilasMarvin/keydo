@@ -1,9 +1,7 @@
-use std::num::NonZeroU16;
-
 use regex_cursor::engines::meta;
 use serde::Deserialize;
 
-use crate::indent::IndentStyle;
+use crate::indent::IndentLayer;
 use crate::syntax::EditorConfigOverride;
 
 fn deserialize_regex<'de, D>(deserializer: D) -> Result<Option<meta::Regex>, D::Error>
@@ -40,34 +38,14 @@ pub struct LanguageConfiguration {
     #[serde(default)]
     pub editor: EditorConfigOverride,
 
-    /// How the language indents when the file's `.editorconfig` and text say nothing.
+    /// How the language indents, part by part, where the file's `.editorconfig` and text say
+    /// nothing: `indent = { style = "spaces", width = 2, tab_width = 2 }`, every key optional.
     #[serde(default)]
-    pub indent: Option<LanguageIndent>,
+    pub(crate) indent: IndentLayer,
 
     /// Tokens that start a line comment.
     #[serde(default)]
     pub comment_tokens: Vec<String>,
-
-    /// Delimiters of a block comment.
-    #[serde(default)]
-    pub block_comment_tokens: Vec<BlockCommentToken>,
-}
-
-/// A language's `indent = { tab_width = 4, unit = "    " }`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[non_exhaustive]
-pub struct LanguageIndent {
-    pub tab_width: NonZeroU16,
-    /// One level: a tab, or 1 to 16 spaces.
-    pub unit: IndentStyle,
-}
-
-/// A block comment's `{ start = "/*", end = "*/" }`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[non_exhaustive]
-pub struct BlockCommentToken {
-    pub start: String,
-    pub end: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -80,6 +58,9 @@ pub enum FileType {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indent::IndentWidth;
+    use crate::indent::Indentation;
+    use crate::indent::TabWidth;
 
     #[test]
     fn the_built_in_languages_file_deserializes() {
@@ -97,25 +78,27 @@ mod tests {
     fn the_built_in_languages_say_how_they_indent() {
         let config: Configuration =
             keydo_loader::config::default_lang_config().try_into().expect("valid");
+        let editor = Indentation::tabs(TabWidth::new(8).expect("1 to 16"));
         let indent = |name: &str| {
             let language = config.language.iter().find(|language| language.name == name);
-            language.and_then(|language| language.indent).map(|indent| indent.unit)
+            language.map(|language| language.indent.over(editor))
         };
-        assert_eq!(indent("rust"), Some(IndentStyle::Spaces(4)));
-        assert_eq!(indent("python"), Some(IndentStyle::Spaces(4)));
-        assert_eq!(indent("markdown"), Some(IndentStyle::Spaces(2)));
-        assert_eq!(indent("lean"), Some(IndentStyle::Spaces(2)));
+        let spaces = |width| Some(Indentation::spaces(IndentWidth::new(width).expect("1 to 16")));
+        assert_eq!(indent("rust"), spaces(4));
+        assert_eq!(indent("python"), spaces(4));
+        assert_eq!(indent("markdown"), spaces(2));
+        assert_eq!(indent("lean"), spaces(2));
     }
 
     #[test]
-    fn an_indent_unit_that_is_not_one_level_is_an_error() {
+    fn an_indent_with_an_unknown_key_is_an_error() {
         let value: toml::Value = toml::from_str(
             "[[language]]\nname = \"x\"\nscope = \"source.x\"\n\
-             indent = { tab_width = 4, unit = \"\\t \" }\n",
+             indent = { tab_width = 4, unit = \"    \" }\n",
         )
         .expect("valid toml");
         let config: Result<Configuration, _> = value.try_into();
-        assert!(config.is_err(), "a tab then a space is not an indent unit");
+        assert!(config.is_err(), "`unit` is not how keydo spells an indent");
     }
 
     #[test]

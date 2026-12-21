@@ -360,7 +360,6 @@ impl<'a> TextRenderer<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
 
     use ratatui::buffer::Buffer as RBuffer;
     use ratatui::layout::Rect;
@@ -368,10 +367,10 @@ mod tests {
     use ratatui::style::Style;
 
     use super::*;
-    use crate::indent::IndentStyle;
+    use crate::indent::IndentWidth;
 
     fn indentation() -> Indentation {
-        Indentation::new(IndentStyle::Spaces(4), NonZeroU16::new(4).unwrap())
+        Indentation::spaces(IndentWidth::new(4).unwrap())
     }
 
     #[test]

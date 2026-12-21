@@ -515,11 +515,10 @@ impl<'t> Iterator for DocumentFormatter<'t> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
 
     use crate::config::EditorConfig;
-    use crate::indent::IndentStyle;
     use crate::indent::Indentation;
+    use crate::indent::TabWidth;
     use crate::syntax::EditorConfigOverride;
     use crate::syntax::SoftWrapConfigOverride;
     use crate::tui::widget::document::formatter::DocumentFormatter;
@@ -667,7 +666,7 @@ mod tests {
     #[test]
     fn from_config_applies_language_overrides() {
         let config = EditorConfig::default();
-        let indentation = Indentation::new(IndentStyle::Tabs, NonZeroU16::new(2).unwrap());
+        let indentation = Indentation::tabs(TabWidth::new(2).unwrap());
         let fmt = TextFormat::from_config(&config, None, indentation, 80);
         assert!(!fmt.soft_wrap);
         assert_eq!(fmt.tab_width, 2, "tabs are drawn as wide as the buffer's indentation says");

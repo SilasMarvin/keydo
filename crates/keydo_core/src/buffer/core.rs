@@ -446,14 +446,19 @@ impl Buffer {
     /// How the buffer is indented: its manual override, then its `.editorconfig`, then what its
     /// text uses, then its language's `indent`, then `editor`'s.
     pub fn indentation(&self, editor: &EditorConfig) -> Indentation {
-        let language = self.language.as_ref().and_then(|state| state.config.indent.as_ref());
-        self.indent.resolve(language, editor)
+        let language = self.language.as_ref().map(|state| state.config.indent).unwrap_or_default();
+        self.indent.resolve(language, editor.indentation)
     }
 
     /// Makes `style` the buffer's indent style over every other source, across reloads, until
     /// set back to `None`.
     pub fn set_indent_override(&mut self, style: Option<IndentStyle>) {
         self.indent.manual = style;
+    }
+
+    /// The indent style set with [`Self::set_indent_override`], if any.
+    pub fn indent_override(&self) -> Option<IndentStyle> {
+        self.indent.manual
     }
 
     pub fn history(&self) -> &History {
@@ -1459,9 +1464,11 @@ mod tests {
             .build()
             .expect("build");
 
-        let editor = EditorConfig { indent_style: IndentStyle::Tabs, ..EditorConfig::default() };
+        let tabs =
+            crate::indent::Indentation::tabs(crate::indent::TabWidth::new(8).expect("1 to 16"));
+        let editor = EditorConfig { indentation: tabs, ..EditorConfig::default() };
         let indentation = buffer.indentation(&editor);
-        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::Spaces(4), 4));
+        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::spaces(4), 4));
     }
 
     #[test]
@@ -1473,20 +1480,20 @@ mod tests {
         buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
 
         let indentation = buffer.indentation(&EditorConfig::default());
-        assert_eq!(indentation.style(), IndentStyle::Spaces(2));
+        assert_eq!(indentation.style(), IndentStyle::spaces(2));
     }
 
     #[test]
     fn a_manual_indent_style_survives_a_reload() {
         let file = rust_file("fn a() {\n\tb();\n}\n");
         let mut buffer = Buffer::builder().from_file(file.path().into()).build().expect("build");
-        buffer.set_indent_override(Some(IndentStyle::Spaces(3)));
+        buffer.set_indent_override(Some(IndentStyle::spaces(3)));
         std::fs::write(file.path(), "fn a() {\n\tc();\n}\n").expect("change it on disk");
 
         buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
 
         let editor = EditorConfig::default();
-        assert_eq!(buffer.indentation(&editor).style(), IndentStyle::Spaces(3));
+        assert_eq!(buffer.indentation(&editor).style(), IndentStyle::spaces(3));
         buffer.set_indent_override(None);
         assert_eq!(buffer.indentation(&editor).style(), IndentStyle::Tabs, "back to the file's");
     }
@@ -1505,12 +1512,30 @@ mod tests {
         let mut buffer = Buffer::builder().from_file(path.clone()).build().expect("build");
         let editor = EditorConfig::default();
         let indentation = buffer.indentation(&editor);
-        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::Spaces(2), 2));
+        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::spaces(2), 2));
         assert_eq!(buffer.line_ending(), crate::line_ending::LineEnding::Crlf);
 
         std::fs::write(dir.path().join(".editorconfig"), "root = true\n").expect("write");
         std::fs::write(&path, "fn a() {\n\tc();\n}\n").expect("write");
         buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
         assert_eq!(buffer.indentation(&editor).style(), IndentStyle::Tabs, "read again on reload");
+    }
+
+    #[test]
+    fn editorconfig_spaces_without_a_size_keep_the_language_width() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true\n[*]\nindent_style = space\n",
+        )
+        .expect("write");
+        let path = dir.path().join("notes.md");
+        std::fs::write(&path, "# Notes\n").expect("write");
+        let languages = built_in_languages();
+        let buffer =
+            Buffer::builder().from_file(path).with_languages(&languages).build().expect("build");
+
+        let indentation = buffer.indentation(&EditorConfig::default());
+        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::spaces(2), 2));
     }
 }

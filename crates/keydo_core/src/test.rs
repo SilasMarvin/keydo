@@ -768,12 +768,13 @@ pub mod runtime {
                 let view = EditorView {
                     buffer: &buffer,
                     selection,
+                    editor: &configured.config.editor,
+                    languages: configured.runtime.languages(),
                     epoch: buffer.history.mutation_epoch(),
                     mode,
                     replaces_selection: editor.replaces_selection(),
                 };
-                let config = &configured.config.editor;
-                let Some(edit) = view.edit(&intent, config, configured.runtime.languages()) else {
+                let Some(edit) = view.edit(&intent) else {
                     return;
                 };
                 edit
