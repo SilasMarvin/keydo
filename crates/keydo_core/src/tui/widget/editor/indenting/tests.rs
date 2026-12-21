@@ -1,0 +1,328 @@
+use std::sync::Arc;
+use std::sync::OnceLock;
+
+use ropey::Rope;
+use smallvec::SmallVec;
+
+use super::*;
+use crate::buffer::core::Buffer;
+use crate::buffer::shared::SharedBuffer;
+use crate::indent::IndentStyle;
+use crate::input::TextIntent;
+use crate::mode::ModeId;
+use crate::tui::widget::editor::NoopEditorMovementFactory;
+use crate::tui::widget::editor::movement::EditorMovementFactory;
+use crate::tui::widget::editor::movement::EditorView;
+
+const WINDOW: crate::window::WindowId = 3;
+
+fn runtime() -> &'static GlobalRuntime {
+    static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
+    RUNTIME.get_or_init(GlobalRuntime::from_source_tree)
+}
+
+/// An editor over `text`, cursors written `|`, in `language`; `None`, after saying so, when the
+/// language's grammar isn't built.
+fn editor(language: Option<&str>, text: &str) -> Option<Editor> {
+    let mut plain = String::new();
+    let mut ranges: SmallVec<[Range; 1]> = SmallVec::new();
+    for ch in text.chars() {
+        match ch {
+            '|' => ranges.push(Range::point(plain.chars().count())),
+            ch => plain.push(ch),
+        }
+    }
+    let languages = runtime().languages();
+    let mut builder = Buffer::builder().from_rope("indenting", Rope::from(plain.as_str()));
+    if let Some(language) = language {
+        let id = languages.language_for_name(language).expect("a built-in language");
+        builder = builder.with_language(id).with_languages(languages);
+    }
+    let buffer = builder.build().expect("a memory buffer builds");
+    if language.is_some() && buffer.language().and_then(|state| state.syntax.as_ref()).is_none() {
+        eprintln!("skipping: the grammar isn't built; `kdc --setup` builds it");
+        return None;
+    }
+    let mut editor = Editor::new(
+        SharedBuffer::new(buffer),
+        NoopEditorMovementFactory.create(),
+        Arc::default(),
+        WINDOW,
+    );
+    if !ranges.is_empty() {
+        editor.set_selection(Selection::new(ranges, 0));
+    }
+    Some(editor)
+}
+
+/// The editor's text with a `|` at each range's head.
+fn show(editor: &Editor) -> String {
+    let buffer = editor.document.buffer.read();
+    let mut text = buffer.rope.to_string();
+    let mut heads: Vec<usize> =
+        editor.document.selection().iter().map(|range| range.head).collect();
+    heads.sort_unstable();
+    for head in heads.into_iter().rev() {
+        text.insert(buffer.rope.char_to_byte(head), '|');
+    }
+    text
+}
+
+/// Hands the editor `intent` the way an insert-mode movement does.
+fn input(editor: &mut Editor, intent: TextIntent) {
+    let edit = {
+        let buffer = editor.document.buffer.read();
+        let view = EditorView {
+            buffer: &buffer,
+            selection: editor.document.selection(),
+            epoch: buffer.history.mutation_epoch(),
+            mode: ModeId::new("test.insert"),
+            replaces_selection: editor.replaces_selection(),
+        };
+        view.edit(&intent, &EditorConfig::default(), runtime().languages())
+    };
+    if let Some(edit) = edit {
+        assert!(editor.apply_input(&edit, runtime()), "the editor takes {intent:?}");
+    }
+}
+
+fn revision(editor: &Editor) -> crate::history::RevisionId {
+    editor.document.buffer.read().history.current_revision()
+}
+
+fn config() -> EditorConfig {
+    EditorConfig::default()
+}
+
+#[test]
+fn enter_indents_the_new_line_in_one_undo_step() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|}\n") else { return };
+    let before = revision(&editor);
+
+    input(&mut editor, TextIntent::Enter);
+    assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
+
+    assert!(editor.undo(runtime()));
+    assert_eq!(show(&editor), "fn a() {|}\n");
+    assert_eq!(revision(&editor), before, "newline and indentation were one revision");
+}
+
+#[test]
+fn enter_uses_the_buffers_line_ending() {
+    let Some(mut editor) = editor(None, "a|\r\nb\r\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    assert_eq!(show(&editor), "a\r\n|\r\nb\r\n");
+}
+
+#[test]
+fn tab_and_backspace_step_by_the_buffers_indentation() {
+    let Some(mut editor) = editor(None, "a\n  b\n|\n") else { return };
+    input(&mut editor, TextIntent::Tab);
+    assert_eq!(show(&editor), "a\n  b\n  |\n", "the buffer indents by two");
+    input(&mut editor, TextIntent::Tab);
+    input(&mut editor, TextIntent::Backspace);
+    assert_eq!(show(&editor), "a\n  b\n  |\n");
+}
+
+#[test]
+fn leaving_an_untouched_opened_line_empties_it_without_an_undo_step() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() |{\n}\n") else { return };
+    let before = revision(&editor);
+
+    editor.open_line_below(1, &config(), runtime());
+    assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
+    let opened = revision(&editor);
+    assert!(editor.restore_indent(runtime()));
+    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
+    assert_eq!(revision(&editor), opened, "the opened line's own revision");
+
+    assert!(editor.undo(runtime()));
+    assert_eq!(show(&editor), "fn a() |{\n}\n");
+    assert_eq!(revision(&editor), before, "one undo takes back the line and its emptying");
+    assert!(editor.redo(runtime()));
+    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
+}
+
+#[test]
+fn leaving_an_untouched_entered_line_empties_it() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    assert!(editor.restore_indent(runtime()));
+    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
+}
+
+#[test]
+fn an_opened_line_at_the_end_of_the_buffer_is_emptied_too() {
+    let Some(mut editor) = editor(Some("python"), "def f():\n    |y = 1") else { return };
+    editor.open_line_below(1, &config(), runtime());
+    assert!(editor.restore_indent(runtime()));
+    assert_eq!(show(&editor), "def f():\n    y = 1\n|");
+}
+
+#[test]
+fn a_line_typed_on_or_moved_off_keeps_its_indentation() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() |{\n}\n") else { return };
+    editor.open_line_below(1, &config(), runtime());
+    input(&mut editor, TextIntent::Insert("x".into()));
+    input(&mut editor, TextIntent::Backspace);
+    assert!(!editor.restore_indent(runtime()), "the last edit is the backspace");
+    assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
+
+    let Some(mut editor) = self::editor(Some("rust"), "fn a() |{\n}\n") else { return };
+    editor.open_line_below(1, &config(), runtime());
+    editor.set_selection(Selection::point(0));
+    assert!(!editor.restore_indent(runtime()), "the cursor left the line");
+}
+
+#[test]
+fn restoring_indent_at_many_cursors_changes_nothing() {
+    let Some(mut editor) = editor(None, "  f|oo\na b|ar\n") else { return };
+    editor.open_line_below(1, &config(), runtime());
+    let opened = show(&editor);
+    assert!(!editor.restore_indent(runtime()));
+    assert_eq!(show(&editor), opened);
+}
+
+#[test]
+fn an_edit_no_window_made_is_not_amended() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() |{\n}\n") else { return };
+    editor.open_line_below(1, &config(), runtime());
+    let change = {
+        let mut buffer = editor.document.buffer.write();
+        let epoch = buffer.history.mutation_epoch();
+        let change = Transaction::change(&buffer.rope, [(0, 0, Some("x".into()))].into_iter());
+        buffer.apply(change.changes(), epoch, runtime().languages()).expect("applies");
+        change
+    };
+    editor.follow(change.changes());
+
+    assert!(editor.own_last_edit().is_none());
+    let txn = {
+        let buffer = editor.document.buffer.read();
+        Transaction::change(&buffer.rope, [(0, 1, None)].into_iter())
+    };
+    assert!(!editor.amend_last_edit(txn, runtime()));
+    assert!(!editor.restore_indent(runtime()));
+}
+
+#[test]
+fn changing_whole_lines_opens_an_indented_line_in_their_place() {
+    let Some(mut editor) = editor(Some("rust"), "fn main() {}\n// a comment\n") else { return };
+    editor.set_selection(Selection::single(0, "fn main() {}\n".len()));
+    let before = revision(&editor);
+
+    editor.change_selection(&config(), runtime());
+    assert_eq!(show(&editor), "|\n// a comment\n", "the comment is not continued");
+
+    assert!(editor.undo(runtime()));
+    assert_eq!(revision(&editor), before, "one undo takes back the change");
+    assert_eq!(editor.document.buffer.read().rope.to_string(), "fn main() {}\n// a comment\n");
+}
+
+#[test]
+fn changing_part_of_a_line_only_deletes() {
+    let Some(mut editor) = editor(None, "hello world\n") else { return };
+    editor.set_selection(Selection::single(0, 6));
+    editor.change_selection(&config(), runtime());
+    assert_eq!(show(&editor), "|world\n");
+}
+
+#[test]
+fn smart_tab_moves_past_the_node_after_text() {
+    let text = "fn foo() {\n    let result = if true {\n        \"yes\"\n    } else {\n        \"no|\"\n    }\n}\n";
+    let Some(mut editor) = editor(Some("rust"), text) else { return };
+    editor.smart_tab(&config(), runtime());
+    let moved = "fn foo() {\n    let result = if true {\n        \"yes\"\n    } else {\n        \"no\"|\n    }\n}\n";
+    assert_eq!(show(&editor), moved);
+    editor.smart_tab(&config(), runtime());
+    let again = "fn foo() {\n    let result = if true {\n        \"yes\"\n    } else {\n        \"no\"\n    }|\n}\n";
+    assert_eq!(show(&editor), again);
+}
+
+#[test]
+fn smart_tab_indents_after_only_whitespace() {
+    let text = "fn foo() {\n    let result = if true {\n        \"yes\"\n    } else {\n        |\"no\"\n    }\n}\n";
+    let Some(mut editor) = editor(Some("rust"), text) else { return };
+    editor.smart_tab(&config(), runtime());
+    let indented = "fn foo() {\n    let result = if true {\n        \"yes\"\n    } else {\n            |\"no\"\n    }\n}\n";
+    assert_eq!(show(&editor), indented);
+}
+
+#[test]
+fn smart_tab_moves_every_cursor_when_any_follows_text() {
+    let text = "fn foo() {\n    let result = if true {\n        |\"yes\"\n    } else {\n        \"no|\"\n    }\n}\n";
+    let Some(mut editor) = editor(Some("rust"), text) else { return };
+    editor.smart_tab(&config(), runtime());
+    let moved = "fn foo() {\n    let result = if true {\n        \"yes\"|\n    } else {\n        \"no\"|\n    }\n}\n";
+    assert_eq!(show(&editor), moved);
+}
+
+#[test]
+fn smart_tab_off_or_without_a_tree_inserts_a_tab() {
+    let off = EditorConfig { smart_tab: false, ..config() };
+    let Some(mut editor) = editor(Some("rust"), "fn a() { b|(); }\n") else { return };
+    editor.smart_tab(&off, runtime());
+    assert_eq!(show(&editor), "fn a() { b  |(); }\n");
+
+    let Some(mut editor) = self::editor(None, "ab|c\n") else { return };
+    editor.smart_tab(&config(), runtime());
+    assert_eq!(show(&editor), "ab  |c\n");
+}
+
+#[test]
+fn insert_with_indent_moves_to_the_line_edge_or_indents() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {\n|\n    b|();\n}\n") else { return };
+    editor.insert_with_indent(LineEdge::Start, &config(), runtime());
+    assert_eq!(show(&editor), "fn a() {\n    |\n    |b();\n}\n");
+
+    let Some(mut editor) = self::editor(None, "  a|b\n") else { return };
+    editor.insert_with_indent(LineEdge::End, &config(), runtime());
+    assert_eq!(show(&editor), "  ab|\n", "nothing to indent, only a move");
+}
+
+#[test]
+fn reindent_selection_fixes_the_lines_it_touches() {
+    let messy = "fn foo() {\nlet x = 1;\n      if x > 0 {\n   x + 1\n} else {\n            x - 1\n   }\n}\n";
+    let Some(mut editor) = editor(Some("rust"), messy) else { return };
+    let end = editor.document.buffer.read().rope.len_chars();
+    editor.set_selection(Selection::single(0, end));
+    assert!(editor.reindent_selection(&config(), runtime()));
+    assert_eq!(
+        editor.document.buffer.read().rope.to_string(),
+        "fn foo() {\n    let x = 1;\n    if x > 0 {\n        x + 1\n    } else {\n        x - 1\n    }\n}\n"
+    );
+    assert!(!editor.reindent_selection(&config(), runtime()), "nothing left to fix");
+
+    let Some(mut editor) = self::editor(Some("rust"), "fn foo() {\nlet |x = 1;\nlet y = 2;\n}\n")
+    else {
+        return;
+    };
+    assert!(editor.reindent_selection(&config(), runtime()));
+    assert_eq!(
+        editor.document.buffer.read().rope.to_string(),
+        "fn foo() {\n    let x = 1;\nlet y = 2;\n}\n",
+        "only the cursor's line"
+    );
+}
+
+#[test]
+fn indent_uses_the_buffers_indentation() {
+    let Some(mut editor) = editor(None, "a\n\tb\n|c\n") else { return };
+    assert!(editor.indent(1, &config(), runtime()));
+    assert_eq!(editor.document.buffer.read().rope.to_string(), "a\n\tb\n\tc\n");
+
+    let Some(mut editor) = self::editor(None, "a\n  b\n    |c\n") else { return };
+    editor.document.buffer.write().set_indent_override(Some(IndentStyle::Spaces(2)));
+    assert!(editor.unindent(1, &config(), runtime()));
+    assert_eq!(editor.document.buffer.read().rope.to_string(), "a\n  b\n  c\n");
+}
+
+#[test]
+fn join_selections_is_one_undo_step() {
+    let Some(mut editor) = editor(Some("rust"), "/// |abc\n/// def\n") else { return };
+    let before = revision(&editor);
+    assert!(editor.join_selections(1, false, &config(), runtime()));
+    assert_eq!(show(&editor), "/// |abc def\n");
+    assert!(editor.undo(runtime()));
+    assert_eq!(revision(&editor), before);
+}

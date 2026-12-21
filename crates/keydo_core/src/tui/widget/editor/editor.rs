@@ -223,6 +223,33 @@ impl Editor {
         true
     }
 
+    /// The changes of the buffer's last revision while it is this editor's own to amend: made
+    /// here, the newest, unsaved, and with the selection still where it left it.
+    pub fn own_last_edit(&self) -> Option<ChangeSet> {
+        let buffer = self.document.buffer.read();
+        buffer.amendable(self.window, self.document.selection()).map(|txn| txn.changes().clone())
+    }
+
+    /// Applies `txn` as part of this editor's last edit, so one undo takes back both. `false`,
+    /// with nothing changed, unless [`Self::own_last_edit`] has an edit, or when `txn` is empty
+    /// or does not fit.
+    pub fn amend_last_edit(&mut self, txn: Transaction, runtime: &GlobalRuntime) -> bool {
+        let window = self.window;
+        let (mut buffer, selection) = self.document.buffer_and_selection_mut();
+        let epoch = buffer.history.mutation_epoch();
+        let after =
+            txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
+        let selections = RevisionSelections { window, before: selection.clone(), after };
+        let after = selections.after.clone();
+        if buffer.amend(&txn, epoch, selections, runtime.languages()).is_err() {
+            return false;
+        }
+        *selection = after;
+        self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
+        self.coalesce_state = None;
+        true
+    }
+
     /// Undo the most recent edit. Returns `false` at the history root.
     pub fn undo(&mut self, runtime: &GlobalRuntime) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
@@ -308,9 +335,8 @@ impl Focusable for Editor {
         let outcome = {
             let buffer_guard = self.document.buffer.read();
             let view = EditorView {
-                rope: &buffer_guard.rope,
+                buffer: &buffer_guard,
                 selection: self.document.selection(),
-                line_ending: buffer_guard.line_ending,
                 epoch: buffer_guard.history.mutation_epoch(),
                 mode,
                 replaces_selection: self.replaces_selection(),
@@ -531,9 +557,8 @@ mod tests {
         let edit = {
             let buffer = editor.document.buffer.read();
             let view = EditorView {
-                rope: &buffer.rope,
+                buffer: &buffer,
                 selection: editor.document.selection(),
-                line_ending: buffer.line_ending,
                 epoch: buffer.history.mutation_epoch(),
                 mode: ModeId::new("test.insert"),
                 replaces_selection: false,
@@ -554,9 +579,8 @@ mod tests {
         let buffer = editor.document.buffer.read();
         let selection = editor.document.selection();
         let view = EditorView {
-            rope: &buffer.rope,
+            buffer: &buffer,
             selection,
-            line_ending: buffer.line_ending,
             epoch: buffer.history.mutation_epoch(),
             mode: ModeId::new("test.insert"),
             replaces_selection: editor.replaces_selection(),

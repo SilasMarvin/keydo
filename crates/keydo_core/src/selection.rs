@@ -606,6 +606,20 @@ impl Selection {
     }
 
     #[inline(always)]
+    /// Whether every range spans whole lines, from a line's start through a line ending, and
+    /// more than one line boundary.
+    pub fn is_linewise(&self, text: RopeSlice) -> bool {
+        self.ranges.iter().all(|range| {
+            if range.slice(text).len_lines() < 2 {
+                return false;
+            }
+            let (start_line, end_line) = range.line_range(text);
+            let start = text.line_to_char(start_line);
+            let end = text.line_to_char((end_line + 1).min(text.len_lines()));
+            start == range.from() && end == range.to()
+        })
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, Range> {
         self.ranges.iter()
     }

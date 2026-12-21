@@ -154,6 +154,11 @@ impl Syntax {
         self.inner.descendant_for_byte_range(byte_range.start as u32, byte_range.end as u32)
     }
 
+    /// The smallest named node whose span covers `start..end`.
+    pub(crate) fn named_descendant_for_byte_range(&self, start: u32, end: u32) -> Option<Node<'_>> {
+        self.inner.named_descendant_for_byte_range(start, end)
+    }
+
     pub(crate) fn root_layer(&self) -> Layer {
         self.inner.root()
     }

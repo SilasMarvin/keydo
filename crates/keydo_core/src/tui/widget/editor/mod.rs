@@ -2,6 +2,7 @@ pub mod builtin_movements;
 #[allow(clippy::module_inception)]
 mod editor;
 pub mod events;
+mod indenting;
 pub mod movement;
 #[cfg(test)]
 mod screen_tests;

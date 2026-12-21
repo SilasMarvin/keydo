@@ -49,6 +49,11 @@ pub struct EditorConfig {
     pub tab_width: NonZeroU16,
     /// How a new line's indentation is computed.
     pub indent_heuristic: IndentHeuristic,
+    /// Enter and opening a line below or above a line comment start the new line with its token.
+    pub continue_comments: bool,
+    /// Tab after text on the line moves past the syntax node the cursor is in, rather than
+    /// indenting.
+    pub smart_tab: bool,
     /// Indent guides
     pub indent_guides: IndentGuidesConfig,
 }
@@ -63,6 +68,8 @@ impl Default for EditorConfig {
             indent_style: IndentStyle::Spaces(4),
             tab_width: NonZeroU16::new(4).expect("4 is not zero"),
             indent_heuristic: IndentHeuristic::default(),
+            continue_comments: true,
+            smart_tab: true,
             indent_guides: IndentGuidesConfig::default(),
         }
     }

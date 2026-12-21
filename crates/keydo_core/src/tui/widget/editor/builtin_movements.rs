@@ -17,6 +17,7 @@ use crate::config::EditorConfig;
 use crate::context::Ctx;
 use crate::context::InWindow;
 use crate::graphemes::nth_next_grapheme_boundary;
+use crate::indent::Open;
 use crate::line_ending;
 use crate::mode::ModeId;
 use crate::movement;
@@ -779,38 +780,26 @@ impl Editor {
         self.apply_prepared_edit(&edit, runtime)
     }
 
-    /// Insert a new blank line below each cursor's line and move the cursor
-    /// onto it.
-    pub fn open_line_below(&mut self, runtime: &GlobalRuntime) {
-        self.open_line(runtime, OpenLine::Below, true);
-    }
-
-    /// Insert a new blank line above each cursor's line and move the cursor
-    /// onto it.
-    pub fn open_line_above(&mut self, runtime: &GlobalRuntime) {
-        self.open_line(runtime, OpenLine::Above, true);
-    }
-
     /// Insert a blank line below each cursor's line without moving the
     /// cursor.
     pub fn insert_newline_below(&mut self, runtime: &GlobalRuntime) {
-        self.open_line(runtime, OpenLine::Below, false);
+        self.add_blank_lines(runtime, Open::Below);
     }
 
     /// Insert a blank line above each cursor's line without moving the
     /// cursor.
     pub fn insert_newline_above(&mut self, runtime: &GlobalRuntime) {
-        self.open_line(runtime, OpenLine::Above, false);
+        self.add_blank_lines(runtime, Open::Above);
     }
 
-    /// Indent every line touched by the selection by `count` levels. Blank
+    /// Indent every line touched by the selection by `count` of the buffer's levels. Blank
     /// lines are skipped. The selection's column positions shift by the
     /// inserted width on each affected line.
     pub fn indent(&mut self, count: u16, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
         self.indent_inner(count, config, runtime, false)
     }
 
-    /// Remove up to `count` indent levels of leading whitespace from every
+    /// Remove up to `count` of the buffer's indent levels of leading whitespace from every
     /// line touched by the selection. Blank lines and lines with no
     /// leading whitespace are skipped.
     pub fn unindent(&mut self, count: u16, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
@@ -825,10 +814,11 @@ impl Editor {
         unindent: bool,
     ) -> bool {
         let count = count.max(1) as usize;
-        let tab_width = usize::from(config.tab_width.get());
-        let level_width = config.indent_style.indent_width(tab_width) as u16;
         let (changes, any_change) = {
             let buffer_guard = self.document.buffer.read();
+            let indentation = buffer_guard.indentation(config);
+            let tab_width = indentation.tab_width();
+            let level_width = indentation.level_width() as u16;
             let slice = buffer_guard.rope.slice(..);
             let selection = self.document.selection();
             let mut changes: Vec<Change> = Vec::new();
@@ -861,7 +851,7 @@ impl Editor {
                         let Some(unit) = crate::movement::indent::indent_unit(
                             slice,
                             line,
-                            config.indent_style,
+                            indentation.style(),
                             count,
                         ) else {
                             continue;
@@ -888,54 +878,28 @@ impl Editor {
         self.apply_prepared_edit(&edit, runtime)
     }
 
-    fn open_line(&mut self, runtime: &GlobalRuntime, position: OpenLine, move_cursor: bool) {
+    /// A blank line on the `open` side of each cursor's line, one per range, the selection kept.
+    fn add_blank_lines(&mut self, runtime: &GlobalRuntime, open: Open) {
         let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
-            let line_ending_str = buffer_guard.line_ending.as_str();
-            let line_ending_len = line_ending_str.chars().count();
-
-            let mut changes: Vec<Change> = Vec::with_capacity(self.document.selection().len());
-            let mut heads: SmallVec<[Range; 1]> = SmallVec::new();
-            let mut offset = 0;
-            for range in self.document.selection().iter() {
-                let line = range.cursor_line(slice);
-                let insert_at = match position {
-                    OpenLine::Below => line_ending::line_end_char_index(&slice, line),
-                    OpenLine::Above => slice.line_to_char(line),
-                };
-
-                if move_cursor {
-                    let head = match position {
-                        // Below: the cursor lands at the start of the new line,
-                        // just after the inserted line ending.
-                        OpenLine::Below => insert_at + offset + line_ending_len,
-                        // Above: the new blank line occupies the insert position.
-                        OpenLine::Above => insert_at + offset,
+            let line_ending = Tendril::from(buffer_guard.line_ending.as_str());
+            let txn = Transaction::change_by_selection(
+                &buffer_guard.rope,
+                self.document.selection(),
+                |range| {
+                    let line = range.cursor_line(slice);
+                    let at = match open {
+                        Open::Below => line_ending::line_end_char_index(&slice, line),
+                        Open::Above => slice.line_to_char(line),
                     };
-                    heads.push(Range::point(head));
-                }
-
-                // One change per selection range.
-                changes.push((insert_at, insert_at, Some(Tendril::from(line_ending_str))));
-                offset += line_ending_len;
-            }
-
-            let mut txn = Transaction::change(&buffer_guard.rope, changes.into_iter());
-            if move_cursor {
-                let primary_index = self.document.selection().primary_index().min(heads.len() - 1);
-                txn = txn.with_selection(Selection::new(heads, primary_index));
-            }
+                    (at, at, Some(line_ending.clone()))
+                },
+            );
             PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
         };
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
-}
-
-#[derive(Copy, Clone)]
-enum OpenLine {
-    Below,
-    Above,
 }
 
 #[cfg(test)]
@@ -1357,7 +1321,7 @@ mod test {
         editor.set_selection(Selection::point(2)); // middle of "hello"
         let runtime = test_runtime();
 
-        editor.open_line_below(runtime);
+        editor.open_line_below(1, &EditorConfig::default(), runtime);
 
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
@@ -1375,7 +1339,7 @@ mod test {
         editor.set_selection(Selection::point(7)); // middle of "world"
         let runtime = test_runtime();
 
-        editor.open_line_above(runtime);
+        editor.open_line_above(1, &EditorConfig::default(), runtime);
 
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
@@ -1394,7 +1358,7 @@ mod test {
         editor.set_selection(sel);
         let runtime = test_runtime();
 
-        editor.open_line_below(runtime);
+        editor.open_line_below(1, &EditorConfig::default(), runtime);
 
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
@@ -1490,7 +1454,7 @@ mod test {
         editor.set_selection(sel);
         let runtime = test_runtime();
 
-        editor.open_line_below(runtime);
+        editor.open_line_below(1, &EditorConfig::default(), runtime);
 
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
@@ -1918,11 +1882,10 @@ mod test {
 
     #[test]
     fn test_unindent_with_spaces_removes_indent_width() {
-        let config =
-            EditorConfig { indent_style: IndentStyle::Spaces(2), ..EditorConfig::default() };
         let mut ed = editor("    hello");
+        ed.document.buffer.write().set_indent_override(Some(IndentStyle::Spaces(2)));
         ed.set_selection(Selection::point(4));
-        assert!(ed.unindent(1, &config, test_runtime()));
+        assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
         assert_eq!(buffer_guard.rope.to_string(), "  hello");
     }

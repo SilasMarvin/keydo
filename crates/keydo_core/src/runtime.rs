@@ -85,6 +85,15 @@ impl GlobalRuntime {
     pub fn languages(&self) -> &syntax::LanguageRegistry {
         &self.languages
     }
+
+    /// [`Self::built_in`] with [`syntax::LanguageRegistry::from_source_tree`]'s languages.
+    #[cfg(test)]
+    pub(crate) fn from_source_tree() -> Self {
+        Self {
+            theme_manager: ThemeManager::base16(),
+            languages: Arc::new(syntax::LanguageRegistry::from_source_tree()),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -105,9 +105,8 @@ impl EditorMovement for HelixMovement {
         }
 
         let intent = self.mapper.map(input)?;
-        let insert = view.insert_config(&ctx.config().editor);
-        let txn = intent.to_transaction(view.rope, view.selection, insert)?;
-        Some(MovementOutcome::Edit(view.prepare(txn, &intent)))
+        let edit = view.edit(&intent, &ctx.config().editor, ctx.runtime().languages())?;
+        Some(MovementOutcome::Edit(edit))
     }
 
     fn cursor_style(&self, mode: &ModeId) -> CursorStyle {

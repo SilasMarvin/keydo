@@ -108,6 +108,9 @@ pub enum EditRejected {
     /// The changes do not fit the rope.
     #[snafu(display("the edit does not fit the buffer's text"))]
     DoesNotFit,
+    /// The last revision is not one the edit can join.
+    #[snafu(display("the last revision is not the editor's own to amend"))]
+    NotAmendable,
 }
 
 /// An undo or redo: the changes it applied, and the selection recorded for where it lands.
@@ -584,6 +587,35 @@ impl Buffer {
         );
         self.history.set_undo_salvage(revision, salvage);
         self.record_edit(txn.changes().clone(), window, typed_in);
+        Ok(self.history.mutation_epoch())
+    }
+
+    /// The last revision's transaction, while `window` made it, it is the newest, unsaved, and
+    /// `selection` is where it left that window's selection.
+    pub(crate) fn amendable(
+        &self,
+        window: WindowId,
+        selection: &Selection,
+    ) -> Option<&Transaction> {
+        self.history.amendable(window, selection)
+    }
+
+    /// Applies `txn`, measured at `base_epoch`, as part of the last revision, which
+    /// [`Self::amendable`] allows for `selections`, so one undo takes back both. Returns the epoch
+    /// the edit produced; the edit is announced like any other.
+    pub(crate) fn amend(
+        &mut self,
+        txn: &Transaction,
+        base_epoch: u64,
+        selections: RevisionSelections,
+        loader: &LanguageRegistry,
+    ) -> Result<u64, EditRejected> {
+        self.check(txn, base_epoch)?;
+        ensure!(self.amendable(selections.window, &selections.before).is_some(), NotAmendableSnafu);
+        let pre_edit_rope = self.rope.clone();
+        self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
+        self.history.amend_current(txn, &pre_edit_rope, selections.after);
+        self.record_edit(txn.changes().clone(), Some(selections.window), None);
         Ok(self.history.mutation_epoch())
     }
 

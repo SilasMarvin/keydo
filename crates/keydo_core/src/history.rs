@@ -210,6 +210,43 @@ impl History {
         true
     }
 
+    /// The current revision's transaction, while `window` made it, nothing has been made after
+    /// it, no save took it, and `selection` is where it left that window's selection: when
+    /// [`Self::amend_current`] may fold another edit into it.
+    pub(crate) fn amendable(
+        &self,
+        window: WindowId,
+        selection: &Selection,
+    ) -> Option<&Transaction> {
+        let current = &self.revisions[self.current];
+        let own = current
+            .selections
+            .as_ref()
+            .is_some_and(|own| own.window == window && own.after == *selection);
+        (!self.at_root() && own && current.last_child.is_none() && !current.sealed)
+            .then_some(&current.transaction)
+    }
+
+    /// Folds `transaction`, made from `original_doc`, into the current revision, which
+    /// [`Self::amendable`] allowed, so one undo takes back both; `after` is where it leaves the
+    /// window's selection.
+    pub(crate) fn amend_current(
+        &mut self,
+        transaction: &Transaction,
+        original_doc: &Rope,
+        after: Selection,
+    ) {
+        let current = &mut self.revisions[self.current];
+        current.transaction = current.transaction.clone().compose(transaction.clone());
+        current.inversion = transaction.invert(original_doc).compose(current.inversion.clone());
+        if let Some(own) = current.selections.as_mut() {
+            own.after = after;
+        }
+        // Captured against the old inversion's text; the new one maps marks back instead.
+        current.mark_salvage.redo.clear();
+        self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+    }
+
     #[inline]
     /// Record what applying this revision's transaction destroyed, for a later undo to
     /// replay. Replaces rather than appends: redo re-applies the same transaction and

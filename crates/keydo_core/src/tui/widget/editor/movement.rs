@@ -1,11 +1,15 @@
+use ropey::Rope;
+
+use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
 use crate::context::Ctx;
 use crate::context::InWindow;
+use crate::indent::IndentContext;
 use crate::input::TextInsertConfig;
 use crate::input::TextIntent;
-use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
 use crate::selection::Selection;
+use crate::syntax::LanguageRegistry;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
@@ -85,9 +89,8 @@ pub trait EditorMovementFactory: Send + Sync + 'static {
 }
 
 pub struct EditorView<'a> {
-    pub rope: &'a ropey::Rope,
+    pub(crate) buffer: &'a Buffer,
     pub selection: &'a Selection,
-    pub line_ending: LineEnding,
     pub(crate) epoch: u64,
     /// The mode the editor is handling input in.
     pub(crate) mode: ModeId,
@@ -96,9 +99,38 @@ pub struct EditorView<'a> {
 }
 
 impl<'a> EditorView<'a> {
-    /// How text goes in here under `editor`, replacing the selection when it is armed to be.
+    pub fn rope(&self) -> &'a Rope {
+        &self.buffer.rope
+    }
+
+    /// How text goes in here under `editor`: with the buffer's line ending and indent style,
+    /// replacing the selection when it is armed to be.
     pub fn insert_config(&self, editor: &EditorConfig) -> TextInsertConfig {
-        TextInsertConfig { replace_selection: self.replaces_selection, ..editor.into() }
+        TextInsertConfig {
+            line_ending: self.buffer.line_ending,
+            indent_style: self.buffer.indentation(editor).style(),
+            replace_selection: self.replaces_selection,
+        }
+    }
+
+    /// The edit `intent` makes here, or `None` when it changes nothing. Enter indents the new
+    /// line, continues a line comment and splits a bracket pair; Tab indents to the next level;
+    /// Backspace in leading whitespace deletes back to the previous indent stop.
+    pub fn edit(
+        &self,
+        intent: &TextIntent,
+        editor: &EditorConfig,
+        languages: &LanguageRegistry,
+    ) -> Option<PreparedEdit> {
+        let indent = IndentContext::new(self.buffer, languages, editor);
+        let replace = self.replaces_selection;
+        let txn = match intent {
+            TextIntent::Enter => Some(indent.insert_newline(self.selection, replace)),
+            TextIntent::Tab if !replace => Some(indent.insert_tab(self.selection, 1)),
+            TextIntent::Backspace if !replace => indent.delete_char_backward(self.selection),
+            _ => intent.to_transaction(self.rope(), self.selection, self.insert_config(editor)),
+        }?;
+        Some(self.prepare(txn, intent))
     }
 
     /// Stamp `txn`, which carries out `intent`, with this view's epoch for staleness detection; the

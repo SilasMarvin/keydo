@@ -3,6 +3,7 @@
 //!
 //! Partly derived from <https://github.com/helix-editor/helix/blob/master/helix-core/src/indent.rs>
 
+mod edit;
 mod engine;
 pub(crate) mod query;
 
@@ -10,6 +11,8 @@ use std::num::NonZeroU16;
 use std::ops::Range;
 use std::str::FromStr;
 
+pub use edit::LineEdge;
+pub use edit::Open;
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::Rope;
 use ropey::RopeSlice;
@@ -23,6 +26,7 @@ use crate::chars::char_is_whitespace;
 use crate::config::EditorConfig;
 use crate::editorconfig::EditorConfigProperties;
 use crate::graphemes::tab_width_at;
+use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfiguration;
@@ -207,30 +211,44 @@ impl Indentation {
 /// change while it lives. Positions are char indices into that text.
 #[derive(Clone, Copy)]
 pub struct IndentContext<'a> {
+    rope: &'a Rope,
     text: RopeSlice<'a>,
     syntax: Option<&'a Syntax>,
     language: Option<&'a LanguageConfiguration>,
     languages: &'a LanguageRegistry,
     indentation: Indentation,
     heuristic: IndentHeuristic,
+    line_ending: LineEnding,
+    continue_comments: bool,
 }
 
 impl<'a> IndentContext<'a> {
     pub fn new(buffer: &'a Buffer, languages: &'a LanguageRegistry, editor: &EditorConfig) -> Self {
         let state = buffer.language.as_ref();
         Self {
+            rope: &buffer.rope,
             text: buffer.rope.slice(..),
             syntax: state.and_then(|state| state.syntax.as_ref()),
             language: state.map(|state| &*state.config),
             languages,
             indentation: buffer.indentation(editor),
             heuristic: editor.indent_heuristic,
+            line_ending: buffer.line_ending,
+            continue_comments: editor.continue_comments,
         }
     }
 
     /// The buffer's indentation, as [`Buffer::indentation`] resolves it.
     pub fn indentation(&self) -> Indentation {
         self.indentation
+    }
+
+    pub(crate) fn rope(&self) -> &'a Rope {
+        self.rope
+    }
+
+    pub(crate) fn text(&self) -> RopeSlice<'a> {
+        self.text
     }
 
     /// The indentation for a new line made by breaking `line` at `pos`, the text after `pos`

@@ -766,18 +766,17 @@ pub mod runtime {
                 let buffer = editor.document.buffer.read();
                 let selection = editor.document.selection();
                 let view = EditorView {
-                    rope: &buffer.rope,
+                    buffer: &buffer,
                     selection,
-                    line_ending: buffer.line_ending,
                     epoch: buffer.history.mutation_epoch(),
                     mode,
                     replaces_selection: editor.replaces_selection(),
                 };
-                let config = view.insert_config(&configured.config.editor);
-                let Some(typed) = intent.to_transaction(&buffer.rope, selection, config) else {
+                let config = &configured.config.editor;
+                let Some(edit) = view.edit(&intent, config, configured.runtime.languages()) else {
                     return;
                 };
-                view.prepare(typed, &intent)
+                edit
             };
             assert!(
                 editor.apply_input(&edit, &configured.runtime),
