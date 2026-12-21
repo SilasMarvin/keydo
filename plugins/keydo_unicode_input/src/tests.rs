@@ -3,6 +3,7 @@ use std::sync::Arc;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::mode::Mode;
+use keydo_core::mode::ModeId;
 use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::register_mode;
 use keydo_core::selection::Range;
@@ -332,4 +333,48 @@ fn a_replacement_measured_before_the_buffer_moved_on_is_refused() {
     fixture.stage.handle(|ctx| plugin.put_in(Some(editor), buffer_id, version, &tracked, ctx));
 
     assert_eq!(fixture.text(), "\\alpx");
+}
+
+#[test]
+fn showing_another_buffer_drops_only_what_that_window_typed_in_the_one_it_left() {
+    let mut fixture = fixture("");
+    fixture.type_keys("\\al");
+    let other_window: WindowId = fixture.stage.window().id().wrapping_add(1);
+    // A leader typed at the start in another window showing the same buffer.
+    let buffer = fixture.stage.env().buffers().get_from_handle(fixture.stage.buffer());
+    {
+        let mut buffer = buffer.write();
+        let change = Transaction::change(buffer.rope(), [(0, 0, Some("\\".into()))].into_iter());
+        let epoch = buffer.history().mutation_epoch();
+        let configured = fixture.stage.env().live_config().load();
+        buffer.apply(change.changes(), epoch, configured.runtime.languages()).expect("applies");
+    }
+    for edit in fixture.stage.edits() {
+        let typed = BufferEdit::new(
+            edit.buffer_id,
+            edit.changes,
+            edit.version,
+            Some(other_window),
+            Some(ModeId::of::<TestInsert>()),
+        );
+        fixture.stage.deliver::<BufferEdited, _>(&mut fixture.plugged, typed);
+    }
+    fixture.pump();
+    assert_eq!(fixture.pending_count(), 2);
+
+    let elsewhere = fixture
+        .stage
+        .env()
+        .buffers()
+        .insert(Buffer::builder().from_rope("elsewhere", "".into()).build().expect("a buffer"));
+    fixture.stage.handle(|ctx| ctx.set_active_buffer(elsewhere));
+    fixture.pump();
+
+    let windows: Vec<WindowId> = {
+        let buffer = buffer.read();
+        let pending = buffer.extensions().get::<Pending>().expect("pending");
+        pending.iter().map(|tracked| tracked.origin.window).collect()
+    };
+    assert_eq!(windows, [other_window]);
+    assert_eq!(buffer.read().rope().to_string(), "\\\\al");
 }

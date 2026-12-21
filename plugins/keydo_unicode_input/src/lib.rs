@@ -20,6 +20,7 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::BufferEdited;
+use keydo_core::buffer::events::BufferUnfocused;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
@@ -190,6 +191,21 @@ impl UnicodeInputPlugin {
         Ok(())
     }
 
+    /// Drops those typed in this window in a buffer it no longer shows: their editor is gone.
+    fn on_buffer_unfocused(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let window = ctx.window_id();
+        if let Some(shared) = ctx.buffers().get(*buffer_id)
+            && let Some(pending) = shared.write().extensions_mut().get_mut::<Pending>()
+        {
+            pending.take(|tracked| tracked.origin.window == window);
+        }
+        Ok(())
+    }
+
     /// Takes those `taken` picks out of `buffer_id`, if its edits up to `version` are followed.
     fn take_current(
         &self,
@@ -251,6 +267,7 @@ impl Plugin for UnicodeInputPlugin {
         registrar.on::<SelectionChanged>().call(Self::on_selection_changed);
         registrar.on::<ModeChanged>().call(Self::on_mode_changed);
         registrar.on::<WindowClosed>().call(Self::on_window_closed);
+        registrar.on::<BufferUnfocused>().call(Self::on_buffer_unfocused);
         registrar.register_decoration(PendingUnderline);
         Ok(())
     }
