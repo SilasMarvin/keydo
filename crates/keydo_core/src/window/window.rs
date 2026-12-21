@@ -198,6 +198,30 @@ impl Event for WindowOpened {
     type Scope = InWindow;
 }
 
+/// A widget's mode changed, carried by [`ModeChanged`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModeChange {
+    pub window: WindowId,
+    pub widget: WidgetId,
+    pub from: ModeId,
+    pub to: ModeId,
+}
+
+impl ModeChange {
+    pub fn new(window: WindowId, widget: WidgetId, from: ModeId, to: ModeId) -> Self {
+        Self { window, widget, from, to }
+    }
+}
+
+/// A widget's current mode changed by a set, push or pop; never fired for one that stays the same.
+pub struct ModeChanged;
+
+impl Event for ModeChanged {
+    type Payload = ModeChange;
+    type Scope = InWindow;
+}
+
 pub struct WindowClosed;
 
 impl Event for WindowClosed {
@@ -1395,8 +1419,10 @@ impl Window {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
+        let from = entry.modes_mut().current();
         entry.modes_mut().push(mode);
         self.prune_attachments();
+        self.announce_mode(focus_id, from, mode);
         Ok(())
     }
 
@@ -1404,6 +1430,7 @@ impl Window {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
+        let from = entry.modes_mut().current();
         entry.modes_mut().set(mode);
         // A set leaves every mode the host was in, even one it sets again.
         while let Some(index) = self.attachments.iter().position(|attached| {
@@ -1412,6 +1439,7 @@ impl Window {
             self.retire(index);
         }
         self.prune_attachments();
+        self.announce_mode(focus_id, from, mode);
         Ok(())
     }
 
@@ -1419,9 +1447,21 @@ impl Window {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
+        let from = entry.modes_mut().current();
         let popped = entry.modes_mut().pop();
+        let to = entry.modes_mut().current();
         self.prune_attachments();
+        self.announce_mode(focus_id, from, to);
         Ok(popped)
+    }
+
+    fn announce_mode(&self, focus_id: FocusId, from: ModeId, to: ModeId) {
+        if from == to {
+            return;
+        }
+        let change = ModeChange::new(self.id, focus_id.widget_id(), from, to);
+        DispatchBus::new(self.dispatch_sink.clone())
+            .dispatch_event_in::<ModeChanged>(self.id, change);
     }
 
     /// Resolve which focus target should receive `input`. A mouse-down moves
@@ -3052,6 +3092,62 @@ mod tests {
         let popped = window.pop_mode_for(focus_id).unwrap();
         assert_eq!(popped, Some(ModeId::new(OTHER_WIDGET_ALT_MODE_ID)));
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
+    }
+
+    fn recorded_window() -> (Window, Arc<crate::test::runtime::Recorder>) {
+        let recorder = Arc::new(crate::test::runtime::Recorder::default());
+        let window = Window::new(
+            100,
+            40,
+            FocusEntry::new::<OtherWidgetMode>(OtherWidget),
+            recorder.clone(),
+            None,
+            None,
+            test_env(),
+        );
+        (window, recorder)
+    }
+
+    #[test]
+    fn a_push_a_set_and_a_pop_each_announce_the_mode_they_leave_and_enter() {
+        let (mut window, recorder) = recorded_window();
+        let focus_id = window.main_focus_id();
+        let (base, alt) =
+            (ModeId::new(OTHER_WIDGET_MODE_ID), ModeId::new(OTHER_WIDGET_ALT_MODE_ID));
+
+        window.push_mode_for(focus_id, alt).unwrap();
+        window.pop_mode_for(focus_id).unwrap();
+        window.set_mode_for(focus_id, alt).unwrap();
+
+        let change = |from, to| ModeChange::new(window.id, focus_id.widget_id(), from, to);
+        let announced = recorder.take_events::<ModeChanged>();
+        assert_eq!(announced, [change(base, alt), change(alt, base), change(base, alt)]);
+    }
+
+    #[test]
+    fn a_mode_change_is_announced_in_its_window() {
+        let (mut window, recorder) = recorded_window();
+        let focus_id = window.main_focus_id();
+
+        window.push_mode_for(focus_id, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+
+        let events = recorder.take();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].window(), Some(window.id));
+    }
+
+    #[test]
+    fn a_transition_that_leaves_the_mode_as_it_was_announces_nothing() {
+        let (mut window, recorder) = recorded_window();
+        let focus_id = window.main_focus_id();
+        let base = ModeId::new(OTHER_WIDGET_MODE_ID);
+
+        window.set_mode_for(focus_id, base).unwrap();
+        window.push_mode_for(focus_id, base).unwrap();
+        window.pop_mode_for(focus_id).unwrap();
+        window.pop_mode_for(focus_id).unwrap();
+
+        assert!(recorder.take_events::<ModeChanged>().is_empty());
     }
 
     #[test]
