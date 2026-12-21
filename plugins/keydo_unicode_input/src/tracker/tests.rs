@@ -174,3 +174,32 @@ fn a_block_on_the_last_char_of_an_abbreviation_lands_on_its_symbol() {
     let range = transaction.selection().expect("a selection").primary();
     assert_eq!((range.anchor, range.head), (0, 1));
 }
+
+#[test]
+fn an_edit_after_a_version_not_followed_drops_what_was_pending() {
+    let table = Table::lean();
+    let (text, mut pending) = typed(&table, "\\al");
+    let end = text.len_chars();
+    let transaction =
+        Transaction::change(&text, [(end, end, Some(Tendril::from("p")))].into_iter());
+
+    pending.follow(transaction.changes(), pending.version + 2, Some((origin(), '\\')), &table);
+
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn a_range_no_longer_holding_what_was_typed_is_left_out_and_the_rest_go_in() {
+    let table = Table::lean();
+    let (mut text, mut pending) = typed(&table, "\\alp \\bet");
+    let due = pending.take(|_| true);
+    let replacements = replacements(&due, &table);
+    // Behind the tracker's back, so it never followed this.
+    text.remove(1..2);
+    text.insert(1, "x");
+
+    let transaction = transaction(&text, &Selection::point(0), &replacements).expect("one fits");
+
+    transaction.apply(&mut text);
+    assert_eq!(text.to_string(), "\\xlp β");
+}

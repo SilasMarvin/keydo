@@ -11,6 +11,7 @@ use keydo_core::test::runtime;
 use keydo_core::test::runtime::Plugged;
 use keydo_core::test::runtime::Recorder;
 use keydo_core::test::runtime::Stage;
+use keydo_core::transaction::Transaction;
 
 use super::*;
 
@@ -283,4 +284,52 @@ fn a_configured_leader_language_and_abbreviation_are_used() {
 
     fixture.type_keys(" ");
     assert_eq!(fixture.text(), "✓ ");
+}
+
+impl Fixture {
+    fn pending_count(&self) -> usize {
+        let buffer = self.stage.env().buffers().get_from_handle(self.stage.buffer());
+        let buffer = buffer.read();
+        buffer.extensions().get::<Pending>().map_or(0, |pending| pending.iter().count())
+    }
+}
+
+#[test]
+fn closing_the_window_an_abbreviation_was_typed_in_drops_it() {
+    let mut fixture = fixture("");
+    fixture.type_keys("\\alp");
+    assert_eq!(fixture.pending_count(), 1);
+
+    let window = fixture.stage.window().id();
+    fixture.stage.deliver::<WindowClosed, _>(&mut fixture.plugged, window);
+
+    assert_eq!(fixture.pending_count(), 0);
+    assert_eq!(fixture.text(), "\\alp");
+}
+
+#[test]
+fn a_replacement_measured_before_the_buffer_moved_on_is_refused() {
+    let mut fixture = fixture("");
+    fixture.type_keys("\\alp");
+    let (version, tracked) = {
+        let buffer = fixture.stage.env().buffers().get_from_handle(fixture.stage.buffer());
+        let mut buffer = buffer.write();
+        let pending = buffer.extensions_mut().get_mut::<Pending>().expect("pending");
+        (pending.version, pending.take(|_| true))
+    };
+    fixture.stage.act(|editor: &mut Editor, ctx| {
+        let edit = {
+            let buffer = editor.document().buffer().read();
+            // After the abbreviation, so its range still holds what was typed.
+            Transaction::change(buffer.rope(), [(4, 4, Some("x".into()))].into_iter())
+        };
+        editor.apply_change(edit, ctx.runtime())
+    });
+
+    let buffer_id = fixture.stage.buffer().id();
+    let editor = fixture.stage.main::<Editor>();
+    let plugin = fixture.plugged.plugin();
+    fixture.stage.handle(|ctx| plugin.put_in(Some(editor), buffer_id, version, &tracked, ctx));
+
+    assert_eq!(fixture.text(), "\\alpx");
 }

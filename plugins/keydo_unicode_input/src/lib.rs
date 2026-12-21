@@ -30,8 +30,11 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChange;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
+use keydo_core::tui::widget::editor::movement::PreparedEdit;
 use keydo_core::window::ModeChange;
 use keydo_core::window::ModeChanged;
+use keydo_core::window::WindowClosed;
+use keydo_core::window::WindowId;
 use keydo_core::window::handle::Handle;
 
 use crate::decoration::PendingUnderline;
@@ -173,6 +176,20 @@ impl UnicodeInputPlugin {
         Ok(())
     }
 
+    /// Drops those typed in a window that closed: its editor is gone with it.
+    fn on_window_closed(
+        &mut self,
+        window: &WindowId,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        for shared in ctx.buffers().values() {
+            if let Some(pending) = shared.write().extensions_mut().get_mut::<Pending>() {
+                pending.take(|tracked| tracked.origin.window == *window);
+            }
+        }
+        Ok(())
+    }
+
     /// Takes those `taken` picks out of `buffer_id`, if its edits up to `version` are followed.
     fn take_current(
         &self,
@@ -192,7 +209,7 @@ impl UnicodeInputPlugin {
         }
     }
 
-    /// Has `editor` put in `tracked`, measured at `version`, unless the buffer moved on first.
+    /// Has `editor` put in `tracked`, measured at `version`; refused if the buffer moved on first.
     fn put_in(
         &self,
         editor: Option<Handle<Editor>>,
@@ -207,16 +224,14 @@ impl UnicodeInputPlugin {
         ctx.reach(editor, move |editor: &mut Editor| {
             let transaction = {
                 let buffer = editor.document().buffer().read();
-                if buffer.id() != buffer_id || buffer.history().mutation_epoch() != version {
-                    tracing::debug!("the buffer moved on before its abbreviations went in");
+                if buffer.id() != buffer_id {
                     return;
                 }
                 tracker::transaction(buffer.rope(), editor.document().selection(), &replacements)
             };
-            if let Some(transaction) = transaction
-                && !editor.apply_change(transaction, &runtime)
-            {
-                tracing::debug!("the editor did not take the abbreviations' symbols");
+            let Some(transaction) = transaction else { return };
+            if !editor.apply_prepared_edit(&PreparedEdit::new(transaction, version), &runtime) {
+                tracing::debug!("the buffer moved on before its abbreviations went in");
             }
         });
     }
@@ -235,6 +250,7 @@ impl Plugin for UnicodeInputPlugin {
         registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
         registrar.on::<SelectionChanged>().call(Self::on_selection_changed);
         registrar.on::<ModeChanged>().call(Self::on_mode_changed);
+        registrar.on::<WindowClosed>().call(Self::on_window_closed);
         registrar.register_decoration(PendingUnderline);
         Ok(())
     }

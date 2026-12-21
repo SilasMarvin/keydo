@@ -9,6 +9,7 @@ use keydo_core::tui::widget::document::decoration::Visible;
 use keydo_core::tui::widget::document::provider::DocumentView;
 
 use crate::tracker::Pending;
+use crate::tracker::Tracked;
 
 /// Above syntax, below diagnostics.
 const PENDING_PRIORITY: i32 = 150;
@@ -27,7 +28,7 @@ impl DecorationProvider for PendingUnderline {
         Self::pending(&doc).is_some()
     }
 
-    /// Drawn only in the mode each was typed in.
+    /// Drawn only in the window and mode each was typed in.
     fn decorate(
         &self,
         _: Ctx<'_, Global>,
@@ -36,8 +37,14 @@ impl DecorationProvider for PendingUnderline {
         sink: &mut DecorationSink,
     ) {
         let Some(pending) = Self::pending(&doc) else { return };
-        for tracked in pending.iter().filter(|tracked| Some(tracked.origin.mode) == visible.mode) {
+        let here = |tracked: &&Tracked| {
+            tracked.origin.window == doc.window && Some(tracked.origin.mode) == visible.mode
+        };
+        for tracked in pending.iter().filter(here) {
             sink.range_highlight(tracked.range(), Style::new().underlined(), PENDING_PRIORITY);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

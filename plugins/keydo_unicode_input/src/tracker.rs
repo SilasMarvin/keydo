@@ -25,6 +25,7 @@ pub(crate) struct Origin {
 pub(crate) struct Tracked {
     /// The leader's char offset.
     leader: usize,
+    leader_char: char,
     text: String,
     /// Typed on past every key it could begin, so it goes in at once.
     finished: bool,
@@ -87,6 +88,8 @@ enum Followed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Replacement {
     range: Range<usize>,
+    /// What the range held when the abbreviation was last followed.
+    typed: String,
     text: String,
     /// Where in `text`, in chars, a cursor at the abbreviation's end goes.
     cursor: Option<usize>,
@@ -109,7 +112,9 @@ impl Pending {
         self.tracked.iter()
     }
 
-    /// Follows the edit that made `version`; a `leader` it types starts an abbreviation.
+    /// Follows the edit that made `version`; a `leader` it types starts an abbreviation. After a
+    /// version it did not follow, what it tracked is measured against text that is gone, so it is
+    /// dropped.
     pub(crate) fn follow(
         &mut self,
         changes: &ChangeSet,
@@ -117,6 +122,14 @@ impl Pending {
         typed: Option<(Origin, char)>,
         table: &Table,
     ) {
+        if !self.tracked.is_empty() && version != self.version + 1 {
+            tracing::debug!(
+                from = self.version,
+                to = version,
+                "missed an edit; dropping abbreviations"
+            );
+            self.tracked.clear();
+        }
         self.version = version;
         let mut edits: Vec<_> = changes.changes_iter().collect();
         // From the bottom up, so each edit is measured before those above it move it.
@@ -135,8 +148,13 @@ impl Pending {
             let Some((origin, leader)) = typed else { continue };
             let mut chars = inserted.chars();
             if !affected && chars.next() == Some(leader) && chars.next().is_none() {
-                let tracked =
-                    Tracked { leader: from, text: String::new(), finished: false, origin };
+                let tracked = Tracked {
+                    leader: from,
+                    leader_char: leader,
+                    text: String::new(),
+                    finished: false,
+                    origin,
+                };
                 self.tracked.push(tracked);
             }
         }
@@ -164,7 +182,8 @@ pub(crate) fn replacements(tracked: &[Tracked], table: &Table) -> Vec<Replacemen
             let symbol = table.replacement(&tracked.text)?;
             let cursor = symbol.find(CURSOR).map(|at| symbol[..at].chars().count());
             let text = symbol.replacen(CURSOR, "", 1);
-            Some(Replacement { range: tracked.range(), text, cursor })
+            let typed = format!("{}{}", tracked.leader_char, tracked.text);
+            Some(Replacement { range: tracked.range(), typed, text, cursor })
         })
         .collect();
     replacements.sort_by_key(|replacement| replacement.range.start);
@@ -172,18 +191,26 @@ pub(crate) fn replacements(tracked: &[Tracked], table: &Table) -> Vec<Replacemen
 }
 
 /// `replacements` as one edit of `rope`, with `selection` moved through it: a cursor at the end of
-/// an abbreviation lands after its symbol, or where the symbol puts it.
+/// an abbreviation lands after its symbol, or where the symbol puts it. One whose range no longer
+/// holds what was typed there is left out.
 pub(crate) fn transaction(
     rope: &Rope,
     selection: &Selection,
     replacements: &[Replacement],
 ) -> Option<Transaction> {
-    let len = rope.len_chars();
-    let fits = replacements.iter().all(|it| it.range.end <= len)
-        && replacements.windows(2).all(|pair| pair[0].range.end <= pair[1].range.start);
-    if replacements.is_empty() || !fits {
+    let holds_typed = |it: &&Replacement| {
+        let holds = it.range.end <= rope.len_chars() && rope.slice(it.range.clone()) == it.typed;
+        if !holds {
+            tracing::debug!(range = ?it.range, typed = it.typed, "abbreviation changed; left out");
+        }
+        holds
+    };
+    let replacements: Vec<Replacement> = replacements.iter().filter(holds_typed).cloned().collect();
+    let apart = replacements.windows(2).all(|pair| pair[0].range.end <= pair[1].range.start);
+    if replacements.is_empty() || !apart {
         return None;
     }
+    let replacements = replacements.as_slice();
     let changes = replacements.iter().map(|it| {
         let text = (!it.text.is_empty()).then(|| Tendril::from(it.text.as_str()));
         (it.range.start, it.range.end, text)
