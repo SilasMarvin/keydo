@@ -1736,7 +1736,9 @@ mod tests {
         let (mut asked, mut cancelled) = (Vec::new(), Vec::new());
         for outbound in tests::sent(&mut serving.received) {
             match outbound {
-                Outbound::Request { method: "completionItem/resolve", params, reply, .. } => {
+                Outbound::Request { method, params, reply, .. }
+                    if method == "completionItem/resolve" =>
+                {
                     asked.push((params["label"].as_str().expect("a label").to_string(), reply));
                 }
                 Outbound::Cancel { id } => cancelled.push(id),

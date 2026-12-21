@@ -594,12 +594,7 @@ impl LspPlugin {
 
     /// Queues every buffer this server holds, at the next quiet moment.
     pub(crate) fn ask_again(&mut self, attached: &ServerKey, ctx: &mut CtxMut<'_, Global>) {
-        let due: Vec<BufferId> = self
-            .tracked
-            .iter()
-            .filter(|(_, tracked)| tracked.servers.contains(attached))
-            .map(|(buffer_id, _)| *buffer_id)
-            .collect();
+        let due = self.buffers_attached_to(attached);
         self.mark_due(due);
         self.settling.arm(ctx.dispatch());
     }

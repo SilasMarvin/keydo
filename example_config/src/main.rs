@@ -45,6 +45,7 @@ use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
 use keydo_helix_movement::actions::modes::ExitInsertMode;
 use keydo_jump_list::JumpListPlugin;
+use keydo_lean::LeanPlugin;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
@@ -102,6 +103,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .add_plugin(BufferSearchPlugin)?
         .add_plugin(GitPlugin::new())?
         .add_plugin(LspPlugin::new())?
+        .add_plugin(LeanPlugin::new())?
         // Lean's `\alpha`-style abbreviations in Lean files.
         .add_plugin(UnicodeInputPlugin::new())?
         .add_plugin(NotificationToastPlugin::new(Duration::from_secs(3), 3))?
@@ -208,6 +210,11 @@ fn build_editor() -> Result<Keydo, Error> {
         .bind::<EditorNormal>()
         .action_with::<OpenHunks>(BaseArgs { base: "branch:main".to_string() })
         .keys("Leader g m h");
+
+    //////////////////////////////////////////////////////////
+    // Keymaps: Lean
+    //////////////////////////////////////////////////////////
+    layer.bind::<EditorNormal>().action::<keydo_lean::goal::ToggleGoals>().keys("Leader l g");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to

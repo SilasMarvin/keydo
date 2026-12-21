@@ -44,6 +44,8 @@ use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
+use crate::extension::Notified;
+use crate::extension::ServerNotified;
 use crate::inlay::HintsStale;
 use crate::inlay::StaleHints;
 use crate::semantic::StaleTokens;
@@ -51,6 +53,7 @@ use crate::semantic::TokensStale;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::EditReply;
 use crate::servers::LearnedCapabilities;
+use crate::servers::Method;
 use crate::servers::Notice;
 use crate::servers::OnAnswer;
 use crate::servers::Outbound;
@@ -103,7 +106,7 @@ pub(crate) struct Session {
     /// Requests that arrived before the handshake.
     queued: Vec<Outbound>,
     /// Requests sent and not yet answered, by id. Each reply runs exactly once.
-    pending: HashMap<RequestId, (&'static str, OnAnswer)>,
+    pending: HashMap<RequestId, (Method, OnAnswer)>,
     /// What the server said it can do, read from the handshake.
     capabilities: Capabilities,
     /// A `shutdown` has gone out, so the answer to it means "now send `exit`".
@@ -306,8 +309,9 @@ impl Session {
         let message = match outbound {
             Outbound::Notice(notice) => notice.into_message(),
             Outbound::Request { id, method, params, reply } => {
+                let message = Message::request(id, method.as_ref(), params);
                 self.pending.insert(RequestId::Number(id), (method, reply));
-                Message::request(id, method, params)
+                message
             }
             Outbound::Shutdown => {
                 // The protocol asks for `shutdown`, an answer, then `exit`.
@@ -591,6 +595,13 @@ impl Session {
             }
             LspNotificationMethod::Progress => self.progress(params),
             LspNotificationMethod::Custom(SERVER_STATUS) => self.server_status(params),
+            LspNotificationMethod::Custom(custom) => {
+                self.dispatch.dispatch_event::<ServerNotified>(Notified::new(
+                    self.key.name.clone(),
+                    custom,
+                    params,
+                ))
+            }
             _ => tracing::trace!(server = %self.key.name, "notification: {method}"),
         }
     }
@@ -1047,6 +1058,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_notification_outside_the_protocol_is_passed_on_for_other_plugins() {
+        let harness = handshaken("notified", "/notified").await;
+        let params =
+            json!({ "textDocument": { "uri": "file:///notified/a.lean" }, "processing": [] });
+
+        harness
+            .to_session
+            .send(Message::notification("$/lean/fileProgress", params.clone()))
+            .expect("session alive");
+
+        let notified = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(notified) = harness.events.find::<ServerNotified, _>(Notified::clone) {
+                    return notified;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a ServerNotified event within 5s");
+        assert_eq!(notified.method, "$/lean/fileProgress");
+        assert_eq!(notified.path, Some(PathBuf::from("/notified/a.lean")));
+        assert_eq!(notified.params, params);
+    }
+
+    #[tokio::test]
     async fn published_diagnostics_reach_the_main_loop() {
         let mut harness = harness();
         let _initialize = next(&mut harness).await;
@@ -1233,7 +1270,7 @@ mod tests {
             .outbound
             .send(Outbound::Request {
                 id,
-                method,
+                method: method.into(),
                 params: json!({}),
                 reply: Box::new(move |answer| {
                     *sink.lock().expect("not poisoned") = Some(answer);
