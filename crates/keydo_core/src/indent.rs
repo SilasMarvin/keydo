@@ -1,8 +1,13 @@
-//! How text is indented: styles, a buffer's resolved indentation, and detecting what a file uses.
+//! How text is indented: styles, a buffer's resolved indentation, detecting what a file uses,
+//! and [`IndentContext`], which computes the indentation of new and existing lines.
 //!
 //! Partly derived from <https://github.com/helix-editor/helix/blob/master/helix-core/src/indent.rs>
 
+mod engine;
+pub(crate) mod query;
+
 use std::num::NonZeroU16;
+use std::ops::Range;
 use std::str::FromStr;
 
 use keydo_stdx::rope::RopeSliceExt;
@@ -12,12 +17,17 @@ use serde::Deserialize;
 use snafu::Snafu;
 
 use crate::Tendril;
+use crate::buffer::core::Buffer;
 use crate::chars::char_is_line_ending;
 use crate::chars::char_is_whitespace;
 use crate::config::EditorConfig;
 use crate::editorconfig::EditorConfigProperties;
 use crate::graphemes::tab_width_at;
+use crate::syntax::LanguageRegistry;
+use crate::syntax::Syntax;
+use crate::syntax::config::LanguageConfiguration;
 use crate::syntax::config::LanguageIndent;
+use crate::transaction::Change;
 
 /// What one level of indentation is made of.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -89,7 +99,7 @@ impl IndentStyle {
 /// support, for want of an indent query, falls back to [`Self::Simple`].
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub enum IndentHeuristic {
-    /// Copy the indentation of the line the cursor is on.
+    /// As many levels as the line the cursor is on has whole.
     Simple,
     /// The level the language's indent query computes for the new line.
     TreeSitter,
@@ -189,6 +199,203 @@ impl Indentation {
         base.truncate(end);
         base
     }
+}
+
+/// What a buffer's indentation should be, line by line, for its text as it is now.
+///
+/// Built from a buffer, it borrows the buffer's text and syntax tree, so the buffer must not
+/// change while it lives. Positions are char indices into that text.
+#[derive(Clone, Copy)]
+pub struct IndentContext<'a> {
+    text: RopeSlice<'a>,
+    syntax: Option<&'a Syntax>,
+    language: Option<&'a LanguageConfiguration>,
+    languages: &'a LanguageRegistry,
+    indentation: Indentation,
+    heuristic: IndentHeuristic,
+}
+
+impl<'a> IndentContext<'a> {
+    pub fn new(buffer: &'a Buffer, languages: &'a LanguageRegistry, editor: &EditorConfig) -> Self {
+        let state = buffer.language.as_ref();
+        Self {
+            text: buffer.rope.slice(..),
+            syntax: state.and_then(|state| state.syntax.as_ref()),
+            language: state.map(|state| &*state.config),
+            languages,
+            indentation: buffer.indentation(editor),
+            heuristic: editor.indent_heuristic,
+        }
+    }
+
+    /// The buffer's indentation, as [`Buffer::indentation`] resolves it.
+    pub fn indentation(&self) -> Indentation {
+        self.indentation
+    }
+
+    /// The indentation for a new line made by breaking `line` at `pos`, the text after `pos`
+    /// moving down with it. Without an indent query for the buffer's language, or with
+    /// [`IndentHeuristic::Simple`], it is `fallback_line`'s indentation.
+    ///
+    /// Enter passes the cursor's line and position for both. `o` passes the line's end. `O` passes
+    /// the end of the line above and the cursor's line as `fallback_line`; on the first line, `0`
+    /// for all three.
+    pub fn indent_for_new_line(&self, line: usize, pos: usize, fallback_line: usize) -> String {
+        if self.heuristic != IndentHeuristic::Simple
+            && let Some((syntax, query)) = self.query()
+            && let Some(indent) = engine::treesitter_indent_for_pos(
+                query,
+                syntax,
+                self.languages,
+                &self.indentation,
+                self.text,
+                line,
+                pos,
+                true,
+            )
+        {
+            if self.heuristic == IndentHeuristic::Hybrid
+                && let Some(relative) = self.relative_to_line_above(syntax, query, line, &indent)
+            {
+                return relative;
+            }
+            return indent.to_string(&self.indentation);
+        }
+        self.indentation.levels(self.indentation.level_of(self.text.line(fallback_line)))
+    }
+
+    /// `indent` shifted from the actual indentation of one of the few non-blank lines at or above
+    /// `line` that aligns the same way, so code indented its own way keeps its indentation.
+    fn relative_to_line_above(
+        &self,
+        syntax: &Syntax,
+        query: &query::IndentQuery,
+        line: usize,
+        indent: &engine::ComputedIndent,
+    ) -> Option<String> {
+        const MAX_ATTEMPTS: usize = 4;
+        (0..=line)
+            .rev()
+            .filter_map(|line_idx| {
+                let first = self.text.line(line_idx).first_non_whitespace_char()?;
+                Some((line_idx, first))
+            })
+            .take(MAX_ATTEMPTS)
+            .find_map(|(line_idx, first)| {
+                let computed = engine::treesitter_indent_for_pos(
+                    query,
+                    syntax,
+                    self.languages,
+                    &self.indentation,
+                    self.text,
+                    line_idx,
+                    self.text.line_to_char(line_idx) + first,
+                    false,
+                )?;
+                let leading_whitespace = self.text.line(line_idx).slice(..first);
+                indent.relative_indent(&computed, leading_whitespace, &self.indentation)
+            })
+    }
+
+    /// The indentation the existing `line` should have, or `None` when it is blank or the
+    /// buffer's language has no indent query. A line inside a multi-line string or comment keeps
+    /// its own.
+    pub fn indent_for_line(&self, line: usize) -> Option<String> {
+        let (syntax, query) = self.query()?;
+        let first = self.text.line(line).first_non_whitespace_char()?;
+        engine::treesitter_indent_for_pos(
+            query,
+            syntax,
+            self.languages,
+            &self.indentation,
+            self.text,
+            line,
+            self.text.line_to_char(line) + first,
+            false,
+        )
+        .map(|indent| indent.to_string(&self.indentation))
+    }
+
+    /// The changes that give each non-blank line in `lines` the indentation
+    /// [`Self::indent_for_line`] computes, leaving those it has none for.
+    pub fn reindent(&self, lines: Range<usize>) -> Vec<Change> {
+        let lines = lines.start.min(self.text.len_lines())..lines.end.min(self.text.len_lines());
+        lines
+            .filter_map(|line| {
+                let indent = self.indent_for_line(line)?;
+                let slice = self.text.line(line);
+                let first = slice.first_non_whitespace_char()?;
+                let start = self.text.line_to_char(line);
+                (slice.slice(..first) != indent.as_str())
+                    .then(|| (start, start + first, Some(Tendril::from(indent))))
+            })
+            .collect()
+    }
+
+    /// Whether the token at `pos`, first on its line, closes an indent scope, like `}` or `else`.
+    pub fn is_outdent_token_at(&self, pos: usize) -> bool {
+        self.query().is_some_and(|(syntax, query)| {
+            let byte = self.text.char_to_byte(pos) as u32;
+            engine::is_outdent_token_at(query, syntax, self.languages, self.text, byte)
+        })
+    }
+
+    /// Whether `pos` is inside a string or comment that began on an earlier line, where leading
+    /// whitespace is content rather than indentation.
+    pub fn is_opaque_interior(&self, pos: usize) -> bool {
+        self.query().is_some_and(|(syntax, query)| {
+            let byte = self.text.char_to_byte(pos) as u32;
+            engine::is_opaque_interior(query, syntax, self.languages, self.text, byte)
+        })
+    }
+
+    /// The line comment token `line` starts with, to start a new line below it with, from the
+    /// languages at the line's first character, innermost first. `None` when the token is not
+    /// in a comment there, like `#` in a string, or the line is a shebang.
+    pub fn continued_comment_token(&self, line: usize) -> Option<&'a str> {
+        if line == 0 && self.text.starts_with("#!") {
+            return None;
+        }
+        let first = self.text.line(line).first_non_whitespace_char()?;
+        let Some(syntax) = self.syntax else {
+            return self.language.and_then(|config| comment_token(self.text, line, config));
+        };
+        let byte = self.text.char_to_byte(self.text.line_to_char(line) + first) as u32;
+        let token = syntax.layers_for_byte_range(byte, byte).fold(None, |token, layer| {
+            let config = self.languages.language(syntax.layer_language(layer)).config();
+            comment_token(self.text, line, config).or(token)
+        });
+        // A language that doesn't highlight comments always continues them.
+        token.filter(|_| syntax.is_comment_at(self.text, self.languages, byte) != Some(false))
+    }
+
+    /// Whether `pos` is in a comment, by the highlights of the languages there; `None` when none
+    /// of them highlights comments or there is no syntax tree.
+    pub fn is_comment_at(&self, pos: usize) -> Option<bool> {
+        let byte = self.text.char_to_byte(pos) as u32;
+        self.syntax?.is_comment_at(self.text, self.languages, byte)
+    }
+
+    fn query(&self) -> Option<(&'a Syntax, &'a query::IndentQuery)> {
+        let syntax = self.syntax?;
+        Some((syntax, self.languages.indent_query(syntax.root_language())?))
+    }
+}
+
+/// The longest of `config`'s line comment tokens that `line` starts with.
+fn comment_token<'c>(
+    text: RopeSlice,
+    line: usize,
+    config: &'c LanguageConfiguration,
+) -> Option<&'c str> {
+    let line = text.line(line);
+    let start = line.first_non_whitespace_char()?;
+    config
+        .comment_tokens
+        .iter()
+        .map(String::as_str)
+        .filter(|token| line.slice(start..).starts_with(token))
+        .max_by_key(|token| token.len())
 }
 
 /// What each source says about a buffer's indentation.
@@ -347,5 +554,7 @@ pub fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
     }
 }
 
+#[cfg(test)]
+mod corpus_tests;
 #[cfg(test)]
 mod tests;

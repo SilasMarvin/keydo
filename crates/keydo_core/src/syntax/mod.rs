@@ -18,11 +18,16 @@ use snafu::location;
 use tree_house::InjectionLanguageMarker;
 use tree_house::LanguageConfig as SyntaxConfig;
 use tree_house::LanguageLoader;
+use tree_house::Layer;
 use tree_house::Syntax as TreeHouseSyntax;
+use tree_house::TREE_SITTER_MATCH_LIMIT;
 use tree_house::highlighter;
+use tree_house::tree_sitter::Grammar;
+use tree_house::tree_sitter::InactiveQueryCursor;
 use tree_house::tree_sitter::InputEdit;
 use tree_house::tree_sitter::Node;
 use tree_house::tree_sitter::Point;
+use tree_house::tree_sitter::Tree;
 
 pub mod config;
 pub mod scope;
@@ -30,6 +35,7 @@ pub mod scope;
 pub(crate) use tree_house::highlighter::Highlight;
 pub(crate) use tree_house::highlighter::HighlightEvent;
 
+use crate::indent::query::IndentQuery;
 use crate::syntax::config::Configuration;
 use crate::syntax::config::FileType;
 use crate::syntax::config::LanguageConfiguration;
@@ -147,17 +153,85 @@ impl Syntax {
     pub(crate) fn node_for_byte_range(&self, byte_range: Range<usize>) -> Option<Node<'_>> {
         self.inner.descendant_for_byte_range(byte_range.start as u32, byte_range.end as u32)
     }
+
+    pub(crate) fn root_layer(&self) -> Layer {
+        self.inner.root()
+    }
+
+    pub(crate) fn root_language(&self) -> Language {
+        self.layer_language(self.root_layer())
+    }
+
+    pub(crate) fn layer_language(&self, layer: Layer) -> Language {
+        Language(self.inner.layer(layer).language)
+    }
+
+    /// The smallest injection layer that includes `start..=end`.
+    pub(crate) fn layer_for_byte_range(&self, start: u32, end: u32) -> Layer {
+        self.inner.layer_for_byte_range(start, end)
+    }
+
+    /// The layers that include `start..=end`, from the root to the smallest.
+    pub(crate) fn layers_for_byte_range(
+        &self,
+        start: u32,
+        end: u32,
+    ) -> impl Iterator<Item = Layer> + use<'_> {
+        self.inner.layers_for_byte_range(start, end)
+    }
+
+    pub(crate) fn tree(&self) -> &Tree {
+        self.inner.tree()
+    }
+
+    /// The tree of the smallest layer that includes `start..=end`.
+    pub(crate) fn tree_for_byte_range(&self, start: u32, end: u32) -> &Tree {
+        self.inner.tree_for_byte_range(start, end)
+    }
+
+    /// Whether a layer at `byte_pos` highlights it as `@comment` or `@comment.*`; `None` when no
+    /// layer there highlights comments.
+    pub(crate) fn is_comment_at(
+        &self,
+        source: RopeSlice,
+        loader: &LanguageRegistry,
+        byte_pos: u32,
+    ) -> Option<bool> {
+        let is_comment = |name: &str| name == "comment" || name.starts_with("comment.");
+        self.layers_for_byte_range(byte_pos, byte_pos)
+            .filter_map(|layer| {
+                let layer = self.inner.layer(layer);
+                let query = &loader.0.get_config(layer.language)?.highlight_query.query;
+                if !query.captures().any(|(_, name)| is_comment(name)) {
+                    return None;
+                }
+                let mut cursor =
+                    InactiveQueryCursor::new(byte_pos..byte_pos + 1, TREE_SITTER_MATCH_LIMIT)
+                        .execute_query(query, &layer.tree()?.root_node(), source);
+                while let Some((mat, idx)) = cursor.next_matched_node() {
+                    let node = mat.matched_node(idx);
+                    if is_comment(query.capture_name(node.capture))
+                        && node.node.byte_range().contains(&byte_pos)
+                    {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            })
+            .reduce(|a, b| a || b)
+    }
 }
 
 #[derive(Debug)]
 pub struct LanguageData {
     config: Arc<LanguageConfiguration>,
     syntax: OnceLock<Option<SyntaxConfig>>,
+    indent_query: OnceLock<Option<IndentQuery>>,
 }
 
 impl LanguageData {
     fn new(config: LanguageConfiguration) -> Self {
-        Self { config: Arc::new(config), syntax: OnceLock::new() }
+        Self { config: Arc::new(config), syntax: OnceLock::new(), indent_query: OnceLock::new() }
     }
 
     pub fn config(&self) -> &Arc<LanguageConfiguration> {
@@ -167,6 +241,7 @@ impl LanguageData {
     /// Loads the grammar and compiles the highlights, injections and locals for the language.
     fn compile_syntax_config(
         config: &LanguageConfiguration,
+        read_query: impl Fn(&str, &str) -> String,
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.name;
         let parser_name = config.grammar.as_deref().unwrap_or(name);
@@ -208,10 +283,40 @@ impl LanguageData {
     fn syntax_config(&self) -> Option<&SyntaxConfig> {
         self.syntax
             .get_or_init(|| {
-                Self::compile_syntax_config(&self.config)
+                Self::compile_syntax_config(&self.config, read_query)
                     .map_err(|err| {
                         tracing::error!("Failed to compile syntax config: {err:?}");
                     })
+                    .ok()
+                    .flatten()
+            })
+            .as_ref()
+    }
+
+    /// Compiles the language's `indents.scm`; `None` when it has none.
+    fn compile_indent_query(
+        grammar: Grammar,
+        config: &LanguageConfiguration,
+        read_query: impl Fn(&str, &str) -> String,
+    ) -> Result<Option<IndentQuery>, SyntaxConfigError> {
+        let name = &config.name;
+        let text = read_query(name, "indents.scm");
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        IndentQuery::new(grammar, &text).map(Some).map_err(|e| SyntaxConfigError::CompileIndents {
+            name: name.to_string(),
+            error: e.to_string(),
+            location: location!(),
+        })
+    }
+
+    fn indent_query(&self) -> Option<&IndentQuery> {
+        self.indent_query
+            .get_or_init(|| {
+                let grammar = self.syntax_config()?.grammar;
+                Self::compile_indent_query(grammar, &self.config, read_query)
+                    .map_err(|err| tracing::error!("{err:?}"))
                     .ok()
                     .flatten()
             })
@@ -271,6 +376,15 @@ pub enum SyntaxConfigError {
         #[snafu(implicit)]
         location: Location,
     },
+
+    #[snafu(display("Failed to compile indents.scm for '{name}': {error}"))]
+    #[non_exhaustive]
+    CompileIndents {
+        name: String,
+        error: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -299,6 +413,35 @@ impl LanguageRegistry {
 
     pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
         self.0.language_for_shebang(text)
+    }
+
+    pub(crate) fn indent_query(&self, lang: Language) -> Option<&IndentQuery> {
+        self.0.language(lang).indent_query()
+    }
+}
+
+#[cfg(test)]
+impl LanguageRegistry {
+    /// Keydo's own languages with queries from this source tree's `runtime/`, so tests don't read
+    /// whatever is installed. Grammars still come from the runtime directories.
+    pub(crate) fn from_source_tree() -> Self {
+        let config = keydo_loader::config::default_lang_config().try_into().expect("valid");
+        let registry = Self::new(config).expect("built-in languages load");
+        let queries = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/queries");
+        let read = |lang: &str, file: &str| {
+            std::fs::read_to_string(queries.join(lang).join(file)).unwrap_or_default()
+        };
+        for data in &registry.0.languages {
+            let syntax = LanguageData::compile_syntax_config(&data.config, read)
+                .expect("the source tree's queries compile");
+            let indent_query = syntax.as_ref().and_then(|syntax| {
+                LanguageData::compile_indent_query(syntax.grammar, &data.config, read)
+                    .expect("the source tree's indent queries compile")
+            });
+            data.syntax.set(syntax).expect("not compiled yet");
+            data.indent_query.set(indent_query).expect("not compiled yet");
+        }
+        registry
     }
 }
 
