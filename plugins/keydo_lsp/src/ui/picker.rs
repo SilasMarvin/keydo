@@ -6,11 +6,11 @@ use std::process::Command;
 
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
+use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core_actions::FilePosition;

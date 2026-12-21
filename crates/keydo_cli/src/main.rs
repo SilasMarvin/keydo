@@ -22,10 +22,14 @@ mod health;
 mod install;
 mod run;
 mod runtime;
+mod setup;
 mod utils;
 
 #[derive(Debug, Snafu)]
 enum Error {
+    #[snafu(transparent)]
+    Setup { source: setup::SetupError },
+
     #[snafu(transparent)]
     Install { source: install::InstallError },
 
@@ -60,7 +64,9 @@ Open files (default):\n\
 {tab}-s, --server <SERVER>\n\
 {tab}    --action <ACTION>\n\
 {tab}    --origin-window <WINDOW_ID>\n\n\
-Install (setup config for first run):\n\
+Setup (create your editor, interactively):\n\
+{tab}kdc --setup [--config <PATH>] [--yes]\n\n\
+Install (build and install your editor):\n\
 {tab}kdc --install --config <PATH>\n\n\
 Grammar (fetch/build tree-sitter grammars):\n\
 {tab}kdc --grammar --fetch\n\
@@ -81,6 +87,12 @@ Dispatch action (existing window):\n\
     help_template = HELP_TEMPLATE
 )]
 struct Args {
+    #[arg(long)]
+    setup: bool,
+
+    #[arg(long)]
+    yes: bool,
+
     #[arg(long)]
     install: bool,
 
@@ -120,13 +132,14 @@ struct Args {
 
 impl Args {
     fn examples() -> &'static str {
-        "Examples:\n  kdc file.txt\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build\n  kdc --runtime\n  kdc --health\n  kdc --action \"open_file\" --server 1 --window 2\n"
+        "Examples:\n  kdc file.txt\n  kdc --setup\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build\n  kdc --runtime\n  kdc --health\n  kdc --action \"open_file\" --server 1 --window 2\n"
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandMode {
     Run,
+    Setup,
     Install,
     Grammar,
     Runtime,
@@ -142,6 +155,7 @@ async fn main() -> Result<(), Error> {
     init_logging(mode);
 
     match mode {
+        CommandMode::Setup => Ok(setup::setup(args.config.as_deref(), args.yes)?),
         CommandMode::Install => {
             let config = args.config.as_ref().expect("validated config when using --install");
             Ok(install::install(config)?)
@@ -193,6 +207,9 @@ async fn run_command(args: &Args) -> Result<(), Error> {
 
 fn validate_args(args: &Args) -> Result<CommandMode, Error> {
     let mut mode_count = 0;
+    if args.setup {
+        mode_count += 1;
+    }
     if args.install {
         mode_count += 1;
     }
@@ -214,7 +231,9 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         ParseSnafu { message: "Choose only one command mode flag.".to_string() }
     );
 
-    let mode = if args.install {
+    let mode = if args.setup {
+        CommandMode::Setup
+    } else if args.install {
         CommandMode::Install
     } else if args.grammar {
         CommandMode::Grammar
@@ -248,7 +267,25 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         );
     }
 
+    ensure!(
+        !args.yes || mode == CommandMode::Setup,
+        ParseSnafu { message: "--yes is only valid with --setup.".to_string() }
+    );
+
     match mode {
+        CommandMode::Setup => {
+            ensure!(
+                args.server.is_none()
+                    && args.origin_window.is_none()
+                    && args.action.is_none()
+                    && args.window.is_none()
+                    && !args.fetch
+                    && !args.build,
+                ParseSnafu {
+                    message: "Only --config and --yes are valid with --setup.".to_string(),
+                }
+            );
+        }
         CommandMode::Install => {
             ensure!(
                 args.config.is_some(),

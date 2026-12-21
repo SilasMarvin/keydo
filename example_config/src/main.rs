@@ -12,7 +12,6 @@ use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -21,9 +20,7 @@ use keydo_core::context::InWindow;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::ModeId;
-use keydo_core::multiplexer::CommandTemplate;
-use keydo_core::multiplexer::MultiplexerConfig;
-use keydo_core::multiplexer::MultiplexerResult;
+use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
@@ -76,7 +73,7 @@ fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Global Config
     //////////////////////////////////////////////////////////
-    let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), detect_multiplexer()?);
+    let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
 
     //////////////////////////////////////////////////////////
@@ -216,66 +213,6 @@ fn build_editor() -> Result<Keydo, Error> {
     // override.
 
     builder.build()
-}
-
-//////////////////////////////////////////////////////////
-// Multiplexer detection
-//////////////////////////////////////////////////////////
-
-const ZELLIJ_FLOAT: CommandTemplate = CommandTemplate {
-    program: "zellij",
-    args: &[
-        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--name",
-        "keydo", "--", "bash", "-c", "{script}",
-    ],
-};
-const ZELLIJ_NEW_PANE: CommandTemplate = CommandTemplate {
-    program: "zellij",
-    args: &["run", "-c", "--name", "keydo", "--", "bash", "-c", "{script}"],
-};
-const TMUX_FLOAT: CommandTemplate = CommandTemplate {
-    program: "tmux",
-    args: &["display-popup", "-E", "-w", "90%", "-h", "90%", "bash -c {script_sh}"],
-};
-const TMUX_NEW_PANE: CommandTemplate =
-    CommandTemplate { program: "tmux", args: &["split-window", "bash -c {script_sh}"] };
-// `rex do` reads a first argument containing `/` as a script path, so pass the script in env.
-const REX_FLOAT: CommandTemplate = CommandTemplate {
-    program: "env",
-    args: &["KEYDO_SCRIPT={script}", "rex", "--autostart=false", "do", "-e", REX_FLOAT_LUA],
-};
-const REX_FLOAT_LUA: &str = r#"
-local block = assert(rex.session.describe_block { block_id = rex.block_id }).block
-assert(rex.session.new_layer {
-    window_id = block.window_id,
-    bounds = { 0.05, 0.05, 0.90, 0.90 },
-    focus = true,
-    layout = rex.layout.block {
-        flavor = "com.superlogical.terminal.shell",
-        options = {
-            command = { "bash", "-c", os.getenv("KEYDO_SCRIPT") },
-            -- The login shell Rex starts can have a narrower PATH than keydo.
-            env = { PATH = os.getenv("PATH") },
-        },
-    },
-})
-"#;
-const REX_NEW_PANE: CommandTemplate = CommandTemplate {
-    program: "rex",
-    args: &["--autostart=false", "split", "--env", "PATH", "--", "bash", "-c", "{script}"],
-};
-
-/// Picks pane templates from the environment of the `kdc` that started the server, else zellij.
-fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
-    if std::env::var_os("ZELLIJ").is_some() {
-        MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
-    } else if std::env::var_os("TMUX").is_some() {
-        MultiplexerConfig::new(TMUX_FLOAT, TMUX_NEW_PANE)
-    } else if std::env::var_os("REX_BLOCK").is_some() {
-        MultiplexerConfig::new(REX_FLOAT, REX_NEW_PANE)
-    } else {
-        MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
-    }
 }
 
 /// Toasts each file as it is saved.
@@ -465,16 +402,5 @@ mod tests {
     #[test]
     fn editor_builds_with_all_plugins() {
         build_editor().expect("all plugins register and keymaps compile without conflict");
-    }
-
-    #[test]
-    fn every_multiplexer_config_is_valid() {
-        for (float, new_pane) in [
-            (ZELLIJ_FLOAT, ZELLIJ_NEW_PANE),
-            (TMUX_FLOAT, TMUX_NEW_PANE),
-            (REX_FLOAT, REX_NEW_PANE),
-        ] {
-            MultiplexerConfig::new(float, new_pane).unwrap();
-        }
     }
 }

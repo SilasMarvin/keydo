@@ -1566,6 +1566,7 @@ dependencies = [
  "ratatui",
  "snafu",
  "tarpc",
+ "tempfile",
  "tokio",
  "tokio-serde",
  "tokio-util",
