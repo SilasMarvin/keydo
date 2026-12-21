@@ -178,10 +178,11 @@ fn default_dir_prefers_xdg_config_home() {
 #[test]
 fn expand_home_replaces_only_a_leading_tilde() {
     let home = Some(OsStr::new("/home/me"));
-    assert_eq!(expand_home(Path::new("~/ed"), home), PathBuf::from("/home/me/ed"));
-    assert_eq!(expand_home(Path::new("~"), home), PathBuf::from("/home/me"));
-    assert_eq!(expand_home(Path::new("a/~/ed"), home), PathBuf::from("a/~/ed"));
-    assert_eq!(expand_home(Path::new("~/ed"), None), PathBuf::from("~/ed"));
+    assert_eq!(expand_home(Path::new("~/ed"), home), Some(PathBuf::from("/home/me/ed")));
+    assert_eq!(expand_home(Path::new("~"), home), Some(PathBuf::from("/home/me")));
+    assert_eq!(expand_home(Path::new("a/~/ed"), home), Some(PathBuf::from("a/~/ed")));
+    assert_eq!(expand_home(Path::new("a/ed"), None), Some(PathBuf::from("a/ed")));
+    assert_eq!(expand_home(Path::new("~/ed"), None), None);
 }
 
 #[test]
@@ -201,5 +202,42 @@ fn starter_depends_on_this_keydo_version() {
     assert!(!keydo.is_empty());
     for (name, requirement) in keydo {
         assert_eq!(requirement.as_str(), Some(env!("CARGO_PKG_VERSION")), "{name}");
+    }
+}
+
+/// Each keydo crate the starter names is patched to this repo and released at kdc's version.
+#[test]
+fn starter_crates_are_patched_to_crates_at_this_version() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read_toml = |path: &Path| -> toml::Table {
+        fs::read_to_string(path).unwrap().parse().unwrap_or_else(|err| panic!("{path:?}: {err}"))
+    };
+    let starter: toml::Table = STARTER_CARGO_TOML.parse().unwrap();
+    let cargo_config = read_toml(&repo.join("starter_config/.cargo/config.toml"));
+    let patches = cargo_config["patch"]["crates-io"].as_table().unwrap();
+
+    let named: Vec<_> = starter["dependencies"]
+        .as_table()
+        .unwrap()
+        .keys()
+        .filter(|name| name.starts_with("keydo"))
+        .collect();
+    let patched: Vec<_> = patches.keys().collect();
+    assert_eq!(named, patched);
+
+    let workspace_version = read_toml(&repo.join("Cargo.toml"))["workspace"]["package"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (name, patch) in patches {
+        let dir = repo.join("starter_config").join(patch["path"].as_str().unwrap());
+        let manifest = read_toml(&dir.join("Cargo.toml"));
+        let package = manifest["package"].as_table().unwrap();
+        assert_eq!(package["name"].as_str(), Some(name.as_str()));
+        let version = match &package["version"] {
+            toml::Value::String(version) => version.clone(),
+            _ => workspace_version.clone(),
+        };
+        assert_eq!(version, env!("CARGO_PKG_VERSION"), "{name}");
     }
 }

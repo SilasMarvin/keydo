@@ -58,7 +58,7 @@ pub fn setup(config: Option<&Path>, yes: bool) -> Result<(), SetupError> {
     ensure!(yes || io::stdin().is_terminal(), NotInteractiveSnafu);
     let home = std::env::var_os("HOME");
     let path = match config {
-        Some(path) => expand_home(path, home.as_deref()),
+        Some(path) => expand_home(path, home.as_deref()).ok_or(SetupError::NoHomeDir)?,
         None => {
             default_dir(std::env::var_os("XDG_CONFIG_HOME"), home).ok_or(SetupError::NoHomeDir)?
         }
@@ -82,11 +82,11 @@ fn default_dir(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Opt
     Some(config_home.join("keydo"))
 }
 
-/// Expands a leading `~`, which the shell leaves alone in `--config=~/...`.
-fn expand_home(path: &Path, home: Option<&OsStr>) -> PathBuf {
-    match (path.strip_prefix("~"), home) {
-        (Ok(rest), Some(home)) => Path::new(home).join(rest),
-        _ => path.to_path_buf(),
+/// Expands a leading `~`, which the shell leaves alone in `--config=~/...`; `None` without a home.
+fn expand_home(path: &Path, home: Option<&OsStr>) -> Option<PathBuf> {
+    match path.strip_prefix("~") {
+        Ok(rest) => home.map(|home| Path::new(home).join(rest)),
+        Err(_) => Some(path.to_path_buf()),
     }
 }
 
