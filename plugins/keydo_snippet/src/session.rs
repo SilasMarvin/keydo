@@ -16,6 +16,7 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::history::RevisionId;
+use keydo_core::indent::Indentation;
 use keydo_core::mark::MarkId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
@@ -223,7 +224,8 @@ pub fn insert(
         };
         let replaced = editor.document().selection().primary();
         let selected = buffer.rope().slice(replaced.from()..replaced.to()).to_string();
-        let expansion = expand_at(snippet, &buffer, start, &selected);
+        let indentation = buffer.indentation(&ctx.config().editor);
+        let expansion = expand_at(snippet, &buffer, indentation, start, &selected);
         changes[at].2 =
             (!expansion.text.is_empty()).then(|| Tendril::from(expansion.text.as_str()));
         // Where the snippet's text starts once the changes before it are in.
@@ -294,13 +296,19 @@ fn selection(spans: impl Iterator<Item = keydo_stdx::range::Range>) -> Selection
 }
 
 /// `snippet` expanded for the line `start` is on in `buffer`, with `selected` selected.
-fn expand_at(snippet: &Snippet, buffer: &Buffer, start: usize, selected: &str) -> Expansion {
+fn expand_at(
+    snippet: &Snippet,
+    buffer: &Buffer,
+    indentation: Indentation,
+    start: usize,
+    selected: &str,
+) -> Expansion {
     let rope = buffer.rope();
     let line = rope.char_to_line(start);
     let indent: String =
         rope.line(line).chars().take_while(|char| *char == ' ' || *char == '\t').collect();
     let path = buffer.source().path();
-    snippet.expand(&indent, buffer.line_ending().as_str(), |name| {
+    snippet.expand(&indent, indentation, buffer.line_ending().as_str(), |name| {
         variable(name, rope, path, line, selected)
     })
 }

@@ -297,7 +297,7 @@ fn a_snippet_takes_the_indent_of_its_line() {
 
     insert_at(&mut stage, 4, 4, "if $1 {\n\t$0\n}");
 
-    assert_eq!(text(&stage), "    if  {\n    \t\n    }\n");
+    assert_eq!(text(&stage), "    if  {\n        \n    }\n");
 }
 
 #[test]

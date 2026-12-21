@@ -1079,12 +1079,12 @@ mod tests {
     }
 
     #[test]
-    fn a_snippet_takes_the_line_endings_of_its_buffer() {
+    fn a_snippet_takes_the_line_endings_and_indentation_of_its_buffer() {
         let mut stage = snippet_stage("\r\n");
 
         apply_through(&mut stage, &[edit(0, 0, 0, "if $1 {\n\t$0\n}")], true);
 
-        assert_eq!(staged_text(&stage), "if  {\r\n\t\r\n}\r\n");
+        assert_eq!(staged_text(&stage), "if  {\r\n    \r\n}\r\n");
     }
 
     #[test]

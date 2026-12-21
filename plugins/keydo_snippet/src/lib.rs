@@ -6,7 +6,10 @@ pub mod session;
 use std::collections::HashMap;
 use std::mem;
 
+use keydo_core::Tendril;
+use keydo_core::indent::Indentation;
 use keydo_stdx::range::Range;
+use ropey::RopeSlice;
 
 /// The most elements a snippet's expansion visits: mirrors of mirrors double it at every level.
 const MAX_ELEMENTS: usize = 1 << 16;
@@ -63,10 +66,12 @@ impl Snippet {
         Self { elements: parse::snippet(text) }
     }
 
-    /// The text for a line indented by `indent` in a buffer ending lines with `line_ending`.
+    /// The text for a line indented by `indent` in a buffer indented with `indentation` and
+    /// ending lines with `line_ending`.
     pub fn expand(
         &self,
         indent: &str,
+        indentation: Indentation,
         line_ending: &str,
         variable: impl Fn(&str) -> Variable,
     ) -> Expansion {
@@ -75,6 +80,7 @@ impl Snippet {
         let mut expanding = Expanding {
             placeholders,
             indent,
+            indentation,
             line_ending,
             variable: &variable,
             text: String::new(),
@@ -121,6 +127,7 @@ fn first_placeholders<'a>(elements: &'a [Element], found: &mut HashMap<u32, &'a 
 struct Expanding<'a, 's> {
     placeholders: HashMap<u32, &'s [Element]>,
     indent: &'a str,
+    indentation: Indentation,
     line_ending: &'a str,
     variable: &'a dyn Fn(&str) -> Variable,
     text: String,
@@ -172,10 +179,17 @@ impl<'s> Expanding<'_, 's> {
             // A server's own `\r\n` goes in as the buffer's line ending.
             let line =
                 if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
+            let mut line = line;
             if !mem::take(&mut first) {
+                // The snippet's own indentation goes in after the line's, in the buffer's style.
+                let mut indent = Tendril::from(self.indent);
+                let prefix = RopeSlice::from(self.indent);
+                let replaced =
+                    self.indentation.normalize(prefix, RopeSlice::from(line), &mut indent);
+                line = &line[line.char_indices().nth(replaced).map_or(line.len(), |(at, _)| at)..];
                 self.text.push_str(self.line_ending);
-                self.text.push_str(self.indent);
-                self.chars += self.line_ending.chars().count() + self.indent.chars().count();
+                self.text.push_str(&indent);
+                self.chars += self.line_ending.chars().count() + indent.chars().count();
             }
             self.text.push_str(line);
             self.chars += line.chars().count();
