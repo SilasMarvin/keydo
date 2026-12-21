@@ -7,6 +7,7 @@ use keydo_core::buffer::BufferId;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::CtxScope;
+use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
@@ -27,6 +28,8 @@ use keydo_lsp::extension::Answered;
 use keydo_lsp::extension::Ask;
 use keydo_lsp::extension::AskFailed;
 use keydo_lsp::extension::AskServer;
+use keydo_lsp::extension::Started;
+use keydo_lsp::extension::Stopped;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -45,56 +48,86 @@ pub(crate) type At = (BufferId, u64, usize);
 /// What the server said about the cursor, drawn as markdown.
 #[derive(Debug, Default)]
 pub struct GoalPanel {
-    /// `$/lean/plainGoal`'s markdown; `None` outside a tactic block.
-    goals: Option<String>,
-    /// `$/lean/plainTermGoal`'s type; `None` where no term is expected.
-    expected: Option<String>,
+    /// What `$/lean/plainGoal` said.
+    goals: Outcome,
+    /// What `$/lean/plainTermGoal` said.
+    expected: Outcome,
     markdown: String,
 }
 
 impl GoalPanel {
-    fn show(&mut self, shown: Shown) {
-        match shown {
-            Shown::Goals(goals) => self.goals = goals,
-            Shown::Expected(expected) => self.expected = expected,
-            Shown::Failed(failure) => {
-                (self.goals, self.expected) = (None, None);
-                self.markdown = format!("*No goals: {failure}*");
-                return;
-            }
+    fn show(&mut self, question: Question, outcome: Outcome) {
+        match question {
+            Question::Goals => self.goals = outcome,
+            Question::Expected => self.expected = outcome,
         }
-        self.markdown = markdown(self.goals.as_deref(), self.expected.as_deref());
+        self.markdown = markdown(&self.goals, &self.expected);
+    }
+
+    /// Says neither question will be answered, and why.
+    fn fail(&mut self, why: String) {
+        self.show(Question::Goals, Outcome::Failed(why.clone()));
+        self.show(Question::Expected, Outcome::Failed(why));
     }
 }
 
-/// One answer's worth of the panel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Shown {
-    Goals(Option<String>),
-    Expected(Option<String>),
-    /// The server could not answer.
-    Failed(String),
+/// The two questions the panel asks about the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Question {
+    Goals,
+    Expected,
 }
 
-impl Shown {
-    /// What the answer on `channel` shows, or `None` when the channel is not this plugin's.
-    fn of(channel: &str, result: &Value) -> Option<Self> {
-        let text = |field: &str| result[field].as_str().map(str::to_string);
+impl Question {
+    /// The question asked on `channel`, or `None` when the channel is not this plugin's.
+    fn of(channel: &str) -> Option<Self> {
         match channel {
-            GOALS => Some(Self::Goals(text("rendered"))),
-            EXPECTED => Some(Self::Expected(text("goal"))),
+            GOALS => Some(Self::Goals),
+            EXPECTED => Some(Self::Expected),
             _ => None,
         }
     }
+
+    /// What the server's answer to this question says.
+    fn answer(self, result: &Value) -> Outcome {
+        let field = match self {
+            Self::Goals => "rendered",
+            Self::Expected => "goal",
+        };
+        result[field].as_str().map_or(Outcome::Nothing, |text| Outcome::Said(text.to_string()))
+    }
 }
 
-fn markdown(goals: Option<&str>, expected: Option<&str>) -> String {
-    let mut parts = Vec::new();
-    if let Some(goals) = goals {
-        parts.push(format!("**Goals**\n\n{goals}"));
+/// How one question was answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Outcome {
+    /// Nothing to show there, such as goals outside a tactic block.
+    #[default]
+    Nothing,
+    /// Goals as markdown, or an expected type as Lean.
+    Said(String),
+    /// The server could not answer, and why.
+    Failed(String),
+}
+
+fn markdown(goals: &Outcome, expected: &Outcome) -> String {
+    if let (Outcome::Failed(goals), Outcome::Failed(expected)) = (goals, expected)
+        && goals == expected
+    {
+        return format!("*No goals: {goals}*");
     }
-    if let Some(expected) = expected {
-        parts.push(format!("**Expected type**\n\n```lean\n{expected}\n```"));
+    let mut parts = Vec::new();
+    match goals {
+        Outcome::Nothing => {}
+        Outcome::Said(goals) => parts.push(format!("**Goals**\n\n{goals}")),
+        Outcome::Failed(why) => parts.push(format!("*No goals: {why}*")),
+    }
+    match expected {
+        Outcome::Nothing => {}
+        Outcome::Said(expected) => {
+            parts.push(format!("**Expected type**\n\n```lean\n{expected}\n```"));
+        }
+        Outcome::Failed(why) => parts.push(format!("*No expected type: {why}*")),
     }
     if parts.is_empty() {
         return "*Nothing to prove here.*".into();
@@ -168,7 +201,10 @@ impl LeanPlugin {
     ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         if !self.panels.contains_key(&window_id) {
-            let panel = GoalPanel { markdown: markdown(None, None), ..GoalPanel::default() };
+            let panel = GoalPanel {
+                markdown: markdown(&Outcome::Nothing, &Outcome::Nothing),
+                ..GoalPanel::default()
+            };
             let handle = ctx.add_docked_render_only(
                 panel,
                 DockPosition::Right,
@@ -254,19 +290,57 @@ impl LeanPlugin {
         {
             return Ok(());
         }
-        let shown = match &answered.result {
-            Ok(result) => Shown::of(&answered.channel, result),
+        let Some(question) = Question::of(&answered.channel) else { return Ok(()) };
+        let outcome = match &answered.result {
+            Ok(result) => question.answer(result),
             // Asked again once the server is told of the edit, so the panel keeps what it has.
-            Err(AskFailed::Behind) => None,
+            Err(AskFailed::Behind) => return Ok(()),
             Err(failed) => {
-                tracing::debug!(channel = answered.channel, "no goals: {failed}");
-                Shown::of(&answered.channel, &Value::Null)
-                    .map(|_| Shown::Failed(failed.to_string()))
+                tracing::debug!(channel = answered.channel, "no answer: {failed}");
+                Outcome::Failed(failed.to_string())
             }
         };
-        let Some(shown) = shown else { return Ok(()) };
         if let Some(&handle) = self.panels.get(&window_id) {
-            ctx.reach(handle, move |panel| panel.show(shown));
+            ctx.reach(handle, move |panel| panel.show(question, outcome));
+        }
+        Ok(())
+    }
+
+    /// Forgets what windows showing the stopped server's buffers asked, whose answers will not
+    /// come, and says so in their panels.
+    pub(crate) fn forget_goals(&mut self, stopped: &Stopped, ctx: &mut CtxMut<'_, Global>) {
+        let windows: Vec<WindowId> = self
+            .asked
+            .iter()
+            .filter(|(_, at)| stopped.buffer_ids.contains(&at.0))
+            .map(|(window_id, _)| *window_id)
+            .collect();
+        for window_id in windows {
+            self.asked.remove(&window_id);
+            let Some(&handle) = self.panels.get(&window_id) else { continue };
+            let Some(mut window) = ctx.window_by_id_mut(window_id) else { continue };
+            let why = format!("{} stopped", stopped.server);
+            window.reach(handle, move |panel| panel.fail(why));
+        }
+    }
+
+    /// Asks again in every window whose panel shows one of the started server's buffers.
+    pub(crate) fn on_server_started(
+        &mut self,
+        started: &Started,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        if started.server != self.server {
+            return Ok(());
+        }
+        let windows: Vec<WindowId> = self.panels.keys().copied().collect();
+        for window_id in windows {
+            let Some(mut window) = ctx.window_by_id_mut(window_id) else { continue };
+            let Some(at) = cursor_of(window.read_only()) else { continue };
+            if started.buffer_ids.contains(&at.0) {
+                self.asked.remove(&window_id);
+                self.ask_goals(at, &mut window)?;
+            }
         }
         Ok(())
     }
@@ -294,25 +368,41 @@ mod tests {
         let goals = json!({ "goals": ["⊢ p"], "rendered": "```lean\n⊢ p\n```" });
         let expected = json!({ "goal": "⊢ Nat", "range": {} });
 
-        assert_eq!(Shown::of(GOALS, &goals), Some(Shown::Goals(Some("```lean\n⊢ p\n```".into()))));
-        assert_eq!(Shown::of(EXPECTED, &expected), Some(Shown::Expected(Some("⊢ Nat".into()))));
-        assert_eq!(Shown::of(GOALS, &Value::Null), Some(Shown::Goals(None)), "outside a tactic");
-        assert_eq!(Shown::of("someone.else", &goals), None);
+        assert_eq!(Question::of(GOALS), Some(Question::Goals));
+        assert_eq!(Question::of("someone.else"), None);
+        assert_eq!(Question::Goals.answer(&goals), Outcome::Said("```lean\n⊢ p\n```".into()));
+        assert_eq!(Question::Expected.answer(&expected), Outcome::Said("⊢ Nat".into()));
+        assert_eq!(Question::Goals.answer(&Value::Null), Outcome::Nothing, "outside a tactic");
     }
 
     #[test]
     fn the_panel_shows_what_it_was_told_and_says_so_when_there_is_nothing() {
         let mut panel = GoalPanel::default();
 
-        panel.show(Shown::Goals(Some("```lean\n⊢ p\n```".into())));
-        panel.show(Shown::Expected(Some("⊢ Nat".into())));
+        panel.show(Question::Goals, Outcome::Said("```lean\n⊢ p\n```".into()));
+        panel.show(Question::Expected, Outcome::Said("⊢ Nat".into()));
         assert_eq!(
             panel.markdown,
             "**Goals**\n\n```lean\n⊢ p\n```\n\n**Expected type**\n\n```lean\n⊢ Nat\n```"
         );
 
-        panel.show(Shown::Goals(None));
-        panel.show(Shown::Expected(None));
+        panel.show(Question::Goals, Outcome::Nothing);
+        panel.show(Question::Expected, Outcome::Nothing);
         assert_eq!(panel.markdown, "*Nothing to prove here.*");
+    }
+
+    #[test]
+    fn one_questions_answer_keeps_the_others_failure() {
+        let mut panel = GoalPanel::default();
+
+        panel.show(Question::Goals, Outcome::Failed("lean refused".into()));
+        panel.show(Question::Expected, Outcome::Said("Nat".into()));
+        assert_eq!(
+            panel.markdown,
+            "*No goals: lean refused*\n\n**Expected type**\n\n```lean\nNat\n```"
+        );
+
+        panel.fail("lean stopped".into());
+        assert_eq!(panel.markdown, "*No goals: lean stopped*", "said once for both");
     }
 }

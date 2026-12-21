@@ -87,20 +87,12 @@ impl LeanPlugin {
     }
 
     /// Takes the bars away when the server stops, since it will not report on those lines again.
-    pub(crate) fn on_server_stopped(
-        &mut self,
-        stopped: &Stopped,
-        ctx: &mut CtxMut<'_, Global>,
-    ) -> anyhow::Result<()> {
-        if stopped.server != self.server {
-            return Ok(());
-        }
+    pub(crate) fn clear_progress(&mut self, stopped: &Stopped, ctx: &mut CtxMut<'_, Global>) {
         for buffer_id in &stopped.buffer_ids {
             let Some(buffer) = ctx.buffers().get(*buffer_id) else { continue };
             buffer.write().marks_mut().get_mut::<Processing>().clear();
         }
         ctx.dispatch().redraw();
-        Ok(())
     }
 }
 

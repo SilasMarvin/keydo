@@ -13,7 +13,9 @@ use std::collections::HashSet;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdited;
 use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
 use keydo_core::context::CtxScope;
+use keydo_core::context::Global;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
@@ -23,7 +25,9 @@ use keydo_core::window::handle::Handle;
 use keydo_lsp::LspPlugin;
 use keydo_lsp::extension::ServerAnswered;
 use keydo_lsp::extension::ServerNotified;
+use keydo_lsp::extension::ServerStarted;
 use keydo_lsp::extension::ServerStopped;
+use keydo_lsp::extension::Stopped;
 
 use crate::goal::At;
 use crate::goal::GoalPanel;
@@ -74,6 +78,18 @@ impl LeanPlugin {
         self.asked.remove(window_id);
     }
 
+    fn on_server_stopped(
+        &mut self,
+        stopped: &Stopped,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        if stopped.server == self.server {
+            self.clear_progress(stopped, ctx);
+            self.forget_goals(stopped, ctx);
+        }
+        Ok(())
+    }
+
     /// Whether `buffer_id` is a Lean file.
     fn is_lean<S: CtxScope>(&self, buffer_id: BufferId, ctx: Ctx<'_, S>) -> bool {
         ctx.buffers().get(buffer_id).is_some_and(|buffer| {
@@ -99,6 +115,7 @@ impl Plugin for LeanPlugin {
             Ok(())
         });
         registrar.on::<ServerStopped>().call(Self::on_server_stopped);
+        registrar.on::<ServerStarted>().call(Self::on_server_started);
         registrar.on::<ServerAnswered>().call(Self::on_server_answered);
         registrar.on::<ServerNotified>().call(Self::on_server_notified);
         registrar.on::<WindowClosed>().call(|lean, window_id, _| {
@@ -122,6 +139,7 @@ mod tests {
     use keydo_core::test::runtime::Plugged;
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChange;
     use keydo_lsp::extension::Answered;
     use keydo_lsp::extension::Ask;
@@ -130,7 +148,7 @@ mod tests {
     use keydo_lsp::extension::Notified;
     use keydo_lsp::extension::Reopen;
     use keydo_lsp::extension::ReopenDocuments;
-    use keydo_lsp::extension::Stopped;
+    use keydo_lsp::extension::Started;
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -330,6 +348,35 @@ mod tests {
         let here = Stopped::new("lean", vec![fixture.buffer_id()]);
         fixture.stage.deliver::<ServerStopped, _>(&mut fixture.plugged, here);
         assert_eq!(checking(&fixture), 0);
+    }
+
+    #[test]
+    fn goals_lost_to_a_stopped_server_are_asked_again_once_it_serves_the_file_again() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.stage.act::<Editor, _>(|editor, _| editor.set_selection(Selection::point(25)));
+        fixture.move_to(25);
+        let _first = fixture.asked();
+        fixture.answer("keydo_lean.goals", 25, json!({ "rendered": "```lean\n⊢ True\n```" }));
+
+        let stopped = Stopped::new("lean", vec![fixture.buffer_id()]);
+        fixture.stage.deliver::<ServerStopped, _>(&mut fixture.plugged, stopped);
+        let gone = AskFailed::Disconnected { server: "lean".into() };
+        fixture.answer_about("keydo_lean.expected", 0, 25, Err(gone));
+        let drawn = fixture.drawn();
+        assert!(drawn.contains("lean stopped") && !drawn.contains("⊢ True"), "{drawn}");
+        assert!(!drawn.contains("went away"), "a question the stop withdrew");
+
+        let elsewhere = Started::new("lean", vec![fixture.buffer_id() + 1]);
+        fixture.stage.deliver::<ServerStarted, _>(&mut fixture.plugged, elsewhere);
+        assert!(fixture.asked().is_empty(), "started for other files");
+
+        let here = Started::new("lean", vec![fixture.buffer_id()]);
+        fixture.stage.deliver::<ServerStarted, _>(&mut fixture.plugged, here);
+        let asked = fixture.asked();
+        assert_eq!(asked.len(), 2, "goals and expected type");
+        assert!(asked.iter().all(|ask| ask.at == Some(25)));
+        fixture.answer("keydo_lean.goals", 25, json!({ "rendered": "```lean\n⊢ True\n```" }));
+        assert!(fixture.drawn().contains("⊢ True"));
     }
 
     #[test]
