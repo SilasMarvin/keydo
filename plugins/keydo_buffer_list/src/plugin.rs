@@ -11,6 +11,7 @@ use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerWidget;
@@ -81,7 +82,7 @@ impl BufferListPlugin {
 }
 
 impl Plugin for BufferListPlugin {
-    type Requires = ();
+    type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =

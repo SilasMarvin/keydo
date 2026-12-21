@@ -250,6 +250,39 @@ mod tests {
         type Requires = (NoopPlugin, GhostPlugin);
     }
 
+    struct Numbered<const N: usize>;
+
+    impl<const N: usize> Plugin for Numbered<N> {
+        type Requires = ();
+    }
+
+    struct NeedsTwenty;
+
+    impl Plugin for NeedsTwenty {
+        type Requires = (
+            Numbered<0>,
+            Numbered<1>,
+            Numbered<2>,
+            Numbered<3>,
+            Numbered<4>,
+            Numbered<5>,
+            Numbered<6>,
+            Numbered<7>,
+            Numbered<8>,
+            Numbered<9>,
+            Numbered<10>,
+            Numbered<11>,
+            Numbered<12>,
+            Numbered<13>,
+            Numbered<14>,
+            Numbered<15>,
+            Numbered<16>,
+            Numbered<17>,
+            Numbered<18>,
+            Numbered<19>,
+        );
+    }
+
     struct GhostAction;
 
     impl Action for GhostAction {
@@ -286,6 +319,35 @@ mod tests {
             .add_plugin(GhostPlugin)
             .and_then(|builder| builder.add_plugin(NeedsBoth))
             .and_then(|builder| builder.add_plugin(NoopPlugin))
+            .expect("adds");
+
+        assert!(builder.build().is_ok());
+    }
+
+    #[test]
+    fn a_plugin_can_require_twenty_plugins() {
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(NeedsTwenty)
+            .and_then(|builder| builder.add_plugin(Numbered::<0>))
+            .and_then(|builder| builder.add_plugin(Numbered::<1>))
+            .and_then(|builder| builder.add_plugin(Numbered::<2>))
+            .and_then(|builder| builder.add_plugin(Numbered::<3>))
+            .and_then(|builder| builder.add_plugin(Numbered::<4>))
+            .and_then(|builder| builder.add_plugin(Numbered::<5>))
+            .and_then(|builder| builder.add_plugin(Numbered::<6>))
+            .and_then(|builder| builder.add_plugin(Numbered::<7>))
+            .and_then(|builder| builder.add_plugin(Numbered::<8>))
+            .and_then(|builder| builder.add_plugin(Numbered::<9>))
+            .and_then(|builder| builder.add_plugin(Numbered::<10>))
+            .and_then(|builder| builder.add_plugin(Numbered::<11>))
+            .and_then(|builder| builder.add_plugin(Numbered::<12>))
+            .and_then(|builder| builder.add_plugin(Numbered::<13>))
+            .and_then(|builder| builder.add_plugin(Numbered::<14>))
+            .and_then(|builder| builder.add_plugin(Numbered::<15>))
+            .and_then(|builder| builder.add_plugin(Numbered::<16>))
+            .and_then(|builder| builder.add_plugin(Numbered::<17>))
+            .and_then(|builder| builder.add_plugin(Numbered::<18>))
+            .and_then(|builder| builder.add_plugin(Numbered::<19>))
             .expect("adds");
 
         assert!(builder.build().is_ok());

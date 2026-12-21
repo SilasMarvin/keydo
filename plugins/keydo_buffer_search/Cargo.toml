@@ -17,4 +17,5 @@ regex = "1.12.2"
 [dev-dependencies]
 keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
 keydo = { path = "../../crates/keydo" }
+keydo_core_actions = { path = "../keydo_core_actions" }
 keydo_lsp = { path = "../keydo_lsp" }

@@ -27,6 +27,7 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -394,7 +395,7 @@ impl LiveGrepPlugin {
 }
 
 impl Plugin for LiveGrepPlugin {
-    type Requires = ();
+    type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer = registrar

@@ -7,10 +7,10 @@ use std::marker::PhantomData;
 
 use super::Plugin;
 
-/// What a plugin requires: a tuple of up to eight plugin types, `()` for none.
+/// What a plugin requires: a tuple of up to twenty plugin types, `()` for none.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a set of plugins",
-    label = "write the required plugins as a tuple of at most eight, such as `(LspPlugin,)` or `()`"
+    label = "write the required plugins as a tuple of at most twenty, such as `(LspPlugin,)` or `()`"
 )]
 pub trait PluginSet: 'static {
     #[doc(hidden)]
@@ -103,8 +103,16 @@ where
 {
 }
 
+// Implements every tuple from the full list down to `()`, peeling the first plugin each time.
 macro_rules! plugin_set {
-    ($(($plugin:ident, $index:ident)),*) => {
+    () => {
+        plugin_set!(@impl);
+    };
+    (($first:ident, $first_index:ident) $(, ($plugin:ident, $index:ident))*) => {
+        plugin_set!(@impl ($first, $first_index) $(, ($plugin, $index))*);
+        plugin_set!($(($plugin, $index)),*);
+    };
+    (@impl $(($plugin:ident, $index:ident)),*) => {
         impl<$($plugin: Plugin),*> PluginSet for ($($plugin,)*) {
             fn requirements<By: Plugin>() -> Vec<PluginRequirement> {
                 vec![$(PluginRequirement {
@@ -123,12 +131,25 @@ macro_rules! plugin_set {
     };
 }
 
-plugin_set!();
-plugin_set!((A, IA));
-plugin_set!((A, IA), (B, IB));
-plugin_set!((A, IA), (B, IB), (C, IC));
-plugin_set!((A, IA), (B, IB), (C, IC), (D, ID));
-plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE));
-plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE), (F, IF));
-plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE), (F, IF), (G, IG));
-plugin_set!((A, IA), (B, IB), (C, IC), (D, ID), (E, IE), (F, IF), (G, IG), (H, IH));
+plugin_set!(
+    (A, IA),
+    (B, IB),
+    (C, IC),
+    (D, ID),
+    (E, IE),
+    (F, IF),
+    (G, IG),
+    (H, IH),
+    (I, II),
+    (J, IJ),
+    (K, IK),
+    (L, IL),
+    (M, IM),
+    (N, IN),
+    (O, IO),
+    (P, IP),
+    (Q, IQ),
+    (R, IR),
+    (S, IS),
+    (T, IT)
+);
