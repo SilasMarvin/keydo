@@ -2,17 +2,17 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
-use std::process::Output;
 
 use snafu::Location;
 use snafu::OptionExt;
-use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::context::Ctx;
 use crate::context::CtxScope;
 use crate::context::InWindow;
-use crate::multiplexer::CommandTemplateVars;
+use crate::multiplexer::LaunchMode;
+use crate::multiplexer::MultiplexerError;
+use crate::multiplexer::PaneRequest;
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
@@ -28,21 +28,7 @@ pub enum CommandError {
 
     #[snafu(transparent)]
     #[non_exhaustive]
-    Multiplexer { source: crate::multiplexer::MultiplexerError },
-
-    #[snafu(display("Failed to run multiplexer command"))]
-    #[non_exhaustive]
-    RunMultiplexer {
-        #[snafu(implicit)]
-        location: Location,
-        source: std::io::Error,
-    },
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum LaunchMode {
-    Float,
-    NewPane,
+    Multiplexer { source: MultiplexerError },
 }
 
 mod sealed {
@@ -68,11 +54,10 @@ pub trait CommandExt: sealed::Sealed {
     /// Adds `--origin-window <id>` argument for spawning a kdc widget.
     fn add_origin_window_arg(&mut self, ctx: Ctx<'_, InWindow>) -> &mut Self;
 
-    /// Launches the command via the configured multiplexer.
+    /// Opens a pane running the command through the configured multiplexer.
     ///
-    /// The returned `Output` is from the multiplexer invocation, not the target process.
-    /// It can be used to detect launch failures, but does not capture the target process output.
-    fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<Output, CommandError>;
+    /// Returns once the pane is requested; the command's own exit is not reported.
+    fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError>;
 }
 
 impl CommandExt for Command {
@@ -114,25 +99,11 @@ impl CommandExt for Command {
         self
     }
 
-    fn run_in_pane(
-        mut self,
-        ctx: Ctx<'_, InWindow>,
-        mode: LaunchMode,
-    ) -> Result<Output, CommandError> {
+    fn run_in_pane(mut self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError> {
         self.add_keydo_context(ctx)?;
         let script = command_to_script(&self)?;
-        let mux_vars = CommandTemplateVars { script: &script };
-        let command = match mode {
-            LaunchMode::Float => ctx.config().multiplexer.render_float(&mux_vars),
-            LaunchMode::NewPane => ctx.config().multiplexer.render_new_window(&mux_vars),
-        };
-
-        let output = Command::new(command.program)
-            .args(&command.args)
-            .output()
-            .context(RunMultiplexerSnafu)?;
-
-        Ok(output)
+        ctx.config().multiplexer.open_pane(PaneRequest::new(mode, &script))?;
+        Ok(())
     }
 }
 
@@ -216,8 +187,42 @@ fn shell_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::env;
+    use std::sync::Arc;
 
     use super::*;
+    use crate::buffer::core::Buffer;
+    use crate::buffer::core::BufferSource;
+    use crate::config::EditorConfig;
+    use crate::test::runtime::NoopDispatchSink;
+    use crate::test::runtime::RecordingMultiplexer;
+    use crate::test::runtime::Stage;
+    use crate::test::runtime::env_with_multiplexer;
+
+    #[test]
+    fn run_in_pane_asks_the_multiplexer_for_the_mode_and_script() {
+        let multiplexer = Arc::new(RecordingMultiplexer::default());
+        let env = env_with_multiplexer(EditorConfig::default(), multiplexer.clone());
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "pane".into() },
+            ropey::Rope::new(),
+            None,
+        );
+        let stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
+
+        stage
+            .read_only(|ctx| {
+                let mut command = Command::new("yazi");
+                command.arg("a b");
+                command.run_in_pane(ctx, LaunchMode::Float)
+            })
+            .expect("pane opens");
+
+        let panes = multiplexer.panes();
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].0, LaunchMode::Float);
+        assert!(panes[0].1.ends_with("exec 'yazi' 'a b'"), "{}", panes[0].1);
+        assert!(panes[0].1.contains("export KEYDO_WINDOW_ID="), "{}", panes[0].1);
+    }
 
     #[test]
     fn command_to_script_basic_exec() {

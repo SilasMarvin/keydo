@@ -2879,6 +2879,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_multiplexer"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_notification_toast"
 version = "0.0.1"
 dependencies = [
@@ -2984,6 +2993,7 @@ dependencies = [
  "keydo_line_numbers",
  "keydo_live_grep",
  "keydo_lsp",
+ "keydo_multiplexer",
  "keydo_notification_toast",
  "keydo_splash",
  "keydo_status_line",

@@ -352,14 +352,13 @@ mod tests {
     use crate::input::TextIntent;
     use crate::keymap::default_leader_sequence;
     use crate::mode::ModeId;
-    use crate::multiplexer::CommandTemplate;
-    use crate::multiplexer::MultiplexerConfig;
     use crate::runtime::GlobalRuntime;
     use crate::selection::Range;
     use crate::selection::Selection;
     use crate::syntax::LanguageRegistry;
     use crate::test::runtime;
     use crate::test::runtime::Recorder;
+    use crate::test::runtime::RecordingMultiplexer;
     use crate::test::runtime::Stage;
     use crate::transaction::Transaction;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
@@ -417,11 +416,7 @@ mod tests {
     fn test_runtime() -> &'static GlobalRuntime {
         static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
         RUNTIME.get_or_init(|| {
-            let multiplexer = MultiplexerConfig::new(
-                CommandTemplate { program: "true", args: &["{script}"] },
-                CommandTemplate { program: "true", args: &["{script}"] },
-            )
-            .expect("test multiplexer config");
+            let multiplexer = Arc::new(RecordingMultiplexer::default());
             let config = GlobalConfig {
                 editor_movement: Arc::new(NoopEditorMovementFactory),
                 editor: EditorConfig::default(),

@@ -16,7 +16,6 @@ use keydo_core::extensions::GlobalExtensions;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
-use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
 use keydo_core::plugin::dispatcher::PluginRegistry;
 use keydo_core::plugin::requires::PluginRequirement;
@@ -138,9 +137,6 @@ pub enum Error {
 
     #[snafu(transparent)]
     ActionRegistry { source: ActionRegistryError },
-
-    #[snafu(transparent)]
-    Multiplexer { source: MultiplexerError },
 
     #[snafu(display("Failed to load theme '{name}'"))]
     ThemeLoad {

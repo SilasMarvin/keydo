@@ -7,8 +7,7 @@ use std::sync::Arc;
 use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_core::config::GlobalConfig;
-use keydo_core::multiplexer::CommandTemplate;
-use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::test::runtime::RecordingMultiplexer;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
@@ -16,11 +15,7 @@ use keydo_jump_list::JumpListPlugin;
 use keydo_lsp::LspPlugin;
 
 fn config() -> GlobalConfig {
-    let multiplexer = MultiplexerConfig::new(
-        CommandTemplate { program: "bash", args: &["-c", "{script}"] },
-        CommandTemplate { program: "bash", args: &["-c", "{script}"] },
-    )
-    .expect("multiplexer config");
+    let multiplexer = Arc::new(RecordingMultiplexer::default());
 
     GlobalConfig::new(Arc::new(HelixMovementFactory), multiplexer)
 }
