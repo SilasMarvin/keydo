@@ -168,6 +168,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_core_actions::indent::InsertTab;
+    use keydo_core_actions::indent::SmartTab;
     use keydo_flash::actions::ExtendToWord;
     use keydo_flash::actions::JumpToWord;
     use keydo_jump_list::actions::JumpBackward;
@@ -181,6 +183,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_lsp::completion::NextCompletion;
     use keydo_lsp::completion::PrevCompletion;
     use keydo_lsp::format::Format;
+    use keydo_lsp::format::FormatSelections;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
     use keydo_lsp::hover::HoverPopup;
@@ -311,6 +314,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<ShrinkSelection>().keys("Alt+i");
     layer.bind::<EditorNormal>().action::<ShrinkSelection>().keys("Alt+Down");
     layer.bind::<EditorNormal>().action::<SelectNextSibling>().keys("Alt+n");
+    layer.bind::<EditorNormal>().action::<MoveParentNodeEnd>().keys("Alt+e");
+    layer.bind::<EditorNormal>().action::<MoveParentNodeStart>().keys("Alt+b");
     layer.bind::<EditorNormal>().action::<SelectNextSibling>().keys("Alt+Right");
     layer.bind::<EditorNormal>().action::<SelectPrevSibling>().keys("Alt+p");
     layer.bind::<EditorNormal>().action::<SelectPrevSibling>().keys("Alt+Left");
@@ -334,6 +339,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     // Indent / unindent.
     layer.bind::<EditorNormal>().action::<IndentSelection>().keys(">");
     layer.bind::<EditorNormal>().action::<UnindentSelection>().keys("<");
+    layer.bind::<EditorNormal>().action::<FormatSelections>().keys("=");
+    layer.bind::<EditorNormal>().action::<JoinSelections>().keys("J");
+    layer.bind::<EditorNormal>().action::<JoinSelectionsSpace>().keys("Alt+J");
 
     // Yank and paste: the bare keys use keydo's own register, the leader keys the system
     // clipboard.
@@ -469,6 +477,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ShrinkSelection>().keys("Alt+i");
     layer.bind::<EditorSelect>().action::<ShrinkSelection>().keys("Alt+Down");
     layer.bind::<EditorSelect>().action::<SelectNextSibling>().keys("Alt+n");
+    layer.bind::<EditorSelect>().action::<ExtendParentNodeEnd>().keys("Alt+e");
+    layer.bind::<EditorSelect>().action::<ExtendParentNodeStart>().keys("Alt+b");
     layer.bind::<EditorSelect>().action::<SelectNextSibling>().keys("Alt+Right");
     layer.bind::<EditorSelect>().action::<SelectPrevSibling>().keys("Alt+p");
     layer.bind::<EditorSelect>().action::<SelectPrevSibling>().keys("Alt+Left");
@@ -485,6 +495,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<DecrementNumber>().keys("Ctrl+x");
     layer.bind::<EditorSelect>().action::<IndentSelection>().keys(">");
     layer.bind::<EditorSelect>().action::<UnindentSelection>().keys("<");
+    layer.bind::<EditorSelect>().action::<FormatSelections>().keys("=");
+    layer.bind::<EditorSelect>().action::<JoinSelections>().keys("J");
+    layer.bind::<EditorSelect>().action::<JoinSelectionsSpace>().keys("Alt+J");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<ChangeSelectionNoYank>().keys("Alt+c");
 
@@ -513,6 +526,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorInsert>().action::<GotoLineEndNewline>().keys("End");
     layer.bind::<EditorInsert>().action::<MovePageUp>().keys("PageUp");
     layer.bind::<EditorInsert>().action::<MovePageDown>().keys("PageDown");
+    layer.bind::<EditorInsert>().action::<SmartTab>().keys("Tab");
+    layer.bind::<EditorInsert>().action::<InsertTab>().keys("Shift+Tab");
 
     // The completion list, over insert mode while it is up. Esc is left to the editor: leaving
     // insert closes the list.
