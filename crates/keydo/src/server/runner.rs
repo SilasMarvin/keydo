@@ -1416,14 +1416,13 @@ impl ServerRunner {
         if ops.is_empty() {
             return Ok(());
         }
-        let dispatch = self.bus();
         let mut failure = None;
         for (window_id, ops) in group_by_window(ops) {
             let Some(window_state) = self.windows.get_mut(&window_id) else {
                 tracing::debug!(window_id, "queued writes dropped: window gone");
                 continue;
             };
-            match window_state.window.apply_window_ops(ops, &self.env, &dispatch) {
+            match window_state.window.apply_window_ops(ops, &self.env) {
                 Ok(()) => {}
                 Err(err) => {
                     tracing::error!("Queued write failed for window {window_id}: {err:#}");

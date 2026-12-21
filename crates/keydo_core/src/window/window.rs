@@ -561,7 +561,6 @@ impl Window {
         &mut self,
         ops: Vec<WindowOp>,
         env: &RuntimeEnv,
-        dispatch: &DispatchBus,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
         for op in ops {
@@ -663,7 +662,7 @@ impl Window {
                 WindowOp::SetActiveBuffer { handle } => {
                     let buffer_id = handle.id();
                     let buffer = env.buffers.get_from_handle(&handle);
-                    if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, env) {
+                    if let Err(err) = self.set_active_buffer(buffer, handle, env) {
                         tracing::error!("Failed to set active buffer: {err:#}");
                         if error.is_none() {
                             error = Some(WindowCommandError::SetActiveBuffer {
@@ -677,8 +676,8 @@ impl Window {
                 WindowOp::SetActiveBufferWithSelection { handle, selection } => {
                     let buffer_id = handle.id();
                     let buffer = env.buffers.get_from_handle(&handle);
-                    if let Err(err) = self
-                        .set_active_buffer_with_selection(buffer, handle, selection, dispatch, env)
+                    if let Err(err) =
+                        self.set_active_buffer_with_selection(buffer, handle, selection, env)
                     {
                         tracing::error!("Failed to set active buffer with selection: {err:#}");
                         if error.is_none() {
@@ -1303,10 +1302,9 @@ impl Window {
         &mut self,
         buffer: SharedBuffer,
         handle: BufferHandle,
-        dispatch: &DispatchBus,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
-        self.set_active_buffer_inner(buffer, handle, None, dispatch, env)
+        self.set_active_buffer_inner(buffer, handle, None, env)
     }
 
     pub(crate) fn set_active_buffer_with_selection(
@@ -1314,10 +1312,9 @@ impl Window {
         buffer: SharedBuffer,
         handle: BufferHandle,
         selection: crate::selection::Selection,
-        dispatch: &DispatchBus,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
-        self.set_active_buffer_inner(buffer, handle, Some(selection), dispatch, env)
+        self.set_active_buffer_inner(buffer, handle, Some(selection), env)
     }
 
     fn set_active_buffer_inner(
@@ -1325,7 +1322,6 @@ impl Window {
         buffer: SharedBuffer,
         handle: BufferHandle,
         selection: Option<crate::selection::Selection>,
-        dispatch: &DispatchBus,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
@@ -1356,10 +1352,11 @@ impl Window {
         if same_buffer {
             return Ok(());
         }
+        let dispatch = DispatchBus::new(self.dispatch_sink.clone());
         if let Some(previous) = previous {
-            dispatch.dispatch_event::<BufferUnfocused>(previous);
+            dispatch.dispatch_event_in::<BufferUnfocused>(self.id, previous);
         }
-        dispatch.dispatch_event::<BufferFocused>(buffer_id);
+        dispatch.dispatch_event_in::<BufferFocused>(self.id, buffer_id);
         Ok(())
     }
 
@@ -1859,15 +1856,10 @@ mod tests {
     register_mode!(Widget2Mode);
 
     /// Stands in for the runtime, which is what applies a handler's queued writes.
-    fn apply_own(
-        window: &mut Window,
-        ops: Vec<(WindowId, WindowOp)>,
-        env: &RuntimeEnv,
-        dispatch: &DispatchBus,
-    ) {
+    fn apply_own(window: &mut Window, ops: Vec<(WindowId, WindowOp)>, env: &RuntimeEnv) {
         assert!(ops.iter().all(|(id, _)| *id == window.id), "every op is for this window");
         let own = ops.into_iter().map(|(_, op)| op).collect();
-        window.apply_window_ops(own, env, dispatch).expect("ops applied");
+        window.apply_window_ops(own, env).expect("ops applied");
     }
 
     /// No other windows in a unit test.
@@ -2740,8 +2732,7 @@ mod tests {
     }
 
     fn apply(window: &mut Window, op: WindowOp) {
-        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        window.apply_window_ops(vec![op], test_env(), &dispatch).expect("op applies");
+        window.apply_window_ops(vec![op], test_env()).expect("op applies");
     }
 
     fn click_at(column: u16, row: u16) -> TerminalInput {
@@ -3257,7 +3248,7 @@ mod tests {
         let (dispatched, ops) =
             window.dispatch_widget_event(&event, &CtxFactory::new(env, &dispatch, &NoWindows));
         assert!(dispatched.expect("no handler failed"), "the main widget took the key");
-        apply_own(&mut window, ops, env, &dispatch);
+        apply_own(&mut window, ops, env);
         assert_eq!(counters(&window), 1, "the input handler's op applied");
     }
 
@@ -3278,7 +3269,7 @@ mod tests {
             window.dispatch_widget_event(&event, &CtxFactory::new(env, &dispatch, &NoWindows));
         let Err(err) = dispatched else { panic!("the listener failed") };
         assert!(matches!(err, WindowEventDispatchError::Listener { .. }), "and is reported: {err}");
-        apply_own(&mut window, ops, env, &dispatch);
+        apply_own(&mut window, ops, env);
         assert_eq!(counters(&window), 1, "but the queued op still applied");
     }
 
@@ -3336,8 +3327,7 @@ mod tests {
         assert_eq!(ops.len(), 1, "one queued write");
         assert_eq!(ops[0].0, window_id, "tagged with the window it is for");
 
-        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        apply_own(&mut window, ops, env, &dispatch);
+        apply_own(&mut window, ops, env);
         assert_eq!(counters(&window), 1, "and it landed there");
     }
 
@@ -3434,8 +3424,7 @@ mod tests {
             crate::context::buffers::open_buffer_from_url_at(ctx, url, Some(line), None)
         });
         let ops = ops.into_iter().filter(|(id, _)| *id == window.id).map(|(_, op)| op).collect();
-        let quiet = DispatchBus::new(Arc::new(NoopDispatchSink));
-        window.apply_window_ops(ops, env, &quiet).expect("ops apply");
+        window.apply_window_ops(ops, env).expect("ops apply");
         opened.expect("opened")
     }
 

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use super::BufferId;
 use crate::context::Global;
+use crate::context::InWindow;
 use crate::event::Event;
 use crate::mode::ModeId;
 use crate::transaction::ChangeSet;
@@ -47,18 +48,20 @@ impl Event for BufferRetargeted {
     type Scope = Global;
 }
 
+/// A window's main editor now shows this buffer; delivered in that window.
 pub struct BufferFocused;
 
 impl Event for BufferFocused {
     type Payload = BufferId;
-    type Scope = Global;
+    type Scope = InWindow;
 }
 
+/// A window's main editor no longer shows this buffer; delivered in that window.
 pub struct BufferUnfocused;
 
 impl Event for BufferUnfocused {
     type Payload = BufferId;
-    type Scope = Global;
+    type Scope = InWindow;
 }
 
 pub struct BufferSaved;

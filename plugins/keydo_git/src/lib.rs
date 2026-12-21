@@ -324,7 +324,9 @@ impl Plugin for GitPlugin {
     type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        registrar.on::<BufferFocused>().call(Self::refresh);
+        registrar
+            .on::<BufferFocused>()
+            .call(|git, buffer_id, ctx| git.refresh(buffer_id, &mut ctx.global_mut()));
         registrar.on::<BufferSaved>().call(Self::refresh);
         registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
         registrar.on::<BufferRefreshed>().call(Self::on_refreshed);
