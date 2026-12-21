@@ -250,5 +250,45 @@ impl SettingAction for SetIndentGuides {
 
 register_action!(SetIndentGuides, set::<SetIndentGuides>);
 
+pub struct SetContinueComments;
+
+impl Action for SetContinueComments {
+    const ID: &'static str = "keydo_core_actions.set_continue_comments";
+    const TITLE: &'static str = "Set Continue Comments";
+    const DESCRIPTION: &'static str =
+        "Start a line opened from a line comment with the comment's token.";
+    const CATEGORY: &'static str = CATEGORY;
+    type Params = Switch;
+    type Target = PluginTarget<CoreActionsPlugin>;
+}
+
+impl SettingAction for SetContinueComments {
+    fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
+        switch.apply(&mut config.editor.continue_comments)
+    }
+}
+
+register_action!(SetContinueComments, set::<SetContinueComments>);
+
+pub struct SetSmartTab;
+
+impl Action for SetSmartTab {
+    const ID: &'static str = "keydo_core_actions.set_smart_tab";
+    const TITLE: &'static str = "Set Smart Tab";
+    const DESCRIPTION: &'static str =
+        "Let Smart Tab move past the syntax node at the cursor after text on the line.";
+    const CATEGORY: &'static str = CATEGORY;
+    type Params = Switch;
+    type Target = PluginTarget<CoreActionsPlugin>;
+}
+
+impl SettingAction for SetSmartTab {
+    fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
+        switch.apply(&mut config.editor.smart_tab)
+    }
+}
+
+register_action!(SetSmartTab, set::<SetSmartTab>);
+
 #[cfg(test)]
 mod tests;
