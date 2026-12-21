@@ -27,6 +27,7 @@ keydo_status_line = { path = "../plugins/keydo_status_line" }
 keydo_splash = { path = "../plugins/keydo_splash" }
 keydo_clipboard = { path = "../plugins/keydo_clipboard" }
 keydo_theme_picker = { path = "../plugins/keydo_theme_picker" }
+keydo_unicode_input = { path = "../plugins/keydo_unicode_input" }
 
 # TODO: We should probably re-export from keydo?
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros"] }

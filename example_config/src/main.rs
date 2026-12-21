@@ -62,6 +62,7 @@ use keydo_status_line::mode_text;
 use keydo_status_line::modified_flag;
 use keydo_status_line::pending_keys_text;
 use keydo_theme_picker::ThemePickerPlugin;
+use keydo_unicode_input::UnicodeInputPlugin;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -101,6 +102,8 @@ fn build_editor() -> Result<Keydo, Error> {
         .add_plugin(BufferSearchPlugin)?
         .add_plugin(GitPlugin::new())?
         .add_plugin(LspPlugin::new())?
+        // Lean's `\alpha`-style abbreviations in Lean files.
+        .add_plugin(UnicodeInputPlugin::new())?
         .add_plugin(NotificationToastPlugin::new(Duration::from_secs(3), 3))?
         .add_plugin(SavedToastPlugin)?
         .add_plugin(FileSearchPlugin::new())?

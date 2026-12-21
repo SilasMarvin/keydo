@@ -2974,6 +2974,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_unicode_input"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "keydo_core",
+ "ropey",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_user_instance"
 version = "0.0.1"
 dependencies = [
@@ -2998,6 +3010,7 @@ dependencies = [
  "keydo_splash",
  "keydo_status_line",
  "keydo_theme_picker",
+ "keydo_unicode_input",
  "tokio",
  "tracing",
 ]
