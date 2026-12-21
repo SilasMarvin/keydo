@@ -218,7 +218,7 @@ mod tests {
     use keydo_core::action::PluginTarget;
     use keydo_core::config::GlobalConfig;
     use keydo_core::plugin::Plugin;
-    use keydo_core::test::RecordingMultiplexer;
+    use keydo_core::test::runtime::RecordingMultiplexer;
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
     use crate::Error;

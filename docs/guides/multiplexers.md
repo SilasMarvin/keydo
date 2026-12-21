@@ -10,13 +10,16 @@ Your editor relies on your multiplexer to create panes. When it opens something 
 let config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
 ```
 
-Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
+Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it. Outside all three, opening a pane fails with an error. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
 
 ## Using another multiplexer
 
 Implement `Multiplexer`. `open_pane` gets the pane's mode and a bash script to run, and must return once the pane is requested without waiting for the script to exit:
 
 ```rust
+use std::process::Command;
+use std::process::Stdio;
+
 use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
@@ -24,12 +27,19 @@ use keydo_core::multiplexer::PaneRequest;
 struct Wezterm;
 
 impl Multiplexer for Wezterm {
-    fn open_pane(&self, pane: &PaneRequest<'_>) -> Result<(), MultiplexerError> {
-        let status = std::process::Command::new("wezterm")
+    fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
+        let output = Command::new("wezterm")
             .args(["cli", "split-pane", "--", "bash", "-c", pane.script])
-            .status()
+            .stdin(Stdio::null())
+            .output()
             .map_err(|source| MultiplexerError::spawn("wezterm", source))?;
-        if status.success() { Ok(()) } else { Err(MultiplexerError::failed("wezterm", status, "")) }
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(MultiplexerError::failed("wezterm", output.status, stderr.trim()))
     }
 }
 ```
+
+`pane.mode` says whether the pane floats. This example opens every pane as a split.

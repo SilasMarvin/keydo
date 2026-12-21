@@ -45,9 +45,9 @@ impl PickerItem for FileSearchItem {
 }
 
 use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
+use keydo_core::multiplexer::LaunchMode;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 

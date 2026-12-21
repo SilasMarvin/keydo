@@ -7,7 +7,7 @@ use std::sync::Arc;
 use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_core::config::GlobalConfig;
-use keydo_core::test::RecordingMultiplexer;
+use keydo_core::test::runtime::RecordingMultiplexer;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;

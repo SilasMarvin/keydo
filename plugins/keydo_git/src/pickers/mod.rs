@@ -8,10 +8,10 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::mode::Mode;
+use keydo_core::multiplexer::LaunchMode;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;

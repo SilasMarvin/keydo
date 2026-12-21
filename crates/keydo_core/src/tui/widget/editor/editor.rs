@@ -356,9 +356,9 @@ mod tests {
     use crate::selection::Range;
     use crate::selection::Selection;
     use crate::syntax::LanguageRegistry;
-    use crate::test::RecordingMultiplexer;
     use crate::test::runtime;
     use crate::test::runtime::Recorder;
+    use crate::test::runtime::RecordingMultiplexer;
     use crate::test::runtime::Stage;
     use crate::transaction::Transaction;
     use crate::tui::widget::editor::NoopEditorMovementFactory;

@@ -956,8 +956,8 @@ mod test {
     use crate::indent::IndentStyle;
     use crate::keymap::default_leader_sequence;
     use crate::position::Position;
-    use crate::test::RecordingMultiplexer;
     use crate::test::runtime;
+    use crate::test::runtime::RecordingMultiplexer;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
 

@@ -1,15 +1,10 @@
 //! Test helpers.
 use std::cmp::Reverse;
 
-use parking_lot::Mutex;
 use ropey::Rope;
 use smallvec::SmallVec;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::command::LaunchMode;
-use crate::multiplexer::Multiplexer;
-use crate::multiplexer::MultiplexerError;
-use crate::multiplexer::PaneRequest;
 use crate::selection::Range;
 use crate::selection::Selection;
 
@@ -187,26 +182,6 @@ pub fn plain<R: Into<Rope>>(s: R, selection: &Selection) -> String {
     out
 }
 
-/// A [`Multiplexer`] that opens nothing and records every pane it was asked for.
-#[derive(Debug, Default)]
-pub struct RecordingMultiplexer {
-    panes: Mutex<Vec<(LaunchMode, String)>>,
-}
-
-impl RecordingMultiplexer {
-    /// The mode and script of each pane requested so far, oldest first.
-    pub fn panes(&self) -> Vec<(LaunchMode, String)> {
-        self.panes.lock().clone()
-    }
-}
-
-impl Multiplexer for RecordingMultiplexer {
-    fn open_pane(&self, pane: &PaneRequest<'_>) -> Result<(), MultiplexerError> {
-        self.panes.lock().push((pane.mode, pane.script.to_owned()));
-        Ok(())
-    }
-}
-
 /// A runtime, and a window over one buffer, for tests in keydo_core and in plugins to drive.
 #[cfg(any(test, feature = "test-support"))]
 pub mod runtime {
@@ -261,6 +236,10 @@ pub mod runtime {
     use crate::keymap::default_leader_sequence;
     use crate::live_config::LiveConfig;
     use crate::live_config::LiveConfigWriter;
+    use crate::multiplexer::LaunchMode;
+    use crate::multiplexer::Multiplexer;
+    use crate::multiplexer::MultiplexerError;
+    use crate::multiplexer::PaneRequest;
     use crate::plugin::Plugin;
     use crate::plugin::registrar::PluginRegistrar;
     use crate::plugin::wrapper::PluginWrapper;
@@ -283,13 +262,40 @@ pub mod runtime {
     use crate::window::WindowOp;
     use crate::window::handle::Handle;
 
+    /// A [`Multiplexer`] that opens nothing and records every pane it was asked for.
+    #[derive(Debug, Default)]
+    pub struct RecordingMultiplexer {
+        panes: Mutex<Vec<(LaunchMode, String)>>,
+    }
+
+    impl RecordingMultiplexer {
+        /// The mode and script of each pane requested so far, oldest first.
+        pub fn panes(&self) -> Vec<(LaunchMode, String)> {
+            self.panes.lock().clone()
+        }
+    }
+
+    impl Multiplexer for RecordingMultiplexer {
+        fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
+            self.panes.lock().push((pane.mode, pane.script.to_owned()));
+            Ok(())
+        }
+    }
+
     /// A runtime with no plugins, on keydo's own languages and theme, built once per process.
     pub fn env(editor: EditorConfig) -> RuntimeEnv {
         env_and_writer(editor).0
     }
 
-    fn config(editor: EditorConfig) -> Arc<GlobalConfig> {
-        let multiplexer = Arc::new(super::RecordingMultiplexer::default());
+    /// [`env`], opening panes through `multiplexer`.
+    pub fn env_with_multiplexer(
+        editor: EditorConfig,
+        multiplexer: Arc<dyn Multiplexer>,
+    ) -> RuntimeEnv {
+        env_parts(config(editor, multiplexer)).0
+    }
+
+    fn config(editor: EditorConfig, multiplexer: Arc<dyn Multiplexer>) -> Arc<GlobalConfig> {
         Arc::new(GlobalConfig {
             editor_movement: Arc::new(NoopEditorMovementFactory),
             editor,
@@ -318,8 +324,11 @@ pub mod runtime {
 
     /// [`env`], and the writer that changes its config, as the runner holds it.
     pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
+        env_parts(config(editor, Arc::new(RecordingMultiplexer::default())))
+    }
+
+    fn env_parts(config: Arc<GlobalConfig>) -> (RuntimeEnv, LiveConfigWriter) {
         static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
-        let config = config(editor);
         let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
         let (live_config, writer) = LiveConfig::new(config, Arc::clone(runtime));
         let env = RuntimeEnv::new(RuntimeParts {

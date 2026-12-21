@@ -16,7 +16,7 @@ Create a keybinding that opens Yazi in a floating pane:
 use std::process::Command;
 
 use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
+use keydo_core::multiplexer::LaunchMode;
 use keydo_splash::Splash;
 
 let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
