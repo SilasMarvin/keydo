@@ -201,7 +201,12 @@ impl Laid<'_> {
 
     /// The document as its providers see it.
     fn view_of(&self) -> DocumentView<'_> {
-        DocumentView::new(&self.buffer, self.document.extensions(), self.cursor)
+        DocumentView::new(
+            &self.buffer,
+            self.document.extensions(),
+            self.cursor,
+            self.ctx.window_id(),
+        )
     }
 
     /// Draws the document. Reads only.
@@ -320,7 +325,7 @@ impl Document {
         let buffer = self.buffer.read_recursive();
         let doc = buffer.rope.slice(..);
         let cursor = self.cursor_char(doc);
-        let view = DocumentView::new(&buffer, self.extensions(), cursor);
+        let view = DocumentView::new(&buffer, self.extensions(), cursor, ctx.window_id());
         let lines = GutterLines::new(&buffer, area, mode);
         let active_gutters = ctx.gutters().active(ctx.without_window(), view, &lines);
         let (gutter_area, text_area) = split_gutter_area(area, active_gutters.total_width());

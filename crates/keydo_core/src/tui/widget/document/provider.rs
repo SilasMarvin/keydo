@@ -12,6 +12,7 @@ use crate::buffer::core::Buffer;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::mark::store::MarkStore;
+use crate::window::WindowId;
 
 /// A document's stored state and its primary cursor: everything a layout may depend on.
 #[derive(Clone, Copy)]
@@ -28,10 +29,17 @@ pub struct DocumentView<'a> {
     pub buffer_ext: &'a Extensions,
     /// The state of the one view of the buffer being laid out or drawn.
     pub view_ext: &'a Extensions,
+    /// The window the view is laid out or drawn in.
+    pub window: WindowId,
 }
 
 impl<'a> DocumentView<'a> {
-    pub(crate) fn new(buffer: &'a Buffer, view_ext: &'a Extensions, cursor: usize) -> Self {
+    pub(crate) fn new(
+        buffer: &'a Buffer,
+        view_ext: &'a Extensions,
+        cursor: usize,
+        window: WindowId,
+    ) -> Self {
         DocumentView {
             buffer_id: buffer.id,
             text: buffer.rope.slice(..),
@@ -40,16 +48,19 @@ impl<'a> DocumentView<'a> {
             marks: &buffer.marks,
             buffer_ext: buffer.extensions(),
             view_ext,
+            window,
         }
     }
 
-    /// A document of `text` and `marks` with its cursor at `cursor`, as no buffer holds it.
+    /// A document of `text` and `marks` with its cursor at `cursor`, as no buffer holds it, drawn
+    /// in `window`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(
         text: RopeSlice<'a>,
         marks: &'a MarkStore,
         extensions: &'a Extensions,
         cursor: usize,
+        window: WindowId,
     ) -> Self {
         DocumentView {
             buffer_id: 1,
@@ -59,6 +70,7 @@ impl<'a> DocumentView<'a> {
             marks,
             buffer_ext: extensions,
             view_ext: extensions,
+            window,
         }
     }
 }

@@ -323,7 +323,7 @@ mod tests {
             tree.insert(Range { start: *at, end: *at }, anchored);
         }
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
         let mut sink = LayoutSink::default();
         providing(EditorConfig::default(), |ctx| {
             InlayLayout.layout(ctx, doc, &TextFormat::default(), &mut sink);
