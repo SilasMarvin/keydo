@@ -1,7 +1,9 @@
-//! Formatting a document with a server's own formatter.
+//! Formatting a document, or the selection, with a server's own formatter.
 
 use gen_lsp_types::DocumentFormattingParams;
 use gen_lsp_types::DocumentFormattingRequest;
+use gen_lsp_types::DocumentRangeFormattingParams;
+use gen_lsp_types::DocumentRangeFormattingRequest;
 use gen_lsp_types::FormattingOptions;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
@@ -16,7 +18,9 @@ use keydo_core::indent::Indentation;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
+use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
+use keydo_core_actions::indent::ReindentSelection;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -39,7 +43,8 @@ pub(crate) struct ResolvedFormatting {
     pub(crate) edits: Vec<TextEdit>,
 }
 
-/// The edits in a `textDocument/formatting` answer, `null` being none; one bad edit refuses all.
+/// The edits in a `textDocument/formatting` or `rangeFormatting` answer, `null` being none; one bad
+/// edit refuses all.
 pub(crate) fn edits_of(result: Value) -> Result<Vec<TextEdit>, Unusable> {
     serde_json::from_value::<Option<Vec<TextEdit>>>(result).map(Option::unwrap_or_default).map_err(
         |err| {
@@ -89,6 +94,21 @@ impl Action for Format {
 }
 
 register_action!(Format, crate::LspPlugin::format);
+
+/// Formats the selection with the language server, or reindents its lines without one.
+pub struct FormatSelections;
+
+impl Action for FormatSelections {
+    const ID: &'static str = "keydo_lsp.format_selections";
+    const TITLE: &'static str = "Format Selections";
+    const DESCRIPTION: &'static str = "Reformat the selection with the language server, or \
+                                       reindent its lines when no server formats selections.";
+    const CATEGORY: &'static str = "LSP";
+    type Params = ();
+    type Target = PluginTarget<crate::LspPlugin>;
+}
+
+register_action!(FormatSelections, crate::LspPlugin::format_selections);
 
 impl LspPlugin {
     pub(crate) fn format(
@@ -142,6 +162,68 @@ impl LspPlugin {
         Ok(())
     }
 
+    /// Asks the server that formats selections to format the one selection, or, with none
+    /// attached that does, reindents the selected lines by the language's indent query.
+    pub(crate) fn format_selections(
+        &mut self,
+        _payload: &(),
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let window_id = ctx.window_id();
+        let Some(buffer_id) = ctx.active_buffer_id() else {
+            return Ok(());
+        };
+        let formatter = self.tracked.get(&buffer_id).and_then(|tracked| {
+            tracked
+                .servers
+                .iter()
+                .find(|attached| {
+                    self.server_offers(attached, DocumentRangeFormattingRequest::FEATURE)
+                })
+                .cloned()
+                .map(|attached| (attached, tracked.document()))
+        });
+        let Some((attached, text_document)) = formatter else {
+            ctx.dispatch_action_here::<ReindentSelection>(());
+            return Ok(());
+        };
+        let selections =
+            ctx.read_main::<Editor>().map(|editor| editor.document().selection().len());
+        if selections != Some(1) {
+            anyhow::bail!("A language server formats one selection at a time");
+        }
+        let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
+            return Ok(());
+        };
+        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+            return Ok(());
+        };
+        let (options, origin) = {
+            let buffer = buffer_arc.read();
+            let options = options_of(buffer.indentation(&ctx.config().editor));
+            (options, Origin { buffer_id, epoch: buffer.history().mutation_epoch() })
+        };
+        let params = DocumentRangeFormattingParams {
+            text_document,
+            range: at.range,
+            options,
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
+        let dispatch = ctx.dispatch().clone();
+        let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
+        self.servers.request::<DocumentRangeFormattingRequest>(
+            &attached,
+            id,
+            &params,
+            Box::new(move |answer| match answer {
+                Ok(result) => deliver(&dispatch, window_id, origin, result),
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+            }),
+        );
+        Ok(())
+    }
+
     /// Hands formatting edits to the window that asked for them.
     pub(crate) fn on_formatting_resolved(
         &mut self,
@@ -166,11 +248,18 @@ mod tests {
 
     use gen_lsp_types::Position;
     use gen_lsp_types::Range;
+    use keydo_core::buffer::events::BufferOpened;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::selection::Range as SelRange;
+    use keydo_core::selection::Selection;
     use serde_json::json;
 
     use super::*;
+    use crate::servers::Outbound;
+    use crate::sync_tests::Serving;
+    use crate::tests;
+    use crate::wire::capabilities::Capabilities;
 
     fn edit(line: u32, from: u32, to: u32, text: &str) -> TextEdit {
         TextEdit {
@@ -265,6 +354,95 @@ mod tests {
         }]);
 
         assert_eq!(edits_of(result), Ok(vec![edit(0, 2, 4, " ")]));
+    }
+
+    /// A stage over `text`, its server offering to format selections if `ranges`.
+    fn formatting(text: &str, ranges: bool) -> Serving {
+        let mut serving = Serving::new(text);
+        let caps = Capabilities { range_formatting: ranges, ..Capabilities::default() };
+        serving.plugged.plugin().capabilities.insert(serving.server.clone(), caps);
+        serving.deliver::<BufferOpened>(serving.buffer_id());
+        let _opened = tests::sent(&mut serving.received);
+        serving
+    }
+
+    fn format_selections_in(serving: &mut Serving) -> anyhow::Result<()> {
+        let plugin = serving.plugged.plugin();
+        serving.stage.handle(|ctx| plugin.format_selections(&(), ctx))
+    }
+
+    fn range_formatting_asked(serving: &mut Serving) -> Vec<Value> {
+        tests::sent(&mut serving.received)
+            .into_iter()
+            .filter_map(|outbound| match outbound {
+                Outbound::Request { method, params, .. }
+                    if method == "textDocument/rangeFormatting" =>
+                {
+                    Some(params)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_server_that_formats_selections_is_asked_for_the_selection() {
+        let mut serving = formatting(
+            "fn main() {
+let x = 1;
+}
+",
+            true,
+        );
+        serving.stage.act::<Editor, _>(|editor, _| editor.set_selection(Selection::single(12, 22)));
+
+        format_selections_in(&mut serving).expect("asked");
+
+        let asked = range_formatting_asked(&mut serving);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(
+            asked[0]["range"],
+            json!({ "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 10 } })
+        );
+        assert_eq!(asked[0]["options"], json!({ "tabSize": 4, "insertSpaces": true }));
+        assert!(serving.actions().is_empty(), "nothing is reindented");
+    }
+
+    #[tokio::test]
+    async fn a_server_formats_only_one_selection() {
+        let mut serving = formatting(
+            "fn main() {
+let x = 1;
+}
+",
+            true,
+        );
+        let two = Selection::point(0).push(SelRange::point(12));
+        serving.stage.act::<Editor, _>(|editor, _| editor.set_selection(two));
+
+        assert!(format_selections_in(&mut serving).is_err());
+        assert!(range_formatting_asked(&mut serving).is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_a_server_that_formats_selections_the_lines_are_reindented() {
+        let mut serving = formatting(
+            "fn main() {
+let x = 1;
+}
+",
+            false,
+        );
+
+        format_selections_in(&mut serving).expect("reindents");
+
+        assert!(range_formatting_asked(&mut serving).is_empty());
+        let reindents: Vec<_> = serving
+            .actions()
+            .into_iter()
+            .filter(|invocation| invocation.params_of::<ReindentSelection>().is_some())
+            .collect();
+        assert_eq!(reindents.len(), 1);
     }
 
     #[test]

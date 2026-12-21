@@ -6,6 +6,7 @@ use gen_lsp_types::ClientCapabilities;
 use gen_lsp_types::ClientCodeActionKindOptions;
 use gen_lsp_types::ClientCodeActionLiteralOptions;
 use gen_lsp_types::ClientCodeActionResolveOptions;
+use gen_lsp_types::ClientCompletionItemInsertTextModeOptions;
 use gen_lsp_types::ClientCompletionItemOptions;
 use gen_lsp_types::ClientCompletionItemResolveOptions;
 use gen_lsp_types::ClientInfo;
@@ -31,6 +32,9 @@ use gen_lsp_types::DidChangeWatchedFilesClientCapabilities;
 use gen_lsp_types::DocumentFormattingClientCapabilities;
 use gen_lsp_types::DocumentFormattingProvider;
 use gen_lsp_types::DocumentFormattingRequest;
+use gen_lsp_types::DocumentRangeFormattingClientCapabilities;
+use gen_lsp_types::DocumentRangeFormattingProvider;
+use gen_lsp_types::DocumentRangeFormattingRequest;
 use gen_lsp_types::DocumentSymbolClientCapabilities;
 use gen_lsp_types::DocumentSymbolProvider;
 use gen_lsp_types::DocumentSymbolRequest;
@@ -45,6 +49,7 @@ use gen_lsp_types::InlayHintClientCapabilities;
 use gen_lsp_types::InlayHintProvider;
 use gen_lsp_types::InlayHintRequest;
 use gen_lsp_types::InlayHintWorkspaceClientCapabilities;
+use gen_lsp_types::InsertTextMode;
 use gen_lsp_types::MarkupKind;
 use gen_lsp_types::ReferenceClientCapabilities;
 use gen_lsp_types::ReferencesProvider;
@@ -129,6 +134,7 @@ pub struct Capabilities {
     pub definition: bool,
     pub references: bool,
     pub document_formatting: bool,
+    pub range_formatting: bool,
     pub rename: bool,
     pub code_action: bool,
     /// Fills in the edit for one chosen action.
@@ -189,6 +195,7 @@ impl Default for Capabilities {
             definition: false,
             references: false,
             document_formatting: false,
+            range_formatting: false,
             rename: false,
             code_action: false,
             code_action_resolve: false,
@@ -263,6 +270,10 @@ impl Capabilities {
             document_formatting: offered!(
                 capabilities.document_formatting_provider,
                 DocumentFormattingProvider
+            ),
+            range_formatting: offered!(
+                capabilities.document_range_formatting_provider,
+                DocumentRangeFormattingProvider
             ),
             rename: offered!(capabilities.rename_provider, RenameProvider),
             code_action: offered!(capabilities.code_action_provider, CodeActionProvider),
@@ -340,6 +351,7 @@ features![
     Definition => DefinitionRequest,
     References => ReferencesRequest,
     Formatting => DocumentFormattingRequest,
+    RangeFormatting => DocumentRangeFormattingRequest,
     Rename => RenameRequest,
     CodeAction => CodeActionRequest,
     DocumentSymbol => DocumentSymbolRequest,
@@ -358,6 +370,7 @@ impl Feature {
             Self::Definition => capabilities.definition,
             Self::References => capabilities.references,
             Self::Formatting => capabilities.document_formatting,
+            Self::RangeFormatting => capabilities.range_formatting,
             Self::Rename => capabilities.rename,
             Self::CodeAction => capabilities.code_action,
             Self::DocumentSymbol => capabilities.document_symbol,
@@ -376,6 +389,7 @@ impl Feature {
             Self::Definition => "goto definition",
             Self::References => "find references",
             Self::Formatting => "formatting",
+            Self::RangeFormatting => "formatting a selection",
             Self::Rename => "rename",
             Self::CodeAction => "code actions",
             Self::DocumentSymbol => "document symbols",
@@ -500,6 +514,9 @@ pub fn client(
                         "documentation".to_string(),
                     ],
                 }),
+                insert_text_mode_support: Some(ClientCompletionItemInsertTextModeOptions {
+                    value_set: vec![InsertTextMode::AsIs, InsertTextMode::AdjustIndentation],
+                }),
                 ..Default::default()
             }),
             context_support: Some(false),
@@ -531,6 +548,10 @@ pub fn client(
         references: Some(ReferenceClientCapabilities { dynamic_registration: Some(false) }),
         formatting: Some(DocumentFormattingClientCapabilities {
             dynamic_registration: Some(false),
+        }),
+        range_formatting: Some(DocumentRangeFormattingClientCapabilities {
+            dynamic_registration: Some(false),
+            ranges_support: Some(false),
         }),
         ..Default::default()
     };
@@ -674,6 +695,22 @@ mod tests {
     }
 
     #[test]
+    fn the_client_says_it_adjusts_an_items_indentation_and_formats_selections() {
+        let sent = serde_json::to_value(client(Path::new("/work"), None, TokenNames::default()))
+            .expect("serializes");
+        let text_document = &sent["capabilities"]["textDocument"];
+
+        assert_eq!(
+            text_document["completion"]["completionItem"]["insertTextModeSupport"],
+            json!({ "valueSet": [1, 2] })
+        );
+        assert_eq!(
+            text_document["rangeFormatting"],
+            json!({ "dynamicRegistration": false, "rangesSupport": false })
+        );
+    }
+
+    #[test]
     fn a_capability_that_does_not_read_costs_only_itself() {
         let capabilities = read(json!({
             "capabilities": {
@@ -749,6 +786,7 @@ mod tests {
             (Feature::Definition, "definitionProvider"),
             (Feature::References, "referencesProvider"),
             (Feature::Formatting, "documentFormattingProvider"),
+            (Feature::RangeFormatting, "documentRangeFormattingProvider"),
             (Feature::Rename, "renameProvider"),
             (Feature::CodeAction, "codeActionProvider"),
             (Feature::DocumentSymbol, "documentSymbolProvider"),
@@ -794,6 +832,7 @@ mod tests {
             (DefinitionRequest::FEATURE, Feature::Definition),
             (ReferencesRequest::FEATURE, Feature::References),
             (DocumentFormattingRequest::FEATURE, Feature::Formatting),
+            (DocumentRangeFormattingRequest::FEATURE, Feature::RangeFormatting),
             (RenameRequest::FEATURE, Feature::Rename),
             (CodeActionRequest::FEATURE, Feature::CodeAction),
             (DocumentSymbolRequest::FEATURE, Feature::DocumentSymbol),

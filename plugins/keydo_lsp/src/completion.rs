@@ -21,6 +21,7 @@ use gen_lsp_types::CompletionRequest;
 use gen_lsp_types::CompletionResolveRequest;
 use gen_lsp_types::Documentation;
 use gen_lsp_types::InsertTextFormat;
+use gen_lsp_types::InsertTextMode;
 use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::Position;
 use gen_lsp_types::Range;
@@ -217,6 +218,9 @@ pub(crate) struct Item {
     pub additional: Vec<TextEdit>,
     /// The server left `additional` out, to send when the item is resolved.
     pub edits_left_out: bool,
+    /// `text`'s later lines take the indentation of the line it goes in on; a snippet's always
+    /// do.
+    pub adjust_indentation: bool,
     /// What it is, in the server's prose, shown beside the list while it is chosen.
     pub documentation: Option<String>,
     /// The item as sent, handed back to `completionItem/resolve` for what the server left out.
@@ -273,6 +277,7 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         label_details,
         preselect,
         additional_text_edits,
+        insert_text_mode,
         ..
     } = sent;
     // An `InsertReplaceEdit`'s `replace` spans the whole word.
@@ -300,6 +305,7 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         range,
         additional: additional_text_edits.unwrap_or_default(),
         edits_left_out,
+        adjust_indentation: insert_text_mode == Some(InsertTextMode::AdjustIndentation),
         documentation,
         resolve,
         preselect: preselect.unwrap_or(false),
@@ -444,7 +450,7 @@ pub(crate) fn typed_prefix(before: &str) -> String {
 /// A stale answer (`!fresh`) replaces up to the cursor, from the item's own start when it is on
 /// the name's line and not after it, else from the name's; only additional edits ending before
 /// that are kept.
-pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool) -> Vec<TextEdit> {
+pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool, indent: &str) -> Vec<TextEdit> {
     let key = |at: Position| (at.line, at.character);
     let range = match item.range {
         Some(range) if fresh => range,
@@ -458,7 +464,12 @@ pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool) -> Vec<TextEdit> 
     let untouched = |edit: &&TextEdit| key(edit.range.end) <= key(range.start);
     let mut edits: Vec<TextEdit> =
         item.additional.iter().filter(|edit| fresh || untouched(edit)).cloned().collect();
-    edits.push(TextEdit { range, new_text: item.text.clone() });
+    let new_text = if item.adjust_indentation && !item.snippet {
+        item.text.replace('\n', &format!("\n{indent}"))
+    } else {
+        item.text.clone()
+    };
+    edits.push(TextEdit { range, new_text });
     edits
 }
 
@@ -1000,12 +1011,19 @@ impl LspPlugin {
         }
         let Some(at) = self.selected(now.buffer_id, ctx.read_only()) else { return Ok(None) };
         let Some(buffer_arc) = ctx.buffers().get(now.buffer_id) else { return Ok(None) };
-        let name = {
+        let (name, indent) = {
             let buffer = buffer_arc.read();
+            let text = buffer.rope().slice(..);
             let start = at.offset.saturating_sub(typed.chars().count());
-            Range { start: char_to_position(buffer.rope().slice(..), start), end: at.position }
+            let line_start = text.line_to_char(text.char_to_line(at.offset));
+            let indent: String = text
+                .slice(line_start..at.offset)
+                .chars()
+                .take_while(|ch| matches!(ch, ' ' | '\t'))
+                .collect();
+            (Range { start: char_to_position(text, start), end: at.position }, indent)
         };
-        let edits = edits_for(item, name, now == asked);
+        let edits = edits_for(item, name, now == asked, &indent);
         let name_start = edits.last().map(|edit| edit.range.start);
         // One transaction through the editor, so it is undone as one.
         ctx.dispatch_action_here::<apply::ApplyEdits>(apply::ApplyEditsArgs {
@@ -1186,6 +1204,7 @@ mod tests {
                 TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() },
             ],
             edits_left_out: false,
+            adjust_indentation: false,
             documentation: None,
             resolve: None,
             preselect: false,
@@ -1194,7 +1213,7 @@ mod tests {
 
     #[test]
     fn a_fresh_item_goes_where_the_server_said_with_everything_it_brings() {
-        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 7)), true);
+        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 7)), true, "");
 
         assert_eq!(edits.len(), 3);
         assert_eq!(edits[2].range, range(at(3, 4), at(3, 7)));
@@ -1203,7 +1222,7 @@ mod tests {
     #[test]
     fn an_item_the_buffer_has_moved_past_replaces_the_name_as_typed_now() {
         // `prin` typed since the answer: the server's 4..7 would leave the `n` behind.
-        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 8)), false);
+        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 8)), false, "");
 
         let texts: Vec<&str> = edits.iter().map(|edit| edit.new_text.as_str()).collect();
         assert_eq!(texts, ["use io;\n", "println"], "an edit after the name may have moved");
@@ -1215,17 +1234,30 @@ mod tests {
         // A postfix `x.match` item covers `x.` as well as the typed `ma`.
         let item = Item { range: Some(range(at(3, 0), at(3, 4))), ..println_item() };
 
-        let edits = edits_for(&item, range(at(3, 2), at(3, 5)), false);
+        let edits = edits_for(&item, range(at(3, 2), at(3, 5)), false, "");
 
         assert_eq!(edits.last().expect("the item").range, range(at(3, 0), at(3, 5)));
         assert_eq!(edits.len(), 2, "the `use` above survives, the edit after the name does not");
     }
 
     #[test]
+    fn an_item_asking_to_adjust_indentation_takes_the_lines_indentation() {
+        let text = "match x {\n    _ => {}\n}".to_string();
+        let adjusted = Item { text: text.clone(), adjust_indentation: true, ..println_item() };
+        let as_is = Item { text: text.clone(), ..println_item() };
+
+        let new_text = |item: &Item| {
+            edits_for(item, range(at(3, 4), at(3, 7)), true, "\t  ").pop().unwrap().new_text
+        };
+        assert_eq!(new_text(&adjusted), "match x {\n\t      _ => {}\n\t  }");
+        assert_eq!(new_text(&as_is), text, "as is by default");
+    }
+
+    #[test]
     fn an_item_with_no_range_replaces_the_name() {
         let item = Item { range: None, ..println_item() };
 
-        assert_eq!(edits_for(&item, range(at(3, 4), at(3, 7)), true)[2].range.start, at(3, 4));
+        assert_eq!(edits_for(&item, range(at(3, 4), at(3, 7)), true, "")[2].range.start, at(3, 4));
     }
 
     #[test]
@@ -1429,6 +1461,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
+                adjust_indentation: false,
                 documentation: None,
                 resolve: None,
                 preselect: false,
@@ -1666,6 +1699,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
+                adjust_indentation: false,
                 documentation: None,
                 resolve: Some(Arc::new(sent(label))),
                 preselect: false,
@@ -1822,6 +1856,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
+                adjust_indentation: false,
                 documentation: Some(documentation.into()),
                 resolve: None,
                 preselect: false,
@@ -2614,6 +2649,7 @@ pub mod panel {
                     snippet: false,
                     additional: Vec::new(),
                     edits_left_out: false,
+                    adjust_indentation: false,
                     documentation: None,
                     resolve: None,
                     preselect: false,
