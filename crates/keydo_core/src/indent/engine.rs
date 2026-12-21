@@ -485,6 +485,7 @@ fn layer_at<'q, 't>(
 
 /// Whether `byte_pos` is inside an `@opaque` node, like a string or block comment, that began on
 /// an earlier line, so its leading whitespace is content.
+#[cfg(test)]
 pub(super) fn is_opaque_interior(
     query: &IndentQuery,
     syntax: &Syntax,
@@ -697,6 +698,7 @@ fn injection_base_level(
 
 /// Whether the token at `byte_pos`, first on its line, is captured `@outdent` or
 /// `@outdent.always`, like a closing bracket or an `else`.
+#[cfg(test)]
 pub(super) fn is_outdent_token_at(
     query: &IndentQuery,
     syntax: &Syntax,

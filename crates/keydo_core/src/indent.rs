@@ -401,6 +401,7 @@ impl<'a> IndentContext<'a> {
     }
 
     /// Whether the token at `pos`, first on its line, closes an indent scope, like `}` or `else`.
+    #[cfg(test)]
     pub(crate) fn is_outdent_token_at(&self, pos: usize) -> bool {
         self.query_at(pos).is_some_and(|(syntax, query)| {
             let byte = self.text.char_to_byte(pos) as u32;
@@ -410,6 +411,7 @@ impl<'a> IndentContext<'a> {
 
     /// Whether `pos` is inside a string or comment that began on an earlier line, where leading
     /// whitespace is content rather than indentation.
+    #[cfg(test)]
     pub(crate) fn is_opaque_interior(&self, pos: usize) -> bool {
         self.query_at(pos).is_some_and(|(syntax, query)| {
             let byte = self.text.char_to_byte(pos) as u32;
@@ -435,13 +437,6 @@ impl<'a> IndentContext<'a> {
         });
         // A language that doesn't highlight comments always continues them.
         token.filter(|_| syntax.is_comment_at(self.text, self.languages, byte) != Some(false))
-    }
-
-    /// Whether `pos` is in a comment, by the highlights of the languages there; `None` when none
-    /// of them highlights comments or there is no syntax tree.
-    pub(crate) fn is_comment_at(&self, pos: usize) -> Option<bool> {
-        let byte = self.text.char_to_byte(pos) as u32;
-        self.syntax?.is_comment_at(self.text, self.languages, byte)
     }
 
     /// The indent query for `pos`: its innermost language's, so a Rust block in Markdown indents

@@ -234,7 +234,6 @@ mod with_grammars {
         assert_eq!(context.continued_comment_token(0), Some("///"));
         assert_eq!(context.continued_comment_token(1), Some("//"));
         assert_eq!(context.continued_comment_token(2), None);
-        assert_eq!(context.is_comment_at(text.find("line").expect("a comment")), Some(true));
     }
 
     #[test]
