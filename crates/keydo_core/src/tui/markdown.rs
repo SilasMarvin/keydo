@@ -24,8 +24,10 @@ use crate::syntax::Syntax;
 use crate::theme::Theme;
 use crate::tui::widget::document::highlight::highlight_lines;
 
-/// How far a code block sits in from the prose around it.
-const CODE_INDENT: &str = "  ";
+/// How far a code block sits in from the prose around it, unless its [`Layout`] says otherwise.
+const CODE_INDENT: u16 = 2;
+/// How far a code line's wrapped lines sit in under its first.
+const CODE_HANG: u16 = 2;
 /// How many columns a tab takes, having no width of its own in a terminal cell.
 const TAB: &str = "    ";
 /// How far the header's wrapped lines sit in under its first.
@@ -52,6 +54,28 @@ impl MarkdownStyles {
                 .try_get_exact("ui.popup.border")
                 .unwrap_or_else(|| theme.try_get("ui.text.muted").unwrap_or_default()),
         }
+    }
+}
+
+/// How prose is laid out: the width it wraps to, and how far code blocks sit in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Layout {
+    /// The columns lines wrap to; `None` leaves them whole.
+    pub width: Option<u16>,
+    /// How far a code block sits in from the prose around it.
+    pub code_indent: u16,
+}
+
+impl Layout {
+    /// Wrapped to `width`, or whole when it is `None`, with code blocks two columns in.
+    pub fn new(width: Option<u16>) -> Self {
+        Self { width, code_indent: CODE_INDENT }
+    }
+
+    /// Code blocks `columns` in from the prose around them.
+    pub fn code_indent(self, columns: u16) -> Self {
+        Self { code_indent: columns, ..self }
     }
 }
 
@@ -137,12 +161,12 @@ pub struct Prose {
 }
 
 impl Prose {
-    /// `header` over `markdown`, wrapped to `width`, or left whole when it is `None`, with blocks
-    /// a blank line apart; left whole, a rule is empty, having no width to span.
+    /// `header` over `markdown`, laid out by `layout`, with blocks a blank line apart; left
+    /// whole, a rule is empty, having no width to span.
     pub fn from_markdown(
         header: Header<'_>,
         markdown: &str,
-        width: Option<u16>,
+        layout: Layout,
         styles: &MarkdownStyles,
         highlight: &dyn CodeHighlighter,
     ) -> Self {
@@ -152,7 +176,8 @@ impl Prose {
         let unresolved = |_| Some((CowStr::Borrowed(""), CowStr::Borrowed("")));
         let parser = Parser::new_with_broken_link_callback(markdown, options, Some(unresolved));
         let mut writer = Writer {
-            width,
+            width: layout.width,
+            code_indent: layout.code_indent,
             styles,
             highlight,
             prose: Prose::default(),
@@ -229,7 +254,8 @@ impl Widget for &Prose {
     }
 }
 
-/// `line` broken at spaces to fit `width`, each line after the first behind `hang` columns.
+/// `line` broken at spaces to fit `width`, each line after the first behind `hang` columns; a
+/// word is broken only where it is wider than a line.
 pub fn wrap(line: Line<'static>, width: Option<u16>, hang: u16) -> Vec<Line<'static>> {
     let hang = usize::from(hang);
     let Some(width) = width.map(usize::from).filter(|&width| width > hang) else {
@@ -238,9 +264,9 @@ pub fn wrap(line: Line<'static>, width: Option<u16>, hang: u16) -> Vec<Line<'sta
     let mut lines = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
     let mut used = 0;
-    for (word, style) in words(&line) {
-        let word_width = Line::raw(word.as_str()).width();
-        let blank = word.trim().is_empty();
+    for word in words(&line) {
+        let word_width: usize = word.iter().map(Span::width).sum();
+        let blank = word.iter().all(|span| span.content.trim().is_empty());
         if used + word_width > width && used > hang && !blank {
             lines.push(ended(&mut current));
             current.push(Span::raw(" ".repeat(hang)));
@@ -251,20 +277,21 @@ pub fn wrap(line: Line<'static>, width: Option<u16>, hang: u16) -> Vec<Line<'sta
             continue;
         }
         if used + word_width > width {
-            // A word wider than the line is broken wherever it runs out.
-            for ch in word.chars() {
-                let ch_width = Line::raw(ch.to_string()).width();
-                if used + ch_width > width && used > hang {
-                    lines.push(ended(&mut current));
-                    current.push(Span::raw(" ".repeat(hang)));
-                    used = hang;
+            for span in word {
+                for ch in span.content.chars() {
+                    let ch_width = Line::raw(ch.to_string()).width();
+                    if used + ch_width > width && used > hang {
+                        lines.push(ended(&mut current));
+                        current.push(Span::raw(" ".repeat(hang)));
+                        used = hang;
+                    }
+                    current.push(Span::styled(ch.to_string(), span.style));
+                    used += ch_width;
                 }
-                current.push(Span::styled(ch.to_string(), style));
-                used += ch_width;
             }
             continue;
         }
-        current.push(Span::styled(word, style));
+        current.extend(word);
         used += word_width;
     }
     lines.push(Line::from(current));
@@ -279,30 +306,39 @@ fn ended(spans: &mut Vec<Span<'static>>) -> Line<'static> {
     Line::from(std::mem::take(spans))
 }
 
-/// `line`'s text cut into words and the runs of spaces between them, each with its style.
-fn words(line: &Line<'static>) -> Vec<(String, Style)> {
-    let mut words = Vec::new();
+/// `line`'s text cut into words and the runs of spaces between them, each as the styled pieces
+/// it spans, so a word changing style partway, as highlighted code does, stays whole.
+fn words(line: &Line<'static>) -> Vec<Vec<Span<'static>>> {
+    let mut words: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut word: Vec<Span<'static>> = Vec::new();
+    let mut in_space = None;
     for span in &line.spans {
         let style = line.style.patch(span.style);
-        let mut word = String::new();
-        let mut in_space = None;
+        let mut piece = String::new();
         for ch in span.content.chars() {
             let space = ch == ' ';
             if in_space.is_some_and(|was| was != space) {
-                words.push((std::mem::take(&mut word), style));
+                if !piece.is_empty() {
+                    word.push(Span::styled(std::mem::take(&mut piece), style));
+                }
+                words.push(std::mem::take(&mut word));
             }
             in_space = Some(space);
-            word.push(ch);
+            piece.push(ch);
         }
-        if !word.is_empty() {
-            words.push((word, style));
+        if !piece.is_empty() {
+            word.push(Span::styled(piece, style));
         }
+    }
+    if !word.is_empty() {
+        words.push(word);
     }
     words
 }
 
 struct Writer<'a> {
     width: Option<u16>,
+    code_indent: u16,
     styles: &'a MarkdownStyles,
     highlight: &'a dyn CodeHighlighter,
     prose: Prose,
@@ -556,8 +592,11 @@ impl Writer<'_> {
                 continue;
             }
             self.spans = line.spans;
-            self.spans.insert(0, Span::raw(CODE_INDENT));
-            self.flush();
+            let indent = usize::from(self.code_indent);
+            if indent > 0 {
+                self.spans.insert(0, Span::raw(" ".repeat(indent)));
+            }
+            self.flush_hanging(self.code_indent + CODE_HANG);
         }
     }
 
@@ -589,6 +628,11 @@ impl Writer<'_> {
 
     /// Ends the line being written, behind its quote bars and list marker, wrapped under them.
     fn flush(&mut self) {
+        self.flush_hanging(0);
+    }
+
+    /// [`Writer::flush`], its wrapped lines a further `extra` columns in.
+    fn flush_hanging(&mut self, extra: u16) {
         if self.spans.is_empty() {
             return;
         }
@@ -596,7 +640,7 @@ impl Writer<'_> {
         let mut line = vec![bars.clone()];
         let indent = self.lists.last().map_or(0, |&(_, hang)| hang);
         line.push(Span::raw(self.marker.take().unwrap_or_else(|| " ".repeat(indent))));
-        let hang: usize = line.iter().map(Span::width).sum();
+        let hang = line.iter().map(Span::width).sum::<usize>() + usize::from(extra);
         line.append(&mut self.spans);
         let hang_columns = u16::try_from(hang).unwrap_or(u16::MAX);
         for (at, mut wrapped) in
@@ -641,7 +685,7 @@ mod tests {
         Prose::from_markdown(
             Header::OpeningFences,
             markdown,
-            width,
+            Layout::new(width),
             &MarkdownStyles::default(),
             &NoHighlight,
         )
@@ -730,6 +774,54 @@ mod tests {
     }
 
     #[test]
+    fn a_word_changing_style_partway_breaks_at_a_space_and_not_inside_it() {
+        assert_eq!(text_at("abc `Vec`.", Some(7)), ["abc", "Vec."]);
+    }
+
+    /// `code` in a block laid out by `layout`, each char highlighted apart from the next.
+    fn highlighted(code: &str, layout: Layout) -> Vec<String> {
+        let by_char = |_: Option<&str>, code: &str| {
+            let spans = |line: &str| -> Vec<Span<'static>> {
+                line.chars().map(|ch| Span::raw(ch.to_string())).collect()
+            };
+            Some(code.split('\n').map(|line| Line::from(spans(line))).collect())
+        };
+        let markdown = format!("Text.\n\n```lean\n{code}\n```");
+        Prose::from_markdown(
+            Header::Absent,
+            &markdown,
+            layout,
+            &MarkdownStyles::default(),
+            &by_char,
+        )
+        .lines
+        .iter()
+        .skip(2)
+        .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+    }
+
+    #[test]
+    fn a_long_code_line_wraps_at_spaces_and_hangs_under_its_start() {
+        assert_eq!(
+            highlighted("⊢ n + 1 + b = b + (n + 1)", Layout::new(Some(20))),
+            ["  ⊢ n + 1 + b = b +", "    (n + 1)"]
+        );
+    }
+
+    #[test]
+    fn a_code_token_wider_than_the_line_is_broken_where_it_runs_out() {
+        assert_eq!(highlighted("abcdefgh", Layout::new(Some(6))), ["  abcd", "    ef", "    gh"]);
+    }
+
+    #[test]
+    fn code_blocks_sit_as_far_in_as_the_layout_says() {
+        let flush = Layout::new(Some(12)).code_indent(0);
+
+        assert_eq!(highlighted("⊢ n + 1 = 1 + n", flush), ["⊢ n + 1 = 1", "  + n"]);
+    }
+
+    #[test]
     fn list_items_take_their_markers() {
         assert_eq!(
             text("Steps:\n\n* first\n* second\n\n1. one\n2. two"),
@@ -769,7 +861,7 @@ mod tests {
             Prose::from_markdown(
                 Header::OpeningFences,
                 markdown,
-                Some(40),
+                Layout::new(Some(40)),
                 &MarkdownStyles::default(),
                 &NoHighlight
             )
@@ -785,7 +877,7 @@ mod tests {
         let prose = Prose::from_markdown(
             header,
             "```\nexample();\n```",
-            Some(20),
+            Layout::new(Some(20)),
             &MarkdownStyles::default(),
             &NoHighlight,
         );
@@ -804,9 +896,15 @@ mod tests {
         let header = Header::Code { code: "fn a()", language: None };
 
         assert_eq!(
-            Prose::from_markdown(header, "", None, &MarkdownStyles::default(), &NoHighlight)
-                .lines
-                .len(),
+            Prose::from_markdown(
+                header,
+                "",
+                Layout::new(None),
+                &MarkdownStyles::default(),
+                &NoHighlight
+            )
+            .lines
+            .len(),
             1
         );
     }
@@ -818,7 +916,7 @@ mod tests {
         let prose = Prose::from_markdown(
             Header::Absent,
             markdown,
-            Some(20),
+            Layout::new(Some(20)),
             &MarkdownStyles::default(),
             &NoHighlight,
         );
@@ -834,8 +932,13 @@ mod tests {
     fn a_blank_header_draws_nothing() {
         let header = Header::Code { code: "  ", language: None };
 
-        let prose =
-            Prose::from_markdown(header, "Text.", None, &MarkdownStyles::default(), &NoHighlight);
+        let prose = Prose::from_markdown(
+            header,
+            "Text.",
+            Layout::new(None),
+            &MarkdownStyles::default(),
+            &NoHighlight,
+        );
 
         assert_eq!(prose.lines().len(), 1);
         assert_eq!(prose.header_rows(), 0);
@@ -867,7 +970,7 @@ mod tests {
         Prose::from_markdown(
             Header::OpeningFences,
             "```rust,ignore\nlet a = 1;\n```",
-            None,
+            Layout::new(None),
             &MarkdownStyles::default(),
             &highlight,
         );
@@ -880,7 +983,7 @@ mod tests {
         let prose = Prose::from_markdown(
             Header::OpeningFences,
             "One.\n\n# Examples\n\nTwo.",
-            Some(40),
+            Layout::new(Some(40)),
             &MarkdownStyles::default(),
             &NoHighlight,
         );

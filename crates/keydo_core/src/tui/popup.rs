@@ -1,5 +1,5 @@
 //! Popups beside the text: where a floating widget goes against a cell, the frame popups are
-//! drawn in, scrolling, and a framed panel of markdown.
+//! drawn in, scrolling, and a panel of markdown, framed as a popup or ruled off as a sidebar.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
@@ -15,6 +15,7 @@ use ratatui::widgets::Widget;
 use crate::theme::Theme;
 use crate::tui::markdown::CodeHighlighter;
 use crate::tui::markdown::Header;
+use crate::tui::markdown::Layout;
 use crate::tui::markdown::MarkdownStyles;
 use crate::tui::markdown::NoHighlight;
 use crate::tui::markdown::Prose;
@@ -147,19 +148,93 @@ impl PopupFrame {
     /// A thumb down the right border of the popup framed in `area`, in `ui.menu.scroll`, when its
     /// inside shows fewer than `total` rows, from row `top`.
     pub fn scrollbar(area: Rect, buf: &mut Buffer, theme: &Theme, total: u16, top: u16) {
-        let shown = Self::inner(area).height;
-        if total <= shown || shown == 0 || area.width == 0 {
+        if area.width == 0 {
             return;
         }
-        let top = top.min(total - shown);
-        let thumb = (u32::from(shown) * u32::from(shown) / u32::from(total)).max(1) as u16;
-        let travel = u32::from(shown - thumb);
-        let offset = (u32::from(top) * travel / u32::from(total - shown)) as u16;
-        let style = theme.try_get("ui.menu.scroll").unwrap_or_else(|| theme.get("ui.text.muted"));
-        let style = Style { bg: None, ..style };
-        let (x, first) = (area.right() - 1, area.y + Self::BORDER + offset);
-        for y in first..first + thumb {
-            buf[(x, y)].set_symbol("┃").set_style(style);
+        let track = Rect { x: area.right() - 1, width: 1, ..Self::inner(area) };
+        thumb(track, buf, theme, total, top);
+    }
+}
+
+/// A thumb down the one-column `track`, in `ui.menu.scroll`, when it is shorter than `total`
+/// rows, for the rows from `top`.
+fn thumb(track: Rect, buf: &mut Buffer, theme: &Theme, total: u16, top: u16) {
+    let shown = track.height;
+    if total <= shown || shown == 0 || track.width == 0 {
+        return;
+    }
+    let top = top.min(total - shown);
+    let thumb = (u32::from(shown) * u32::from(shown) / u32::from(total)).max(1) as u16;
+    let travel = u32::from(shown - thumb);
+    let offset = (u32::from(top) * travel / u32::from(total - shown)) as u16;
+    let style = theme.try_get("ui.menu.scroll").unwrap_or_else(|| theme.get("ui.text.muted"));
+    let style = Style { bg: None, ..style };
+    let first = track.y + offset;
+    for y in first..first + thumb {
+        buf[(track.x, y)].set_symbol("┃").set_style(style);
+    }
+}
+
+/// What a [`MarkdownPanel`] is drawn in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PanelFrame {
+    /// A [`PopupFrame`], for a panel floating over the text.
+    #[default]
+    Popup,
+    /// A rule down its left edge, in `ui.window`, and a column of padding either side of the
+    /// text, for a panel docked to the right of the text.
+    LeftRule,
+}
+
+impl PanelFrame {
+    /// What the frame adds to the text it holds.
+    pub fn chrome(self) -> Size {
+        match self {
+            Self::Popup => PopupFrame::CHROME,
+            Self::LeftRule => Size { width: 3, height: 0 },
+        }
+    }
+
+    /// Where a panel framed in `area` writes.
+    pub fn inner(self, area: Rect) -> Rect {
+        match self {
+            Self::Popup => PopupFrame::inner(area),
+            Self::LeftRule => Rect {
+                x: area.x + 2,
+                width: area.width.saturating_sub(self.chrome().width),
+                ..area
+            },
+        }
+    }
+
+    /// Draws the frame over `area`, over the editor's own background.
+    pub fn render(self, area: Rect, buf: &mut Buffer, theme: &Theme) {
+        match self {
+            Self::Popup => PopupFrame::block(theme).render(area, buf),
+            Self::LeftRule => {
+                let background = theme.try_get("ui.background").unwrap_or_default();
+                let text = theme.try_get("ui.text").unwrap_or_default();
+                let rule = theme.try_get_exact("ui.window").unwrap_or_else(|| {
+                    theme
+                        .try_get_exact("ui.popup.border")
+                        .unwrap_or_else(|| theme.get("ui.text.muted"))
+                });
+                Block::default()
+                    .borders(Borders::LEFT)
+                    .border_style(rule)
+                    .style(Style { fg: text.fg, bg: background.bg, ..Style::new() })
+                    .render(area, buf);
+            }
+        }
+    }
+
+    /// A thumb down the frame's edge, as [`PopupFrame::scrollbar`] draws one.
+    pub fn scrollbar(self, area: Rect, buf: &mut Buffer, theme: &Theme, total: u16, top: u16) {
+        match self {
+            Self::Popup => PopupFrame::scrollbar(area, buf, theme, total, top),
+            Self::LeftRule => {
+                thumb(Rect { width: area.width.min(1), ..area }, buf, theme, total, top);
+            }
         }
     }
 }
@@ -207,16 +282,30 @@ impl Scroll {
     }
 }
 
-/// A framed popup of markdown, opened by a header, which scrolls.
+/// A framed panel of markdown, opened by a header, which scrolls.
 #[derive(Debug, Clone, Copy)]
 pub struct MarkdownPanel<'a> {
     header: Header<'a>,
     markdown: &'a str,
+    frame: PanelFrame,
+    code_indent: u16,
 }
 
 impl<'a> MarkdownPanel<'a> {
+    /// A popup, its code blocks set in as [`Layout::new`] sets them.
     pub fn new(header: Header<'a>, markdown: &'a str) -> Self {
-        Self { header, markdown }
+        let code_indent = Layout::new(None).code_indent;
+        Self { header, markdown, frame: PanelFrame::Popup, code_indent }
+    }
+
+    /// Drawn in `frame`.
+    pub fn frame(self, frame: PanelFrame) -> Self {
+        Self { frame, ..self }
+    }
+
+    /// Code blocks `columns` in from the prose around them.
+    pub fn code_indent(self, columns: u16) -> Self {
+        Self { code_indent: columns, ..self }
     }
 
     /// Whether there is nothing to show.
@@ -228,16 +317,17 @@ impl<'a> MarkdownPanel<'a> {
     /// How wide the panel is, frame included, to show its longest line whole.
     pub fn wanted_width(&self) -> u16 {
         let longest = self.laid_out(None).lines().iter().map(Line::width).max().unwrap_or(0);
-        u16::try_from(longest).unwrap_or(u16::MAX).saturating_add(PopupFrame::CHROME.width)
+        u16::try_from(longest).unwrap_or(u16::MAX).saturating_add(self.frame.chrome().width)
     }
 
     /// How tall the panel is at `width`, at most `max_height`, frame included, so its last row
     /// shown is neither blank nor a heading; `0` with nothing to show.
     pub fn height(&self, width: u16, max_height: u16) -> u16 {
-        let prose = self.laid_out(Some(width.saturating_sub(PopupFrame::CHROME.width)));
-        let rows = max_height.saturating_sub(PopupFrame::CHROME.height);
+        let chrome = self.frame.chrome();
+        let prose = self.laid_out(Some(width.saturating_sub(chrome.width)));
+        let rows = max_height.saturating_sub(chrome.height);
         let shown = u16::try_from(prose.rows_to_show(usize::from(rows))).unwrap_or(u16::MAX);
-        if shown == 0 { 0 } else { shown + PopupFrame::CHROME.height }
+        if shown == 0 { 0 } else { shown + chrome.height }
     }
 
     /// Where the panel goes within `bounds` against the line of `text`, its text starting in that
@@ -266,7 +356,7 @@ impl<'a> MarkdownPanel<'a> {
 
     /// How many rows the header and the rule under it take at `width`.
     pub fn header_rows(&self, width: u16) -> u16 {
-        let prose = self.laid_out(Some(width.saturating_sub(PopupFrame::CHROME.width)));
+        let prose = self.laid_out(Some(width.saturating_sub(self.frame.chrome().width)));
         u16::try_from(prose.header_rows()).unwrap_or(u16::MAX)
     }
 
@@ -280,15 +370,15 @@ impl<'a> MarkdownPanel<'a> {
         highlight: &dyn CodeHighlighter,
         scroll: Option<&Scroll>,
     ) {
-        let text = PopupFrame::inner(area);
+        let text = self.frame.inner(area);
         let styles = MarkdownStyles::from_theme(theme);
-        let prose =
-            Prose::from_markdown(self.header, self.markdown, Some(text.width), &styles, highlight);
+        let layout = self.layout(Some(text.width));
+        let prose = Prose::from_markdown(self.header, self.markdown, layout, &styles, highlight);
         let total = u16::try_from(prose.lines().len()).unwrap_or(u16::MAX);
-        PopupFrame::block(theme).render(area, buf);
+        self.frame.render(area, buf, theme);
         let top = scroll.map_or(0, |scroll| {
             let top = scroll.top(text.height, total);
-            PopupFrame::scrollbar(area, buf, theme, total, top);
+            self.frame.scrollbar(area, buf, theme, total, top);
             top
         });
         prose.render_from(top, text, buf);
@@ -296,14 +386,18 @@ impl<'a> MarkdownPanel<'a> {
 
     /// The rows of text `area` shows and the rows there are, for a [`Scroll`].
     pub fn rows(&self, area: Rect) -> (u16, u16) {
-        let text = PopupFrame::inner(area);
+        let text = self.frame.inner(area);
         let total = self.laid_out(Some(text.width)).lines().len();
         (text.height, u16::try_from(total).unwrap_or(u16::MAX))
     }
 
+    fn layout(&self, width: Option<u16>) -> Layout {
+        Layout::new(width).code_indent(self.code_indent)
+    }
+
     fn laid_out(&self, width: Option<u16>) -> Prose {
         let styles = MarkdownStyles::default();
-        Prose::from_markdown(self.header, self.markdown, width, &styles, &NoHighlight)
+        Prose::from_markdown(self.header, self.markdown, self.layout(width), &styles, &NoHighlight)
     }
 }
 
@@ -527,6 +621,32 @@ mod tests {
         scroll.settle(10, 25);
 
         assert_eq!(scroll.top(10, 12), 2);
+    }
+
+    fn drawn(panel: MarkdownPanel<'_>, width: u16, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        panel.render(area, &mut buf, &Theme::default(), &NoHighlight, None);
+        (0..height).map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect()
+    }
+
+    #[test]
+    fn a_left_ruled_panel_has_a_rule_down_its_left_and_no_box() {
+        let shown = panel(None, "**Goals**\n\n```\n⊢ p\n```").frame(PanelFrame::LeftRule);
+
+        assert_eq!(
+            drawn(shown.code_indent(0), 12, 4),
+            ["│ Goals     ", "│           ", "│ ⊢ p       ", "│           ",]
+        );
+        assert_eq!(drawn(shown, 12, 4)[2], "│   ⊢ p     ", "set in as a popup sets it");
+    }
+
+    #[test]
+    fn a_left_ruled_panel_wraps_inside_its_padding() {
+        let shown = panel(None, "one two three").frame(PanelFrame::LeftRule);
+
+        assert_eq!(shown.wanted_width(), 13 + 3);
+        assert_eq!(drawn(shown, 10, 2), ["│ one two ", "│ three   "]);
     }
 
     #[test]

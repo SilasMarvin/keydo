@@ -5,6 +5,7 @@ mod apply;
 pub mod code_action;
 pub mod completion;
 mod diagnostic;
+pub mod extension;
 pub mod format;
 pub mod goto;
 pub mod hover;
@@ -80,6 +81,10 @@ use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::decoration::DiagnosticGutter;
 use crate::diagnostic::decoration::DiagnosticLineLayout;
+use crate::extension::ServerStarted;
+use crate::extension::ServerStopped;
+use crate::extension::Started;
+use crate::extension::Stopped;
 use crate::format::FormattingResolved;
 use crate::goto::DefinitionResolved;
 use crate::goto::ParkedLocations;
@@ -191,6 +196,8 @@ pub struct LspPlugin {
     /// The same for pulled diagnostics, keyed by buffer. Left in place when the buffer closes:
     /// the answer is still stored for the path, and folding it clears the entry.
     in_flight_diagnostics: HashMap<(ServerKey, BufferId), i64>,
+    /// Each window's latest question per server and channel, asked for another plugin.
+    in_flight_asks: HashMap<(ServerKey, WindowId, String), i64>,
     /// Each window's question for the documentation of the item its completion list chose.
     in_flight_documentation: HashMap<WindowId, (ServerKey, i64)>,
     /// Per buffer, the latest version each author's edits produced; `None` is an edit no window
@@ -676,6 +683,8 @@ impl LspPlugin {
         self.capabilities.insert(attached.clone(), learned.capabilities.clone());
         // The first moment this server can be asked anything.
         self.ask_again(&attached, ctx);
+        let started = Started::new(attached.name.clone(), self.buffers_attached_to(&attached));
+        ctx.dispatch().dispatch_event::<ServerStarted>(started);
         Ok(())
     }
 
@@ -926,6 +935,7 @@ impl LspPlugin {
         self.showing_signature.remove(window_id);
         self.signature_asked_at.remove(window_id);
         self.withdraw_docs(*window_id);
+        self.withdraw_asks(*window_id);
         Ok(())
     }
 
@@ -946,6 +956,8 @@ impl LspPlugin {
             self.drop_hints_of(&attached, ctx.buffers());
             self.drop_tokens_of(&attached);
             self.forget(&attached);
+            let stopped = Stopped::new(attached.name.clone(), self.buffers_attached_to(&attached));
+            ctx.dispatch().dispatch_event::<ServerStopped>(stopped);
         }
         if self.tokens.any_due() {
             self.settling.arm(ctx.dispatch());
@@ -983,6 +995,14 @@ impl LspPlugin {
     }
 
     /// Every buffer holding this file; the same file can be open more than once.
+    fn buffers_attached_to(&self, attached: &ServerKey) -> Vec<BufferId> {
+        self.tracked
+            .iter()
+            .filter(|(_, tracked)| tracked.servers.contains(attached))
+            .map(|(buffer_id, _)| *buffer_id)
+            .collect()
+    }
+
     fn buffers_for_path(&self, path: &Path) -> Vec<BufferId> {
         self.tracked.iter().filter(|(_, tracked)| tracked.path == path).map(|(id, _)| *id).collect()
     }
@@ -1042,6 +1062,7 @@ impl Plugin for LspPlugin {
         registrar.on::<HintsStale>().call(Self::on_hints_stale);
         registrar.on::<TokensResolved>().call(Self::on_tokens_resolved);
         registrar.on::<TokensStale>().call(Self::on_tokens_stale);
+        registrar.on::<extension::AskResolved>().call(Self::on_ask_resolved);
 
         registrar.register_decoration(DiagnosticDecorationProvider);
         registrar.register_decoration(TokenDecoration);
@@ -1573,6 +1594,7 @@ mod sync_tests {
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::RuntimeEnv;
+    use keydo_core::event::AnyEvent;
     use keydo_core::event::Event;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::Plugged;
@@ -1681,6 +1703,11 @@ mod sync_tests {
                 .read()
                 .rope()
                 .to_string()
+        }
+
+        /// Every event dispatched since last asked, handed to nobody.
+        pub(crate) fn events(&self) -> Vec<AnyEvent> {
+            self.recorder.take()
         }
 
         /// The actions dispatched to the window since last asked.
@@ -1889,7 +1916,7 @@ mod ask_tests {
     #[test]
     fn a_request_the_server_took_down_with_it_is_not_reported_on_its_own() {
         assert_eq!(
-            shown_for(RequestFailed::Disconnected { method: "textDocument/signatureHelp" }),
+            shown_for(RequestFailed::Disconnected { method: "textDocument/signatureHelp".into() }),
             Vec::<String>::new(),
             "the session's end already says the server disconnected"
         );
@@ -1898,7 +1925,7 @@ mod ask_tests {
     #[test]
     fn a_request_the_server_refused_is_reported() {
         let failure = RequestFailed::Server {
-            method: "textDocument/signatureHelp",
+            method: "textDocument/signatureHelp".into(),
             code: -32603,
             message: "internal error".into(),
         };
@@ -2151,7 +2178,7 @@ mod ask_tests {
 
         reply_of(&mut to_first)(Ok(Value::Null));
         reply_of(&mut to_second)(Err(RequestFailed::Server {
-            method: "textDocument/hover",
+            method: "textDocument/hover".into(),
             code: -32603,
             message: "internal error".into(),
         }));
@@ -2221,7 +2248,7 @@ mod ask_tests {
 
     fn refused() -> RequestFailed {
         RequestFailed::Server {
-            method: "textDocument/definition",
+            method: "textDocument/definition".into(),
             code: -32603,
             message: "internal error".into(),
         }
@@ -2520,7 +2547,7 @@ mod ask_tests {
         ask_completion_after(&mut plugin, &DispatchBus::new(heard.clone()), "a");
         let mut asked = traffic(&mut to_server);
         asked.replies.remove(0)(Err(RequestFailed::Server {
-            method: "textDocument/completion",
+            method: "textDocument/completion".into(),
             code: -32603,
             message: "internal error".into(),
         }));

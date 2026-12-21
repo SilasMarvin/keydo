@@ -92,6 +92,7 @@ fn marked_text(marked: &MarkedString) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use keydo_core::tui::markdown::Header;
+    use keydo_core::tui::markdown::Layout;
     use keydo_core::tui::markdown::MarkdownStyles;
     use keydo_core::tui::markdown::NoHighlight;
     use keydo_core::tui::markdown::Prose;
@@ -103,7 +104,7 @@ mod tests {
         Prose::from_markdown(
             Header::Absent,
             &markdown,
-            None,
+            Layout::new(None),
             &MarkdownStyles::default(),
             &NoHighlight,
         )
