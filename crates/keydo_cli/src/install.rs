@@ -19,6 +19,14 @@ const RUNTIME_ASSETS: [&str; 2] = ["queries", "themes"];
 
 #[derive(Debug, Snafu)]
 pub enum InstallError {
+    #[snafu(display("Cannot resolve {}", path.display()))]
+    ResolvePath {
+        path: PathBuf,
+        #[snafu(implicit)]
+        location: Location,
+        source: io::Error,
+    },
+
     CargoInstallCommand {
         #[snafu(implicit)]
         location: Location,
@@ -43,12 +51,15 @@ pub enum InstallError {
 }
 
 pub fn install(path: &Path) -> Result<(), InstallError> {
+    let path = std::path::absolute(path).context(ResolvePathSnafu { path })?;
     let target_dir = config::install_target_dir();
     let _ = std::fs::create_dir_all(&target_dir);
+    // Run from the editor so its toolchain, not the caller's directory's, builds it.
     let output = Command::new("cargo")
+        .current_dir(&path)
         .arg("install")
         .arg("--path")
-        .arg(path)
+        .arg(&path)
         .arg("--target-dir")
         .arg(&target_dir)
         // TODO: Locked and offline configurable parameters that can be passed

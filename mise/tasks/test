@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run cargo test for workspace, example_config, and all plugins"
+#MISE description="Run cargo test for workspace, example_config, starter_config, and all plugins"
 
 set -euo pipefail
 
@@ -21,6 +21,9 @@ if [[ -f "example_config/Cargo.toml" ]]; then
   echo "==> cargo test (example_config)" >&2
   run_test "example_config/Cargo.toml" --all-targets
 fi
+
+echo "==> cargo test (starter_config)" >&2
+(cd starter_config && cargo test --all-targets)
 
 PLUGIN_DIR="plugins"
 if [[ -d "${PLUGIN_DIR}" ]]; then

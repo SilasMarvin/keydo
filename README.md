@@ -19,7 +19,7 @@ Then create your editor:
 kdc --setup
 ```
 
-This creates a new Rust project. **This is your editor**.
+This creates a new Rust project in `~/.config/keydo` (or `$XDG_CONFIG_HOME/keydo`). **This is your editor**. Setup then offers to build and install it and to fetch tree-sitter grammars.
 
 Its `src/main.rs` is your config: it picks a movement system, adds plugins, and binds keys. A small config looks like this:
 
@@ -29,11 +29,13 @@ async fn main() -> Result<(), Error> {
     let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
 
-    let mut builder = Keydo::builder(config, LoggingConfig::from_env());
-    builder.add_plugin(CoreActionsPlugin::new())?;
-    builder.add_plugin(HelixMovementPlugin)?;
-    builder.add_plugin(FileSearchPlugin::new())?;
-    builder.add_plugin(LiveGrepPlugin::new())?;
+    let mut builder = Keydo::builder(config, LoggingConfig::from_env())
+        .add_plugin(CoreActionsPlugin::new())?
+        .add_plugin(HelixMovementPlugin)?
+        .add_plugin(JumpListPlugin)?
+        .add_plugin(LspPlugin::new())?
+        .add_plugin(FileSearchPlugin::new())?
+        .add_plugin(LiveGrepPlugin::new())?;
 
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
     layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader f");
@@ -45,10 +47,10 @@ async fn main() -> Result<(), Error> {
 
 See [`example_config/src/main.rs`](example_config/src/main.rs) for a complete config with imports.
 
-Install your editor:
+After changing it, install your editor again:
 
 ```bash
-kdc --install .
+kdc --install --config ~/.config/keydo
 ```
 
 This compiles your editor and installs it as `keydo_user_instance` in `CARGO_BIN_DIR/`.

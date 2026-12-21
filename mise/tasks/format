@@ -47,6 +47,9 @@ if [[ -f "example_config/Cargo.toml" ]]; then
   run_fmt "example_config/Cargo.toml"
 fi
 
+# starter_config (outside workspace)
+(cd starter_config && run_fmt "Cargo.toml")
+
 # Plugins (outside workspace)
 if [[ -d "plugins" ]]; then
   find plugins -maxdepth 2 -name Cargo.toml -print0 | while IFS= read -r -d '' manifest; do
