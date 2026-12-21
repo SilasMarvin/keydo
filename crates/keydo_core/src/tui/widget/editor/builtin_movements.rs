@@ -825,7 +825,7 @@ impl Editor {
         unindent: bool,
     ) -> bool {
         let count = count.max(1) as usize;
-        let tab_width = config.indent_width as usize;
+        let tab_width = usize::from(config.tab_width.get());
         let level_width = config.indent_style.indent_width(tab_width) as u16;
         let (changes, any_change) = {
             let buffer_guard = self.document.buffer.read();

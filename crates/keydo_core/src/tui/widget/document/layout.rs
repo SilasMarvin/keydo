@@ -264,7 +264,7 @@ impl ViewLayout {
         let Some(block) = self.block_at(pos.doc_line) else {
             return;
         };
-        let tab_width = renderer.indent_width;
+        let tab_width = renderer.tab_width;
         let base_row = pos.visual_line + 1;
         let first = renderer.offset.row.saturating_sub(base_row);
         let end =

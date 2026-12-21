@@ -7,12 +7,12 @@ use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::config::EditorConfig;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
 use keydo_core::indent::IndentStyle;
+use keydo_core::indent::Indentation;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
@@ -67,11 +67,11 @@ fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: 
     }
 }
 
-/// The `FormattingOptions` to ask with, out of the editor's own indent settings.
-fn options_of(editor: &EditorConfig) -> FormattingOptions {
+/// The `FormattingOptions` to ask with, out of the buffer's indentation.
+fn options_of(indentation: Indentation) -> FormattingOptions {
     FormattingOptions {
-        tab_size: u32::from(editor.indent_width),
-        insert_spaces: !matches!(editor.indent_style, IndentStyle::Tabs),
+        tab_size: indentation.level_width() as u32,
+        insert_spaces: !matches!(indentation.style(), IndentStyle::Tabs),
         ..FormattingOptions::default()
     }
 }
@@ -103,8 +103,11 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
             return Ok(());
         };
-        let options = options_of(&ctx.config().editor);
-        let origin = Origin { buffer_id, epoch: buffer_arc.read().history().mutation_epoch() };
+        let (options, origin) = {
+            let buffer = buffer_arc.read();
+            let options = options_of(buffer.indentation(&ctx.config().editor));
+            (options, Origin { buffer_id, epoch: buffer.history().mutation_epoch() })
+        };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(());
         };
@@ -157,6 +160,7 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU16;
     use std::sync::Arc;
     use std::sync::Mutex;
 
@@ -264,20 +268,16 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_indented_editor_asks_the_server_for_tabs() {
-        let mut editor = EditorConfig::default();
-        editor.indent_style = IndentStyle::Tabs;
-        editor.indent_width = 8;
+    fn a_tab_indented_buffer_asks_the_server_for_tabs() {
+        let indentation = Indentation::new(IndentStyle::Tabs, NonZeroU16::new(8).unwrap());
 
-        assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 8, "insertSpaces": false }));
+        assert_eq!(json!(options_of(indentation)), json!({ "tabSize": 8, "insertSpaces": false }));
     }
 
     #[test]
-    fn a_space_indented_editor_asks_the_server_for_spaces() {
-        let mut editor = EditorConfig::default();
-        editor.indent_style = IndentStyle::Spaces(2);
-        editor.indent_width = 2;
+    fn a_space_indented_buffer_asks_the_server_for_its_level_width() {
+        let indentation = Indentation::new(IndentStyle::Spaces(2), NonZeroU16::new(8).unwrap());
 
-        assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 2, "insertSpaces": true }));
+        assert_eq!(json!(options_of(indentation)), json!({ "tabSize": 2, "insertSpaces": true }));
     }
 }

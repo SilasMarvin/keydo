@@ -18,6 +18,7 @@ use super::core::EncodingInfo;
 use super::core::from_reader;
 use crate::buffer::shared::SharedBuffer;
 use crate::diff;
+use crate::editorconfig::EditorConfigProperties;
 use crate::transaction::ChangeSet;
 
 #[derive(Debug, Snafu)]
@@ -62,37 +63,53 @@ pub struct OnDisk {
     pub(crate) encoding: &'static encoding::Encoding,
     pub has_bom: bool,
     pub stamp: Option<FileStamp>,
+    /// What the `.editorconfig` files over the file said when it was read.
+    pub(crate) editorconfig: EditorConfigProperties,
 }
 
 impl OnDisk {
     /// Reads the whole file at `path`. A missing file reads as empty.
     pub fn read(path: &Path) -> Result<Self, FileReadError> {
-        Self::read_with(path, |file| from_reader(file, None))
+        Self::read_with(path, from_reader)
     }
 
-    /// Reads the file at `path` through `read`. A missing file reads as empty.
+    /// Reads the file at `path` through `read`, which is given the encoding `.editorconfig` names.
+    /// A missing file reads as empty.
     pub(crate) fn read_with(
         path: &Path,
-        read: impl FnOnce(&mut fs::File) -> io::Result<(Rope, EncodingInfo, bool)>,
+        read: impl FnOnce(
+            &mut fs::File,
+            Option<&'static encoding::Encoding>,
+        ) -> io::Result<(Rope, EncodingInfo, bool)>,
     ) -> Result<Self, FileReadError> {
+        let editorconfig = EditorConfigProperties::find(path);
         let mut file = match fs::File::open(path) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
                     exists: false,
                     rope: Rope::new(),
-                    encoding: encoding::UTF_8,
+                    encoding: editorconfig.encoding.unwrap_or(encoding::UTF_8),
                     has_bom: false,
                     stamp: None,
+                    editorconfig,
                 });
             }
             Err(err) => return Err(err).context(ReadingSnafu { path }),
         };
         // Stamped before reading, so a write that lands during the read is seen as a change.
         let stamp = file.metadata().ok().as_ref().and_then(FileStamp::of);
-        let (rope, info, binary) = read(&mut file).context(ReadingSnafu { path })?;
+        let (rope, info, binary) =
+            read(&mut file, editorconfig.encoding).context(ReadingSnafu { path })?;
         ensure!(!binary, BinarySnafu { path });
-        Ok(Self { exists: true, rope, encoding: info.encoding, has_bom: info.has_bom, stamp })
+        Ok(Self {
+            exists: true,
+            rope,
+            encoding: info.encoding,
+            has_bom: info.has_bom,
+            stamp,
+            editorconfig,
+        })
     }
 }
 

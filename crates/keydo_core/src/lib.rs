@@ -7,6 +7,7 @@ pub mod config;
 pub mod context;
 pub mod diff;
 pub mod dispatch;
+mod editorconfig;
 pub mod event;
 pub mod extensions;
 pub mod graphemes;

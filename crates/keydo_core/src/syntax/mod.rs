@@ -44,10 +44,6 @@ use crate::transaction::Operation;
 #[serde(default)]
 #[non_exhaustive]
 pub struct EditorConfigOverride {
-    /// Override `EditorConfig::indent_with_tabs`.
-    pub indent_with_tabs: Option<bool>,
-    /// Override `EditorConfig::tab_width`.
-    pub tab_width: Option<u16>,
     /// Override `EditorConfig::text_width`.
     pub text_width: Option<u16>,
     /// Override `EditorConfig::soft_wrap`.

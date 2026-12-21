@@ -1,5 +1,7 @@
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
+use crate::indent::IndentHeuristic;
 use crate::indent::IndentStyle;
 use crate::keymap::KeySequence;
 use crate::keymap::default_leader_sequence;
@@ -40,10 +42,13 @@ pub struct EditorConfig {
     pub soft_wrap: SoftWrapConfig,
     /// White-space config for rendering.
     pub whitespace: WhitespaceConfig,
-    /// Indent style
+    /// Indent style for buffers whose file, `.editorconfig` and language say nothing.
     pub indent_style: IndentStyle,
-    /// Indent width
-    pub indent_width: u16,
+    /// Columns a tab advances to the next multiple of, unless the buffer's `.editorconfig` or
+    /// language says otherwise.
+    pub tab_width: NonZeroU16,
+    /// How a new line's indentation is computed.
+    pub indent_heuristic: IndentHeuristic,
     /// Indent guides
     pub indent_guides: IndentGuidesConfig,
 }
@@ -56,7 +61,8 @@ impl Default for EditorConfig {
             soft_wrap: SoftWrapConfig::default(),
             whitespace: WhitespaceConfig::default(),
             indent_style: IndentStyle::Spaces(4),
-            indent_width: 4,
+            tab_width: NonZeroU16::new(4).expect("4 is not zero"),
+            indent_heuristic: IndentHeuristic::default(),
             indent_guides: IndentGuidesConfig::default(),
         }
     }
