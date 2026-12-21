@@ -208,6 +208,11 @@ fn build_editor() -> Result<Keydo, Error> {
         .action_with::<OpenHunks>(BaseArgs { base: "branch:main".to_string() })
         .keys("Leader g m h");
 
+    //////////////////////////////////////////////////////////
+    // Keymaps: Lean
+    //////////////////////////////////////////////////////////
+    layer.bind::<EditorNormal>().action::<keydo_lean::goal::ToggleGoals>().keys("Leader l g");
+
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to
     // override.
