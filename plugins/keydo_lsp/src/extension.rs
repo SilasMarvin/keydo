@@ -1,6 +1,7 @@
 //! Methods a server adds to the protocol, such as Lean's `$/lean/plainGoal`: another plugin asks
-//! them with [`AskServer`], hears the answer as [`ServerAnswered`], and hears the notifications
-//! this plugin does not act on itself as [`ServerNotified`].
+//! them with [`AskServer`], hears the answer as [`ServerAnswered`], hears the notifications
+//! this plugin does not act on itself as [`ServerNotified`], and hears a server come and go as
+//! [`ServerStarted`] and [`ServerStopped`].
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ pub struct Ask {
     pub at: Option<usize>,
     /// The rest of the params; `textDocument`, and `position` with `at`, are added to them.
     pub params: Map<String, Value>,
-    /// Names a line of questions: the window's next ask on it withdraws this one.
+    /// Names a line of questions: the window's next ask sent on it withdraws this one.
     pub channel: String,
 }
 
@@ -160,6 +161,29 @@ impl Stopped {
     }
 }
 
+/// A server finished starting, a restart included, and can be asked about the files open on it.
+pub struct ServerStarted;
+
+impl Event for ServerStarted {
+    type Payload = Started;
+    type Scope = Global;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Started {
+    /// The server's name in `languages.toml`.
+    pub server: String,
+    /// The buffers it is attached to.
+    pub buffer_ids: Vec<BufferId>,
+}
+
+impl Started {
+    pub fn new(server: impl Into<String>, buffer_ids: Vec<BufferId>) -> Self {
+        Self { server: server.into(), buffer_ids }
+    }
+}
+
 /// Buffers whose files one server forgets and is told of afresh, as Lean's "Restart File" does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reopen {
@@ -222,8 +246,8 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Puts `ask` to its server, withdrawing the last question on its channel; `answered`
-    /// arrives with the answer filled in.
+    /// Puts `ask` to its server, withdrawing the last question on its channel once this one is
+    /// sent; `answered` arrives with the answer filled in.
     fn send_ask(
         &mut self,
         ask: &Ask,
@@ -238,14 +262,14 @@ impl LspPlugin {
             .find(|attached| attached.name == ask.server)
             .cloned()
             .ok_or_else(not_attached)?;
-        let asking = (server.clone(), answered.window_id, ask.channel.clone());
-        if let Some(previous) = self.in_flight_asks.remove(&asking) {
-            self.servers.cancel(&server, previous);
-        }
         let buffer_arc = ctx.buffers().get(ask.buffer_id).ok_or_else(not_attached)?;
         let rope = buffer_arc.read().rope().clone();
         if !self.servers_hold(&tracked.path, &rope) {
             return Err(AskFailed::Behind);
+        }
+        let asking = (server.clone(), answered.window_id, ask.channel.clone());
+        if let Some(previous) = self.in_flight_asks.remove(&asking) {
+            self.servers.cancel(&server, previous);
         }
         let mut params = ask.params.clone();
         params.insert("textDocument".into(), json!(tracked.document()));
@@ -348,12 +372,16 @@ fn failed_ask(server: &ServerKey, failed: RequestFailed) -> AskFailed {
 #[cfg(test)]
 mod tests {
     use keydo_core::buffer::events::BufferOpened;
+    use keydo_core::transaction::Transaction;
 
     use super::*;
+    use crate::servers::CapabilitiesLearned;
+    use crate::servers::LearnedCapabilities;
     use crate::servers::Outbound;
     use crate::sync_tests::Serving;
     use crate::tests::notices;
     use crate::tests::sent;
+    use crate::wire::capabilities::Capabilities;
 
     /// A plugin with `fake` attached to an open buffer holding `text`.
     fn serving(text: &str) -> Serving {
@@ -459,6 +487,52 @@ mod tests {
         let answered = answered(&mut serving);
         let [answer] = &answered[..] else { panic!("one answer: {answered:?}") };
         assert_eq!(answer.result, Err(AskFailed::Disconnected { server: "fake".into() }));
+    }
+
+    #[tokio::test]
+    async fn a_question_about_an_edit_the_server_has_not_heard_leaves_the_last_one_asked() {
+        let mut serving = serving("x\n");
+        let earlier = goal_at(&serving, 0);
+        put(&mut serving, &earlier);
+        let [Outbound::Request { reply, .. }] = &mut sent(&mut serving.received)[..] else {
+            panic!("one request");
+        };
+        let reply = std::mem::replace(reply, Box::new(|_| {}));
+        let buffer = serving.stage.env().buffers().get_from_handle(serving.stage.buffer());
+        {
+            let mut buffer = buffer.write();
+            let change = Transaction::change(buffer.rope(), [(0, 0, Some("y".into()))].into_iter());
+            let (epoch, configured) =
+                (buffer.history().mutation_epoch(), serving.stage.env().live_config().load());
+            buffer.apply(change.changes(), epoch, configured.runtime.languages()).expect("applies");
+        }
+
+        let later = goal_at(&serving, 1);
+        put(&mut serving, &later);
+        reply(Ok(json!("earlier")));
+
+        assert!(sent(&mut serving.received).is_empty(), "neither withdrawn nor asked");
+        let results: Vec<_> =
+            answered(&mut serving).into_iter().map(|answer| answer.result).collect();
+        assert_eq!(results, [Err(AskFailed::Behind), Ok(json!("earlier"))]);
+    }
+
+    #[tokio::test]
+    async fn a_server_finishing_its_handshake_is_heard_with_the_buffers_it_holds() {
+        let mut serving = serving("x\n");
+        let learned = LearnedCapabilities {
+            server: serving.server.clone(),
+            capabilities: Capabilities::default(),
+        };
+
+        serving.deliver::<CapabilitiesLearned>(learned);
+
+        let started: Vec<Started> = serving
+            .events()
+            .into_iter()
+            .filter_map(|event| event.into_payload::<ServerStarted>().ok())
+            .collect();
+        assert_eq!(started, [Started::new("fake", vec![serving.buffer_id()])]);
     }
 
     #[tokio::test]
