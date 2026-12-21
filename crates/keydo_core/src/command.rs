@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -44,8 +45,8 @@ pub trait CommandExt: sealed::Sealed {
     /// and `KEYDO_LOG_PATH`.
     /// If the active buffer has a file-backed path, `KEYDO_BUFFER_PATH` is set as well.
     ///
-    /// If the command has no working directory configured, this sets it to the parent directory
-    /// of the active buffer's path (when available).
+    /// Keeps an explicit working directory, otherwise uses the active file's directory or
+    /// [`Ctx::cwd`] when the window has no file.
     fn add_keydo_context(&mut self, ctx: Ctx<'_, InWindow>) -> Result<&mut Self, CommandError>;
 
     /// Adds `--server <id>` argument for spawning a kdc instance.
@@ -73,18 +74,13 @@ impl CommandExt for Command {
         self.env("KEYDO_ORIGIN_WINDOW_ID", origin_window_id.to_string());
         self.env("KEYDO_LOG_PATH", log_path_str);
 
-        if let Some(buffer_path) = active_buffer_path(ctx) {
-            let buffer_path_str = os_to_string(buffer_path.as_os_str(), "Buffer path")?;
-            self.env("KEYDO_BUFFER_PATH", buffer_path_str);
-
-            if self.get_current_dir().is_none()
-                && let Some(parent) = buffer_path.parent()
-            {
-                self.current_dir(parent);
-            }
+        let buffer_path = active_buffer_path(ctx);
+        if let Some(path) = &buffer_path {
+            self.env("KEYDO_BUFFER_PATH", os_to_string(path.as_os_str(), "Buffer path")?);
         }
-
-        // TODO: Inject workspace roots + editor CWD once those are defined.
+        if self.get_current_dir().is_none() {
+            self.current_dir(buffer_path.as_deref().and_then(Path::parent).unwrap_or(ctx.cwd()));
+        }
 
         Ok(self)
     }
@@ -193,6 +189,7 @@ mod tests {
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::config::EditorConfig;
+    use crate::test::runtime;
     use crate::test::runtime::NoopDispatchSink;
     use crate::test::runtime::RecordingMultiplexer;
     use crate::test::runtime::Stage;
@@ -222,6 +219,34 @@ mod tests {
         assert_eq!(panes[0].0, LaunchMode::Float);
         assert!(panes[0].1.ends_with("exec 'yazi' 'a b'"), "{}", panes[0].1);
         assert!(panes[0].1.contains("export KEYDO_WINDOW_ID="), "{}", panes[0].1);
+    }
+
+    #[test]
+    fn commands_without_a_file_start_in_keydos_working_directory() {
+        runtime::viewing(EditorConfig::default(), |ctx| {
+            let mut command = Command::new("picker");
+            command.add_keydo_context(ctx).unwrap();
+            assert_eq!(command.get_current_dir(), Some(ctx.cwd()));
+        });
+    }
+
+    #[test]
+    fn commands_prefer_the_file_directory_unless_the_caller_sets_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let path = file.path().canonicalize().unwrap();
+        let buffer = Buffer::builder().from_file(path.clone()).build().unwrap();
+        let stage =
+            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+        stage.read_only(|ctx| {
+            let mut command = Command::new("picker");
+            command.add_keydo_context(ctx).unwrap();
+            assert_eq!(command.get_current_dir(), path.parent());
+
+            command.current_dir("override");
+            command.add_keydo_context(ctx).unwrap();
+            assert_eq!(command.get_current_dir(), Some(Path::new("override")));
+        });
     }
 
     #[test]
