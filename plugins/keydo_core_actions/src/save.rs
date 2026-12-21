@@ -1,13 +1,11 @@
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::register_action;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document::save;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -15,7 +13,7 @@ use crate::CoreActionsPlugin;
 
 pub struct SaveBuffer;
 
-impl KeydoAction for SaveBuffer {
+impl Action for SaveBuffer {
     const ID: &'static str = "keydo_core_actions.save_buffer";
     const TITLE: &'static str = "Save Buffer";
     const DESCRIPTION: &'static str = "Save the currently focused editor buffer.";
@@ -24,11 +22,11 @@ impl KeydoAction for SaveBuffer {
     type Target = WidgetTarget<Editor>;
 }
 
-register_widget_action_in!(SaveBuffer, *, save_buffer);
+register_action!(SaveBuffer, in *, save_buffer);
 
 pub struct SaveAll;
 
-impl KeydoAction for SaveAll {
+impl Action for SaveAll {
     const ID: &'static str = "keydo_core_actions.save_all";
     const TITLE: &'static str = "Save All";
     const DESCRIPTION: &'static str = "Save every open file with unsaved changes.";
@@ -41,18 +39,18 @@ register_action!(SaveAll, save_all);
 
 fn save_buffer(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<Editor> {
-    editor.document.save_buffer(ctx.dispatch().clone());
-    Ok(WidgetActionOutcome::Done)
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    editor.document().save_buffer(ctx.dispatch().clone());
+    Ok(WidgetActionOutcome::done())
 }
 
 fn save_all(
+    _: &mut CoreActionsPlugin,
     _payload: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginActionResult {
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
     let dispatch = ctx.dispatch().clone();
     let buffers = ctx.buffers().values();
     for buffer in buffers {
@@ -64,5 +62,5 @@ fn save_all(
             save::save_buffer(buffer, dispatch.clone());
         }
     }
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }

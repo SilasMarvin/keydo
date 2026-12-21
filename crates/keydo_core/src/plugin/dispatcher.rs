@@ -8,13 +8,14 @@ use ahash::HashMap;
 use ahash::HashMapExt;
 
 use crate::action::ActionId;
-use crate::action::ActionKind;
-use crate::action::ActionRegistry;
-use crate::plugin::RunnablePlugin;
+use crate::action::registry::ActionKind;
+use crate::action::registry::ActionRegistry;
+use crate::plugin::wrapper::RunnablePlugin;
 
 /// One offending entry returned by [`PluginRegistry::new`] when a registered
 /// `ActionKind::Plugin` action's owner plugin isn't in the loaded set.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct MissingPluginOwner {
     pub action_id: ActionId,
     pub type_id: TypeId,
@@ -23,6 +24,7 @@ pub struct MissingPluginOwner {
 
 /// The set of loaded plugins paired with a dispatch table that resolves every
 /// registered `ActionKind::Plugin` action to its owner plugin slot.
+#[doc(hidden)]
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     action_to_plugin: HashMap<ActionId, usize>,
@@ -102,28 +104,35 @@ impl PluginRegistry {
 pub(crate) mod tests {
     use std::any::Any;
     use std::any::TypeId;
-    use std::sync::Arc;
 
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use crate::action::Action;
     use crate::action::ActionId;
-    use crate::action::ActionRegistry;
-    use crate::action::ActionRegistryBuilder;
-    use crate::action::KeydoAction;
-    use crate::action::PluginActionOutcome;
     use crate::action::PluginTarget;
-    use crate::action::WidgetActionBinding;
-    use crate::action::WidgetActionHandler;
-    use crate::context::ExecutionContext;
+    use crate::action::WidgetActionOutcome;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
+    use crate::context::Ctx;
+    use crate::context::CtxMut;
+    use crate::context::EventCtx;
+    use crate::context::InWindow;
+    use crate::context::Of;
     use crate::plugin::Plugin;
     use crate::plugin::PluginDispatchError;
-    use crate::plugin::PluginRegistry;
+    use crate::plugin::dispatcher::PluginRegistry;
     use crate::plugin::wrapper::RunnablePlugin;
     use crate::tui::widget;
+    use crate::tui::widget::Focus;
 
     /// Only `type_id()` and basic dispatch shapes are exercised by these
     /// tests; `handle_event`/`handle_action` always succeed.
     struct FakePlugin;
 
-    impl Plugin for FakePlugin {}
+    impl Plugin for FakePlugin {
+        type Requires = ();
+    }
 
     impl RunnablePlugin for FakePlugin {
         fn type_id(&self) -> TypeId {
@@ -134,7 +143,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
+            _ctx: EventCtx<'_, '_>,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
@@ -143,16 +152,18 @@ pub(crate) mod tests {
             &mut self,
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
-        ) -> Result<PluginActionOutcome, PluginDispatchError> {
-            Ok(PluginActionOutcome::Done)
+            _ctx: &mut CtxMut<'_, InWindow>,
+        ) -> Result<(), PluginDispatchError> {
+            Ok(())
         }
     }
 
     /// Second mock plugin, used to verify routing respects slot order.
     struct OtherFakePlugin;
 
-    impl Plugin for OtherFakePlugin {}
+    impl Plugin for OtherFakePlugin {
+        type Requires = ();
+    }
 
     impl RunnablePlugin for OtherFakePlugin {
         fn type_id(&self) -> TypeId {
@@ -163,7 +174,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
+            _ctx: EventCtx<'_, '_>,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
@@ -172,14 +183,14 @@ pub(crate) mod tests {
             &mut self,
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
-        ) -> Result<PluginActionOutcome, PluginDispatchError> {
-            Ok(PluginActionOutcome::Done)
+            _ctx: &mut CtxMut<'_, InWindow>,
+        ) -> Result<(), PluginDispatchError> {
+            Ok(())
         }
     }
 
     struct FakePluginAction;
-    impl KeydoAction for FakePluginAction {
+    impl Action for FakePluginAction {
         const ID: &'static str = "test.fake.action";
         const TITLE: &'static str = "Fake Plugin Action";
         const DESCRIPTION: &'static str = "Owned by FakePlugin.";
@@ -189,7 +200,7 @@ pub(crate) mod tests {
     }
 
     struct OtherFakePluginAction;
-    impl KeydoAction for OtherFakePluginAction {
+    impl Action for OtherFakePluginAction {
         const ID: &'static str = "test.other.action";
         const TITLE: &'static str = "Other Fake Plugin Action";
         const DESCRIPTION: &'static str = "Owned by OtherFakePlugin.";
@@ -256,25 +267,14 @@ pub(crate) mod tests {
     fn plugin_registry_ignores_widget_actions() {
         struct DummyWidget;
         impl widget::Renderable for DummyWidget {
-            fn render(
-                &mut self,
-                _area: ratatui::layout::Rect,
-                _buf: &mut ratatui::buffer::Buffer,
-                _ctx: &widget::ViewContext,
-                _current_widget_context: widget::CurrentWidgetContext,
-            ) {
-            }
-            fn as_any(&self) -> &dyn std::any::Any {
-                self
-            }
-            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-                self
-            }
+            type Mount = Focus;
+
+            fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
         }
         impl widget::Focusable for DummyWidget {}
 
         struct WidgetAction;
-        impl KeydoAction for WidgetAction {
+        impl Action for WidgetAction {
             const ID: &'static str = "test.widget.action";
             const TITLE: &'static str = "Widget Action";
             const DESCRIPTION: &'static str = "Owned by a widget, not a plugin.";
@@ -283,16 +283,10 @@ pub(crate) mod tests {
             type Target = crate::action::WidgetTarget<DummyWidget>;
         }
 
-        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
-            Ok(crate::action::ErasedWidgetActionOutcome::Done)
-        }));
         let mut builder = ActionRegistryBuilder::new();
         builder.register_plugin_action::<FakePluginAction>().expect("fake action registers");
         builder
-            .register_widget_action::<WidgetAction>(
-                handler,
-                vec![WidgetActionBinding { widget_type: TypeId::of::<DummyWidget>(), mode: None }],
-            )
+            .register_widget_action::<WidgetAction>(None, |_, _, _| Ok(WidgetActionOutcome::done()))
             .expect("widget action registers");
         let registry = builder.finish().expect("registry builds");
 

@@ -1,4 +1,5 @@
 use ahash::AHashMap;
+use snafu::ResultExt;
 use snafu::Snafu;
 use tantivy::Index;
 use tantivy::ReloadPolicy;
@@ -25,10 +26,15 @@ use tantivy::tokenizer::TextAnalyzer;
 use crate::action::registry::RegisteredAction;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum ActionSearchError {
-    #[snafu(transparent)]
-    Tantivy { source: tantivy::TantivyError },
+    #[snafu(display("The action search index failed: {source}"))]
+    #[non_exhaustive]
+    Index {
+        #[snafu(source(from(tantivy::TantivyError, Into::into)))]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 const ID_LEN_FIELD_NAME: &str = "id_len";
@@ -39,12 +45,13 @@ const BOOST_ID_SHORT_RAW_FUZZY: f32 = 6.0;
 const BOOST_ID_TOKEN_PREFIX: f32 = 12.0;
 const BOOST_CONTENT: f32 = 1.0;
 
+#[non_exhaustive]
 pub struct ActionSearchResult<'a> {
     pub action: &'a RegisteredAction,
     pub score: f32,
 }
 
-pub struct ActionSearch {
+pub(crate) struct ActionSearch {
     pub(crate) reader: tantivy::IndexReader,
     pub(crate) query_parser: tantivy::query::QueryParser,
     pub(crate) title_parser: tantivy::query::QueryParser,
@@ -143,7 +150,7 @@ impl ActionSearch {
             .filter(LowerCaser)
             .build(),
         );
-        let mut writer = index.writer(15_000_000)?;
+        let mut writer = index.writer(15_000_000).context(IndexSnafu)?;
 
         for action in actions.values() {
             if !action.searchable {
@@ -156,24 +163,30 @@ impl ActionSearch {
             let full_help: &str = action.args_help.full.as_deref().unwrap_or("");
             let short_id = action.id.0.rsplit('.').next().unwrap_or(action.id.0);
 
-            writer.add_document(doc!(
-                id_text_field => action.id.0,
-                id_raw_field => action.id.0,
-                id_short_raw_field => short_id,
-                id_short_ngram_field => short_id,
-                id_len_field => action.id.0.len() as u64,
-                title_field => title,
-                desc_field => description,
-                category_field => category,
-                usage_field => usage,
-                full_help_field => full_help,
-            ))?;
+            writer
+                .add_document(doc!(
+                    id_text_field => action.id.0,
+                    id_raw_field => action.id.0,
+                    id_short_raw_field => short_id,
+                    id_short_ngram_field => short_id,
+                    id_len_field => action.id.0.len() as u64,
+                    title_field => title,
+                    desc_field => description,
+                    category_field => category,
+                    usage_field => usage,
+                    full_help_field => full_help,
+                ))
+                .context(IndexSnafu)?;
         }
 
-        writer.commit()?;
+        writer.commit().context(IndexSnafu)?;
 
-        let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        reader.reload()?;
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .context(IndexSnafu)?;
+        reader.reload().context(IndexSnafu)?;
 
         let mut query_parser = tantivy::query::QueryParser::for_index(
             &index,
@@ -291,28 +304,30 @@ impl ActionSearch {
         let query_l = query.to_lowercase();
         let query_dismax = self.build_query(&query_l);
 
-        let top_docs = searcher.search(
-            &query_dismax,
-            &TopDocs::with_limit(limit.max(10)).tweak_score(
-                move |segment: &tantivy::SegmentReader| {
-                    let len_reader = segment
-                        .fast_fields()
-                        .u64(ID_LEN_FIELD_NAME)
-                        .expect("id_len fast field must exist")
-                        .first_or_default_col(0);
-                    move |doc: tantivy::DocId, score: f32| {
-                        // Shorter ids get a tiny bonus to break near-ties deterministically.
-                        let len = len_reader.get_val(doc);
-                        score + 1.0 / (1.0 + len as f32)
-                    }
-                },
-            ),
-        )?;
+        let top_docs = searcher
+            .search(
+                &query_dismax,
+                &TopDocs::with_limit(limit.max(10)).tweak_score(
+                    move |segment: &tantivy::SegmentReader| {
+                        let len_reader = segment
+                            .fast_fields()
+                            .u64(ID_LEN_FIELD_NAME)
+                            .expect("id_len fast field must exist")
+                            .first_or_default_col(0);
+                        move |doc: tantivy::DocId, score: f32| {
+                            // Shorter ids get a tiny bonus to break near-ties deterministically.
+                            let len = len_reader.get_val(doc);
+                            score + 1.0 / (1.0 + len as f32)
+                        }
+                    },
+                ),
+            )
+            .context(IndexSnafu)?;
 
         let mut results = Vec::with_capacity(top_docs.len());
 
         for (score, addr) in top_docs {
-            let doc: tantivy::TantivyDocument = searcher.doc(addr)?;
+            let doc: tantivy::TantivyDocument = searcher.doc(addr).context(IndexSnafu)?;
             let Some(id_value) = doc.get_first(self.id_raw_field) else { continue };
             let Some(id_text) = id_value.as_str() else { continue };
 
@@ -329,18 +344,20 @@ impl ActionSearch {
 
 #[cfg(test)]
 mod tests {
-    use crate::action::ActionRegistry;
-    use crate::action::ActionRegistryBuilder;
-    use crate::action::KeydoAction;
+    use crate::action::Action;
     use crate::action::PluginTarget;
+    use crate::action::registry::ActionRegistry;
+    use crate::action::registry::ActionRegistryBuilder;
     use crate::plugin::Plugin;
 
     struct TestPlugin;
 
-    impl Plugin for TestPlugin {}
+    impl Plugin for TestPlugin {
+        type Requires = ();
+    }
 
     struct ActFileSearch;
-    impl KeydoAction for ActFileSearch {
+    impl Action for ActFileSearch {
         const ID: &'static str = "keydo_file_search.open";
         const TITLE: &'static str = "Open File Search";
         const DESCRIPTION: &'static str = "Open the file search panel";
@@ -349,7 +366,7 @@ mod tests {
         type Target = PluginTarget<TestPlugin>;
     }
     struct ActCommand;
-    impl KeydoAction for ActCommand {
+    impl Action for ActCommand {
         const ID: &'static str = "keydo_command_palette.open";
         const TITLE: &'static str = "Open Command Palette";
         const DESCRIPTION: &'static str = "Open the command palette";
@@ -358,7 +375,7 @@ mod tests {
         type Target = PluginTarget<TestPlugin>;
     }
     struct ActMove;
-    impl KeydoAction for ActMove {
+    impl Action for ActMove {
         const ID: &'static str = "keydo_simple_movement.move_line_down";
         const TITLE: &'static str = "Move Line Down";
         const DESCRIPTION: &'static str = "Move the cursor down one line";
@@ -367,7 +384,7 @@ mod tests {
         type Target = PluginTarget<TestPlugin>;
     }
     struct ActHidden;
-    impl KeydoAction for ActHidden {
+    impl Action for ActHidden {
         const ID: &'static str = "keydo_internal.hidden";
         const TITLE: &'static str = "Hidden Action";
         const DESCRIPTION: &'static str = "Not searchable";
@@ -385,7 +402,7 @@ mod tests {
         builder.finish().unwrap()
     }
 
-    fn top_id<'a>(registry: &'a crate::action::ActionRegistry, query: &str) -> Option<&'a str> {
+    fn top_id<'a>(registry: &'a ActionRegistry, query: &str) -> Option<&'a str> {
         match registry.search_actions(query, 1) {
             Ok(mut r) => r.pop().map(|r| r.action.id.0),
             Err(e) => {

@@ -1,21 +1,24 @@
 //! Drawing diagnostics: squiggles, the message at the cursor, and signs in the margin.
 
 use keydo_core::chars::word_at;
+use keydo_core::context::Ctx;
+use keydo_core::context::Global;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::theme::Theme;
 use keydo_core::theme::ThemedStyle;
-use keydo_core::tui::widget::ViewContext;
-use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
-use keydo_core::tui::widget::document::gutter::GutterContext;
+use keydo_core::tui::widget::document::decoration::Visible;
+use keydo_core::tui::widget::document::formatter::TextFormat;
 use keydo_core::tui::widget::document::gutter::GutterItem;
-use keydo_core::tui::widget::document::gutter::GutterLineContext;
+use keydo_core::tui::widget::document::gutter::GutterLine;
+use keydo_core::tui::widget::document::gutter::GutterLines;
 use keydo_core::tui::widget::document::gutter::GutterRenderer;
-use keydo_core::tui::widget::document::layout::LayoutContext;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
 use keydo_core::tui::widget::document::layout::VirtualLine;
+use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
 use ropey::RopeSlice;
 
@@ -29,29 +32,35 @@ const DIAGNOSTIC_PRIORITY: i32 = 200;
 pub struct DiagnosticDecorationProvider;
 
 impl DiagnosticDecorationProvider {
-    fn style(cx: &DecorationContext, severity: Severity) -> Style {
-        cx.theme
+    fn style(theme: &Theme, severity: Severity) -> Style {
+        theme
             .try_get(severity.theme_key())
-            .unwrap_or_else(|| Style::new().underline_color(severity.color(cx.theme)).underlined())
+            .unwrap_or_else(|| Style::new().underline_color(severity.color(theme)).underlined())
     }
 }
 
 impl DecorationProvider for DiagnosticDecorationProvider {
-    fn enabled(&self, cx: &DecorationContext) -> bool {
-        cx.marks.get::<Diagnostics>().is_some_and(|tree| !tree.is_empty())
+    fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
+        doc.marks.get::<Diagnostics>().is_some_and(|tree| !tree.is_empty())
     }
 
-    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
-        let Some(tree) = cx.marks.get::<Diagnostics>() else {
+    fn decorate(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    ) {
+        let Some(tree) = doc.marks.get::<Diagnostics>() else {
             return;
         };
 
         // The mark query is half-open.
-        let last_line = cx.text.len_lines().saturating_sub(1);
+        let last_line = doc.text.len_lines().saturating_sub(1);
         let visible = Range {
-            start: cx.text.line_to_char(cx.visible_doc_lines.start.min(last_line)),
-            end: line_chars(cx.text, cx.visible_doc_lines.end.saturating_sub(1).min(last_line))
-                .map_or(cx.text.len_chars() + 1, |line| line.end),
+            start: doc.text.line_to_char(visible.lines.start.min(last_line)),
+            end: line_chars(doc.text, visible.lines.end.saturating_sub(1).min(last_line))
+                .map_or(doc.text.len_chars() + 1, |line| line.end),
         };
 
         for (mark, diagnostic) in tree.overlapping_with(visible) {
@@ -59,8 +68,8 @@ impl DecorationProvider for DiagnosticDecorationProvider {
                 continue;
             }
             sink.range_highlight(
-                displayed_span(cx.text, mark.range),
-                Self::style(cx, diagnostic.severity),
+                displayed_span(doc.text, mark.range),
+                Self::style(ctx.runtime().theme(), diagnostic.severity),
                 // Worse severities sit on top, so an error's squiggle survives a hint drawn
                 // inside it. Equal severities fall back to emission order.
                 DIAGNOSTIC_PRIORITY - i32::from(u8::from(diagnostic.severity)),
@@ -77,17 +86,23 @@ impl DecorationProvider for DiagnosticDecorationProvider {
 pub struct DiagnosticLineLayout;
 
 impl LayoutProvider for DiagnosticLineLayout {
-    fn enabled(&self, cx: &LayoutContext) -> bool {
-        cx.marks.get::<Diagnostics>().is_some_and(|tree| !tree.is_empty())
+    fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
+        doc.marks.get::<Diagnostics>().is_some_and(|tree| !tree.is_empty())
     }
 
-    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
-        let Some(tree) = cx.marks.get::<Diagnostics>() else {
+    fn layout(
+        &self,
+        _: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        format: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
+        let Some(tree) = doc.marks.get::<Diagnostics>() else {
             return;
         };
-        let cursor = cx.cursor.min(cx.text.len_chars());
-        let line = cx.text.char_to_line(cursor);
-        let Some(line_span) = line_chars(cx.text, line) else {
+        let cursor = doc.cursor.min(doc.text.len_chars());
+        let line = doc.text.char_to_line(cursor);
+        let Some(line_span) = line_chars(doc.text, line) else {
             return;
         };
 
@@ -98,7 +113,7 @@ impl LayoutProvider for DiagnosticLineLayout {
             if !mark.is_valid() {
                 continue;
             }
-            let span = displayed_span(cx.text, mark.range);
+            let span = displayed_span(doc.text, mark.range);
             // Count the closing edge: the cursor usually sits just past the token it is on.
             if !(span.start..=span.end).contains(&cursor) {
                 continue;
@@ -113,7 +128,7 @@ impl LayoutProvider for DiagnosticLineLayout {
 
         if let Some(((severity, ..), diagnostic)) = at_cursor {
             let style = ThemedStyle::new(severity.message_scope());
-            let rows = wrapped(&diagnostic.label(), cx.format.viewport_width as usize)
+            let rows = wrapped(&diagnostic.label(), format.viewport_width as usize)
                 .into_iter()
                 .map(|row| VirtualLine::view_aligned(vec![(row.into(), style)]))
                 .collect();
@@ -219,37 +234,37 @@ fn sign(severity: Severity) -> &'static str {
 pub struct DiagnosticGutter;
 
 impl GutterRenderer for DiagnosticGutter {
-    fn width(&self, _ctx: &GutterContext<'_>) -> u16 {
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
         1
     }
 
     fn on_line(
-        &mut self,
-        render_ctx: &ViewContext,
-        gutter_ctx: &GutterContext<'_>,
-        line_ctx: &GutterLineContext,
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &GutterLines,
+        line: &GutterLine,
         items: &mut Vec<GutterItem>,
     ) {
-        let worst = (!line_ctx.is_virtual && !line_ctx.is_soft_wrapped)
-            .then(|| worst_on_line(gutter_ctx, line_ctx.doc_line))
+        let worst = (!line.is_virtual && !line.is_soft_wrapped)
+            .then(|| worst_on_line(doc, line.doc_line))
             .flatten();
 
         // Always one cell, blank or not.
         let span = match worst {
             // A `diagnostic.*` style often carries no foreground, so take the severity's own.
-            Some(severity) => Span::styled(
-                sign(severity),
-                Style::new().fg(severity.color(render_ctx.runtime().theme())),
-            ),
+            Some(severity) => {
+                Span::styled(sign(severity), Style::new().fg(severity.color(ctx.runtime().theme())))
+            }
             None => Span::raw(" "),
         };
         items.push(GutterItem { order: SIGN_ORDER, span });
     }
 }
 
-fn worst_on_line(gutter_ctx: &GutterContext<'_>, doc_line: usize) -> Option<Severity> {
-    let line_range = line_chars(gutter_ctx.rope, doc_line)?;
-    let tree = gutter_ctx.marks.get::<Diagnostics>()?;
+fn worst_on_line(doc: DocumentView<'_>, doc_line: usize) -> Option<Severity> {
+    let line_range = line_chars(doc.text, doc_line)?;
+    let tree = doc.marks.get::<Diagnostics>()?;
     tree.overlapping_with(line_range)
         .filter(|(mark, _)| mark.is_valid())
         .map(|(_, diagnostic)| diagnostic.severity)
@@ -274,8 +289,6 @@ fn line_chars(rope: RopeSlice<'_>, doc_line: usize) -> Option<Range> {
 mod tests {
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
-    use keydo_core::plugin::deps::ratatui::layout::Rect;
-    use keydo_core::tui::widget::document::ViewPosition;
     use ropey::Rope;
 
     use super::*;
@@ -366,33 +379,22 @@ mod tests {
                 origin: None,
             },
         );
-        let buffer_ext = Extensions::default();
-        let view_ext = Extensions::default();
-        let gutter_ctx = GutterContext {
-            buffer_id: 1,
-            rope: rope.slice(..),
-            marks: &marks,
-            buffer_ext: &buffer_ext,
-            view_ext: &view_ext,
-            area: Rect::default(),
-            text_area: Rect::default(),
-            view_position: ViewPosition::default(),
-            doc_line_count: rope.len_lines(),
-            line_number_offset: 0,
-            mode: keydo_core::mode::ModeId::new("normal"),
-        };
+        let extensions = Extensions::default();
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0);
 
         let line = line_chars(rope.slice(..), 0).expect("the only line");
 
         assert!(line.end > end, "a point at {end} is on this line");
-        assert_eq!(worst_on_line(&gutter_ctx, 0), Some(Severity::Error), "and its sign is drawn");
+        assert_eq!(worst_on_line(doc, 0), Some(Severity::Error), "and its sign is drawn");
     }
 }
 
 #[cfg(test)]
 mod layout_tests {
+    use keydo_core::config::EditorConfig;
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
+    use keydo_core::test::runtime::providing;
     use keydo_core::tui::widget::document::formatter::TextFormat;
     use keydo_core::tui::widget::document::layout::RowAlign;
     use ropey::Rope;
@@ -426,24 +428,13 @@ mod layout_tests {
         for (range, diagnostic) in marked {
             tree.insert(*range, diagnostic.clone());
         }
-        let buffer_ext = Extensions::default();
-        let view_ext = Extensions::default();
+        let extensions = Extensions::default();
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, cursor);
         let format = TextFormat { viewport_width: width, ..TextFormat::default() };
-        let config = keydo_core::config::EditorConfig::default();
-        let cx = LayoutContext {
-            buffer_id: 1,
-            text: rope.slice(..),
-            language: None,
-            syntax: None,
-            marks: &marks,
-            buffer_ext: &buffer_ext,
-            view_ext: &view_ext,
-            cursor,
-            format: &format,
-            config: &config,
-        };
         let mut sink = LayoutSink::default();
-        DiagnosticLineLayout.layout(&cx, &mut sink);
+        providing(EditorConfig::default(), |ctx| {
+            DiagnosticLineLayout.layout(ctx, doc, &format, &mut sink);
+        });
         sink.emitted_virtual_lines()
             .flat_map(|(_, _, lines)| lines.iter())
             .map(|line| {
@@ -539,30 +530,16 @@ mod layout_tests {
         tree.insert(Range { start: 2, end: 7 }, diagnostic(Severity::Information, "the info"));
         tree.insert(Range { start: 3, end: 6 }, diagnostic(Severity::Hint, "the hint"));
         let mut sink = DecorationSink::default();
-        let theme = keydo_core::theme::Theme::default();
-        let config = keydo_core::config::EditorConfig::default();
-        let selection = keydo_core::selection::Selection::point(0);
-        let buffer_ext = Extensions::default();
-        let view_ext = Extensions::default();
-        let cx = DecorationContext {
-            buffer_id: 1,
-            text: rope.slice(..),
-            language: None,
-            syntax: None,
-            selection: &selection,
-            visible_doc_lines: 0..1,
-            mode: keydo_core::mode::ModeId::new("normal"),
-            view_ext: &view_ext,
-            buffer_ext: &buffer_ext,
-            marks: &marks,
-            theme: &theme,
-            config: &config,
-        };
+        let extensions = Extensions::default();
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0);
+        let visible = Visible::for_test(0..1, None);
 
-        DiagnosticDecorationProvider.decorate(&cx, &mut sink);
+        providing(EditorConfig::default(), |ctx| {
+            DiagnosticDecorationProvider.decorate(ctx, doc, &visible, &mut sink);
+        });
 
         let priority_of = |range: std::ops::Range<usize>| {
-            sink.range_highlights
+            sink.range_highlights()
                 .iter()
                 .find(|highlight| highlight.range == range)
                 .unwrap_or_else(|| panic!("{range:?} is drawn"))

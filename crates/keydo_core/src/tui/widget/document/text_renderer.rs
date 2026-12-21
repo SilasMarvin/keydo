@@ -13,6 +13,7 @@ use crate::config::WhitespaceConfig;
 use crate::graphemes::Grapheme;
 use crate::position::Position;
 use crate::theme::Theme;
+use crate::tui::widget::document::visible::Viewport;
 use crate::whitespace::WhitespaceRenderValue;
 
 #[derive(Debug)]
@@ -35,6 +36,7 @@ pub struct TextRenderer<'a> {
     pub offset: Position,
 }
 
+#[derive(Clone, Copy)]
 pub struct GraphemeStyle {
     pub syntax_style: Style,
     pub overlay_style: Style,
@@ -150,14 +152,14 @@ impl<'a> TextRenderer<'a> {
         self.surface.set_style(area, style);
     }
 
+    /// The part of the laid-out text this draws.
+    pub(super) fn view(&self) -> Viewport {
+        Viewport { area: self.viewport, offset: self.offset }
+    }
+
     /// The cell a grapheme at `position` is drawn in, if it is drawn at all.
     pub fn cell_at(&self, position: Position) -> Option<ratatui::layout::Position> {
-        let row = position.row.checked_sub(self.offset.row)?;
-        let col = position.col.checked_sub(self.offset.col)?;
-        let (row, col) = (u16::try_from(row).ok()?, u16::try_from(col).ok()?);
-        (row < self.viewport.height && col < self.viewport.width).then(|| {
-            ratatui::layout::Position { x: self.viewport.x + col, y: self.viewport.y + row }
-        })
+        self.view().cell_at(position)
     }
 
     /// Draws a single `grapheme` at the current render position with a specified `style`.
@@ -227,6 +229,33 @@ impl<'a> TextRenderer<'a> {
         }
 
         width
+    }
+
+    /// Draws `overlay` at `position` in place of a grapheme `room` columns wide, blanking the
+    /// columns it leaves over.
+    pub fn draw_overlay_grapheme(
+        &mut self,
+        overlay: &str,
+        room: usize,
+        style: GraphemeStyle,
+        last_indent_level: &mut usize,
+        is_in_indent_area: &mut bool,
+        position: Position,
+    ) {
+        let overlay = Grapheme::Other { g: overlay.into() };
+        let width = overlay.width();
+        // Drawn as virtual text is, so a space is not drawn as the mark configured for spaces.
+        self.draw_grapheme(overlay, style, true, last_indent_level, is_in_indent_area, position);
+        for col in width..room {
+            self.draw_grapheme(
+                Grapheme::Other { g: " ".into() },
+                style,
+                true,
+                last_indent_level,
+                is_in_indent_area,
+                Position::new(position.row, position.col + col),
+            );
+        }
     }
 
     pub fn column_in_bounds(&self, colum: usize, width: usize) -> bool {

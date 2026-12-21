@@ -2,10 +2,11 @@
 //! to name scopes the syntax highlighting draws.
 //!
 //! A provider is registered once (mirroring [`GlobalGutterRegistry`]) and called
-//! synchronously during render, after the view has settled where it sits. It reads state from
-//! per-scope [`Extensions`] bags and emits declarative items into a [`DecorationSink`], in
-//! **buffer coordinates** (doc line / char index). Decorations only paint: anything that takes
-//! room on screen is a [`LayoutProvider`](super::layout::LayoutProvider) instead.
+//! synchronously while a frame is painted, told where the view sits. It reads state from
+//! per-scope [`Extensions`](crate::extensions::Extensions) bags and emits declarative items into a
+//! [`DecorationSink`], in **buffer coordinates** (doc line / char index). Decorations only paint:
+//! anything that takes room on screen is a [`LayoutProvider`](super::layout::LayoutProvider)
+//! instead.
 //!
 //! Providers only add; none reads another's output. Overlaps resolve by `priority` at
 //! lowering.
@@ -17,55 +18,56 @@ use std::ops::Range;
 
 use parking_lot::RwLock;
 use ratatui::style::Style;
-use ropey::RopeSlice;
 use serde::Deserialize;
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::buffer::BufferId;
-use crate::config::EditorConfig;
-use crate::extensions::Extensions;
-use crate::mark::store::MarkStore;
+use crate::Tendril;
+use crate::context::Ctx;
+use crate::context::Global;
+use crate::graphemes::grapheme_width;
 use crate::mode::ModeId;
-use crate::selection::Selection;
-use crate::syntax::Language;
-use crate::syntax::Syntax;
 use crate::syntax::scope::ScopeId;
 use crate::theme::Theme;
+use crate::tui::widget::document::provider::DocumentView;
 
-/// A plugin-registered painter over the text render.
+/// A plugin-registered painter over the text render. See [`provider`](super::provider) for what
+/// it must not do.
 pub trait DecorationProvider: Send + Sync {
     /// Cheap early-out; skip [`decorate`](Self::decorate) entirely when it returns false.
-    fn enabled(&self, _cx: &DecorationContext) -> bool {
+    fn enabled(&self, _ctx: Ctx<'_, Global>, _doc: DocumentView<'_>) -> bool {
         true
     }
 
-    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink);
+    fn decorate(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    );
 }
 
-/// Read-only editor state borrowed for one frame. Scoped to the one (buffer, view) being
-/// rendered. Styles a provider paints are resolved by the provider; scopes it names, by the draw.
-pub struct DecorationContext<'a> {
-    pub buffer_id: BufferId,
-    pub text: RopeSlice<'a>,
-    /// Resolved language, if any — the cheap gate ("only decorate Rust").
-    pub language: Option<&'a Language>,
-    /// Parsed syntax tree, if available, for syntax-aware decorations. `None` when the
-    /// language has no parser or parsing failed. Its node queries are in **byte** offsets
-    /// (tree-sitter native); convert from char coords via the rope.
-    pub syntax: Option<&'a Syntax>,
-    /// Full selection — every cursor/range (`iter()`, `primary_index()`).
-    pub selection: &'a Selection,
-    /// Document lines in the viewport, `first..last` (half-open). A scoping hint for cheap
-    /// per-line work; the draw clips off-screen output, so it need not be exact.
-    pub visible_doc_lines: Range<usize>,
-    pub mode: ModeId,
-    /// Per-view (Document) bag — e.g. a per-view toggle.
-    pub view_ext: &'a Extensions,
-    /// Per-buffer (Buffer) bag — e.g. cached diff hunks.
-    pub buffer_ext: &'a Extensions,
-    /// Marks for this buffer. A provider reads its own namespace and joins its own payloads.
-    pub marks: &'a MarkStore,
-    pub theme: &'a Theme,
-    pub config: &'a EditorConfig,
+/// Where the document is in view, for one frame.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Visible {
+    /// Document lines in the viewport, `first..last`. A hint for cheap per-line work; the draw
+    /// clips what is off screen, so it need not be exact.
+    pub lines: Range<usize>,
+    /// The mode of the widget the document is drawn in; `None` for one that takes no keys.
+    pub mode: Option<ModeId>,
+}
+
+impl Visible {
+    pub(crate) fn new(lines: Range<usize>, mode: Option<ModeId>) -> Self {
+        Visible { lines, mode }
+    }
+
+    /// Lines `lines` in view of a widget in `mode`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(lines: Range<usize>, mode: Option<ModeId>) -> Self {
+        Self::new(lines, mode)
+    }
 }
 
 /// A full-width background highlight over one document line.
@@ -110,15 +112,30 @@ pub struct ScopeHighlight {
     pub priority: i32,
 }
 
+/// One grapheme drawn in place of a grapheme of the text, which stays as it is.
+pub struct GraphemeOverlay {
+    /// A char of the grapheme it is drawn in place of.
+    pub char_idx: usize,
+    pub grapheme: Tendril,
+    pub style: Style,
+    pub priority: i32,
+}
+
 /// Declarative, owned items emitted by a provider. One Vec per kind; the host lowers.
 #[derive(Default)]
 pub struct DecorationSink {
-    pub line_highlights: Vec<LineHighlight>,
-    pub range_highlights: Vec<RangeHighlight>,
-    pub scope_highlights: Vec<ScopeHighlight>,
+    pub(crate) line_highlights: Vec<LineHighlight>,
+    pub(crate) range_highlights: Vec<RangeHighlight>,
+    pub(crate) scope_highlights: Vec<ScopeHighlight>,
+    pub(crate) overlays: Vec<GraphemeOverlay>,
 }
 
 impl DecorationSink {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn range_highlights(&self) -> &[RangeHighlight] {
+        &self.range_highlights
+    }
+
     /// A full-width background highlight over `doc_line`.
     pub fn line_highlight(&mut self, doc_line: usize, style: Style, priority: i32) {
         self.line_highlights.push(LineHighlight { doc_line, style, priority });
@@ -139,6 +156,24 @@ impl DecorationSink {
     ) {
         self.scope_highlights.push(ScopeHighlight { range, scope, merge, priority });
     }
+
+    /// Draws the first grapheme of `grapheme` in place of the one at `char_idx`, in that one's
+    /// columns; a wider one is not drawn. `style` goes over the plain text style, under the
+    /// selection. The highest priority at a grapheme wins, then the one emitted later.
+    pub fn overlay(
+        &mut self,
+        char_idx: usize,
+        grapheme: impl Into<Tendril>,
+        style: Style,
+        priority: i32,
+    ) {
+        self.overlays.push(GraphemeOverlay {
+            char_idx,
+            grapheme: grapheme.into(),
+            style,
+            priority,
+        });
+    }
 }
 
 /// Append-only registry of decoration providers, threaded as an `Arc` exactly like
@@ -157,10 +192,16 @@ impl GlobalDecorationRegistry {
     }
 
     /// Run every enabled provider into `sink`.
-    pub fn collect(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
+    pub fn collect(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    ) {
         for provider in self.providers.read().iter() {
-            if provider.enabled(cx) {
-                provider.decorate(cx, sink);
+            if provider.enabled(ctx, doc) {
+                provider.decorate(ctx, doc, visible, sink);
             }
         }
     }
@@ -186,13 +227,21 @@ pub struct LoweredDecorations {
     ranges: Vec<(Range<usize>, Style)>,
     /// Disjoint char ranges, sorted by start, each with the scope that won it.
     scopes: Vec<(Range<usize>, ScopeClaim)>,
+    /// Sorted by char, each one grapheme; those sharing a char keep the order they were emitted
+    /// in.
+    overlays: Vec<GraphemeOverlay>,
 }
 
 impl LoweredDecorations {
     /// Run providers into a sink and lower the result.
-    pub fn collect(registry: &GlobalDecorationRegistry, cx: &DecorationContext) -> Self {
+    pub fn collect(
+        registry: &GlobalDecorationRegistry,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+    ) -> Self {
         let mut sink = DecorationSink::default();
-        registry.collect(cx, &mut sink);
+        registry.collect(ctx, doc, visible, &mut sink);
         Self::lower(sink)
     }
 
@@ -213,12 +262,18 @@ impl LoweredDecorations {
             line_bg,
             ranges: flatten_ranges(sink.range_highlights),
             scopes: flatten_scopes(sink.scope_highlights),
+            overlays: single_graphemes(sink.overlays),
         }
     }
 
     /// Walks this frame's scope highlights in render order.
     pub fn scope_highlights(&self) -> ScopeStyleCursor<'_> {
         ScopeStyleCursor { segments: &self.scopes, idx: 0, last: None }
+    }
+
+    /// Walks this frame's grapheme overlays in render order.
+    pub fn overlays(&self) -> OverlayCursor<'_> {
+        OverlayCursor { overlays: &self.overlays, idx: 0 }
     }
 
     /// Walks this frame's inline range styles in render order.
@@ -230,6 +285,25 @@ impl LoweredDecorations {
     pub fn line_background(&self, doc_line: usize) -> Option<Style> {
         self.line_bg.get(&doc_line).copied()
     }
+}
+
+/// Cuts each overlay to its first grapheme, dropping the empty ones, and sorts them by char.
+fn single_graphemes(mut overlays: Vec<GraphemeOverlay>) -> Vec<GraphemeOverlay> {
+    overlays.retain_mut(|overlay| {
+        let Some(first) = overlay.grapheme.graphemes(true).next() else {
+            return false;
+        };
+        if first.starts_with(char::is_control) {
+            // A tab or a line ending has no width of its own to draw in one cell.
+            overlay.grapheme = " ".into();
+        } else if first.len() < overlay.grapheme.len() {
+            overlay.grapheme = first.into();
+        }
+        true
+    });
+    // A stable sort leaves overlays at one char in the order they were emitted.
+    overlays.sort_by_key(|overlay| overlay.char_idx);
+    overlays
 }
 
 /// Each stretch of text over which the set of `items` covering it holds still, with what `reduce`
@@ -402,6 +476,37 @@ impl RangeStyleCursor<'_> {
     }
 }
 
+/// Hands out the overlay for each grapheme as it draws; `char_idx` must not decrease across calls.
+pub struct OverlayCursor<'a> {
+    overlays: &'a [GraphemeOverlay],
+    idx: usize,
+}
+
+impl<'a> OverlayCursor<'a> {
+    /// The overlay to draw in place of the grapheme of `chars` chars at `char_idx` that takes
+    /// `width` columns, if one that fits is anchored inside it.
+    pub fn overlay_for(
+        &mut self,
+        char_idx: usize,
+        chars: usize,
+        width: usize,
+    ) -> Option<&'a GraphemeOverlay> {
+        let overlays = self.overlays;
+        while overlays.get(self.idx).is_some_and(|overlay| overlay.char_idx < char_idx) {
+            self.idx += 1;
+        }
+        let first = self.idx;
+        while overlays.get(self.idx).is_some_and(|overlay| overlay.char_idx < char_idx + chars) {
+            self.idx += 1;
+        }
+        // `max_by_key` keeps the last of equal keys, which is the one emitted last.
+        overlays[first..self.idx]
+            .iter()
+            .filter(|overlay| grapheme_width(&overlay.grapheme) <= width)
+            .max_by_key(|overlay| overlay.priority)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::style::Color;
@@ -487,6 +592,83 @@ mod tests {
 
         let lowered = LoweredDecorations::lower(sink);
         assert_eq!(styles_at(&lowered, &[2, 3, 4]), [None, None, None]);
+    }
+
+    fn overlay_at(
+        cursor: &mut OverlayCursor<'_>,
+        char_idx: usize,
+        chars: usize,
+        width: usize,
+    ) -> Option<String> {
+        cursor.overlay_for(char_idx, chars, width).map(|overlay| overlay.grapheme.to_string())
+    }
+
+    #[test]
+    fn an_overlay_is_handed_to_the_grapheme_it_is_anchored_in() {
+        let mut sink = DecorationSink::default();
+        sink.overlay(4, "b", Style::new(), 0);
+        sink.overlay(1, "a", Style::new(), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+        let mut cursor = lowered.overlays();
+
+        assert_eq!(overlay_at(&mut cursor, 0, 1, 1), None);
+        assert_eq!(overlay_at(&mut cursor, 1, 1, 1).as_deref(), Some("a"));
+        assert_eq!(overlay_at(&mut cursor, 2, 1, 1), None);
+        // A grapheme of three chars, anchored at its second.
+        assert_eq!(overlay_at(&mut cursor, 3, 3, 1).as_deref(), Some("b"));
+        assert_eq!(overlay_at(&mut cursor, 6, 1, 1), None);
+    }
+
+    #[test]
+    fn the_highest_priority_overlay_at_a_grapheme_wins_and_then_the_later_one() {
+        let mut sink = DecorationSink::default();
+        sink.overlay(0, "low", Style::new(), 0);
+        sink.overlay(0, "x", Style::new(), 5);
+        sink.overlay(0, "y", Style::new(), 5);
+        sink.overlay(0, "z", Style::new(), 1);
+
+        let lowered = LoweredDecorations::lower(sink);
+
+        assert_eq!(overlay_at(&mut lowered.overlays(), 0, 1, 1).as_deref(), Some("y"));
+    }
+
+    #[test]
+    fn an_overlay_is_cut_to_its_first_grapheme_and_an_empty_one_is_dropped() {
+        let mut sink = DecorationSink::default();
+        sink.overlay(0, "ab", Style::new(), 0);
+        sink.overlay(1, "", Style::new(), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+        let mut cursor = lowered.overlays();
+
+        assert_eq!(overlay_at(&mut cursor, 0, 1, 1).as_deref(), Some("a"));
+        assert_eq!(overlay_at(&mut cursor, 1, 1, 1), None);
+    }
+
+    #[test]
+    fn a_tab_or_a_line_ending_overlay_is_drawn_as_a_blank() {
+        let mut sink = DecorationSink::default();
+        sink.overlay(0, "\t", Style::new(), 0);
+        sink.overlay(1, "\r\n", Style::new(), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+        let mut cursor = lowered.overlays();
+
+        assert_eq!(overlay_at(&mut cursor, 0, 1, 1).as_deref(), Some(" "));
+        assert_eq!(overlay_at(&mut cursor, 1, 1, 1).as_deref(), Some(" "));
+    }
+
+    #[test]
+    fn an_overlay_wider_than_its_grapheme_gives_way_to_one_that_fits() {
+        let mut sink = DecorationSink::default();
+        sink.overlay(0, "a", Style::new(), 0);
+        sink.overlay(0, "中", Style::new(), 9);
+
+        let lowered = LoweredDecorations::lower(sink);
+
+        assert_eq!(overlay_at(&mut lowered.overlays(), 0, 1, 1).as_deref(), Some("a"));
+        assert_eq!(overlay_at(&mut lowered.overlays(), 0, 1, 2).as_deref(), Some("中"));
     }
 
     #[test]

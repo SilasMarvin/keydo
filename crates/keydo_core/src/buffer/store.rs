@@ -9,13 +9,53 @@ use parking_lot::RwLock;
 use snafu::OptionExt;
 use snafu::Snafu;
 
-use super::Buffer;
 use super::BufferId;
 use super::BufferMap;
+use super::core::Buffer;
 use super::core::BufferLifetime;
 use super::core::BufferSource;
 use super::core::FileLoad;
 use super::events::Retarget;
+use crate::buffer::shared::SharedBuffer;
+
+/// What a call reads of the open buffers. Clone is an `Arc` clone, for workers and closures;
+/// the store's writes are on [`CtxMut`](crate::context::CtxMut).
+#[derive(Clone)]
+pub struct BufferReads(pub(crate) Arc<BufferStore>);
+
+impl BufferReads {
+    pub fn get(&self, id: BufferId) -> Option<SharedBuffer> {
+        self.0.get(id)
+    }
+
+    pub fn get_from_handle(&self, buffer_handle: &BufferHandle) -> SharedBuffer {
+        self.0.get_from_handle(buffer_handle)
+    }
+
+    pub fn lease(&self, id: BufferId) -> Option<BufferHandle> {
+        self.0.lease(id)
+    }
+
+    pub fn values(&self) -> Vec<SharedBuffer> {
+        self.0.values()
+    }
+
+    pub fn under(&self, path: &Path) -> Vec<(BufferId, PathBuf)> {
+        self.0.under(path)
+    }
+
+    pub fn holding_file(&self, path: &Path) -> Vec<BufferId> {
+        self.0.holding_file(path)
+    }
+
+    pub fn contains(&self, id: BufferId) -> bool {
+        self.0.contains(id)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.0.generation()
+    }
+}
 
 /// The open buffers. A buffer stays until [`BufferStore::remove`] removes it, or, built
 /// [`while_held`](super::core::BufferBuilder::while_held), until its last [`BufferHandle`] drops.
@@ -43,30 +83,31 @@ impl BufferStore {
         let id = buffer.id;
         let lifetime = buffer.lifetime();
         let mut leases = self.leases.write();
-        self.buffers.write().insert(id, Arc::new(RwLock::new(buffer)));
+        self.buffers.write().insert(id, SharedBuffer::new(buffer));
         leases.register(id, lifetime);
         self.advance();
         BufferHandle { id, owner: Arc::clone(self) }
     }
 
-    pub fn get(&self, id: BufferId) -> Option<Arc<RwLock<Buffer>>> {
+    pub fn get(&self, id: BufferId) -> Option<SharedBuffer> {
         self.buffers.read().get(&id).cloned()
     }
 
-    pub fn get_from_handle(&self, buffer_handle: &BufferHandle) -> Arc<RwLock<Buffer>> {
-        Arc::clone(self.buffers.read().get(&buffer_handle.id()).expect("It is impossible (theoretically) to have a BufferHandle that does not resolve to a buffer"))
+    pub fn get_from_handle(&self, buffer_handle: &BufferHandle) -> SharedBuffer {
+        self.buffers.read().get(&buffer_handle.id()).expect("It is impossible (theoretically) to have a BufferHandle that does not resolve to a buffer").clone()
     }
 
     pub fn lease(self: &Arc<Self>, id: BufferId) -> Option<BufferHandle> {
         self.leases.write().acquire(id).then(|| BufferHandle { id, owner: Arc::clone(self) })
     }
 
-    pub fn values(&self) -> Vec<Arc<RwLock<Buffer>>> {
+    pub fn values(&self) -> Vec<SharedBuffer> {
         self.buffers.read().values().cloned().collect()
     }
 
     /// Points each file buffer at its new path and returns the ones that moved.
-    pub fn retarget(&self, moves: &[(BufferId, PathBuf)]) -> Vec<(Retarget, Arc<RwLock<Buffer>>)> {
+    #[doc(hidden)]
+    pub fn retarget(&self, moves: &[(BufferId, PathBuf)]) -> Vec<(Retarget, SharedBuffer)> {
         let buffers = self.buffers.read();
         let moved: Vec<_> = moves
             .iter()
@@ -77,7 +118,7 @@ impl BufferStore {
                 let from = path.clone();
                 guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
                 drop(guard);
-                Some((Retarget { buffer_id: *id, from, to: to.clone() }, Arc::clone(buffer)))
+                Some((Retarget { buffer_id: *id, from, to: to.clone() }, buffer.clone()))
             })
             .collect();
         let mut retargeted = self.retargeted.write();
@@ -146,6 +187,7 @@ impl BufferStore {
     }
 
     /// Takes the buffers closed since the last call.
+    #[doc(hidden)]
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
     }
@@ -160,6 +202,7 @@ impl BufferStore {
     }
 
     /// Takes the open buffers pointed at a new path since the last call, one move each.
+    #[doc(hidden)]
     pub fn take_retargeted(&self) -> Vec<Retarget> {
         let mut retargeted = std::mem::take(&mut *self.retargeted.write());
         let buffers = self.buffers.read();
@@ -185,10 +228,13 @@ impl Default for BufferStore {
 
 /// Why [`BufferStore::remove`] failed.
 #[derive(Debug, Snafu, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RemoveBufferError {
     #[snafu(display("buffer {buffer_id} is not open"))]
+    #[non_exhaustive]
     NotOpen { buffer_id: BufferId },
     #[snafu(display("buffer {buffer_id} is still held by {handles} handles"))]
+    #[non_exhaustive]
     InUse { buffer_id: BufferId, handles: usize },
 }
 

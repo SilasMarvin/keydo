@@ -1206,6 +1206,7 @@ dependencies = [
 name = "keydo_picker"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "nucleo",
  "parking_lot",

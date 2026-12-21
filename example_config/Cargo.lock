@@ -2630,6 +2630,7 @@ dependencies = [
 name = "keydo_buffer_list"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "keydo_core",
  "keydo_core_actions",
@@ -2641,6 +2642,7 @@ dependencies = [
 name = "keydo_buffer_search"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "keydo_helix_movement",
  "keydo_jump_list",
@@ -2653,6 +2655,7 @@ dependencies = [
 name = "keydo_clipboard"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "keydo_stdx",
  "libc",
@@ -2664,7 +2667,9 @@ dependencies = [
 name = "keydo_command_palette"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
+ "tracing",
  "unicode-segmentation",
  "unicode-width 0.1.14",
 ]
@@ -2723,6 +2728,7 @@ dependencies = [
 name = "keydo_core_actions"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "keydo_core",
  "keydo_jump_list",
@@ -2734,13 +2740,13 @@ dependencies = [
 name = "keydo_file_search"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "ignore",
  "keydo_core",
  "keydo_core_actions",
  "keydo_picker",
  "memchr",
- "parking_lot",
  "ropey",
  "serde",
  "shlex",
@@ -2749,9 +2755,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_flash"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "keydo_core",
+ "keydo_jump_list",
+ "ropey",
+]
+
+[[package]]
 name = "keydo_git"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "gix",
  "keydo_core",
@@ -2770,20 +2787,24 @@ dependencies = [
 name = "keydo_helix_movement"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
+ "keydo_flash",
  "keydo_jump_list",
  "keydo_lsp",
  "keydo_snippet",
  "ropey",
  "serde",
+ "tracing",
 ]
 
 [[package]]
 name = "keydo_jump_list"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "keydo_core",
  "keydo_picker",
@@ -2796,6 +2817,7 @@ dependencies = [
 name = "keydo_line_numbers"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
 ]
 
@@ -2835,6 +2857,8 @@ dependencies = [
 name = "keydo_lsp"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
+ "clap",
  "gen-lsp-types",
  "globset",
  "keydo_core",
@@ -2858,6 +2882,7 @@ dependencies = [
 name = "keydo_notification_toast"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
 ]
 
@@ -2865,6 +2890,7 @@ dependencies = [
 name = "keydo_picker"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "nucleo",
  "parking_lot",
@@ -2890,9 +2916,9 @@ dependencies = [
 name = "keydo_snippet"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "keydo_stdx",
- "parking_lot",
  "ropey",
  "smallvec",
 ]
@@ -2901,13 +2927,16 @@ dependencies = [
 name = "keydo_splash"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
+ "miniz_oxide",
 ]
 
 [[package]]
 name = "keydo_status_line"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
 ]
 
@@ -2929,6 +2958,7 @@ dependencies = [
 name = "keydo_theme_picker"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "keydo_core_actions",
  "keydo_picker",
@@ -2938,7 +2968,7 @@ dependencies = [
 name = "keydo_user_instance"
 version = "0.0.1"
 dependencies = [
- "crossterm 0.29.0",
+ "anyhow",
  "keydo",
  "keydo_buffer_list",
  "keydo_buffer_search",
@@ -2947,6 +2977,7 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_file_search",
+ "keydo_flash",
  "keydo_git",
  "keydo_helix_movement",
  "keydo_jump_list",

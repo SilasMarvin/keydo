@@ -7,11 +7,11 @@ use std::iter;
 use std::slice;
 
 use keydo_stdx::range::is_subset;
-use keydo_stdx::rope::RopeSliceExt;
-use keydo_stdx::rope::{self};
+use keydo_stdx::rope::RopeRegex;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
 use smallvec::smallvec;
+use tree_house::tree_sitter::Node;
 
 use crate::graphemes::ensure_grapheme_boundary_next;
 use crate::graphemes::ensure_grapheme_boundary_prev;
@@ -20,7 +20,6 @@ use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending::get_line_ending;
 use crate::movement::Direction;
 use crate::position::Position;
-use crate::syntax::Node;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 
@@ -83,7 +82,7 @@ impl Range {
         Self::new(head, head)
     }
 
-    pub fn from_node(node: Node, text: RopeSlice, direction: Direction) -> Self {
+    pub(crate) fn from_node(node: Node, text: RopeSlice, direction: Direction) -> Self {
         let from = text.byte_to_char(node.start_byte() as usize);
         let to = text.byte_to_char(node.end_byte() as usize);
         Range::new(from, to).with_direction(direction)
@@ -156,11 +155,6 @@ impl Range {
         // at it after transforming the slower version that explicitly
         // enumerated more cases.  The unit tests are thorough.
         self.from() == other.from() || (self.to() > other.from() && other.to() > self.from())
-    }
-
-    #[inline]
-    pub fn contains_range(&self, other: &Self) -> bool {
-        self.from() <= other.from() && self.to() >= other.to()
     }
 
     pub fn contains(&self, pos: usize) -> bool {
@@ -363,20 +357,6 @@ impl Range {
     pub fn cursor_line(&self, text: RopeSlice) -> usize {
         text.char_to_line(self.cursor(text))
     }
-
-    /// Returns true if this Range covers a single grapheme in the given text
-    pub fn is_single_grapheme(&self, doc: RopeSlice) -> bool {
-        let mut graphemes = doc.slice(self.from()..self.to()).graphemes();
-        let first = graphemes.next();
-        let second = graphemes.next();
-        first.is_some() && second.is_none()
-    }
-
-    /// Converts this char range into an in order byte range, discarding
-    /// direction.
-    pub fn into_byte_range(&self, text: RopeSlice) -> (usize, usize) {
-        (text.char_to_byte(self.from()), text.char_to_byte(self.to()))
-    }
 }
 
 impl From<(usize, usize)> for Range {
@@ -407,12 +387,6 @@ impl Selection {
     #[must_use]
     pub fn primary(&self) -> Range {
         self.ranges[self.primary_index]
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn primary_mut(&mut self) -> &mut Range {
-        &mut self.ranges[self.primary_index]
     }
 
     /// Ensure selection containing only the primary selection.
@@ -608,16 +582,6 @@ impl Selection {
         self
     }
 
-    /// Takes a closure and maps each `Range` over the closure to multiple `Range`s.
-    pub fn transform_iter<F, I>(mut self, f: F) -> Self
-    where
-        F: FnMut(Range) -> I,
-        I: Iterator<Item = Range>,
-    {
-        self.ranges = self.ranges.into_iter().flat_map(f).collect();
-        self.normalize()
-    }
-
     /// Ensures the selection adheres to the following invariants:
     /// 1. All ranges are grapheme aligned.
     /// 2. Ranges are non-overlapping.
@@ -639,22 +603,6 @@ impl Selection {
     /// using block-cursor semantics.
     pub fn cursors(self, text: RopeSlice) -> Self {
         self.transform(|range| Range::point(range.cursor(text)))
-    }
-
-    pub fn fragments<'a>(
-        &'a self,
-        text: RopeSlice<'a>,
-    ) -> impl DoubleEndedIterator<Item = Cow<'a, str>> + ExactSizeIterator<Item = Cow<'a, str>>
-    {
-        self.ranges.iter().map(move |range| range.fragment(text))
-    }
-
-    pub fn slices<'a>(
-        &'a self,
-        text: RopeSlice<'a>,
-    ) -> impl DoubleEndedIterator<Item = RopeSlice<'a>> + ExactSizeIterator<Item = RopeSlice<'a>> + 'a
-    {
-        self.ranges.iter().map(move |range| range.slice(text))
     }
 
     #[inline(always)]
@@ -732,15 +680,19 @@ impl Iterator for LineRangeIter<'_> {
 
 // TODO: checkSelection -> check if valid for doc length && sorted
 
+fn byte_range(text: RopeSlice, from: usize, to: usize) -> std::ops::Range<usize> {
+    text.char_to_byte(from)..text.char_to_byte(to)
+}
+
 pub fn keep_or_remove_matches(
     text: RopeSlice,
     selection: &Selection,
-    regex: &rope::Regex,
+    regex: &RopeRegex,
     remove: bool,
 ) -> Option<Selection> {
     let result: SmallVec<_> = selection
         .iter()
-        .filter(|range| regex.is_match(text.regex_input_at(range.from()..range.to())) ^ remove)
+        .filter(|range| regex.is_match(text, byte_range(text, range.from(), range.to())) ^ remove)
         .copied()
         .collect();
 
@@ -755,16 +707,16 @@ pub fn keep_or_remove_matches(
 pub fn select_on_matches(
     text: RopeSlice,
     selection: &Selection,
-    regex: &rope::Regex,
+    regex: &RopeRegex,
 ) -> Option<Selection> {
     let mut result = SmallVec::with_capacity(selection.len());
 
     for sel in selection {
-        for mat in regex.find_iter(text.regex_input_at(sel.from()..sel.to())) {
+        for mat in regex.find_iter(text, byte_range(text, sel.from(), sel.to())) {
             // TODO: retain range direction
 
-            let start = text.byte_to_char(mat.start());
-            let end = text.byte_to_char(mat.end());
+            let start = text.byte_to_char(mat.start);
+            let end = text.byte_to_char(mat.end);
 
             let range = Range::new(start, end);
             // Make sure the match is not right outside of the selection.
@@ -846,7 +798,7 @@ pub fn split_on_newline(text: RopeSlice, selection: &Selection) -> Selection {
     Selection::new(result, 0)
 }
 
-pub fn split_on_matches(text: RopeSlice, selection: &Selection, regex: &rope::Regex) -> Selection {
+pub fn split_on_matches(text: RopeSlice, selection: &Selection, regex: &RopeRegex) -> Selection {
     let mut result = SmallVec::with_capacity(selection.len());
 
     for sel in selection {
@@ -860,11 +812,11 @@ pub fn split_on_matches(text: RopeSlice, selection: &Selection, regex: &rope::Re
         let sel_end = sel.to();
         let mut start = sel_start;
 
-        for mat in regex.find_iter(text.regex_input_at(sel_start..sel_end)) {
+        for mat in regex.find_iter(text, byte_range(text, sel_start, sel_end)) {
             // TODO: retain range direction
-            let end = text.byte_to_char(mat.start());
+            let end = text.byte_to_char(mat.start);
             result.push(Range::new(start, end));
-            start = text.byte_to_char(mat.end());
+            start = text.byte_to_char(mat.end);
         }
 
         if start < sel_end {
@@ -878,6 +830,7 @@ pub fn split_on_matches(text: RopeSlice, selection: &Selection, regex: &rope::Re
 
 #[cfg(test)]
 mod test {
+    use keydo_stdx::rope::RegexOptions;
     use ropey::Rope;
 
     use super::*;
@@ -1071,21 +1024,17 @@ mod test {
 
         let selection = Selection::single(0, r.len_chars());
         assert_eq!(
-            select_on_matches(s, &selection, &rope::Regex::new(r"[A-Z][a-z]*").unwrap()),
+            select_on_matches(s, &selection, &RopeRegex::new(r"[A-Z][a-z]*").unwrap()),
             Some(Selection::new(smallvec![Range::new(0, 6), Range::new(19, 26)], 0))
         );
 
         let r = Rope::from_str("This\nString\n\ncontains multiple\nlines");
         let s = r.slice(..);
 
-        let start_of_line = rope::RegexBuilder::new()
-            .syntax(rope::Config::new().multi_line(true))
-            .build(r"^")
-            .unwrap();
-        let end_of_line = rope::RegexBuilder::new()
-            .syntax(rope::Config::new().multi_line(true))
-            .build(r"$")
-            .unwrap();
+        let start_of_line =
+            RopeRegex::with_options(r"^", RegexOptions::default().with_multi_line(true)).unwrap();
+        let end_of_line =
+            RopeRegex::with_options(r"$", RegexOptions::default().with_multi_line(true)).unwrap();
 
         // line without ending
         assert_eq!(
@@ -1117,10 +1066,11 @@ mod test {
             select_on_matches(
                 s,
                 &Selection::single(0, s.len_chars()),
-                &rope::RegexBuilder::new()
-                    .syntax(rope::Config::new().multi_line(true))
-                    .build(r"^[a-z ]*$")
-                    .unwrap()
+                &RopeRegex::with_options(
+                    r"^[a-z ]*$",
+                    RegexOptions::default().with_multi_line(true)
+                )
+                .unwrap()
             ),
             Some(Selection::new(
                 smallvec![Range::point(12), Range::new(13, 30), Range::new(31, 36)],
@@ -1327,8 +1277,7 @@ mod test {
 
         let selection = Selection::new(smallvec![Range::new(0, 9), Range::new(11, 20),], 0);
 
-        let result =
-            split_on_matches(text.slice(..), &selection, &rope::Regex::new(r"\s+").unwrap());
+        let result = split_on_matches(text.slice(..), &selection, &RopeRegex::new(r"\s+").unwrap());
 
         assert_eq!(
             result.ranges(),
@@ -1353,7 +1302,7 @@ mod test {
         );
 
         assert_eq!(
-            result.fragments(text.slice(..)).collect::<Vec<_>>(),
+            result.iter().map(|range| range.fragment(text.slice(..))).collect::<Vec<_>>(),
             &["", "abcd", "efg", "rs", "xyz"]
         );
     }

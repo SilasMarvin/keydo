@@ -1295,6 +1295,7 @@ dependencies = [
 name = "keydo_core_actions"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "keydo_core",
  "keydo_jump_list",
@@ -1306,6 +1307,7 @@ dependencies = [
 name = "keydo_jump_list"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "keydo_core",
  "keydo_picker",
@@ -1350,6 +1352,7 @@ dependencies = [
 name = "keydo_picker"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "keydo_core",
  "nucleo",
  "parking_lot",

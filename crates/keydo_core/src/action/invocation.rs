@@ -1,18 +1,51 @@
-use crate::action::ActionId;
-use crate::action::WidgetDispatch;
+use std::sync::Arc;
 
-/// A concrete request to run an action with parameters and (optionally) a widget dispatch strategy.
-///
-/// This is a request to run an action that still needs to be validated.
-///
-/// We keep this as a struct instead of an enum (Plugin vs Widget) because the action kind is
-/// resolved via the registry at runtime. An enum would still require validating that the action
-/// ID matches the variant, and would potentially force command-line parsing to look up the registry
-/// just to decide which variant to build. Keeping a single struct keeps the pipeline simpler while
-/// the runtime checks remain in one place.
+use crate::action::Action;
+use crate::action::ActionId;
+use crate::action::registry::WidgetDispatch;
+use crate::keymap::ParamsSource;
+
+/// A resolved request to run an action: its id, its params, and the widget it targets.
 #[derive(Debug, Clone)]
 pub struct ActionInvocation {
-    pub action: ActionId,
-    pub params: crate::keymap::ParamsSource,
-    pub dispatch: Option<WidgetDispatch>,
+    action: ActionId,
+    params: ParamsSource,
+    dispatch: Option<WidgetDispatch>,
+}
+
+impl ActionInvocation {
+    #[doc(hidden)]
+    pub fn new(action: ActionId, params: ParamsSource, dispatch: Option<WidgetDispatch>) -> Self {
+        Self { action, params, dispatch }
+    }
+
+    /// `A` with `params`, aimed where its registration says.
+    pub fn of<A: Action>(params: impl Into<A::Params>) -> Self {
+        Self::new(ActionId::of::<A>(), ParamsSource::static_value(params.into()), None)
+    }
+
+    pub fn action(&self) -> ActionId {
+        self.action
+    }
+
+    pub fn params(&self) -> &ParamsSource {
+        &self.params
+    }
+
+    /// Its params, when this runs `A`.
+    pub fn params_of<A: Action>(&self) -> Option<Arc<A::Params>> {
+        if self.action != ActionId::of::<A>() {
+            return None;
+        }
+        self.params.evaluate().downcast().ok()
+    }
+
+    #[doc(hidden)]
+    pub fn dispatch(&self) -> Option<WidgetDispatch> {
+        self.dispatch
+    }
+
+    pub(crate) fn set_dispatch(&mut self, dispatch: Option<WidgetDispatch>) {
+        self.dispatch = dispatch;
+    }
 }

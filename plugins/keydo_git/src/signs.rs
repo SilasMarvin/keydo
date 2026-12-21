@@ -1,14 +1,16 @@
 //! Gutter change bars: a thin colored sign in the margin for each added/modified/deleted
 //! line, always on. Reads the per-buffer [`GitState`] hunks through the render context.
 
+use keydo_core::context::Ctx;
+use keydo_core::context::Global;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::tui::widget::ViewContext;
-use keydo_core::tui::widget::document::gutter::GutterContext;
 use keydo_core::tui::widget::document::gutter::GutterItem;
-use keydo_core::tui::widget::document::gutter::GutterLineContext;
+use keydo_core::tui::widget::document::gutter::GutterLine;
+use keydo_core::tui::widget::document::gutter::GutterLines;
 use keydo_core::tui::widget::document::gutter::GutterRenderer;
+use keydo_core::tui::widget::document::provider::DocumentView;
 
 use crate::diff::DiffHunk;
 use crate::diff::HunkKind;
@@ -47,24 +49,25 @@ impl GitSignsGutter {
 }
 
 impl GutterRenderer for GitSignsGutter {
-    fn width(&self, _ctx: &GutterContext<'_>) -> u16 {
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
         1
     }
 
     fn on_line(
-        &mut self,
-        render_ctx: &ViewContext,
-        gutter_ctx: &GutterContext<'_>,
-        line_ctx: &GutterLineContext,
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &GutterLines,
+        line: &GutterLine,
         items: &mut Vec<GutterItem>,
     ) {
         // Always emit exactly one 1-cell item so the column stays a fixed width and the
         // line-number gutter to its right never shifts. Virtual/soft-wrapped rows and
         // unchanged lines get a blank.
-        let kind = (!line_ctx.is_virtual && !line_ctx.is_soft_wrapped)
+        let kind = (!line.is_virtual && !line.is_soft_wrapped)
             .then(|| {
-                let state = gutter_ctx.buffer_ext.get::<GitState>()?;
-                sign_for_line(&state.hunks, line_ctx.doc_line)
+                let state = doc.buffer_ext.get::<GitState>()?;
+                sign_for_line(&state.hunks, line.doc_line)
             })
             .flatten();
 
@@ -76,7 +79,7 @@ impl GutterRenderer for GitSignsGutter {
                     HunkKind::Modified => ("▎", "diff.delta", Color::Yellow),
                     HunkKind::Deleted => ("▁", "diff.minus", Color::Red),
                 };
-                let color = render_ctx
+                let color = ctx
                     .runtime()
                     .theme()
                     .try_get(key)

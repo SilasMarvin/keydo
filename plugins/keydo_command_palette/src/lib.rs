@@ -2,30 +2,30 @@ use std::any::TypeId;
 use std::collections::HashMap;
 
 use keydo_core::Tendril;
+use keydo_core::action::Action;
 use keydo_core::action::ActionId;
-use keydo_core::action::ActionKind;
-use keydo_core::action::ActionRegistry;
-use keydo_core::action::ActionRequest;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::registry::ActionKind;
+use keydo_core::action::registry::ActionRegistry;
+use keydo_core::action::request::ActionRequest;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
 use keydo_core::keymap::ParamsSource;
+use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -43,19 +43,16 @@ use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::TableState;
-use keydo_core::plugin::deps::tracing;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::CurrentWidgetContext;
+use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::ActiveWidget;
+use keydo_core::window::handle::ActiveWidget;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -63,21 +60,21 @@ const COMMAND_PALETTE_MODE: &str = "keydo_command_palette.palette";
 
 struct CommandPaletteMode;
 
-register_mode! {
-    CommandPaletteMode {
-        const ID: &'static str = COMMAND_PALETTE_MODE;
-        const TITLE: &'static str = "Command Palette";
-        const DESCRIPTION: &'static str = "Modal context for entering commands into the palette.";
-        type Widget = CommandPaletteWidget;
-    }
+impl Mode for CommandPaletteMode {
+    const ID: &'static str = COMMAND_PALETTE_MODE;
+    const TITLE: &'static str = "Command Palette";
+    const DESCRIPTION: &'static str = "Modal context for entering commands into the palette.";
+    type Widget = CommandPaletteWidget;
 }
+
+register_mode!(CommandPaletteMode);
 
 register_action!(OpenCommandPalette, CommandPalettePlugin::open);
 register_action!(ShowCommandPalette, CommandPalettePlugin::show);
 
 pub struct OpenCommandPalette;
 
-impl KeydoAction for OpenCommandPalette {
+impl Action for OpenCommandPalette {
     const ID: &'static str = "keydo_command_palette.open";
     const TITLE: &'static str = "Open Command Palette";
     const DESCRIPTION: &'static str = "Open the command palette widget.";
@@ -88,7 +85,7 @@ impl KeydoAction for OpenCommandPalette {
 
 pub struct ShowCommandPalette;
 
-impl KeydoAction for ShowCommandPalette {
+impl Action for ShowCommandPalette {
     const ID: &'static str = "keydo_command_palette.show";
     const TITLE: &'static str = "Show Command Palette";
     const DESCRIPTION: &'static str = "Show the command palette widget in the current window.";
@@ -100,7 +97,7 @@ impl KeydoAction for ShowCommandPalette {
 
 struct AcceptCommandPalette;
 
-impl KeydoAction for AcceptCommandPalette {
+impl Action for AcceptCommandPalette {
     const ID: &'static str = "keydo_command_palette.accept";
     const TITLE: &'static str = "Accept Command Palette";
     const DESCRIPTION: &'static str = "Execute the current command and close the palette.";
@@ -110,11 +107,25 @@ impl KeydoAction for AcceptCommandPalette {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(AcceptCommandPalette, CommandPaletteMode, CommandPaletteWidget::accept);
+register_action!(AcceptCommandPalette, in CommandPaletteMode, CommandPaletteWidget::accept);
+
+struct CancelCommandPalette;
+
+impl Action for CancelCommandPalette {
+    const ID: &'static str = "keydo_command_palette.cancel";
+    const TITLE: &'static str = "Cancel Command Palette";
+    const DESCRIPTION: &'static str = "Close the command palette without running a command.";
+    const CATEGORY: &'static str = "Command Palette";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<CommandPaletteWidget>;
+}
+
+register_action!(CancelCommandPalette, in CommandPaletteMode, CommandPaletteWidget::cancel);
 
 struct CompleteCommandPalette;
 
-impl KeydoAction for CompleteCommandPalette {
+impl Action for CompleteCommandPalette {
     const ID: &'static str = "keydo_command_palette.complete";
     const TITLE: &'static str = "Complete Command Palette";
     const DESCRIPTION: &'static str = "Complete the selected command palette action.";
@@ -124,15 +135,11 @@ impl KeydoAction for CompleteCommandPalette {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(
-    CompleteCommandPalette,
-    CommandPaletteMode,
-    CommandPaletteWidget::complete
-);
+register_action!(CompleteCommandPalette, in CommandPaletteMode, CommandPaletteWidget::complete);
 
 struct NextCommandPaletteMatch;
 
-impl KeydoAction for NextCommandPaletteMatch {
+impl Action for NextCommandPaletteMatch {
     const ID: &'static str = "keydo_command_palette.next_match";
     const TITLE: &'static str = "Next Command Palette Match";
     const DESCRIPTION: &'static str = "Move selection to the next command palette match.";
@@ -142,15 +149,11 @@ impl KeydoAction for NextCommandPaletteMatch {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(
-    NextCommandPaletteMatch,
-    CommandPaletteMode,
-    CommandPaletteWidget::select_next
-);
+register_action!(NextCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_next);
 
 struct PrevCommandPaletteMatch;
 
-impl KeydoAction for PrevCommandPaletteMatch {
+impl Action for PrevCommandPaletteMatch {
     const ID: &'static str = "keydo_command_palette.prev_match";
     const TITLE: &'static str = "Previous Command Palette Match";
     const DESCRIPTION: &'static str = "Move selection to the previous command palette match.";
@@ -160,11 +163,7 @@ impl KeydoAction for PrevCommandPaletteMatch {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(
-    PrevCommandPaletteMatch,
-    CommandPaletteMode,
-    CommandPaletteWidget::select_prev
-);
+register_action!(PrevCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_prev);
 
 struct CommandPaletteWidget {
     input: InputLine,
@@ -211,13 +210,10 @@ impl CommandPaletteWidget {
         }
 
         let mut widget = Self {
-            input: InputLine::new().with_prefix("› ").with_mapper(TextInputMapper::new(
-                TextInputConfig {
-                    allow_tab: false,
-                    allow_enter: false, // keep Enter bound to AcceptCommandPalette action
-                    ..Default::default()
-                },
-            )),
+            // Enter stays bound to AcceptCommandPalette.
+            input: InputLine::new()
+                .with_prefix("› ")
+                .with_mapper(TextInputMapper::new(TextInputConfig::single_line())),
             all_actions,
             action_index,
             matches: Vec::new(),
@@ -229,100 +225,86 @@ impl CommandPaletteWidget {
 }
 
 fn action_is_available(
-    action: &keydo_core::action::RegisteredAction,
+    action: &keydo_core::action::registry::RegisteredAction,
     origin_active: Option<ActiveWidget>,
     attached: &[TypeId],
 ) -> bool {
     match &action.kind {
         ActionKind::Plugin { .. } => true,
-        ActionKind::Widget { bindings, .. } => {
-            let Some(active) = origin_active else {
-                return false;
-            };
-            bindings.iter().any(|binding| {
-                binding.widget_type == active.widget_type
-                    && (binding.mode.is_none() || binding.mode == Some(active.mode))
-            })
-        }
+        ActionKind::Widget(handlers) => origin_active
+            .is_some_and(|active| handlers.runs_in(active.widget_type(), active.mode())),
         ActionKind::Attachment { attachment_type, .. } => attached.contains(attachment_type),
+        _ => false,
     }
 }
 
 impl CommandPaletteWidget {
     fn accept(
         &mut self,
-        widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> WidgetActionResult<Self> {
+        ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let Some(action_id) = self.selected_action_id() else {
             ctx.dispatch()
                 .dispatch_event::<UserNotification>(Notification::error("No command to run."));
-            return Ok(WidgetActionOutcome::Done);
+            return Ok(WidgetActionOutcome::done());
         };
 
         let command_line = self.command_line_for_action(&action_id);
         let request = ActionRequest::command_line(command_line);
-        let origin = ctx.current_window().map(|window| window.origin().window_id);
-        match request.resolve(ctx.action_registry()) {
-            Ok(Some(invocation)) => {
-                if let Some(window_id) = origin {
-                    ctx.dispatch().dispatch_action_to(window_id, invocation);
-                }
-                if let Some(mut window) = ctx.current_window() {
-                    window.remove_widget(widget_id);
-                }
-            }
-            Ok(None) => {
-                if let Some(mut window) = ctx.current_window() {
-                    window.remove_widget(widget_id);
-                }
-            }
+        match ctx.dispatch_request_in(ctx.origin().window_id, request) {
+            Ok(()) => ctx.remove(),
             Err(err) => {
                 ctx.dispatch()
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
             }
         }
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
+    }
+
+    fn cancel(
+        &mut self,
+        _payload: &(),
+        ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
+        ctx.remove();
+        Ok(WidgetActionOutcome::done())
     }
 
     fn select_next(
         &mut self,
-        _widget_id: WidgetId,
         _payload: &(),
-        _ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> WidgetActionResult<Self> {
+        _ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let max = self.matches.len();
         if max == 0 {
-            return Ok(WidgetActionOutcome::Done);
+            return Ok(WidgetActionOutcome::done());
         }
         self.selected = (self.selected + 1).min(max.saturating_sub(1));
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn select_prev(
         &mut self,
-        _widget_id: WidgetId,
         _payload: &(),
-        _ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> WidgetActionResult<Self> {
+        _ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         if self.selected > 0 {
             self.selected -= 1;
         }
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn complete(
         &mut self,
-        _widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> WidgetActionResult<Self> {
+        ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         if self.apply_tab_completion() {
-            self.update_matches(ctx.action_registry());
+            self.update_matches(ctx.actions());
             self.selected = 0;
         }
-        Ok(WidgetActionOutcome::Done)
+        Ok(WidgetActionOutcome::done())
     }
 
     fn selected_action(&self) -> Option<&ActionEntry> {
@@ -374,7 +356,7 @@ impl CommandPaletteWidget {
             };
             self.matches = results
                 .into_iter()
-                .filter_map(|result| self.action_index.get(result.action.id.0).copied())
+                .filter_map(|result| self.action_index.get(result.action.id.as_str()).copied())
                 .collect();
         }
 
@@ -393,7 +375,7 @@ impl CommandPaletteWidget {
         if self.action_index.contains_key(first) { first.to_string() } else { trimmed.to_string() }
     }
 
-    fn build_input_line(&self, ctx: &ViewContext) -> Line<'static> {
+    fn build_input_line(&self, ctx: Ctx<'_, Of<Self>>) -> Line<'static> {
         let theme = ctx.runtime().theme();
         let base = theme.get("ui.text.focus");
         Line::from(vec![Span::styled(self.input.text(), base)])
@@ -421,18 +403,18 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
 fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<BindingInfo> {
     let mut out = Vec::new();
     for layer in keymaps.layers() {
-        for binding in &layer.bindings {
+        for binding in layer.bindings() {
             let BindingInvocation::Action(invocation) = &binding.invocation else {
                 continue;
             };
-            if &invocation.action != action_id {
+            if &invocation.action() != action_id {
                 continue;
             }
             out.push(BindingInfo {
                 sequence: binding.sequence.to_string(),
                 mode: binding.scope.title().to_string(),
-                layer: layer.id.as_str().to_string(),
-                params_kind: params_kind(&invocation.params),
+                layer: layer.id().as_str().to_string(),
+                params_kind: params_kind(invocation.params()),
             });
         }
     }
@@ -443,19 +425,18 @@ fn params_kind(params: &ParamsSource) -> &'static str {
     match params {
         ParamsSource::Unit => "unit",
         ParamsSource::Static(_) => "static",
-        ParamsSource::Dynamic(_) => "dynamic",
     }
 }
 
 impl ActionEntry {
     fn from_action(
-        action: &keydo_core::action::RegisteredAction,
+        action: &keydo_core::action::registry::RegisteredAction,
         keymaps: &KeymapRegistry,
     ) -> Self {
         let is_plugin = action.kind.is_plugin();
         let bindings = bindings_for_action(&action.id, keymaps);
         ActionEntry {
-            id: action.id.0.to_string(),
+            id: action.id.as_str().to_string(),
             title: action.metadata.title.clone(),
             category: action.metadata.category.clone(),
             args_help: action.args_help.full.clone(),
@@ -467,13 +448,9 @@ impl ActionEntry {
 
 // TODO: Update this to use the keydo_picker
 impl Renderable for CommandPaletteWidget {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let outer = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
@@ -488,7 +465,7 @@ impl Renderable for CommandPaletteWidget {
         let input_style = ctx.runtime().theme().get("ui.text.focus");
         buf.set_style(left_layout[0], input_style);
         let line = self.build_input_line(ctx);
-        self.input.render_with(left_layout[0], buf, ctx, |_| line);
+        self.input.render_with(left_layout[0], buf, |_| line);
 
         let list_block = Block::default().borders(Borders::ALL).title("Commands");
         let list_area = list_block.inner(left_layout[1]);
@@ -666,32 +643,20 @@ impl Renderable for CommandPaletteWidget {
             StatefulWidget::render(table, bindings_area, buf, &mut state);
         }
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
 }
 
 impl Focusable for CommandPaletteWidget {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(area);
-        self.input.cursor(layout[0], ctx)
+        self.input.cursor(layout[0])
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) {
-        if self.input.edit(input, ctx) {
-            self.update_matches(ctx.action_registry());
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
+        if self.input.edit(input, &ctx.config().editor) {
+            self.update_matches(ctx.actions());
             self.selected = 0;
         }
     }
@@ -710,50 +675,39 @@ impl CommandPalettePlugin {
         Self
     }
 
-    fn open(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
+    fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_command_palette.show");
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
+        Ok(())
     }
 
-    fn show(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
-        let Some(window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let origin = *window.origin();
-        let origin_active = origin.active_widget.or(Some(window.focused_widget()));
-        let attached: Vec<TypeId> = match (origin_active, ctx.window(origin.window_id)) {
-            (Some(active), Some(window)) => window.live_attachment_types(active.id).collect(),
+    fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
+        let origin = *ctx.origin();
+        let origin_active = origin.active_widget.or(Some(ctx.focused_widget()));
+        let attached: Vec<TypeId> = match (origin_active, ctx.window_by_id(origin.window_id)) {
+            (Some(host), Some(window)) => window.live_attachment_types(host.id()).collect(),
             _ => Vec::new(),
         };
-        let widget = CommandPaletteWidget::new(
-            ctx.action_registry(),
-            ctx.keymaps(),
-            origin_active,
-            &attached,
-        );
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let widget_handle = window.set_main_focus::<CommandPaletteMode>(widget);
-        window.set_focus(widget_handle)?;
-        Ok(PluginActionOutcome::Done)
+        let widget =
+            CommandPaletteWidget::new(ctx.actions(), ctx.keymaps(), origin_active, &attached);
+        let widget_handle = ctx.set_main::<CommandPaletteMode>(widget);
+        ctx.set_focus(widget_handle);
+        Ok(())
     }
 }
 
 impl Plugin for CommandPalettePlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    type Requires = ();
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);
         layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");
+        layer.bind::<CommandPaletteMode>().action::<CancelCommandPalette>().keys("Esc");
         layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Tab");
         layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Shift+Tab");
         layer.bind::<CommandPaletteMode>().action::<NextCommandPaletteMatch>().keys("Down");

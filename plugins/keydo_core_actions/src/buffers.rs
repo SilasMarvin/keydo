@@ -2,18 +2,16 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use anyhow::Context as _;
 use clap::Args;
 use clap::Parser;
-use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
+use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
-use keydo_core::context::ExecutionContext;
-use keydo_core::context::open_buffer_from_url_at;
-use keydo_core::plugin::deps::anyhow;
-use keydo_core::plugin::deps::anyhow::Context as _;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::buffers::open_buffer_from_url_at;
 use keydo_core::register_action;
 use keydo_jump_list::Location;
 use serde::Deserialize;
@@ -69,34 +67,35 @@ impl FromStr for OpenFileArgs {
     }
 }
 
-impl KeydoAction for OpenFile {
+impl Action for OpenFile {
     const ID: &'static str = "keydo_core_actions.open_file";
     const TITLE: &'static str = "Open File";
     const DESCRIPTION: &'static str = "Open a file path or file:// URL in the current window.";
     const CATEGORY: &'static str = "Core";
-    type Params = ParsedActionParams<OpenFileArgs>;
+    type Params = ClapParams<OpenFileArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
 register_action!(OpenFile, open_file);
 
 fn open_file(
-    params: &ParsedActionParams<OpenFileArgs>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginActionResult {
-    let url = parse_open_url(&params.params)?;
-    let (line, column) = match params.params.position {
+    _: &mut CoreActionsPlugin,
+    params: &ClapParams<OpenFileArgs>,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    let url = parse_open_url(params)?;
+    let (line, column) = match params.position {
         Some(pos) => (Some(pos.line), pos.column),
         None => (None, None),
     };
-    let here = main_location(ctx);
+    let here = Location::main(ctx.read_only());
     let handle = open_buffer_from_url_at(ctx, url, line, column)?;
     if let Some(here) = here
         && (here.buffer != handle.id() || line.is_some())
     {
         keydo_jump_list::push(ctx, here);
     }
-    Ok(PluginActionOutcome::Done)
+    Ok(())
 }
 
 fn parse_open_url(params: &OpenFileArgs) -> anyhow::Result<Url> {
@@ -112,40 +111,36 @@ pub struct ShowBufferArgs {
     pub buffer_id: BufferId,
 }
 
-impl KeydoAction for ShowBuffer {
+impl Action for ShowBuffer {
     const ID: &'static str = "keydo_core_actions.show_buffer";
     const TITLE: &'static str = "Show Buffer";
     const DESCRIPTION: &'static str = "Show an open buffer in the current window.";
     const CATEGORY: &'static str = "Core";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<ShowBufferArgs>;
+    type Params = ClapParams<ShowBufferArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
 register_action!(ShowBuffer, show_buffer);
 
 fn show_buffer(
-    params: &ParsedActionParams<ShowBufferArgs>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> PluginActionResult {
-    let buffer_id = params.params.buffer_id;
+    _: &mut CoreActionsPlugin,
+    params: &ClapParams<ShowBufferArgs>,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    let buffer_id = params.buffer_id;
     let handle = ctx
         .buffers()
         .lease(buffer_id)
         .with_context(|| format!("Buffer {buffer_id} is not open"))?;
-    let here = main_location(ctx);
-    let mut window = ctx.current_window().context("No window to show the buffer in")?;
-    window.set_active_buffer(handle);
+    let here = Location::main(ctx.read_only());
+    ctx.set_active_buffer(handle);
     if let Some(here) = here
         && here.buffer != buffer_id
     {
         keydo_jump_list::push(ctx, here);
     }
-    Ok(PluginActionOutcome::Done)
-}
-
-fn main_location(ctx: &mut dyn ExecutionContext) -> Option<Location> {
-    ctx.current_window().and_then(|window| Location::main(&window))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -173,8 +168,10 @@ mod tests {
 
     /// Shows `buffer_id` in a stage, returning how many jumps that made.
     fn jumps_after_showing(stage: &mut Stage, buffer_id: BufferId) -> usize {
-        let params = ParsedActionParams::new(ShowBufferArgs { buffer_id });
-        stage.handle(|ctx| show_buffer(&params, ctx)).expect("the buffer shows");
+        let params = ClapParams::new(ShowBufferArgs { buffer_id });
+        stage
+            .handle(|ctx| show_buffer(&mut CoreActionsPlugin, &params, ctx))
+            .expect("the buffer shows");
         let extensions = stage.window().read_extensions().expect("unlocked");
         extensions.get::<JumpList>().map_or(0, JumpList::len)
     }
@@ -190,7 +187,7 @@ mod tests {
     #[test]
     fn showing_another_buffer_records_a_jump() {
         let mut stage = stage();
-        let other = stage.env().buffers.insert(memory("other"));
+        let other = stage.env().buffers().insert(memory("other"));
 
         assert_eq!(jumps_after_showing(&mut stage, other.id()), 1);
     }

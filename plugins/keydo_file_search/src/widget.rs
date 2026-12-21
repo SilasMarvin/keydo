@@ -2,9 +2,8 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use clap::ValueEnum;
-use keydo_core::action::ParsedActionParams;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
@@ -45,10 +44,10 @@ impl PickerItem for FileSearchItem {
     }
 }
 
-use keydo_core::action::ActionRequest;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::tui::widget::WidgetId;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 
@@ -66,39 +65,30 @@ pub struct OpenFileSearchSelectionArgs {
 
 pub fn open_selected(
     picker_widget: &mut FileSearchPickerWidget,
-    widget_id: WidgetId,
-    payload: &ParsedActionParams<OpenFileSearchSelectionArgs>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<FileSearchPickerWidget> {
-    let Some(origin_window_id) = ctx.current_window().map(|window| window.origin().window_id)
-    else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    payload: &ClapParams<OpenFileSearchSelectionArgs>,
+    ctx: &mut CtxMut<'_, Of<FileSearchPickerWidget>>,
+) -> anyhow::Result<WidgetActionOutcome<FileSearchPickerWidget>> {
+    let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {
-        match payload.params.target {
+        match payload.target {
             FileSearchOpenTarget::Current => {
-                let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
-                    path: item.path().clone(),
-                    position: None,
-                })?;
-                if let Some(invocation) = request.resolve(ctx.action_registry())? {
-                    ctx.dispatch().dispatch_action_to(origin_window_id, invocation);
-                }
+                ctx.dispatch_action_in::<OpenFile>(
+                    origin_window_id,
+                    OpenFileArgs { path: item.path().clone(), position: None },
+                );
             }
             FileSearchOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
                 command.arg("run");
-                command.add_server_arg(ctx);
+                command.add_server_arg(ctx.read_only());
                 command.arg(item.path().as_os_str());
-                command.run_in_pane(ctx, LaunchMode::NewPane)?;
+                command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;
             }
         }
     }
 
     picker_widget.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
-    Ok(WidgetActionOutcome::Done)
+    ctx.remove();
+    Ok(WidgetActionOutcome::done())
 }

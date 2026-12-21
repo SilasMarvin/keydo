@@ -70,10 +70,7 @@ fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
 Then pass the result to `GlobalConfig`:
 
 ```rust
-let config = GlobalConfig {
-    multiplexer: detect_multiplexer()?,
-    // ...
-};
+let config = GlobalConfig::new(Arc::new(HelixMovementFactory), detect_multiplexer()?);
 ```
 
 Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it.

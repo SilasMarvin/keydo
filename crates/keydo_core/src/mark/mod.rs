@@ -25,7 +25,7 @@ pub trait MarkNamespace: Any + Send + Sync {
     }
 }
 
-/// Identifies a namespace within one [`MarkStore`], for attribution and caps.
+/// Identifies a namespace within one [`MarkStore`](store::MarkStore), for attribution and caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NamespaceId(u16);
 
@@ -87,6 +87,7 @@ impl MarkFlags {
 
 /// What every positional query yields: owned, so no borrow escapes into tree storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Mark {
     pub id: MarkId,
     pub range: Range,
@@ -104,6 +105,7 @@ impl Mark {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MarkOptions {
     /// Gravity of `range.start`.
     pub start_assoc: Assoc,
@@ -117,8 +119,9 @@ pub struct MarkOptions {
     pub undo_restore: bool,
 }
 
-impl Default for MarkOptions {
-    fn default() -> Self {
+impl MarkOptions {
+    /// A mark that keeps out of text typed at either end and comes back on undo.
+    pub const fn new() -> Self {
         Self {
             start_assoc: Assoc::After,
             end_assoc: Assoc::Before,
@@ -126,11 +129,38 @@ impl Default for MarkOptions {
             undo_restore: true,
         }
     }
+
+    pub const fn with_start_assoc(mut self, start_assoc: Assoc) -> Self {
+        self.start_assoc = start_assoc;
+        self
+    }
+
+    pub const fn with_end_assoc(mut self, end_assoc: Assoc) -> Self {
+        self.end_assoc = end_assoc;
+        self
+    }
+
+    pub const fn with_invalidate(mut self, invalidate: bool) -> Self {
+        self.invalidate = invalidate;
+        self
+    }
+
+    pub const fn with_undo_restore(mut self, undo_restore: bool) -> Self {
+        self.undo_restore = undo_restore;
+        self
+    }
+}
+
+impl Default for MarkOptions {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Pre-edit position of a mark whose mapping through an edit was lossy, captured so undo and
 /// redo can put it back exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SalvageEntry {
     pub id: MarkId,
     pub range: Range,
@@ -142,6 +172,7 @@ pub struct SalvageEntry {
 /// Salvage for one revision. Two-sided because undo is itself an edit: the inversion's
 /// deletions destroy positions exactly as the forward transaction's do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RevisionSalvage {
     /// Captured applying the forward transaction; replayed on undo.
     pub undo: Vec<SalvageEntry>,

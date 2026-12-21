@@ -6,27 +6,10 @@ use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::Tendril;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ActionId(pub &'static str);
-
-impl ActionId {
-    pub const fn new(id: &'static str) -> Self {
-        Self(id)
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
-}
-
-impl std::borrow::Borrow<str> for ActionId {
-    fn borrow(&self) -> &str {
-        self.0
-    }
-}
+use crate::action::ActionParams;
 
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ActionMetadata {
     pub title: Tendril,
     pub description: Tendril,
@@ -34,7 +17,7 @@ pub struct ActionMetadata {
 }
 
 impl ActionMetadata {
-    pub fn from_action<A: crate::action::KeydoAction>() -> Self {
+    pub fn from_action<A: crate::action::Action>() -> Self {
         let title = A::TITLE.trim();
         let description = A::DESCRIPTION.trim();
         let category = A::CATEGORY.trim();
@@ -44,9 +27,11 @@ impl ActionMetadata {
 }
 
 #[derive(Snafu, Debug)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum ActionParamsError {
     #[snafu(display("Failed to parse action params: {source}"))]
+    #[non_exhaustive]
     Parse {
         #[snafu(implicit)]
         location: Location,
@@ -55,6 +40,7 @@ pub enum ActionParamsError {
     },
 
     #[snafu(display("Failed to decode action params: {source}"))]
+    #[non_exhaustive]
     Decode {
         #[snafu(implicit)]
         location: Location,
@@ -62,19 +48,19 @@ pub enum ActionParamsError {
     },
 }
 
-pub fn parse_params_for_action<A: crate::action::KeydoAction>(
+pub(crate) fn parse_params_for_action<A: crate::action::Action>(
     argv: &[String],
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {
-        let _ = A::parse_args(argv).context(ParseSnafu)?;
+        let _ = <A::Params as ActionParams>::parse(argv).context(ParseSnafu)?;
         return Ok(crate::keymap::ParamsSource::Unit);
     }
 
-    let params = A::parse_args(argv).context(ParseSnafu)?;
+    let params = <A::Params as ActionParams>::parse(argv).context(ParseSnafu)?;
     Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
 }
 
-pub fn decode_params_for_action<A: crate::action::KeydoAction>(
+pub(crate) fn decode_params_for_action<A: crate::action::Action>(
     value: serde_json::Value,
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {

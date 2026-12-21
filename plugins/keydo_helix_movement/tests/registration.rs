@@ -6,12 +6,10 @@ use std::sync::Arc;
 
 use keydo::Keydo;
 use keydo::LoggingConfig;
-use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
-use keydo_core::config::ThemeConfig;
-use keydo_core::keymap::default_leader_sequence;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
 use keydo_jump_list::JumpListPlugin;
@@ -24,21 +22,16 @@ fn config() -> GlobalConfig {
     )
     .expect("multiplexer config");
 
-    GlobalConfig {
-        editor_movement: Arc::new(HelixMovementFactory),
-        editor: EditorConfig::default(),
-        leader: default_leader_sequence(),
-        multiplexer,
-        theme: ThemeConfig::default(),
-    }
+    GlobalConfig::new(Arc::new(HelixMovementFactory), multiplexer)
 }
 
 #[test]
 fn plugin_registers_and_builds() {
-    let mut builder = Keydo::builder(config(), LoggingConfig::from_env());
-    builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
-    builder.add_plugin(LspPlugin::new()).expect("language server registers");
-    builder.add_plugin(JumpListPlugin).expect("jump list registers");
+    let builder = Keydo::builder(config(), LoggingConfig::from_env());
+    let builder = builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
+    let builder = builder.add_plugin(LspPlugin::new()).expect("language server registers");
+    let builder = builder.add_plugin(JumpListPlugin).expect("jump list registers");
+    let builder = builder.add_plugin(CoreActionsPlugin::new()).expect("core actions register");
 
     let _ = builder.build().expect("builder finalizes successfully");
 }

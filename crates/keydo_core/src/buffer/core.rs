@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::io::Read;
@@ -7,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ahash::AHashSet;
 use encoding_rs as encoding;
 use memchr::memchr;
 use memchr::memchr_iter;
@@ -38,7 +39,7 @@ use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::syntax::Language;
-use crate::syntax::Loader;
+use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfiguration;
 use crate::transaction::ChangeSet;
@@ -46,8 +47,10 @@ use crate::transaction::Transaction;
 use crate::window::WindowId;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum BufferBuilderError {
     #[snafu(display("Path must be a regular file: {path:?}"))]
+    #[non_exhaustive]
     IrregularFile {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -55,9 +58,11 @@ pub enum BufferBuilderError {
     },
 
     #[snafu(transparent)]
+    #[non_exhaustive]
     ReadingFile { source: FileReadError },
 
     #[snafu(display("Error converting URL: {url:?} to a local file path"))]
+    #[non_exhaustive]
     ConvertingURLToFilePath {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -66,12 +71,15 @@ pub enum BufferBuilderError {
 }
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum BufferRefreshError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     ReadingFile { source: FileReadError },
 
     #[snafu(display("Could not apply what changed on disk: {source}"))]
     #[snafu(context(suffix(Refresh)))]
+    #[non_exhaustive]
     Applying {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -83,12 +91,14 @@ pub enum BufferRefreshError {
 const COALESCE_WINDOW: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Snafu, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EditRejected {
     /// The changes change nothing.
     #[snafu(display("the edit changes nothing"))]
     Empty,
     /// The buffer moved past the epoch the changes were measured at.
     #[snafu(display("the edit was made against epoch {base_epoch}, but the buffer is at {epoch}"))]
+    #[non_exhaustive]
     Stale { base_epoch: u64, epoch: u64 },
     /// The changes do not fit the rope.
     #[snafu(display("the edit does not fit the buffer's text"))]
@@ -102,23 +112,23 @@ pub(crate) struct HistoryStep {
 }
 
 pub struct Buffer {
-    pub id: BufferId,
-    pub source: BufferSource,
-    pub rope: Rope,
-    pub line_ending: LineEnding,
-    pub exists: bool,
+    pub(crate) id: BufferId,
+    pub(crate) source: BufferSource,
+    pub(crate) rope: Rope,
+    pub(crate) line_ending: LineEnding,
+    pub(crate) exists: bool,
     // TODO: Move saved_stamp to be under BufferSource::File ?
     /// The file as it stood when the buffer last loaded or saved it.
-    pub saved_stamp: Option<FileStamp>,
-    pub encoding: &'static encoding::Encoding,
-    pub has_bom: bool,
-    pub language: Option<LanguageState>,
-    pub tags: AHashSet<&'static str>,
-    pub history: History,
+    pub(crate) saved_stamp: Option<FileStamp>,
+    pub(crate) encoding: &'static encoding::Encoding,
+    pub(crate) has_bom: bool,
+    pub(crate) language: Option<LanguageState>,
+    pub(crate) tags: HashSet<&'static str>,
+    pub(crate) history: History,
     /// Positions and ranges that track the text. Spliced in the same borrow as `rope`.
-    pub marks: MarkStore,
+    pub(crate) marks: MarkStore,
     extensions: Extensions,
-    /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
+    /// Edits applied since the last drain, awaiting broadcast as `BufferEdited` events.
     pending_edits: Vec<super::events::BufferEdit>,
     lifetime: BufferLifetime,
     /// Held across a save; holds the ticket of the newest save written, so an older one is
@@ -126,7 +136,8 @@ pub struct Buffer {
     saving: Arc<tokio::sync::Mutex<u64>>,
     /// The ticket of the newest save asked for.
     save_ticket: u64,
-    /// What the last [`ModifiedChanged`](super::events::ModifiedChanged) said about this buffer.
+    /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
+    /// this buffer.
     announced_modified: bool,
 }
 
@@ -150,6 +161,7 @@ impl Extensible for Buffer {
     }
 }
 
+#[non_exhaustive]
 pub struct LanguageState {
     pub language: Language,
     pub config: Arc<LanguageConfiguration>,
@@ -157,12 +169,32 @@ pub struct LanguageState {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum BufferSource {
     File { path: PathBuf, load: FileLoad },
     Memory { name: String },
 }
 
+impl BufferSource {
+    /// The file it holds, if it holds one.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::File { path, .. } => Some(path),
+            Self::Memory { .. } => None,
+        }
+    }
+
+    /// Its file's path, relative to `root` when inside it, or a memory buffer's name.
+    pub fn display_name(&self, root: &Path) -> Cow<'_, str> {
+        match self {
+            Self::File { path, .. } => path.strip_prefix(root).unwrap_or(path).to_string_lossy(),
+            Self::Memory { name } => Cow::Borrowed(name),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum FileLoad {
     Complete,
     Partial { line_range: Range<usize>, truncated: bool },
@@ -184,8 +216,8 @@ pub struct MemorySource {
 }
 
 pub struct BufferBuilder<'a, S> {
-    loader: Option<&'a Loader>,
-    tags: AHashSet<&'static str>,
+    loader: Option<&'a LanguageRegistry>,
+    tags: HashSet<&'static str>,
     lifetime: BufferLifetime,
     source: S,
 }
@@ -200,7 +232,7 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
     pub fn new() -> Self {
         Self {
             loader: None,
-            tags: AHashSet::new(),
+            tags: HashSet::new(),
             lifetime: BufferLifetime::default(),
             source: UnsetSource,
         }
@@ -250,7 +282,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
 }
 
 impl<'a, S> BufferBuilder<'a, S> {
-    pub fn with_loader(mut self, loader: &'a Loader) -> Self {
+    pub fn with_languages(mut self, loader: &'a LanguageRegistry) -> Self {
         self.loader = Some(loader);
         self
     }
@@ -368,6 +400,48 @@ impl<'a> BufferBuilder<'a, MemorySource> {
 }
 
 impl Buffer {
+    pub fn id(&self) -> BufferId {
+        self.id
+    }
+
+    pub fn source(&self) -> &BufferSource {
+        &self.source
+    }
+
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    /// Whether the buffer's file is on disk.
+    pub fn exists(&self) -> bool {
+        self.exists
+    }
+
+    #[doc(hidden)]
+    pub fn set_exists(&mut self, exists: bool) {
+        self.exists = exists;
+    }
+
+    pub fn language(&self) -> Option<&LanguageState> {
+        self.language.as_ref()
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    pub fn marks(&self) -> &MarkStore {
+        &self.marks
+    }
+
+    pub fn marks_mut(&mut self) -> &mut MarkStore {
+        &mut self.marks
+    }
+
     pub fn builder<'a>() -> BufferBuilder<'a, UnsetSource> {
         BufferBuilder::new()
     }
@@ -408,7 +482,7 @@ impl Buffer {
     pub fn from_rope_with_source(
         source: BufferSource,
         rope: Rope,
-        loader: Option<&Loader>,
+        loader: Option<&LanguageRegistry>,
     ) -> Self {
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
         let exists = matches!(source, BufferSource::File { .. });
@@ -430,7 +504,7 @@ impl Buffer {
             encoding: encoding::UTF_8,
             has_bom: false,
             language,
-            tags: AHashSet::new(),
+            tags: HashSet::new(),
             history: History::default(),
             extensions: Extensions::new(),
             marks: MarkStore::new(),
@@ -443,7 +517,7 @@ impl Buffer {
     }
 
     /// Applies `changes`, measured at `base_epoch`, as its own undo step that no window made.
-    /// Returns the epoch the edit produced; exactly one `EditedBuffer` carries that version.
+    /// Returns the epoch the edit produced; exactly one `BufferEdited` carries that version.
     ///
     /// Editors showing this buffer keep a selection for the old text until the runner moves
     /// them, at the next settle or the end of the unit of work. Code in the same handler must
@@ -453,7 +527,7 @@ impl Buffer {
         &mut self,
         changes: &ChangeSet,
         base_epoch: u64,
-        loader: &Loader,
+        loader: &LanguageRegistry,
     ) -> Result<u64, EditRejected> {
         let txn = Transaction::from(changes.clone());
         self.commit(&txn, base_epoch, None, None, false, loader)
@@ -470,7 +544,7 @@ impl Buffer {
         selections: Option<RevisionSelections>,
         typed_in: Option<ModeId>,
         coalesce: bool,
-        loader: &Loader,
+        loader: &LanguageRegistry,
     ) -> Result<u64, EditRejected> {
         self.check(txn, base_epoch)?;
         let pre_edit_rope = self.rope.clone();
@@ -499,7 +573,11 @@ impl Buffer {
 
     /// Undoes the current revision for the editor in `window`, or returns `None` at the root or
     /// when the inversion does not fit the rope.
-    pub(crate) fn undo(&mut self, window: WindowId, loader: &Loader) -> Option<HistoryStep> {
+    pub(crate) fn undo(
+        &mut self,
+        window: WindowId,
+        loader: &LanguageRegistry,
+    ) -> Option<HistoryStep> {
         let undone = self.history.current_revision();
         let inversion = self.history.peek_undo()?.clone();
         let salvage = self.change_text(&inversion, loader)?;
@@ -516,7 +594,11 @@ impl Buffer {
 
     /// Redoes the most recently undone revision for the editor in `window`, or returns `None` at
     /// the head or when it does not fit the rope.
-    pub(crate) fn redo(&mut self, window: WindowId, loader: &Loader) -> Option<HistoryStep> {
+    pub(crate) fn redo(
+        &mut self,
+        window: WindowId,
+        loader: &LanguageRegistry,
+    ) -> Option<HistoryStep> {
         let redone = self.history.peek_redo_revision()?;
         let txn = self.history.peek_redo().cloned().expect("a redo revision has a transaction");
         let salvage = self.change_text(&txn, loader)?;
@@ -532,7 +614,11 @@ impl Buffer {
 
     /// Applies `txn` to the rope, marks and syntax tree. Returns the marks it destroyed, or
     /// `None`, changing nothing, when it does not fit the rope.
-    fn change_text(&mut self, txn: &Transaction, loader: &Loader) -> Option<Vec<SalvageEntry>> {
+    fn change_text(
+        &mut self,
+        txn: &Transaction,
+        loader: &LanguageRegistry,
+    ) -> Option<Vec<SalvageEntry>> {
         // Checked before the text is touched: syntax edits are generated first, and they index
         // the rope by the changeset's positions. Undo meets this too, after a reload.
         if txn.changes().len() != self.rope.len_chars() {
@@ -580,11 +666,13 @@ impl Buffer {
     }
 
     /// Drain and return the queued edits, oldest first.
+    #[doc(hidden)]
     pub fn take_pending_edits(&mut self) -> Vec<super::events::BufferEdit> {
         std::mem::take(&mut self.pending_edits)
     }
 
     /// Whether the buffer is now modified, when that differs from what was last announced.
+    #[doc(hidden)]
     pub fn take_modified_change(&mut self) -> Option<bool> {
         let modified = self.is_modified();
         (modified != self.announced_modified).then(|| {
@@ -602,7 +690,10 @@ impl Buffer {
     }
 
     /// Reloads the buffer from disk as one undoable edit. Memory buffers are a silent no-op.
-    pub fn refresh_from_disk(&mut self, loader: &Loader) -> Result<(), BufferRefreshError> {
+    pub fn refresh_from_disk(
+        &mut self,
+        loader: &LanguageRegistry,
+    ) -> Result<(), BufferRefreshError> {
         let BufferSource::File { path, .. } = &self.source else { return Ok(()) };
         let on_disk = OnDisk::read(path)?;
         let reload = Reload::diffed(&self.rope, self.history.mutation_epoch(), on_disk);
@@ -612,7 +703,11 @@ impl Buffer {
 
     /// Makes the text what was read from disk, as one undoable edit that counts as saved, and
     /// returns whether the text changed. A partial or streaming load becomes a complete one.
-    pub fn reload(&mut self, reload: Reload, loader: &Loader) -> Result<bool, EditRejected> {
+    pub fn reload(
+        &mut self,
+        reload: Reload,
+        loader: &LanguageRegistry,
+    ) -> Result<bool, EditRejected> {
         let Reload { on_disk, changes, base_epoch } = reload;
         let OnDisk { exists, rope, encoding, has_bom, stamp } = on_disk;
         let epoch = self.history.mutation_epoch();
@@ -650,7 +745,11 @@ impl Buffer {
 const BUF_SIZE: usize = 8192;
 
 /// Resolve the language for a buffer being loaded or refreshed.
-fn resolve_language(loader: &Loader, rope: &Rope, path: Option<&Path>) -> Option<LanguageState> {
+fn resolve_language(
+    loader: &LanguageRegistry,
+    rope: &Rope,
+    path: Option<&Path>,
+) -> Option<LanguageState> {
     let language = match path {
         Some(p) => loader
             .language_for_filename(p)
@@ -661,7 +760,11 @@ fn resolve_language(loader: &Loader, rope: &Rope, path: Option<&Path>) -> Option
 }
 
 /// Build a [`LanguageState`] for an already-resolved language, parsing its syntax tree.
-fn language_state(loader: &Loader, rope: &Rope, language: Language) -> Option<LanguageState> {
+fn language_state(
+    loader: &LanguageRegistry,
+    rope: &Rope,
+    language: Language,
+) -> Option<LanguageState> {
     let syntax = match Syntax::new(rope.slice(..), language, loader) {
         Ok(syntax) => Some(syntax),
         Err(err) => {
@@ -913,7 +1016,7 @@ mod tests {
     use super::FileLoad;
     use super::FileReadError;
     use crate::mark::MarkNamespace;
-    use crate::syntax::Loader;
+    use crate::syntax::LanguageRegistry;
     use crate::transaction::ChangeSet;
     use crate::transaction::Transaction;
 
@@ -942,7 +1045,7 @@ mod tests {
         let base = buffer.history.mutation_epoch();
         let changes = change(&buffer.rope, 0, 0, Some("ab"));
 
-        let epoch = buffer.apply(&changes, base, &Loader::default()).expect("applies");
+        let epoch = buffer.apply(&changes, base, &LanguageRegistry::default()).expect("applies");
 
         assert_eq!(buffer.rope.to_string(), "abhello world");
         assert_eq!(epoch, buffer.history.mutation_epoch());
@@ -966,11 +1069,11 @@ mod tests {
         let base = buffer.history.mutation_epoch();
         let first = change(&buffer.rope, 0, 1, Some("z"));
         let late = change(&buffer.rope, 1, 1, Some("X"));
-        let epoch = buffer.apply(&first, base, &Loader::default()).expect("applies");
+        let epoch = buffer.apply(&first, base, &LanguageRegistry::default()).expect("applies");
         let _ = buffer.take_pending_edits();
 
         assert_eq!(
-            buffer.apply(&late, base, &Loader::default()),
+            buffer.apply(&late, base, &LanguageRegistry::default()),
             Err(EditRejected::Stale { base_epoch: base, epoch }),
             "the changes still fit the rope, but were measured at text that is gone"
         );
@@ -989,7 +1092,10 @@ mod tests {
         let base = buffer.history.mutation_epoch();
         let changes = change(&Rope::from_str("a much longer document"), 0, 1, None);
 
-        assert_eq!(buffer.apply(&changes, base, &Loader::default()), Err(EditRejected::DoesNotFit));
+        assert_eq!(
+            buffer.apply(&changes, base, &LanguageRegistry::default()),
+            Err(EditRejected::DoesNotFit)
+        );
         assert_eq!(buffer.rope.to_string(), "hello");
         assert_eq!(buffer.history.mutation_epoch(), base);
         assert!(buffer.history.at_root());
@@ -1006,7 +1112,10 @@ mod tests {
         let base = buffer.history.mutation_epoch();
         let nothing = ChangeSet::new(buffer.rope.slice(..));
 
-        assert_eq!(buffer.apply(&nothing, base, &Loader::default()), Err(EditRejected::Empty));
+        assert_eq!(
+            buffer.apply(&nothing, base, &LanguageRegistry::default()),
+            Err(EditRejected::Empty)
+        );
         assert_eq!(buffer.history.mutation_epoch(), base);
         assert!(buffer.history.at_root());
         assert!(buffer.take_pending_edits().is_empty());
@@ -1105,7 +1214,7 @@ mod tests {
 
         writeln!(file, "second").expect("rewrite temp file");
         let before = buffer.history.mutation_epoch();
-        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
         assert_eq!(buffer.rope.to_string(), "first\nsecond\n");
         assert!(buffer.saved_stamp.is_some());
         assert!(
@@ -1127,7 +1236,7 @@ mod tests {
             .expect("partial build");
         assert_eq!(buffer.rope.to_string(), "line1\n");
 
-        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
         assert_eq!(buffer.rope.to_string(), "line0\nline1\nline2\nline3\n");
         match buffer.source {
             BufferSource::File { load: FileLoad::Complete, .. } => {}
@@ -1141,14 +1250,18 @@ mod tests {
         writeln!(file, "on disk").expect("write temp file");
         let mut buffer = Buffer::builder().from_file(file.path().into()).build().expect("build");
         let base = buffer.history.mutation_epoch();
-        buffer.apply(&change(&buffer.rope, 0, 0, Some("a")), base, &Loader::default()).unwrap();
+        buffer
+            .apply(&change(&buffer.rope, 0, 0, Some("a")), base, &LanguageRegistry::default())
+            .unwrap();
         assert!(buffer.is_modified());
 
-        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
         assert!(!buffer.is_modified());
 
         let base = buffer.history.mutation_epoch();
-        buffer.apply(&change(&buffer.rope, 0, 0, Some("b")), base, &Loader::default()).unwrap();
+        buffer
+            .apply(&change(&buffer.rope, 0, 0, Some("b")), base, &LanguageRegistry::default())
+            .unwrap();
         assert!(buffer.is_modified());
     }
 
@@ -1159,13 +1272,17 @@ mod tests {
         assert_eq!(buffer.take_modified_change(), None, "a new buffer is unmodified");
 
         let base = buffer.history.mutation_epoch();
-        buffer.apply(&change(&buffer.rope, 0, 0, Some("a")), base, &Loader::default()).unwrap();
+        buffer
+            .apply(&change(&buffer.rope, 0, 0, Some("a")), base, &LanguageRegistry::default())
+            .unwrap();
         let base = buffer.history.mutation_epoch();
-        buffer.apply(&change(&buffer.rope, 0, 0, Some("b")), base, &Loader::default()).unwrap();
+        buffer
+            .apply(&change(&buffer.rope, 0, 0, Some("b")), base, &LanguageRegistry::default())
+            .unwrap();
         assert_eq!(buffer.take_modified_change(), Some(true));
         assert_eq!(buffer.take_modified_change(), None, "already taken");
 
-        while buffer.undo(1, &Loader::default()).is_some() {}
+        while buffer.undo(1, &LanguageRegistry::default()).is_some() {}
         assert_eq!(buffer.take_modified_change(), Some(false));
     }
 
@@ -1177,12 +1294,12 @@ mod tests {
         let _ = buffer.take_pending_edits();
         std::fs::write(file.path(), "one\n2\nthree\n").expect("change it on disk");
 
-        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
 
         assert_eq!(buffer.rope.to_string(), "one\n2\nthree\n");
         assert!(!buffer.is_modified());
         assert_eq!(buffer.take_pending_edits().len(), 1, "announced like any other edit");
-        buffer.undo(1, &Loader::default()).expect("the reload undoes");
+        buffer.undo(1, &LanguageRegistry::default()).expect("the reload undoes");
         assert_eq!(buffer.rope.to_string(), "one\ntwo\nthree\n");
         assert!(buffer.is_modified(), "back to text that is no longer on disk");
     }
@@ -1196,7 +1313,7 @@ mod tests {
         let mark = buffer.marks.get_mut::<TestMarks>().insert(three, ());
         std::fs::write(file.path(), "zero\none\ntwo\nthree\n").expect("change it on disk");
 
-        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
 
         let range = buffer.marks.resolve(mark).expect("kept").range;
         assert_eq!(buffer.rope.slice(range.start..range.end).to_string(), "three", "moved with it");
@@ -1210,7 +1327,7 @@ mod tests {
         assert!(buffer.exists);
 
         drop(file);
-        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
         assert_eq!(buffer.rope.to_string(), "");
         assert!(!buffer.exists);
         assert!(buffer.language.is_none());
@@ -1224,7 +1341,7 @@ mod tests {
             .expect("memory build");
 
         buffer
-            .refresh_from_disk(&Loader::default())
+            .refresh_from_disk(&LanguageRegistry::default())
             .expect("refresh of a memory buffer is a silent Ok");
         assert_eq!(buffer.rope.to_string(), "hello");
     }
@@ -1239,7 +1356,7 @@ mod tests {
         assert_eq!(buffer.rope.to_string(), "hello\n");
 
         file.write_all(b"\0world").expect("overwrite with binary");
-        match buffer.refresh_from_disk(&Loader::default()) {
+        match buffer.refresh_from_disk(&LanguageRegistry::default()) {
             Err(BufferRefreshError::ReadingFile {
                 source: FileReadError::Binary { .. }, ..
             }) => {}

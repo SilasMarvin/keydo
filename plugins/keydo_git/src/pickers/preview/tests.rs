@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::any::TypeId;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,8 +9,6 @@ use keydo_core::live_config::LiveConfigWriter;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
 use keydo_core::test::runtime::Stage;
-use keydo_core::tui::widget::CurrentWidget;
-use keydo_core::tui::widget::WidgetInfo;
 use keydo_picker::PickerRow;
 use ropey::Rope;
 
@@ -73,21 +70,17 @@ impl Fixture {
         };
         self.preview.shared.lock().latest =
             Some(PreviewResult { generation, prepared: Some(prepared) });
-        self.stage.handle(|ctx| self.preview.apply_update(ctx));
+        self.stage.handle(|ctx| self.preview.settle(None, ctx));
     }
 
     /// Stores the config as it is, as any setting change would.
     fn change_a_setting(&mut self) {
-        let snapshot = self.stage.env().live_config.load();
+        let snapshot = self.stage.env().live_config().load();
         self.writer.store(Arc::clone(&snapshot.config), Arc::clone(&snapshot.runtime));
     }
 
     fn settle(&mut self) {
-        let current = CurrentWidgetContext::new(CurrentWidget::RenderOnly(WidgetInfo::new(
-            0,
-            TypeId::of::<GitDiffPreview<File>>(),
-        )));
-        self.stage.handle(|ctx| self.preview.settle(ctx, current));
+        self.stage.handle(|ctx| self.preview.settle(None, ctx));
     }
 }
 

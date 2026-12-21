@@ -7,15 +7,19 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
-use keydo_core::action::ActionRegistryError;
-use keydo_core::action::KeymapValidationError;
+use keydo_core::action::registry::ActionRegistry;
+use keydo_core::action::registry::ActionRegistryError;
+use keydo_core::action::registry::KeymapValidationError;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::GlobalConfig;
 use keydo_core::extensions::GlobalExtensions;
+use keydo_core::keymap::KeymapRegistry;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
-use keydo_core::plugin::MissingPluginOwner;
+use keydo_core::plugin::dispatcher::MissingPluginOwner;
+use keydo_core::plugin::dispatcher::PluginRegistry;
+use keydo_core::plugin::requires::PluginRequirement;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::watch::FileWatcher;
@@ -33,6 +37,7 @@ pub mod builder;
 mod server;
 
 use keydo_core::context::RuntimeEnv;
+use keydo_core::context::RuntimeParts;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::server::LoggingInfo;
 use keydo_core::server::ServerSnapshot;
@@ -45,7 +50,17 @@ use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerHandle;
 use crate::server::runner::ServerRunner;
 
+/// Each requirement as a sentence, for the error that lists them.
+fn unmet(missing: &[PluginRequirement]) -> String {
+    let lines: Vec<_> = missing
+        .iter()
+        .map(|it| format!("{} requires {}, which was not added", it.plugin, it.required_name))
+        .collect();
+    lines.join("; ")
+}
+
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum Error {
     #[snafu(display("File not found: {path:?}"))]
     ReadingFile {
@@ -60,7 +75,7 @@ pub enum Error {
         #[snafu(implicit)]
         location: snafu::Location,
         #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
-        source: Box<dyn std::error::Error>,
+        source: Box<dyn std::error::Error + Send + Sync>,
         plugin_name: String,
     },
 
@@ -85,6 +100,14 @@ pub enum Error {
         type_id: TypeId,
     },
 
+    /// Surfaced by an [`Unchecked`](keydo_core::plugin::requires::Unchecked) builder's `build`.
+    #[snafu(display("{}", unmet(missing)))]
+    MissingRequiredPlugins {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        missing: Vec<PluginRequirement>,
+    },
+
     /// Surfaced by [`crate::builder::KeydoBuilder::build`] when an
     /// `ActionKind::Plugin` entry's owner `TypeId` is not present in the
     /// loaded plugins list.
@@ -93,6 +116,21 @@ pub enum Error {
         #[snafu(implicit)]
         location: snafu::Location,
         missing: Vec<MissingPluginOwner>,
+    },
+
+    #[snafu(display("Could not register the widget and attachment actions: {source:#}"))]
+    LinkedActions {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        #[snafu(source(false))]
+        source: anyhow::Error,
+    },
+
+    #[snafu(display("Mode ids registered more than once: {modes:?}"))]
+    DuplicateModes {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        modes: Vec<keydo_core::mode::ModeId>,
     },
 
     #[snafu(transparent)]
@@ -114,8 +152,8 @@ pub enum Error {
     #[snafu(whatever, display("{message}"))]
     Whatever {
         message: String,
-        #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
-        source: Option<Box<dyn std::error::Error>>,
+        #[snafu(source(from(Box<dyn std::error::Error + Send + Sync>, Some)))]
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 }
 
@@ -211,10 +249,10 @@ impl Drop for ConnectionGuard {
 }
 
 pub struct Keydo {
-    plugins: keydo_core::plugin::PluginRegistry,
+    plugins: PluginRegistry,
     config: Arc<GlobalConfig>,
-    actions: Arc<keydo_core::action::ActionRegistry>,
-    keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
+    actions: Arc<ActionRegistry>,
+    keymaps: Arc<KeymapRegistry>,
     logging: LoggingInfo,
     splash_factory: Option<SplashFactory>,
     gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,
@@ -236,7 +274,7 @@ impl Keydo {
                 .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
         );
         let (live_config, live_config_writer) = LiveConfig::new(self.config, runtime);
-        let env = RuntimeEnv {
+        let env = RuntimeEnv::new(RuntimeParts {
             buffers: Arc::new(BufferStore::default()),
             live_config,
             actions: self.actions,
@@ -247,7 +285,9 @@ impl Keydo {
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
             watcher: FileWatcher::new().context(StartingWatcherSnafu)?,
-        };
+            cwd: std::env::current_dir()
+                .unwrap_or_else(|_| keydo_loader::config::fallback_base_dir()),
+        });
         let runner = ServerRunner::new(
             env,
             live_config_writer,

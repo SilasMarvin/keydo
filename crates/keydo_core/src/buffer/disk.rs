@@ -4,11 +4,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use encoding_rs as encoding;
-use parking_lot::RwLock;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -18,12 +16,15 @@ use super::core::Buffer;
 use super::core::BufferSource;
 use super::core::EncodingInfo;
 use super::core::from_reader;
+use crate::buffer::shared::SharedBuffer;
 use crate::diff;
 use crate::transaction::ChangeSet;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum FileReadError {
     #[snafu(display("Error reading file: {path:?} - {source:?}"))]
+    #[non_exhaustive]
     Reading {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -32,6 +33,7 @@ pub enum FileReadError {
     },
 
     #[snafu(display("Refusing to read binary file: {path:?}"))]
+    #[non_exhaustive]
     Binary {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -57,7 +59,7 @@ impl FileStamp {
 pub struct OnDisk {
     pub exists: bool,
     pub rope: Rope,
-    pub encoding: &'static encoding::Encoding,
+    pub(crate) encoding: &'static encoding::Encoding,
     pub has_bom: bool,
     pub stamp: Option<FileStamp>,
 }
@@ -96,6 +98,7 @@ impl OnDisk {
 
 /// A file read and diffed against a buffer's text at `base_epoch`, for [`Buffer::reload`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Reload {
     pub on_disk: OnDisk,
     pub changes: ChangeSet,
@@ -121,6 +124,7 @@ pub enum DiskChange {
 
 /// What a look at a buffer's file went on: the buffer's file as the buffer last knew it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Basis {
     pub path: PathBuf,
     pub saved: Option<FileStamp>,
@@ -136,15 +140,23 @@ impl Basis {
 
 /// What a look at a buffer's file found, and what it went on; stale once that changes.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct DiskCheck {
     pub basis: Basis,
     pub change: DiskChange,
 }
 
+impl DiskCheck {
+    #[doc(hidden)]
+    pub fn new(basis: Basis, change: DiskChange) -> Self {
+        Self { basis, change }
+    }
+}
+
 /// What changed in a buffer's file since it was loaded or saved, read without its lock.
 ///
 /// Blocks while the buffer saves, so must not be called from async code.
-pub fn check_disk(buffer: &Arc<RwLock<Buffer>>) -> Result<Option<DiskCheck>, FileReadError> {
+pub fn check_disk(buffer: &SharedBuffer) -> Result<Option<DiskCheck>, FileReadError> {
     let saving = buffer.read().saving();
     let _saving = saving.blocking_lock();
     let Some(basis) = Basis::of(&buffer.read()) else { return Ok(None) };

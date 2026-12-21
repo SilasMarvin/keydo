@@ -11,8 +11,8 @@ Legend:
 - 🔴 blocked on a subsystem keydo doesn't have yet (LSP, VCS diff)
 
 Known cross-cutting blockers (from v1 deferred scope):
-1. ~~**Count prefixes** (`3w`, `G`, `g|`)~~ — DONE: `PendingKeys` accumulates counts in modes that opt in (`Mode::COUNTS`); the firing snapshot (keys + count) rides `DispatchMessage::Keybind` into `ExecutionContext::pending_keys()`.
-2. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the **key-claim** mechanism: an action returns `WidgetActionOutcome::claim(closure)`; the runner routes subsequent keys straight to the closure (bypassing the keymap trie) until it returns `Flow::Done`. `Flow::Continue` keeps the claim alive for multi-key capture. See `WidgetActionOutcome`/`KeyClaim` (`action/mod.rs`, `tui/widget/mod.rs`) and `runner.rs::run_active_claim`. Still pending: `r` (replace) is an edit, not movement.
+1. ~~**Count prefixes** (`3w`, `G`, `g|`)~~ — DONE: `PendingKeys` accumulates counts in modes that opt in (`Mode::COUNTS`); the firing snapshot (keys + count) rides `DispatchMessage::Keybind` into `Ctx::pending_keys()`.
+2. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the **key-claim** mechanism: an action returns `WidgetActionOutcome::claim(closure)`; the runner routes subsequent keys straight to the closure (bypassing the keymap trie) until it returns `ClaimFlow::Release`. `ClaimFlow::Continue` keeps the claim alive for multi-key capture. See `WidgetActionOutcome`/`KeyClaim` (`action/mod.rs`, `tui/widget/mod.rs`) and `runner.rs::run_active_claim`. Still pending: `r` (replace) is an edit, not movement.
 3. ~~**Select mode** (`v`)~~ — DONE: `EditorSelect` mode + extend variants of every motion/goto/page/view binding.
 4. ~~**Regex prompt UI**~~ — DONE in `keydo_buffer_search` (`SearchPrompt` widget, `CommitSearch`/`CancelSearch` actions). Bindings for `s`/`S`/`K`/`Alt-K`/`*`/`Alt-*`/`/`/`?`/`n`/`N` live in that plugin's defaults layer.
 5. **Jumplist** — `Ctrl-i`/`Ctrl-o`, `ga`, `gm`, `g.` need jump/file history infra.
@@ -73,10 +73,10 @@ Known cross-cutting blockers (from v1 deferred scope):
 - [ ] `gi` — goto_implementation — 🔴 LSP
 - [ ] `ga` — goto_last_accessed_file — 🟠 blocker 5 (file-access history)
 - [ ] `gm` — goto_last_modified_file — 🟠 blocker 5
-- [ ] `gn` — goto_next_buffer — 🟡 depends on window/buffer-list ops; check `WindowOps` surface
+- [ ] `gn` — goto_next_buffer — 🟡 depends on window/buffer-list ops; check the `CtxMut` window ops
 - [ ] `gp` — goto_previous_buffer — 🟡 same
 - [ ] `g.` — goto_last_modification — 🟠 needs history recording (TODO.md #6, undo wiring) first
-- [ ] `gw` — goto_word (label overlay) — 🟠 needs an overlay/decoration UI; lowest priority
+- [x] `gw` — goto_word (label overlay) — `keydo_flash`, drawn with `DecorationSink::overlay`
 
 ## Match mode (movement subset)
 
@@ -202,7 +202,7 @@ Out of scope for this plugin (edits, not movement): `J`, `Alt-J` (join selection
 9. **Independent infra projects** (pick by appetite):
    - Jumplist (`Ctrl-i`/`Ctrl-o`, `ga`, `gm`, `g.`) — blocker 5
    - `Alt-.` repeat-last-motion — new memory slot
-   - `gw` goto_word — overlay/decoration UI
+   - ~~`gw` goto_word — overlay/decoration UI~~ — DONE (`keydo_flash`)
    - Sticky `Z` view mode — sticky minor modes in keymap layer
 10. **TS navigation** (blocker 6): all unimpaired `[f`/`]f`/`[t`/`]t`/`[a`/`]a`/`[c`/`]c`/`[T`/`]T` + syntax-node selection (`Alt-o`/`Alt-i`/`Alt-p`/`Alt-n`/`Alt-a`/`Alt-I`/`Alt-e`/`Alt-b`).
 

@@ -1,104 +1,102 @@
-pub use anyhow as __anyhow;
 use clap::Parser;
-pub use inventory as __inventory;
-pub use invocation::ActionInvocation;
-pub use metadata::ActionId;
-pub use metadata::ActionMetadata;
-pub use metadata::decode_params_for_action;
-pub use metadata::parse_params_for_action;
-pub use registry::ActionKind;
-pub use registry::ActionRegistry;
-pub use registry::ActionRegistryBuilder;
-pub use registry::ActionRegistryError;
-pub use registry::KeymapValidationError;
-pub use registry::RegisterActionError;
-pub use registry::RegisteredAction;
-pub use registry::WidgetActionBinding;
-pub use registry::WidgetActionHandler;
-pub use registry::WidgetActionRegistration;
-pub use registry::WidgetDispatch;
-pub use request::ActionRequest;
-pub use request::ActionRequestError;
-pub use search::ActionSearchResult;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use snafu::Location;
-use snafu::OptionExt;
-use snafu::Snafu;
-use snafu::ensure;
 
 use crate::Tendril;
-use crate::context::ExecutionContextInner;
+use crate::attachment::Attachment;
+use crate::attachment::AttachmentTarget;
+use crate::context::CtxMut;
+use crate::context::Of;
 use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
-pub use crate::register_action;
-pub use crate::register_widget_action_in;
-use crate::tui::widget::Flow;
+use crate::plugin::Plugin;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
 
-type KeyClaimHandler<W> =
-    Box<dyn for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send>;
+/// An action's id, its [`Action::ID`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ActionId(&'static str);
 
-/// What a successful **widget** action handler tells the runner to do next.
-pub enum WidgetActionOutcome<W: Focusable> {
-    /// The handler finished; nothing more to do.
+impl ActionId {
+    pub const fn new(id: &'static str) -> Self {
+        Self(id)
+    }
+
+    pub const fn of<A: Action>() -> Self {
+        Self(A::ID)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for ActionId {
+    fn borrow(&self) -> &str {
+        self.0
+    }
+}
+
+type KeyClaimHandler<W> =
+    Box<dyn FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send>;
+
+/// Whether a key claim keeps the keystream after the key it was handed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClaimFlow {
+    /// Hand it the next key too.
+    Continue,
+    /// Give the keystream back to the keymap.
+    Release,
+}
+
+/// What a widget action's handler asks for once it has run.
+pub struct WidgetActionOutcome<W: Focusable>(Outcome<W>);
+
+enum Outcome<W: Focusable> {
     Done,
-    /// Claim the keystream: the closure is handed each subsequent key (with the
-    /// focused `&mut W`) until it returns [`Flow::Done`]. Build it with
-    /// [`claim`](Self::claim).
-    ClaimKeys(KeyClaimHandler<W>),
+    Claim(KeyClaimHandler<W>),
 }
 
 impl<W: Focusable> WidgetActionOutcome<W> {
-    /// Claim the keystream with a closure operating on the focused `&mut W`.
-    /// Releases automatically (with [`Flow::Done`]) if focus moves to a
-    /// different widget type before the next key.
-    pub fn claim(
-        f: impl for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send + 'static,
-    ) -> Self {
-        Self::ClaimKeys(Box::new(f))
+    /// Nothing more.
+    pub fn done() -> Self {
+        Self(Outcome::Done)
     }
 
-    /// Erase the widget type for the runner. The downcast that the developer
-    pub fn erase(self) -> ErasedWidgetActionOutcome {
-        match self {
-            Self::Done => ErasedWidgetActionOutcome::Done,
-            Self::ClaimKeys(f) => ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<W>(f)),
+    /// Hand `f` each key that follows, with the widget, until it returns [`ClaimFlow::Release`].
+    /// The claim releases on its own if focus moves to a widget that is not a `W`.
+    pub fn claim(
+        f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
+    ) -> Self {
+        Self(Outcome::Claim(Box::new(f)))
+    }
+
+    pub(crate) fn erase(self) -> ErasedWidgetActionOutcome {
+        match self.0 {
+            Outcome::Done => ErasedWidgetActionOutcome::Done,
+            Outcome::Claim(f) => ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<W>(f)),
         }
     }
 }
 
-/// Type-erased [`WidgetActionOutcome`] as stored and applied by the runner,
-/// which is agnostic to the concrete widget type.
+/// A [`WidgetActionOutcome`] with its widget type erased, as the runner applies it.
+#[doc(hidden)]
 pub enum ErasedWidgetActionOutcome {
-    /// The handler finished; nothing more to do.
     Done,
-    /// Claim the keystream with this handler until it returns [`Flow::Done`].
     ClaimKeys(KeyClaim),
 }
 
-/// Result of a widget action handler: a [`WidgetActionOutcome`] on success.
-pub type WidgetActionResult<W> = anyhow::Result<WidgetActionOutcome<W>>;
-
-/// What a successful **plugin** action handler tells the runner to do next.
-pub enum PluginActionOutcome {
-    /// The handler finished; nothing more to do.
-    Done,
-}
-
-/// Result of a plugin action handler: a [`PluginActionOutcome`] on success.
-pub type PluginActionResult = anyhow::Result<PluginActionOutcome>;
-
-mod invocation;
+pub mod invocation;
 mod macros;
-mod metadata;
-mod registry;
-mod request;
-mod search;
+pub mod metadata;
+pub(crate) mod registration;
+pub mod registry;
+pub mod request;
+pub mod search;
 
 #[derive(Debug, Clone)]
 pub struct ActionParamsHelp {
@@ -107,8 +105,15 @@ pub struct ActionParamsHelp {
 }
 
 pub trait ActionParams: Sized + Send + Sync + 'static {
-    fn parse(argv: &[String]) -> anyhow::Result<Self>;
-    fn help() -> ActionParamsHelp;
+    /// Reads params from a command line; the default refuses one, for params only plugins send.
+    fn parse(argv: &[String]) -> anyhow::Result<Self> {
+        let _ = argv;
+        Err(anyhow::anyhow!("This action takes no command line; plugins send it by type"))
+    }
+
+    fn help() -> ActionParamsHelp {
+        ActionParamsHelp { usage: "(sent by plugins)".into(), full: None }
+    }
 }
 
 impl ActionParams for () {
@@ -155,34 +160,45 @@ impl ActionParams for String {
     }
 }
 
-/// Parsed, strongly-typed parameters for an action (typically from clap).
-#[derive(Debug, Serialize, Deserialize)]
+/// Params parsed by clap from an action's command line. Derefs to `T`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
 #[serde(bound(serialize = "T: Serialize", deserialize = "T: DeserializeOwned"))]
-pub struct ParsedActionParams<T: Parser + Send + Sync + 'static> {
-    pub params: T,
-}
+pub struct ClapParams<T: Parser + Send + Sync + 'static>(T);
 
-impl<T: Parser + Send + Sync + 'static> ParsedActionParams<T> {
+impl<T: Parser + Send + Sync + 'static> ClapParams<T> {
     pub fn new(params: T) -> Self {
-        Self { params }
+        Self(params)
+    }
+
+    pub fn into_inner(self) -> T {
+        self.0
     }
 }
 
-impl<T: Parser + Send + Sync + 'static> From<T> for ParsedActionParams<T> {
+impl<T: Parser + Send + Sync + 'static> std::ops::Deref for ClapParams<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Parser + Send + Sync + 'static> From<T> for ClapParams<T> {
     fn from(params: T) -> Self {
-        Self { params }
+        Self(params)
     }
 }
 
-impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
+impl<T: Parser + Send + Sync + 'static> ActionParams for ClapParams<T> {
     fn parse(argv: &[String]) -> anyhow::Result<Self> {
         let with_bin = std::iter::once("action".to_string()).chain(argv.iter().cloned());
         match T::try_parse_from(with_bin) {
-            Ok(parsed) => Ok(ParsedActionParams::new(parsed)),
+            Ok(parsed) => Ok(ClapParams(parsed)),
             Err(first_err) => {
                 // Allow params structs using `#[command(no_binary_name = true)]`.
                 match T::try_parse_from(argv.iter().cloned()) {
-                    Ok(parsed) => Ok(ParsedActionParams::new(parsed)),
+                    Ok(parsed) => Ok(ClapParams(parsed)),
                     Err(_) => Err(anyhow::anyhow!(first_err.to_string())),
                 }
             }
@@ -204,13 +220,13 @@ impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
     }
 }
 
-pub type ActionParamsParser =
+pub(crate) type ActionParamsParser =
     fn(&[String]) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
-pub type ActionParamsDecoder =
+pub(crate) type ActionParamsDecoder =
     fn(serde_json::Value) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
-pub trait KeydoAction: Send + Sync + 'static {
+pub trait Action: Send + Sync + 'static {
     const ID: &'static str;
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
@@ -218,41 +234,25 @@ pub trait KeydoAction: Send + Sync + 'static {
     const SEARCHABLE: bool = true;
     type Params: ActionParams + Serialize + DeserializeOwned + Send + Sync + 'static;
     type Target: Send + Sync + 'static;
-
-    fn parse_args(argv: &[String]) -> anyhow::Result<Self::Params> {
-        Self::Params::parse(argv)
-    }
 }
 
+/// An action run by plugin `P`.
 pub struct PluginTarget<P: crate::plugin::Plugin>(std::marker::PhantomData<P>);
 
-impl<P: crate::plugin::Plugin> Default for PluginTarget<P> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<P: crate::plugin::Plugin> PluginTarget<P> {
-    pub const fn new() -> Self {
-        Self(std::marker::PhantomData)
-    }
-}
-
+/// An action run on a widget of type `W`, in the modes it is registered for.
 pub struct WidgetTarget<W: crate::tui::widget::Focusable>(std::marker::PhantomData<W>);
 
-impl<W: crate::tui::widget::Focusable> Default for WidgetTarget<W> {
-    fn default() -> Self {
-        Self::new()
-    }
+pub(crate) mod sealed {
+    /// Implemented by the three action targets only.
+    pub trait TargetSealed {}
 }
 
-impl<W: crate::tui::widget::Focusable> WidgetTarget<W> {
-    pub const fn new() -> Self {
-        Self(std::marker::PhantomData)
-    }
-}
+impl<P: Plugin> sealed::TargetSealed for PluginTarget<P> {}
+impl<W: Focusable> sealed::TargetSealed for WidgetTarget<W> {}
+impl<A: Attachment> sealed::TargetSealed for AttachmentTarget<A> {}
 
-pub trait PluginTargetOf {
+#[doc(hidden)]
+pub trait PluginTargetOf: sealed::TargetSealed {
     type Plugin: crate::plugin::Plugin;
 }
 
@@ -260,7 +260,8 @@ impl<P: crate::plugin::Plugin> PluginTargetOf for PluginTarget<P> {
     type Plugin = P;
 }
 
-pub trait WidgetTargetOf {
+#[doc(hidden)]
+pub trait WidgetTargetOf: sealed::TargetSealed {
     type Widget: crate::tui::widget::Focusable;
 }
 
@@ -268,38 +269,4 @@ impl<W: crate::tui::widget::Focusable> WidgetTargetOf for WidgetTarget<W> {
     type Widget = W;
 }
 
-pub trait WidgetActionIn<M: Mode>: KeydoAction {}
-
-#[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
-pub enum ActionDispatchError {
-    #[snafu(display("Dispatch override invalid for plugin action"))]
-    InvalidPluginOverride {
-        #[snafu(implicit)]
-        location: Location,
-    },
-
-    #[snafu(display("Missing default dispatch for widget action"))]
-    MissingDefaultDispatch {
-        #[snafu(implicit)]
-        location: Location,
-    },
-}
-
-// TODO: Inline this as its only unsed once and is not a general purpose function
-pub fn resolve_dispatch(
-    kind: &ActionKind,
-    registered_default: Option<WidgetDispatch>,
-    override_dispatch: Option<WidgetDispatch>,
-) -> Result<Option<WidgetDispatch>, ActionDispatchError> {
-    match kind {
-        ActionKind::Plugin { .. } => {
-            ensure!(override_dispatch.is_none(), InvalidPluginOverrideSnafu);
-            Ok(None)
-        }
-        ActionKind::Widget { .. } | ActionKind::Attachment { .. } => {
-            let default_dispatch = registered_default.context(MissingDefaultDispatchSnafu)?;
-            Ok(Some(override_dispatch.unwrap_or(default_dispatch)))
-        }
-    }
-}
+pub trait WidgetActionIn<M: Mode>: Action {}

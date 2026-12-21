@@ -1,8 +1,10 @@
 use snafu::Snafu;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum MultiplexerError {
     #[snafu(display("Multiplexer {name} must include {{script}} or {{script_sh}}"))]
+    #[non_exhaustive]
     MissingScriptPlaceholder { name: String },
 }
 

@@ -14,7 +14,8 @@
 
 8. Reorganize the window module and make sure things are in appropriate files
 
-9. CRITICAL: Decide if we need to remove the ExecutionContext trait and just have the ExecutionContext be a struct
+9. Closed: the `ExecutionContext` trait is gone; contexts are the `Ctx` and `CtxMut` structs, typed by
+   scope.
 
 10. Refactor module structure to eliminate module_inception patterns in:
     - `crates/keydo_core/src/tui/widget/editor/` (rename `editor.rs` to avoid `editor::editor` nesting)
@@ -39,11 +40,12 @@
 14. Closed: opening a file shows the buffer already holding it (`BufferStore::holding_file`, symlinks resolved, previews and partial loads skipped), so two windows on one file share one buffer and one server document. A jump within the file already shown moves its editor instead of reading the file afresh, which used to drop its unsaved edits
 
 15. Fold what every floating picker reimplements into `keydo_picker`:
-    - `spawn_float` -- "build a `kdc --action` command, add the server and origin window, run it in a pane" -- is written out in seven plugins, and `mount` -- "make the widget, focus it, subscribe to `PickerRefresh`" -- in three. Moving them touches five plugins, which is why it is its own change
+    - `spawn_float` -- "build a `kdc --action` command, add the server and origin window, run it in a pane" -- is written out in seven plugins. Moving it touches each of them, which is why it is its own change
     - The file preview reads from disk, so a modified open file previews stale text at the right line number. `keydo_lsp`, `keydo_file_search` and the git pickers all have it
     - `ColumnSpec::header` is never rendered. Every picker passes column headers and no picker shows them
 
-16. Whether an event reaches one window or every window is invisible in the typing -- `on::<E>()` reads the same for both and the handler signature is identical. Only `KeydoEvent::addressed_to` decides, and 31 of the 32 events in the tree take the `None` default. A plugin handler can tell at runtime, since an unaddressed event runs it once with no window; a widget cannot, because an unaddressed event is dispatched once per window and `ctx.window_id()` is its own window either way. `PickerRefresh` carries an empty payload, so every picker widget in every window wakes on any picker's refresh with nothing to filter on
+16. Closed: an event declares `type Scope = Global | InWindow`, so whether it reaches one window or
+    every window is in its type, and `dispatch_event_in` names the window.
 
 17. Closed: `keydo_core::test::runtime`, behind the `test-support` feature, gives plugins a runtime on keydo's own languages and theme rather than the user's (`GlobalRuntime::built_in`) and a `Stage`: one window over one buffer whose handlers, settles and draws run the way the runner runs them. `HoverPanel::settle` is the first call site driven through it
 
@@ -61,7 +63,7 @@
 
 24. Closed: the end-of-message settle loop (`ServerRunner::settle_written`) flushes buffer events after each pass, so an edit a settle makes is announced before the runner waits for the next message, and windows following it settle in the same loop
 
-25. A buffer stays open until `BufferStore::remove` removes it, and `Buffer::is_modified` says whether its text differs from what was last loaded or saved. `keydo_buffer_list` lists the open buffers, marks the modified ones, and opens, saves and closes them, refusing to close one with unsaved changes unless forced. The status line marks it with `[+]`, and `ModifiedChanged` fires when it gains or loses unsaved changes. What is left: nothing stops the server from exiting with unsaved changes
+25. A buffer stays open until `BufferStore::remove` removes it, and `Buffer::is_modified` says whether its text differs from what was last loaded or saved. `keydo_buffer_list` lists the open buffers, marks the modified ones, and opens, saves and closes them, refusing to close one with unsaved changes unless forced. The status line marks it with `[+]`, and `BufferModifiedChanged` fires when it gains or loses unsaved changes. What is left: nothing stops the server from exiting with unsaved changes
 
 26. Closed: each revision in a buffer's history keeps the selection of the window that made it, from before and after the edit, and undo and redo hand it back. The editor restores it when it is in that window and maps its own selection through the change otherwise, so a jump that builds a new editor no longer loses where undo puts the cursor
 

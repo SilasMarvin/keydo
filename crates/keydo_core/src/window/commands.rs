@@ -6,6 +6,7 @@ use crate::buffer::store::BufferHandle;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
+use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingRenderOnlyEntry;
 use crate::tui::widget::FocusEntry;
@@ -19,6 +20,7 @@ pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;
 
 /// Runtime-private queued mutation. Drained by
 /// [`Window::apply_window_ops`](crate::window::Window::apply_window_ops).
+#[doc(hidden)]
 pub enum WindowOp {
     AddDockedRenderOnly {
         widget_id: WidgetId,
@@ -49,7 +51,7 @@ pub enum WindowOp {
     },
     AttachFloating {
         attached: Attached,
-        widget: FloatingFocusEntry,
+        widget: FloatingEntry,
         z_index: u8,
     },
     Detach {
@@ -84,7 +86,6 @@ pub enum WindowOp {
     RegisterListener {
         event_type: std::any::TypeId,
         widget_id: WidgetId,
-        widget_type: std::any::TypeId,
         listener: Box<dyn RunnableEventListener>,
     },
     UnregisterListener {
@@ -100,7 +101,7 @@ pub enum WindowOp {
     },
     /// Imperative reach: run a closure against a widget addressed by id. The
     /// closure receives the widget's `&mut dyn Any` (downcast happens in the
-    /// typed `with_focus`/`with_render` wrappers). Deferred and write-only —
+    /// typed `reach` wrapper). Deferred and write-only —
     /// it cannot return a value. No-op if the target id no longer resolves.
     WithWidget {
         widget_id: WidgetId,

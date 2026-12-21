@@ -7,9 +7,11 @@ use snafu::Snafu;
 use snafu::location;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum FaccessError {
     #[snafu(display("Failed to read metadata for {path:?}"))]
+    #[non_exhaustive]
     Metadata {
         path: PathBuf,
         source: std::io::Error,
@@ -18,6 +20,7 @@ pub enum FaccessError {
     },
 
     #[snafu(display("Failed to set permissions for {path:?}"))]
+    #[non_exhaustive]
     SetPermissions {
         path: PathBuf,
         source: std::io::Error,

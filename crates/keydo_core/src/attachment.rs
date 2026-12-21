@@ -7,34 +7,41 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use crate::context::ExecutionContext;
-use crate::keymap::BindingScope;
+use crate::action::sealed::TargetSealed;
+use crate::context::CtxMut;
+use crate::context::InWindow;
+use crate::context::Of;
+use crate::context::Target;
 use crate::keymap::KeyScope;
+use crate::keymap::ScopeOf;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
+use crate::tui::widget::Focus;
 use crate::tui::widget::Focusable;
+use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
 
 /// State attached to a widget, whose bindings lie over the widget's while it is attached.
 ///
 /// Bind its keys with `bind::<Self>()`; its actions, registered with
-/// [`register_attachment_action!`], take `&mut self` and `&mut Self::Widget` together.
+/// [`register_action!`](crate::register_action), take `&mut self` and `&mut Self::Widget` together.
 pub trait Attachment: Send + Sync + 'static {
     /// Names its bindings where they are listed.
     const TITLE: &'static str;
     type Widget: Focusable;
 
-    /// Runs after its widget settles.
+    /// Runs after its widget settles, with its widget's scope.
     fn settle(
         &mut self,
         _widget: &mut Self::Widget,
-        _ctx: &mut dyn ExecutionContext,
+        _ctx: &mut CtxMut<'_, Of<Self::Widget>>,
     ) -> AttachmentFlow {
         AttachmentFlow::Keep
     }
 
     /// Runs once it is off its widget, however it came off, or once refused if it never went on.
-    fn detached(self, _ctx: &mut dyn ExecutionContext)
+    /// Its widget may already be gone, so this runs for the window.
+    fn detached(self, _ctx: &mut CtxMut<'_, InWindow>)
     where
         Self: Sized,
     {
@@ -43,6 +50,7 @@ pub trait Attachment: Send + Sync + 'static {
 
 /// Whether an attachment stays on its widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AttachmentFlow {
     Keep,
     Detach,
@@ -51,6 +59,7 @@ pub enum AttachmentFlow {
 /// How long an attachment stays on its widget. Every attachment also comes off when it detaches
 /// itself, is detached through its handle, or its widget goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Lifetime {
     /// While the widget stays in the mode it is in when attached. A mode pushed over that one
     /// quiets it until popped; setting any mode, that one included, ends it.
@@ -61,23 +70,45 @@ pub enum Lifetime {
     UntilDetached,
 }
 
-/// Result of an attachment action handler.
-pub type AttachmentActionResult = anyhow::Result<AttachmentFlow>;
-
 type AttachmentActionFn = Arc<
-    dyn Fn(
+    dyn for<'t> Fn(
             &mut dyn Any,
-            &mut dyn Focusable,
+            Target<'t, Focus>,
             &(dyn Any + Send + Sync),
-            &mut dyn ExecutionContext,
-        ) -> AttachmentActionResult
+        ) -> anyhow::Result<AttachmentFlow>
         + Send
         + Sync,
 >;
 
 /// An attachment action's handler with its types erased, given the attachment, then its widget.
+#[doc(hidden)]
 #[derive(Clone)]
-pub struct AttachmentActionHandler(pub AttachmentActionFn);
+pub struct AttachmentActionHandler(AttachmentActionFn);
+
+impl AttachmentActionHandler {
+    pub(crate) fn new(
+        handler: impl for<'t> Fn(
+            &mut dyn Any,
+            Target<'t, Focus>,
+            &(dyn Any + Send + Sync),
+        ) -> anyhow::Result<AttachmentFlow>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Arc::new(handler))
+    }
+
+    /// Runs the handler on `attachment` and its `widget`.
+    pub fn call(
+        &self,
+        attachment: &mut dyn Any,
+        widget: Target<'_, Focus>,
+        params: &(dyn Any + Send + Sync),
+    ) -> anyhow::Result<AttachmentFlow> {
+        (self.0)(attachment, widget, params)
+    }
+}
 
 impl std::fmt::Debug for AttachmentActionHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -136,7 +167,8 @@ impl<A: Attachment> std::fmt::Debug for AttachmentHandle<A> {
 /// The target of an action that runs on an attachment of type `A` and its widget.
 pub struct AttachmentTarget<A: Attachment>(PhantomData<A>);
 
-pub trait AttachmentTargetOf {
+#[doc(hidden)]
+pub trait AttachmentTargetOf: TargetSealed {
     type Attachment: Attachment;
 }
 
@@ -148,12 +180,8 @@ impl<A: Attachment> AttachmentTargetOf for AttachmentTarget<A> {
 pub(crate) trait AnyAttachment: Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
-    fn settle(
-        &mut self,
-        widget: &mut dyn Focusable,
-        ctx: &mut dyn ExecutionContext,
-    ) -> AttachmentFlow;
-    fn detached(self: Box<Self>, ctx: &mut dyn ExecutionContext);
+    fn settle(&mut self, widget: Target<'_, Focus>) -> AttachmentFlow;
+    fn detached(self: Box<Self>, ctx: &mut CtxMut<'_, InWindow>);
 }
 
 impl<A: Attachment> AnyAttachment for A {
@@ -165,24 +193,19 @@ impl<A: Attachment> AnyAttachment for A {
         self
     }
 
-    fn settle(
-        &mut self,
-        widget: &mut dyn Focusable,
-        ctx: &mut dyn ExecutionContext,
-    ) -> AttachmentFlow {
-        match widget.as_any_mut().downcast_mut::<A::Widget>() {
-            Some(widget) => Attachment::settle(self, widget, ctx),
-            None => {
-                tracing::error!(
-                    attachment = std::any::type_name::<A>(),
-                    "attached to a widget of another type"
-                );
-                AttachmentFlow::Detach
-            }
-        }
+    fn settle(&mut self, widget: Target<'_, Focus>) -> AttachmentFlow {
+        let settled =
+            widget.run::<A::Widget, _>(|widget, ctx| Attachment::settle(self, widget, ctx));
+        settled.unwrap_or_else(|| {
+            tracing::error!(
+                attachment = std::any::type_name::<A>(),
+                "attached to a widget of another type"
+            );
+            AttachmentFlow::Detach
+        })
     }
 
-    fn detached(self: Box<Self>, ctx: &mut dyn ExecutionContext) {
+    fn detached(self: Box<Self>, ctx: &mut CtxMut<'_, InWindow>) {
         Attachment::detached(*self, ctx);
     }
 }
@@ -191,8 +214,9 @@ impl<A: Attachment> AnyAttachment for A {
 pub(crate) enum Body {
     /// `None` while the state is out running one of its actions or its settle.
     State { scope: KeyScope, state: Option<Box<dyn AnyAttachment>> },
-    /// A floating widget, bound in its own mode.
-    Floating(FocusId),
+    /// A floating widget. One that takes keys is bound in its own mode; one that does not binds
+    /// nothing, and may be attached to another attached widget.
+    Floating { widget: WidgetId, keys: bool },
 }
 
 /// One attachment on a widget.
@@ -224,10 +248,16 @@ impl Attached {
         host: FocusId,
         mode: ModeId,
         lifetime: Lifetime,
-        widget: FocusId,
+        widget: WidgetId,
     ) -> Self {
-        let body = Body::Floating(widget);
+        // Whether it takes keys is set from its entry as it is mounted.
+        let body = Body::Floating { widget, keys: false };
         Self { id: AttachmentId::next(), host, lifetime, mode, depth: 0, joined: true, body }
+    }
+
+    /// Whether it binds keys over its host's.
+    pub(crate) fn takes_keys(&self) -> bool {
+        matches!(self.body, Body::State { .. } | Body::Floating { keys: true, .. })
     }
 
     /// Whether its host's modes still hold it; `modes` is `None` when the host is gone.
@@ -257,13 +287,13 @@ impl Attached {
             Body::State { scope: KeyScope::Attachment { attachment_type, .. }, .. } => {
                 Some(*attachment_type)
             }
-            Body::State { scope: KeyScope::Mode { .. }, .. } | Body::Floating(_) => None,
+            Body::State { scope: KeyScope::Mode { .. }, .. } | Body::Floating { .. } => None,
         }
     }
 
-    pub(crate) fn floating_widget(&self) -> Option<FocusId> {
+    pub(crate) fn floating_widget(&self) -> Option<WidgetId> {
         match self.body {
-            Body::Floating(widget) => Some(widget),
+            Body::Floating { widget, .. } => Some(widget),
             Body::State { .. } => None,
         }
     }
@@ -274,50 +304,4 @@ impl Attached {
             _ => None,
         }
     }
-}
-
-/// Registers an attachment action, whose handler takes the attachment and its widget.
-#[macro_export]
-macro_rules! register_attachment_action {
-    ($action:ty, $handler:path) => {
-        #[allow(non_upper_case_globals)]
-        const _: () = {
-            type __Attachment = <<$action as $crate::action::KeydoAction>::Target as $crate::attachment::AttachmentTargetOf>::Attachment;
-            type __Widget = <__Attachment as $crate::attachment::Attachment>::Widget;
-
-            $crate::action::__inventory::submit! {
-                $crate::action::WidgetActionRegistration {
-                    register: |builder: &mut $crate::action::ActionRegistryBuilder| {
-                        let handler = $crate::attachment::AttachmentActionHandler(::std::sync::Arc::new(
-                            |attachment: &mut dyn ::std::any::Any,
-                             widget: &mut dyn $crate::tui::widget::Focusable,
-                             payload: &(dyn ::std::any::Any + Send + Sync),
-                             ctx: &mut dyn $crate::context::ExecutionContext| {
-                                let Some(payload) = payload.downcast_ref::<<$action as $crate::action::KeydoAction>::Params>() else {
-                                    return Err($crate::action::__anyhow::anyhow!(
-                                        "Action payload type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
-                                    ));
-                                };
-                                let Some(attachment) = attachment.downcast_mut::<__Attachment>() else {
-                                    return Err($crate::action::__anyhow::anyhow!(
-                                        "Attachment type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
-                                    ));
-                                };
-                                let Some(widget) = widget.as_any_mut().downcast_mut::<__Widget>() else {
-                                    return Err($crate::action::__anyhow::anyhow!(
-                                        "Widget type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
-                                    ));
-                                };
-                                $handler(attachment, widget, payload, ctx)
-                            },
-                        ));
-                        builder.register_attachment_action::<$action>(handler)
-                    },
-                }
-            }
-        };
-    };
 }

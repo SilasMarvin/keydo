@@ -19,7 +19,7 @@ use ratatui::widgets::Widget;
 use ropey::Rope;
 use ropey::RopeSlice;
 
-use crate::syntax::Loader;
+use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 use crate::theme::Theme;
 use crate::tui::widget::document::highlight::highlight_lines;
@@ -85,12 +85,12 @@ impl<F: Fn(Option<&str>, &str) -> Option<Vec<Line<'static>>>> CodeHighlighter fo
 /// Highlights code in a language named as a fence names one, by its name or by what its
 /// injections match, with the editor's grammars and theme.
 pub struct FenceHighlighter<'a> {
-    loader: &'a Loader,
+    loader: &'a LanguageRegistry,
     theme: &'a Theme,
 }
 
 impl<'a> FenceHighlighter<'a> {
-    pub fn new(loader: &'a Loader, theme: &'a Theme) -> Self {
+    pub fn new(loader: &'a LanguageRegistry, theme: &'a Theme) -> Self {
         Self { loader, theme }
     }
 }

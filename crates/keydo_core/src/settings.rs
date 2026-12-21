@@ -4,12 +4,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::action::Action;
 use crate::action::ActionId;
-use crate::action::KeydoAction;
 use crate::config::GlobalConfig;
 
 /// An action that changes one part of the config for the session.
-pub trait SettingAction: KeydoAction {
+pub trait SettingAction: Action {
     /// Applies `params` to `config`, returning whether that changed it.
     fn apply(params: &Self::Params, config: &mut GlobalConfig) -> bool;
 }
@@ -26,7 +26,7 @@ impl SettingChange {
     pub fn new<A: SettingAction>(params: impl Into<A::Params>) -> Self {
         let params = params.into();
         Self {
-            action: ActionId::new(A::ID),
+            action: ActionId::of::<A>(),
             apply: Arc::new(move |config| A::apply(&params, config)),
         }
     }

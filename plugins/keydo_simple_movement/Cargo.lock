@@ -1215,6 +1215,7 @@ dependencies = [
 name = "keydo_simple_movement"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "clap",
  "keydo_core",
  "serde",

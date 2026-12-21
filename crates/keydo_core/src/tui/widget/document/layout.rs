@@ -4,8 +4,8 @@
 //! Every measurement of where a character sits, render's and every movement's, walks the same
 //! [`ViewLayout`], so a movement lands where the screen says it will.
 //!
-//! A [`LayoutContext`] carries the primary cursor, but not the rest of the selection, the theme,
-//! the mode or the viewport, so a layout changes only when stored state or the cursor does. A
+//! A [`DocumentView`] carries the primary cursor, but not the rest of the selection, the mode or
+//! the viewport, so a layout changes only when stored state or the cursor does. A
 //! movement is measured against the layout from before it moves; a line that follows the cursor
 //! moves under its new line on the next frame. Styles are named with [`ThemedStyle`] and resolved
 //! only when drawn.
@@ -15,20 +15,17 @@ use ropey::RopeSlice;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Tendril;
-use crate::buffer::BufferId;
-use crate::config::EditorConfig;
-use crate::extensions::Extensions;
+use crate::context::Ctx;
+use crate::context::Global;
 use crate::graphemes::Grapheme;
 use crate::graphemes::ensure_grapheme_boundary_prev;
 use crate::line_ending;
-use crate::mark::store::MarkStore;
 use crate::position::Position;
-use crate::syntax::Language;
-use crate::syntax::Syntax;
 use crate::theme::Theme;
 use crate::theme::ThemedStyle;
 use crate::tui::widget::document::LinePos;
 use crate::tui::widget::document::formatter::TextFormat;
+use crate::tui::widget::document::provider::DocumentView;
 use crate::tui::widget::document::text_annotation::InlineAnnotation;
 use crate::tui::widget::document::text_annotation::LineAnnotation;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
@@ -36,34 +33,26 @@ use crate::tui::widget::document::text_renderer::TextRenderer;
 
 /// A plugin-registered source of inline text and virtual lines.
 ///
-/// It runs on every frame and again for every movement that has to know where a character sits,
-/// so it has to be cheap and to answer the same way for the same state.
+/// It runs each time the document is laid out: after every handler, in every frame, and for
+/// every movement that has to know where a character sits. So it has to be cheap and to answer
+/// the same way for the same `doc`, `format` and config. See [`provider`](super::provider) for
+/// what it must not do.
 pub trait LayoutProvider: Send + Sync {
     /// A cheap early-out, so a provider with nothing to add costs one call.
-    fn enabled(&self, _cx: &LayoutContext) -> bool {
+    fn enabled(&self, _ctx: Ctx<'_, Global>, _doc: DocumentView<'_>) -> bool {
         true
     }
 
-    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink);
-}
-
-/// What a layout may depend on.
-pub struct LayoutContext<'a> {
-    pub buffer_id: BufferId,
-    pub text: RopeSlice<'a>,
-    pub language: Option<&'a Language>,
-    /// Queried in **byte** offsets; convert from char coords via the rope.
-    pub syntax: Option<&'a Syntax>,
-    pub marks: &'a MarkStore,
-    pub buffer_ext: &'a Extensions,
-    pub view_ext: &'a Extensions,
-    /// The primary cursor's char index.
-    pub cursor: usize,
-    /// How the host lays the text out: the width it has (the view's less its gutter, as the last
-    /// frame drew it), the tab width, and the soft-wrap settings. What a provider that lays out
-    /// text of its own has to match.
-    pub format: &'a TextFormat,
-    pub config: &'a EditorConfig,
+    /// `format` is how the host lays the text out: the width it has (the view's less its
+    /// gutter), the tab width and the soft-wrap settings, which text laid out by the provider
+    /// has to match.
+    fn layout(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        format: &TextFormat,
+        sink: &mut LayoutSink,
+    );
 }
 
 /// One virtual (non-document) display line.
@@ -145,10 +134,16 @@ impl GlobalLayoutRegistry {
         self.providers.write().push(provider);
     }
 
-    fn collect(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
+    fn collect(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        format: &TextFormat,
+        sink: &mut LayoutSink,
+    ) {
         for provider in self.providers.read().iter() {
-            if provider.enabled(cx) {
-                provider.layout(cx, sink);
+            if provider.enabled(ctx, doc) {
+                provider.layout(ctx, doc, format, sink);
             }
         }
     }
@@ -177,12 +172,13 @@ struct VirtBlock {
 impl ViewLayout {
     pub(super) fn collect(
         registry: &GlobalLayoutRegistry,
-        cx: &LayoutContext,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
         format: TextFormat,
     ) -> Self {
         let mut sink = LayoutSink::default();
-        registry.collect(cx, &mut sink);
-        Self::lower(sink, cx.text, format)
+        registry.collect(ctx, doc, &format, &mut sink);
+        Self::lower(sink, doc.text, format)
     }
 
     fn lower(sink: LayoutSink, doc: RopeSlice, format: TextFormat) -> Self {

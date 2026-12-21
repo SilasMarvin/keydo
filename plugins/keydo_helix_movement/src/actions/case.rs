@@ -13,7 +13,7 @@ editor_action!(
     "Editing",
     |editor, ctx| {
         editor.change_case(CaseTransform::Toggle, ctx.runtime());
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
 );
 
@@ -25,7 +25,7 @@ editor_action!(
     "Editing",
     |editor, ctx| {
         editor.change_case(CaseTransform::Upper, ctx.runtime());
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
 );
 
@@ -37,6 +37,6 @@ editor_action!(
     "Editing",
     |editor, ctx| {
         editor.change_case(CaseTransform::Lower, ctx.runtime());
-        exit_select_mode_if_active(ctx)?;
+        exit_select_mode_if_active(ctx);
     }
 );

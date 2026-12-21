@@ -3,33 +3,29 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use ahash::AHashMap;
-use crossterm::event::KeyCode;
-use crossterm::event::KeyEvent;
-use crossterm::event::KeyEventKind;
-use crossterm::event::KeyModifiers;
 use snafu::Snafu;
 use tracing::warn;
 
 use crate::Tendril;
+use crate::action::Action;
 use crate::action::ActionId;
-use crate::action::ActionInvocation;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
-use crate::action::WidgetDispatch;
+use crate::action::invocation::ActionInvocation;
+use crate::action::registry::WidgetDispatch;
+use crate::action::sealed::TargetSealed;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentTarget;
-use crate::context::ExecutionContextInner;
+use crate::context::CtxMut;
+use crate::context::InWindow;
 use crate::mode::Mode;
 use crate::mode::ModeId;
+use crate::term::KeyCode;
+use crate::term::KeyModifiers;
 use crate::tui::widget::Renderable;
 
-type DynamicActionHandler = Arc<
-    dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> Arc<dyn std::any::Any + Send + Sync>
-        + Send
-        + Sync,
->;
 type InlineActionHandler =
-    Arc<dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> anyhow::Result<()> + Send + Sync>;
+    Arc<dyn for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayerId(Tendril);
@@ -56,7 +52,7 @@ pub struct KeyChord {
     pub modifiers: KeyModifiers,
 }
 
-/// The inverse of [`parse_key_chord`]: `Ctrl+Alt+x`, `PageUp`, `g`.
+/// The inverse of parsing a chord: `Ctrl+Alt+x`, `PageUp`, `g`.
 impl std::fmt::Display for KeyChord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (modifier, name) in [
@@ -89,7 +85,6 @@ impl std::fmt::Display for KeyChord {
             KeyCode::Right => write!(f, "Right"),
             KeyCode::Up => write!(f, "Up"),
             KeyCode::Down => write!(f, "Down"),
-            code => write!(f, "{code:?}"),
         }
     }
 }
@@ -98,34 +93,6 @@ impl std::fmt::Display for KeyChord {
 pub enum KeySequenceToken {
     Chord(KeyChord),
     Leader,
-}
-
-impl KeyChord {
-    pub fn from_key_event(event: KeyEvent) -> Option<Self> {
-        match event.kind {
-            KeyEventKind::Press | KeyEventKind::Repeat => Some(Self::from(event)),
-            KeyEventKind::Release => None,
-        }
-    }
-}
-
-impl From<KeyEvent> for KeyChord {
-    fn from(event: KeyEvent) -> Self {
-        // Terminals report shifted characters both pre-shifted (e.g. 'W') and
-        // with the SHIFT modifier set. The char already encodes the shift, so
-        // drop the modifier to match parsed bindings ("W" parses with no
-        // modifiers; `parse_key_chord` rejects Shift+<char> outright).
-        let modifiers = match event.code {
-            KeyCode::Char(_) => event.modifiers - KeyModifiers::SHIFT,
-            _ => event.modifiers,
-        };
-        // Shift+Tab arrives as its own key, `BackTab`, which a binding cannot name; it is written
-        // "Shift+Tab" and parses as Tab with SHIFT, so it is matched as that.
-        if event.code == KeyCode::BackTab {
-            return Self { code: KeyCode::Tab, modifiers: modifiers | KeyModifiers::SHIFT };
-        }
-        Self { code: event.code, modifiers }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,14 +189,18 @@ impl From<&str> for KeySequence {
 }
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum ParseKeySequenceError {
     #[snafu(display("Invalid key chord: {token}"))]
+    #[non_exhaustive]
     InvalidChord { token: String },
 
     #[snafu(display("Invalid key: {token}"))]
+    #[non_exhaustive]
     InvalidKey { token: String },
 
     #[snafu(display("Invalid function key: {token}"))]
+    #[non_exhaustive]
     InvalidFunctionKey { token: String },
 }
 
@@ -402,10 +373,10 @@ fn format_key_code(code: &KeyCode) -> String {
         KeyCode::F(n) => format!("F{n}"),
         KeyCode::Char(' ') => "Space".to_string(),
         KeyCode::Char(ch) => ch.to_string(),
-        other => format!("{other:?}"),
     }
 }
 /// Which bindings are live together: a widget type's in one of its modes, or an attachment type's.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyScope {
     Mode { widget_type: TypeId, mode: ModeId },
@@ -422,37 +393,55 @@ impl KeyScope {
 }
 
 /// What `bind::<Self>()` binds in: a mode, through `register_mode!`, or an [`Attachment`].
-pub trait BindingScope: 'static {
+pub trait BindingScope: ScopeOf {}
+
+/// The scope behind a [`BindingScope`]; implemented by `register_mode!` and for attachments.
+#[doc(hidden)]
+pub trait ScopeOf: 'static {
     fn key_scope() -> KeyScope;
 }
 
-impl<A: Attachment> BindingScope for A {
+impl<A: Attachment> BindingScope for A {}
+
+impl<A: Attachment> ScopeOf for A {
     fn key_scope() -> KeyScope {
         KeyScope::Attachment { attachment_type: TypeId::of::<A>(), title: A::TITLE }
     }
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Binding {
     pub scope: KeyScope,
     pub sequence: KeySequence,
     pub invocation: BindingInvocation,
 }
 
+impl Binding {
+    #[doc(hidden)]
+    pub fn new(scope: KeyScope, sequence: KeySequence, invocation: BindingInvocation) -> Self {
+        Self { scope, sequence, invocation }
+    }
+}
+
 #[derive(Clone)]
 pub enum ParamsSource {
     Unit,
     Static(Arc<dyn std::any::Any + Send + Sync>),
-    Dynamic(DynamicActionHandler),
 }
 
 impl ParamsSource {
+    /// `Unit` for `()`, so every unit-params binding reads the same.
     pub fn static_value<T: Send + Sync + 'static>(value: T) -> Self {
+        if TypeId::of::<T>() == TypeId::of::<()>() {
+            return Self::Unit;
+        }
         Self::Static(Arc::new(value))
     }
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum BindingInvocation {
     Action(ActionInvocation),
     Inline(InlineActionHandler),
@@ -474,33 +463,29 @@ impl std::fmt::Debug for ParamsSource {
         match self {
             Self::Unit => f.write_str("ParamsSource::Unit"),
             Self::Static(_) => f.write_str("ParamsSource::Static(..)"),
-            Self::Dynamic(_) => f.write_str("ParamsSource::Dynamic(..)"),
         }
     }
 }
 
 impl ParamsSource {
-    pub fn evaluate<'a>(
-        &self,
-        ctx: &mut ExecutionContextInner<'a>,
-    ) -> Arc<dyn std::any::Any + Send + Sync> {
+    pub fn evaluate(&self) -> Arc<dyn std::any::Any + Send + Sync> {
         match self {
             Self::Unit => Arc::new(()),
-            Self::Static(payload) => Arc::clone(payload),
-            Self::Dynamic(f) => f(ctx),
+            Self::Static(params) => Arc::clone(params),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct KeymapLayer {
-    pub id: LayerId,
-    pub priority: i32,
+    pub(crate) id: LayerId,
+    pub(crate) priority: i32,
     pub(crate) ordinal: u64,
-    pub bindings: Vec<Binding>,
+    pub(crate) bindings: Vec<Binding>,
 }
 
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum KeymapMatch<'a> {
     NoMatch,
     Prefix,
@@ -587,59 +572,32 @@ pub struct KeyBindingBuilder<'a, M: BindingScope> {
 }
 
 impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
+    /// Binds `A` with its default params.
     pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
     where
-        A::Target: PushBinding<M, A>,
-        A: crate::action::KeydoAction<Params = ()>,
+        A: Action,
+        A::Params: Default,
+        A::Target: BindsIn<M, A>,
     {
-        KeyBindingActionBuilder { layer: self.layer, _marker: std::marker::PhantomData }
+        self.action_with::<A>(A::Params::default())
     }
 
-    pub fn action_with_payload<A, P>(
-        self,
-        payload: P,
-    ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
+    /// Binds `A` with `params`.
+    pub fn action_with<A>(self, params: impl Into<A::Params>) -> KeyBindingActionBuilder<'a, M, A>
     where
-        A: crate::action::KeydoAction,
-        A::Params: Send + Sync + 'static,
-        A::Target: PushBindingWithPayload<M, A>,
-        P: Into<A::Params>,
+        A: Action,
+        A::Target: BindsIn<M, A>,
     {
-        KeyBindingActionBuilderWithPayload {
+        KeyBindingActionBuilder {
             layer: self.layer,
-            payload: ParamsSource::Static(Arc::new(payload.into())),
-            _marker: std::marker::PhantomData,
-        }
-    }
-
-    pub fn action_with_dynamic_payload<A, F, P>(
-        self,
-        f: F,
-    ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
-    where
-        A: crate::action::KeydoAction,
-        A::Params: Send + Sync + 'static,
-        A::Target: PushBindingWithPayload<M, A>,
-        F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> P + Send + Sync + 'static,
-        P: Into<A::Params>,
-    {
-        let payload = ParamsSource::Dynamic(Arc::new(move |ctx| {
-            Arc::new(f(ctx).into()) as Arc<dyn std::any::Any + Send + Sync>
-        }));
-
-        KeyBindingActionBuilderWithPayload {
-            layer: self.layer,
-            payload,
+            params: ParamsSource::static_value(params.into()),
             _marker: std::marker::PhantomData,
         }
     }
 
     pub fn func<F>(self, f: F) -> KeyBindingFnBuilder<'a, M>
     where
-        F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> anyhow::Result<()>
-            + Send
-            + Sync
-            + 'static,
+        F: for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync + 'static,
     {
         KeyBindingFnBuilder {
             layer: self.layer,
@@ -649,28 +607,30 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
     }
 }
 
-pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: crate::action::KeydoAction<Params = ()>>
-{
+pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: Action> {
     layer: &'a mut KeymapLayer,
+    params: ParamsSource,
     _marker: std::marker::PhantomData<(M, A)>,
 }
 
 impl<'a, M, A> KeyBindingActionBuilder<'a, M, A>
 where
     M: BindingScope,
-    A::Target: PushBinding<M, A>,
-    A: crate::action::KeydoAction<Params = ()>,
+    A: Action,
+    A::Target: BindsIn<M, A>,
 {
     pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
-        <A::Target as PushBinding<M, A>>::push(self.layer, sequence.into());
+        self.layer.bindings.push(Binding {
+            scope: M::key_scope(),
+            sequence: sequence.into(),
+            invocation: BindingInvocation::Action(ActionInvocation::new(
+                ActionId::of::<A>(),
+                self.params,
+                Some(WidgetDispatch::Focused),
+            )),
+        });
         self.layer
     }
-}
-
-pub struct KeyBindingActionBuilderWithPayload<'a, M: BindingScope, A: crate::action::KeydoAction> {
-    layer: &'a mut KeymapLayer,
-    payload: ParamsSource,
-    _marker: std::marker::PhantomData<(M, A)>,
 }
 
 pub struct KeyBindingFnBuilder<'a, M: BindingScope> {
@@ -690,122 +650,50 @@ impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
     }
 }
 
-impl<'a, M, A> KeyBindingActionBuilderWithPayload<'a, M, A>
-where
-    M: BindingScope,
-    A: crate::action::KeydoAction,
-    A::Params: Send + Sync + 'static,
-    A::Target: PushBindingWithPayload<M, A>,
-{
-    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
-        <A::Target as PushBindingWithPayload<M, A>>::push(
-            self.layer,
-            sequence.into(),
-            self.payload,
-        );
-        self.layer
-    }
-}
+/// An action target whose actions can be bound in scope `M`: a plugin action anywhere, a widget
+/// action in a mode it is registered in, an attachment action on its attachment.
+pub trait BindsIn<M: BindingScope, A: Action>: TargetSealed {}
 
-pub trait PushBinding<M: BindingScope, A: crate::action::KeydoAction<Params = ()>> {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence);
-}
-
-pub trait PushBindingWithPayload<M: BindingScope, A: crate::action::KeydoAction> {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource);
-}
-
-impl<M, A, P> PushBinding<M, A> for PluginTarget<P>
+impl<M, A, P> BindsIn<M, A> for PluginTarget<P>
 where
     M: BindingScope,
     P: crate::plugin::Plugin,
-    A: crate::action::KeydoAction<Params = (), Target = PluginTarget<P>>,
+    A: Action<Target = PluginTarget<P>>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
-    }
 }
 
-impl<M, A, P> PushBindingWithPayload<M, A> for PluginTarget<P>
-where
-    M: BindingScope,
-    P: crate::plugin::Plugin,
-    A: crate::action::KeydoAction<Target = PluginTarget<P>>,
-{
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
-                params,
-                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
-                                                          * target focus */
-            }),
-        });
-    }
-}
-
-impl<M, A> PushBinding<M, A> for crate::action::WidgetTarget<M::Widget>
+impl<M, A> BindsIn<M, A> for crate::action::WidgetTarget<M::Widget>
 where
     M: Mode + BindingScope,
-    A: crate::action::KeydoAction<Params = (), Target = crate::action::WidgetTarget<M::Widget>>
-        + WidgetActionIn<M>,
+    A: Action<Target = crate::action::WidgetTarget<M::Widget>> + WidgetActionIn<M>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
-    }
 }
 
-impl<M, A> PushBindingWithPayload<M, A> for crate::action::WidgetTarget<M::Widget>
-where
-    M: Mode + BindingScope,
-    A: crate::action::KeydoAction<Target = crate::action::WidgetTarget<M::Widget>>
-        + WidgetActionIn<M>,
-{
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
-                params,
-                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
-                                                          * target focus */
-            }),
-        });
-    }
-}
-
-impl<T, A> PushBinding<T, A> for AttachmentTarget<T>
+impl<T, A> BindsIn<T, A> for AttachmentTarget<T>
 where
     T: Attachment,
-    A: crate::action::KeydoAction<Params = (), Target = AttachmentTarget<T>>,
+    A: Action<Target = AttachmentTarget<T>>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<T, A>>::push(layer, sequence, ParamsSource::Unit);
-    }
-}
-
-impl<T, A> PushBindingWithPayload<T, A> for AttachmentTarget<T>
-where
-    T: Attachment,
-    A: crate::action::KeydoAction<Target = AttachmentTarget<T>>,
-{
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: T::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
-                params,
-                dispatch: Some(WidgetDispatch::Focused),
-            }),
-        });
-    }
 }
 
 impl KeymapLayer {
+    pub fn id(&self) -> &LayerId {
+        &self.id
+    }
+
+    pub fn priority(&self) -> i32 {
+        self.priority
+    }
+
+    pub fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    #[doc(hidden)]
+    pub fn push_binding(&mut self, binding: Binding) {
+        self.bindings.push(binding);
+    }
+
     pub fn bind<M: BindingScope>(&mut self) -> KeyBindingBuilder<'_, M> {
         KeyBindingBuilder { layer: self, _marker: std::marker::PhantomData }
     }
@@ -856,13 +744,13 @@ impl KeymapTrie {
 
     /// Retargets every focused-widget action bound here at `target`. Inline bindings are
     /// left alone.
-    pub fn pin_to(&mut self, target: WidgetDispatch) {
+    pub(crate) fn pin_to(&mut self, target: WidgetDispatch) {
         let mut stack = vec![&mut self.root];
         while let Some(node) = stack.pop() {
             if let Some(BindingInvocation::Action(invocation)) = &mut node.invocation
-                && matches!(invocation.dispatch, Some(WidgetDispatch::Focused))
+                && matches!(invocation.dispatch(), Some(WidgetDispatch::Focused))
             {
-                invocation.dispatch = Some(target);
+                invocation.set_dispatch(Some(target));
             }
             stack.extend(node.children.values_mut());
         }
@@ -884,7 +772,7 @@ impl KeymapTrie {
         flat
     }
 
-    pub fn r#match<'a>(&'a self, prefix: &[KeyChord]) -> KeymapMatch<'a> {
+    pub fn match_keys<'a>(&'a self, prefix: &[KeyChord]) -> KeymapMatch<'a> {
         let mut node = &self.root;
         for chord in prefix {
             let Some(next) = node.children.get(chord) else {
@@ -906,6 +794,7 @@ impl KeymapTrie {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::widget::WidgetId;
     use crate::window::FocusId;
 
     fn chords(keys: &str) -> Vec<KeyChord> {
@@ -915,11 +804,11 @@ mod tests {
     }
 
     fn action(id: &'static str) -> BindingInvocation {
-        BindingInvocation::Action(ActionInvocation {
-            action: ActionId::new(id),
-            params: ParamsSource::Unit,
-            dispatch: Some(WidgetDispatch::Focused),
-        })
+        BindingInvocation::Action(ActionInvocation::new(
+            ActionId::new(id),
+            ParamsSource::Unit,
+            Some(WidgetDispatch::Focused),
+        ))
     }
 
     fn trie_of(bindings: &[(&str, &'static str)]) -> KeymapTrie {
@@ -932,13 +821,13 @@ mod tests {
 
     /// The action `keys` fires in `trie`, and whether it waits to see if a longer one follows.
     fn fires(trie: &KeymapTrie, keys: &str) -> Option<(&'static str, bool)> {
-        let (invocation, waits) = match trie.r#match(&chords(keys)) {
+        let (invocation, waits) = match trie.match_keys(&chords(keys)) {
             KeymapMatch::Exact { invocation } => (invocation, false),
             KeymapMatch::ExactAndPrefix { invocation } => (invocation, true),
             _ => return None,
         };
         let BindingInvocation::Action(invocation) = invocation else { return None };
-        Some((invocation.action.as_str(), waits))
+        Some((invocation.action().as_str(), waits))
     }
 
     #[test]
@@ -969,17 +858,24 @@ mod tests {
     }
 
     #[test]
+    fn unit_params_bind_as_unit() {
+        assert!(matches!(ParamsSource::static_value(()), ParamsSource::Unit));
+        assert!(matches!(ParamsSource::static_value(3u16), ParamsSource::Static(_)));
+    }
+
+    #[test]
     fn pinning_aims_every_widget_action_at_one_widget() {
         let mut trie = trie_of(&[("j", "a"), ("gg", "b")]);
-        trie.pin_to(WidgetDispatch::Widget(FocusId::new(42)));
+        trie.pin_to(WidgetDispatch::Widget(FocusId::new(WidgetId::from_raw(42))));
 
+        let pinned = FocusId::new(WidgetId::from_raw(42));
         for (_, invocation) in trie.flatten() {
             let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
             assert!(
-                matches!(invocation.dispatch, Some(WidgetDispatch::Widget(id)) if id == FocusId::new(42)),
+                matches!(invocation.dispatch(), Some(WidgetDispatch::Widget(id)) if id == pinned),
                 "{:?} still targets {:?}",
-                invocation.action,
-                invocation.dispatch
+                invocation.action(),
+                invocation.dispatch()
             );
         }
     }
@@ -1005,8 +901,12 @@ mod tests {
     #[test]
     fn shift_tab_from_the_terminal_matches_a_shift_tab_binding() {
         // Terminals send BackTab, some with SHIFT set and some without.
-        for modifiers in [KeyModifiers::SHIFT, KeyModifiers::NONE] {
-            let pressed = KeyChord::from(KeyEvent::new(KeyCode::BackTab, modifiers));
+        for modifiers in
+            [crossterm::event::KeyModifiers::SHIFT, crossterm::event::KeyModifiers::NONE]
+        {
+            let event =
+                crossterm::event::KeyEvent::new(crossterm::event::KeyCode::BackTab, modifiers);
+            let pressed = KeyChord::from_crossterm(&event).expect("a press");
             assert_eq!(pressed, parse_key_chord("Shift+Tab").expect("chord parses"));
         }
     }

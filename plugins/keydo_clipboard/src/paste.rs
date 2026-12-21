@@ -1,19 +1,19 @@
 use keydo_core::Tendril;
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::get_line_ending_of_str;
 use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::line_ending::rope_end_without_line_ending;
-use keydo_core::register_widget_action_in;
+use keydo_core::register_action;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::Transaction;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 use ropey::Rope;
 use ropey::RopeSlice;
@@ -49,7 +49,7 @@ macro_rules! paste_action {
     ($action:ident, $id:literal, $title:literal, $desc:literal, $source:expr, $placement:expr) => {
         pub struct $action;
 
-        impl KeydoAction for $action {
+        impl Action for $action {
             const ID: &'static str = $id;
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
@@ -61,15 +61,14 @@ macro_rules! paste_action {
         const _: () = {
             fn handler(
                 editor: &mut Editor,
-                _widget_id: WidgetId,
                 _payload: &(),
-                ctx: &mut dyn ExecutionContext,
-            ) -> WidgetActionResult<Editor> {
+                ctx: &mut CtxMut<'_, Of<Editor>>,
+            ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
                 paste_from(editor, ctx, $source, $placement);
-                Ok(WidgetActionOutcome::Done)
+                Ok(WidgetActionOutcome::done())
             }
 
-    register_widget_action_in!($action, *, handler);
+    register_action!($action, in *, handler);
         };
     };
 }
@@ -157,7 +156,7 @@ paste_action!(
 
 fn paste_from(
     editor: &mut Editor,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
     source: PasteSource,
     placement: PastePlacement,
 ) {
@@ -167,13 +166,15 @@ fn paste_from(
     }
 }
 
-fn paste_register(editor: &mut Editor, ctx: &mut dyn ExecutionContext, placement: PastePlacement) {
-    let Some((values, linewise)) = ctx
-        .globals()
-        .read()
-        .get::<YankRegister>()
-        .map(|register| (register.values().to_vec(), register.is_linewise()))
-    else {
+fn paste_register(
+    editor: &mut Editor,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+    placement: PastePlacement,
+) {
+    let Some((values, linewise)) = ctx.read_global_extensions().and_then(|globals| {
+        let register = globals.get::<YankRegister>()?;
+        Some((register.values().to_vec(), register.is_linewise()))
+    }) else {
         return;
     };
 
@@ -187,27 +188,29 @@ fn paste_register(editor: &mut Editor, ctx: &mut dyn ExecutionContext, placement
 /// bounded by `READ_TIMEOUT` so a wedged selection owner cannot hold the loop.
 fn paste_system(
     editor: &mut Editor,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
     target: ClipboardTarget,
     placement: PastePlacement,
 ) {
     let text = match provider().read(target) {
         Ok(text) => {
             // Keeps the fallback current for the next read that cannot reach the system.
-            ctx.globals().write().get_or_default::<ClipboardCache>().set(target, text.clone());
+            if let Some(mut globals) = ctx.write_global_extensions() {
+                globals.get_or_default::<ClipboardCache>().set(target, text.clone());
+            }
             text
         }
         Err(ClipboardError::ReadingNotSupported { provider }) => {
             // The normal state of every SSH session, not a failure worth surfacing.
             tracing::debug!(%provider, "Clipboard provider cannot read; using the local cache");
-            cached(ctx, target)
+            cached(ctx.read_only(), target)
         }
         Err(err) => {
             tracing::error!(
                 provider = %provider().name(),
                 "Failed to read the clipboard, using the local cache: {err}"
             );
-            cached(ctx, target)
+            cached(ctx.read_only(), target)
         }
     };
 
@@ -220,11 +223,9 @@ fn paste_system(
 }
 
 /// What keydo last put on `target`, for the providers that cannot read it back.
-fn cached(ctx: &dyn ExecutionContext, target: ClipboardTarget) -> String {
-    ctx.globals()
-        .read()
-        .get::<ClipboardCache>()
-        .map(|cache| cache.get(target).to_string())
+fn cached(ctx: Ctx<'_, Of<Editor>>, target: ClipboardTarget) -> String {
+    ctx.read_global_extensions()
+        .and_then(|globals| Some(globals.get::<ClipboardCache>()?.get(target).to_string()))
         .unwrap_or_default()
 }
 
@@ -236,14 +237,14 @@ fn paste(
     runtime: &GlobalRuntime,
 ) {
     let transaction = {
-        let buffer = editor.document.buffer.read();
+        let buffer = editor.document().buffer().read();
         plan(
-            &buffer.rope,
-            editor.document.selection(),
+            buffer.rope(),
+            editor.document().selection(),
             values,
             linewise,
             placement,
-            buffer.line_ending,
+            buffer.line_ending(),
         )
     };
 

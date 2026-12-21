@@ -14,7 +14,7 @@ editor_action!(
     "Extend Character Left",
     "Extend the selection left by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_left(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_char_left(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -23,7 +23,7 @@ editor_action!(
     "Extend Character Right",
     "Extend the selection right by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_right(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_char_right(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -32,7 +32,13 @@ editor_action!(
     "Extend Line Up",
     "Extend the selection up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_line_up(
+        count(ctx.read_only()),
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -41,7 +47,13 @@ editor_action!(
     "Extend Line Down",
     "Extend the selection down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_line_down(
+        count(ctx.read_only()),
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -50,7 +62,13 @@ editor_action!(
     "Extend Visual Line Up",
     "Extend the selection up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_visual_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_visual_line_up(
+        count(ctx.read_only()),
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -59,7 +77,13 @@ editor_action!(
     "Extend Visual Line Down",
     "Extend the selection down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_visual_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_visual_line_down(
+        count(ctx.read_only()),
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -68,7 +92,7 @@ editor_action!(
     "Extend Next Word Start",
     "Extend the selection to the start of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_start(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -77,7 +101,7 @@ editor_action!(
     "Extend Previous Word Start",
     "Extend the selection back to the start of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_start(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -86,7 +110,7 @@ editor_action!(
     "Extend Next Word End",
     "Extend the selection to the end of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_end(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -95,7 +119,7 @@ editor_action!(
     "Extend Previous Word End",
     "Extend the selection back to the end of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_end(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -104,7 +128,7 @@ editor_action!(
     "Extend Next Long Word Start",
     "Extend the selection to the start of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_start(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_long_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -113,7 +137,7 @@ editor_action!(
     "Extend Previous Long Word Start",
     "Extend the selection back to the start of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_start(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_long_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -122,7 +146,7 @@ editor_action!(
     "Extend Next Long Word End",
     "Extend the selection to the end of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_end(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_long_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -131,7 +155,7 @@ editor_action!(
     "Extend Previous Long Word End",
     "Extend the selection back to the end of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_end(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_long_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -140,7 +164,7 @@ editor_action!(
     "Extend Next Paragraph",
     "Extend the selection to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| editor.move_next_paragraph(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_next_paragraph(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -149,7 +173,7 @@ editor_action!(
     "Extend Previous Paragraph",
     "Extend the selection back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| editor.move_prev_paragraph(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_prev_paragraph(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
@@ -186,8 +210,8 @@ editor_action!(
     "Extend the selection to the beginning of the file, or to line <count>.",
     "Movement",
     |editor, ctx| {
-        let count = ctx.current_window().and_then(|window| window.pending_keys().count);
-        keydo_jump_list::jump(ctx, editor, |editor| match count {
+        let count = ctx.pending_keys().count;
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| match count {
             Some(line) => editor.goto_line(line.get(), Movement::Extend),
             None => editor.goto_file_start(Movement::Extend),
         })
@@ -201,7 +225,9 @@ editor_action!(
     "Extend the selection to the last line of the file.",
     "Movement",
     |editor, ctx| {
-        keydo_jump_list::jump(ctx, editor, |editor| editor.goto_last_line(Movement::Extend))
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
+            editor.goto_last_line(Movement::Extend)
+        })
     }
 );
 
@@ -212,8 +238,8 @@ editor_action!(
     "Extend the selection to line <count>, or to the last line without a count.",
     "Movement",
     |editor, ctx| {
-        let count = ctx.current_window().and_then(|window| window.pending_keys().count);
-        keydo_jump_list::jump(ctx, editor, |editor| match count {
+        let count = ctx.pending_keys().count;
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| match count {
             Some(line) => editor.goto_line(line.get(), Movement::Extend),
             None => editor.goto_last_line(Movement::Extend),
         })
@@ -226,7 +252,7 @@ editor_action!(
     "Extend to Column",
     "Extend the selection to column <count> on its line.",
     "Movement",
-    |editor, ctx| editor.goto_column(count(ctx) as usize, Movement::Extend)
+    |editor, ctx| editor.goto_column(count(ctx.read_only()) as usize, Movement::Extend)
 );
 
 editor_action!(
@@ -235,7 +261,12 @@ editor_action!(
     "Extend Half Page Up",
     "Extend the selection up by half of the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_half_page_up(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_half_page_up(
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -244,7 +275,12 @@ editor_action!(
     "Extend Half Page Down",
     "Extend the selection down by half of the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_half_page_down(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_half_page_down(
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -253,7 +289,7 @@ editor_action!(
     "Extend Page Up",
     "Extend the selection up by the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_page_up(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_page_up(Movement::Extend, area, mode, ctx.in_window())
 );
 
 editor_action!(
@@ -262,7 +298,7 @@ editor_action!(
     "Extend Page Down",
     "Extend the selection down by the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_page_down(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.move_page_down(Movement::Extend, area, mode, ctx.in_window())
 );
 
 editor_action!(
@@ -271,7 +307,13 @@ editor_action!(
     "Extend to Window Top",
     "Extend the selection to the top of the viewport.",
     "Movement",
-    |editor, ctx| editor.goto_window(ViewAlign::Top, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.goto_window(
+        ViewAlign::Top,
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -280,7 +322,13 @@ editor_action!(
     "Extend to Window Center",
     "Extend the selection to the middle of the viewport.",
     "Movement",
-    |editor, ctx| editor.goto_window(ViewAlign::Center, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.goto_window(
+        ViewAlign::Center,
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -289,7 +337,13 @@ editor_action!(
     "Extend to Window Bottom",
     "Extend the selection to the bottom of the viewport.",
     "Movement",
-    |editor, ctx| editor.goto_window(ViewAlign::Bottom, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.goto_window(
+        ViewAlign::Bottom,
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );
 
 editor_action!(
@@ -307,11 +361,13 @@ editor_action!(
     "Extend Scroll Up",
     "Scroll the view up one line, extending the selection if the cursor is pulled along.",
     "View",
-    |editor, ctx| editor.scroll_view(
+    |editor, ctx, area, mode| editor.scroll_view(
         1,
         Direction::Backward,
         Movement::Extend,
-        &ctx.config().editor
+        area,
+        mode,
+        ctx.in_window()
     )
 );
 
@@ -321,5 +377,12 @@ editor_action!(
     "Extend Scroll Down",
     "Scroll the view down one line, extending the selection if the cursor is pulled along.",
     "View",
-    |editor, ctx| editor.scroll_view(1, Direction::Forward, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, area, mode| editor.scroll_view(
+        1,
+        Direction::Forward,
+        Movement::Extend,
+        area,
+        mode,
+        ctx.in_window()
+    )
 );

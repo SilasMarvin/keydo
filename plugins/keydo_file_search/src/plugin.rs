@@ -1,18 +1,17 @@
 use std::path::PathBuf;
 
 use ignore::WalkBuilder;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
@@ -39,31 +38,23 @@ impl FileSearchPlugin {
         Self
     }
 
-    pub fn open(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_file_search.show");
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
+        Ok(())
     }
 
-    pub fn show(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let dispatch = ctx.dispatch().clone();
-        let root = ctx.workspace().active_root().clone();
+        let root = ctx.active_root().to_path_buf();
 
         let preview = FilePreviewWidget::new(
             Box::new(|item: &FileSearchItem| FileTarget::new(item.path().clone(), None)),
-            &*ctx,
+            ctx.read_only(),
         );
         let config = PickerConfig {
             title: "Files".into(),
@@ -84,33 +75,26 @@ impl FileSearchPlugin {
             PickerWidget::new(config, None, None, dispatch.clone());
         spawn_file_walker(root, injector);
 
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let widget_handle = window.set_main_focus::<FileSearchPickerMode>(widget);
-        window.set_focus(widget_handle)?;
-
-        // TODO: Remove the need to add this here -- the picker should handle this kind of thing
-        window
-            .on::<PickerRefresh>()
-            .target_focus(widget_handle)
-            .call(FileSearchPickerWidget::on_refresh);
-
-        Ok(PluginActionOutcome::Done)
+        widget.open::<FileSearchPickerMode>(ctx);
+        Ok(())
     }
 }
 
 impl Plugin for FileSearchPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    type Requires = (CoreActionsPlugin,);
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_file_search.defaults"), 10);
         layer
             .bind::<FileSearchPickerMode>()
-            .action_with_payload::<OpenFileSearchSelection, _>(OpenFileSearchSelectionArgs {
+            .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {
                 target: crate::widget::FileSearchOpenTarget::Current,
             })
             .keys("Enter");
         layer
             .bind::<FileSearchPickerMode>()
-            .action_with_payload::<OpenFileSearchSelection, _>(OpenFileSearchSelectionArgs {
+            .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {
                 target: crate::widget::FileSearchOpenTarget::NewPane,
             })
             .keys("Ctrl+v");

@@ -1,21 +1,19 @@
-use keydo_core::action::KeydoAction;
-use keydo_core::action::PluginActionOutcome;
-use keydo_core::action::PluginActionResult;
-use keydo_core::buffer::events::ClosedBuffer;
-use keydo_core::buffer::events::ModifiedChanged;
-use keydo_core::buffer::events::OpenedBuffer;
-use keydo_core::buffer::events::RetargetedBuffer;
+use keydo_core::action::Action;
+use keydo_core::buffer::events::BufferClosed;
+use keydo_core::buffer::events::BufferModifiedChanged;
+use keydo_core::buffer::events::BufferOpened;
+use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
+use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::buffer::BufferPreviewWidget;
 use keydo_picker::preview::buffer::BufferTarget;
@@ -44,17 +42,17 @@ impl BufferListPlugin {
         Self
     }
 
-    pub fn open(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg(ShowBufferList::ID);
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
-        Ok(PluginActionOutcome::Done)
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
+        Ok(())
     }
 
-    pub fn show(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let preview = BufferPreviewWidget::new(Box::new(|item: &BufferListItem| {
             BufferTarget::new(item.buffer_id, None)
         }));
@@ -72,45 +70,40 @@ impl BufferListPlugin {
 
         let (mut widget, _injector): (BufferListPicker, _) =
             PickerWidget::new(config, None, None, ctx.dispatch().clone());
-        widget.replace_items(open_buffers(&*ctx), |item| item.buffer_id);
+        widget.replace_items(open_buffers(ctx.read_only()), |item| item.buffer_id);
 
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let handle = window.set_main_focus::<BufferListMode>(widget);
-        window.set_focus(handle)?;
-        window.on::<PickerRefresh>().target_focus(handle).call(BufferListPicker::on_refresh);
-        window.on::<OpenedBuffer>().target_focus(handle).call(relist);
-        window.on::<ClosedBuffer>().target_focus(handle).call(relist);
-        window.on::<ModifiedChanged>().target_focus(handle).call(relist);
-        window.on::<RetargetedBuffer>().target_focus(handle).call(relist);
-        Ok(PluginActionOutcome::Done)
+        let handle = widget.open::<BufferListMode>(ctx);
+        ctx.on::<BufferOpened>().target(handle).call(relist);
+        ctx.on::<BufferClosed>().target(handle).call(relist);
+        ctx.on::<BufferModifiedChanged>().target(handle).call(relist);
+        ctx.on::<BufferRetargeted>().target(handle).call(relist);
+        Ok(())
     }
 }
 
 impl Plugin for BufferListPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    type Requires = (CoreActionsPlugin,);
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_buffer_list.defaults"), 10);
         let open = |target| OpenBufferListSelectionArgs { target };
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<OpenBufferListSelection, _>(open(BufferListOpenTarget::Current))
+            .action_with::<OpenBufferListSelection>(open(BufferListOpenTarget::Current))
             .keys("Enter");
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<OpenBufferListSelection, _>(open(BufferListOpenTarget::NewPane))
+            .action_with::<OpenBufferListSelection>(open(BufferListOpenTarget::NewPane))
             .keys("Ctrl+v");
         layer.bind::<BufferListMode>().action::<SaveBufferListSelection>().keys("Ctrl+s");
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<CloseBufferListSelection, _>(CloseBufferListSelectionArgs {
-                force: false,
-            })
+            .action_with::<CloseBufferListSelection>(CloseBufferListSelectionArgs { force: false })
             .keys("Ctrl+d");
         layer
             .bind::<BufferListMode>()
-            .action_with_payload::<CloseBufferListSelection, _>(CloseBufferListSelectionArgs {
-                force: true,
-            })
+            .action_with::<CloseBufferListSelection>(CloseBufferListSelectionArgs { force: true })
             .keys("Alt+d");
         layer.bind::<BufferListMode>().action::<NextBufferListMatch>().keys("Down");
         layer.bind::<BufferListMode>().action::<PrevBufferListMatch>().keys("Up");

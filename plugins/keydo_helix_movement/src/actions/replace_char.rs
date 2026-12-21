@@ -8,15 +8,14 @@
 //! length-preserving so the selection stays where it was (no `Extend*`
 //! variant needed). The plugin's select-mode keymap binds the same action.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
+use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
-use keydo_core::plugin::deps::crossterm::event::KeyCode;
-use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::Flow;
-use keydo_core::tui::widget::WidgetId;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
+use keydo_core::register_action;
+use keydo_core::term::KeyCode;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
@@ -25,7 +24,7 @@ use super::count;
 /// typed character. Each char in a non-empty selection becomes one copy.
 pub struct ReplaceChar;
 
-impl KeydoAction for ReplaceChar {
+impl Action for ReplaceChar {
     const ID: &'static str = "keydo_helix_movement.replace_char";
     const TITLE: &'static str = "Replace Char";
     const DESCRIPTION: &'static str = "Replace the char under the cursor (or each char in the selection) with the next typed character.";
@@ -37,19 +36,18 @@ impl KeydoAction for ReplaceChar {
 const _: () = {
     fn handler(
         _editor: &mut Editor,
-        _id: WidgetId,
         _params: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> WidgetActionResult<Editor> {
-        let count = count(ctx);
-        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, ctx, chord| {
+        ctx: &mut CtxMut<'_, Of<Editor>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+        let count = count(ctx.read_only());
+        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, ctx| {
             if let KeyCode::Char(ch) = chord.code
                 && chord.modifiers.is_empty()
             {
                 editor.replace_with_char(ch, count, ctx.runtime());
             }
-            Flow::Done
+            ClaimFlow::Release
         }))
     }
-    register_widget_action_in!(ReplaceChar, *, handler);
+    register_action!(ReplaceChar, in *, handler);
 };

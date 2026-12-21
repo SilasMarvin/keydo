@@ -54,18 +54,18 @@ pub trait PickerSnapshot<T>: Send + Sync {
 /// and snapshot generation.
 pub trait PickerMatcher<T>: Send + Sync + 'static {
     /// Create a new matcher instance.
-    /// `notify` is called when items are pushed so the matcher can trigger a refresh.
+    /// `notify` is called, from any thread, whenever a tick would list something new.
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 
     /// Returns a snapshot of the current matching results.
     fn snapshot(&self) -> Box<dyn PickerSnapshot<T> + '_>;
 
-    /// Advances the matcher.
-    /// Call once per render frame.
-    fn tick(&mut self, timeout_ms: u64);
+    /// Advances the matcher, taking in what was pushed and what has matched since, and says
+    /// whether it is still matching. Call from a handler; a frame only reads the snapshot.
+    fn tick(&mut self, timeout_ms: u64) -> bool;
 
-    /// Restarts the item stream, clearing all prior items.
-    /// Returns the new active injector.
+    /// Restarts the item stream, clearing all prior items, and returns the new injector.
+    /// Injectors returned before this push nowhere.
     fn restart(&mut self) -> Arc<dyn MatcherInjector<T>>;
 
     /// Returns the currently active injector.

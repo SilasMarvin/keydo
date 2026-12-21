@@ -4,43 +4,41 @@ use serde_json::Value;
 use snafu::ResultExt;
 use snafu::Snafu;
 
-use crate::action::ActionInvocation;
-use crate::action::ActionRegistry;
-use crate::action::KeydoAction;
-use crate::action::WidgetTargetOf;
+use crate::action::Action;
+use crate::action::invocation::ActionInvocation;
 use crate::action::metadata::ActionParamsError;
+use crate::action::registry::ActionRegistry;
 use crate::action::registry::ActionRegistryError;
-use crate::action::resolve_dispatch;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum ActionRequestError {
     #[snafu(transparent)]
+    #[non_exhaustive]
     Registry { source: ActionRegistryError },
 
     #[snafu(display("Unknown action: {action}"))]
+    #[non_exhaustive]
     UnknownAction { action: String },
 
     #[snafu(display("Action resolved to missing registration: {action:?}"))]
+    #[non_exhaustive]
     MissingRegistration { action: crate::action::ActionId },
 
-    #[snafu(display("Action {action} is not a plugin action"))]
-    NotPlugin { action: String },
-
-    #[snafu(display("Action {action} is not a widget action"))]
-    NotWidget { action: String },
+    #[snafu(display("Failed to encode params for action {action}: {source}"))]
+    #[non_exhaustive]
+    EncodeParams { action: String, source: serde_json::Error },
 
     #[snafu(display("Failed to decode params for action {action}: {source}"))]
+    #[non_exhaustive]
     DecodeParams { action: String, source: ActionParamsError },
-
-    #[snafu(display("Failed to resolve dispatch: {source}"))]
-    ResolveDispatch { source: crate::action::ActionDispatchError },
 }
 
+/// Names an action to run, by command line or by type. Resolved against the registry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ActionRequest {
     CommandLine(CommandLineRequest),
-    TypedPlugin(TypedPluginRequest),
-    TypedWidget(TypedWidgetRequest),
+    Typed(TypedRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,13 +47,7 @@ pub struct CommandLineRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TypedPluginRequest {
-    action: String,
-    params: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TypedWidgetRequest {
+pub struct TypedRequest {
     action: String,
     params: Value,
 }
@@ -65,31 +57,14 @@ impl ActionRequest {
         ActionRequest::CommandLine(CommandLineRequest { command_line: command_line.into() })
     }
 
-    pub fn typed_widget<A, P>(params: P) -> anyhow::Result<Self>
+    /// Runs `A` with `params`.
+    pub fn typed<A>(params: impl Into<A::Params>) -> Result<Self, ActionRequestError>
     where
-        A: KeydoAction,
-        A::Target: WidgetTargetOf,
-        A::Params: serde::Serialize,
-        P: Into<A::Params>,
+        A: Action,
     {
-        let params = params.into();
-        Ok(ActionRequest::TypedWidget(TypedWidgetRequest {
-            action: A::ID.to_string(),
-            params: serde_json::to_value(params)?,
-        }))
-    }
-
-    pub fn typed_plugin<A, P>(params: P) -> anyhow::Result<Self>
-    where
-        A: KeydoAction,
-        A::Params: serde::Serialize,
-        P: Into<A::Params>,
-    {
-        let params = params.into();
-        Ok(ActionRequest::TypedPlugin(TypedPluginRequest {
-            action: A::ID.to_string(),
-            params: serde_json::to_value(params)?,
-        }))
+        let params = serde_json::to_value(params.into())
+            .context(EncodeParamsSnafu { action: A::ID.to_string() })?;
+        Ok(ActionRequest::Typed(TypedRequest { action: A::ID.to_string(), params }))
     }
 
     pub fn resolve(
@@ -101,45 +76,117 @@ impl ActionRequest {
                 let Some(invocation) = registry.parse_command_line(&request.command_line)? else {
                     return Ok(None);
                 };
-                let registered = registry
-                    .get(&invocation.action)
-                    .ok_or(ActionRequestError::MissingRegistration { action: invocation.action })?;
+                let registered = registry.get(&invocation.action()).ok_or(
+                    ActionRequestError::MissingRegistration { action: invocation.action() },
+                )?;
                 (invocation, registered)
             }
-            ActionRequest::TypedPlugin(request) => {
+            ActionRequest::Typed(request) => {
                 let Some(action_id) = registry.find_id(&request.action) else {
                     return Err(ActionRequestError::UnknownAction { action: request.action });
                 };
                 let registered = registry
                     .get(&action_id)
                     .ok_or(ActionRequestError::MissingRegistration { action: action_id })?;
-                if !registered.kind.is_plugin() {
-                    return Err(ActionRequestError::NotPlugin { action: request.action });
-                }
                 let params = (registered.decode_params)(request.params)
                     .context(DecodeParamsSnafu { action: request.action })?;
-                let invocation = ActionInvocation { action: action_id, params, dispatch: None };
-                (invocation, registered)
-            }
-            ActionRequest::TypedWidget(request) => {
-                let Some(action_id) = registry.find_id(&request.action) else {
-                    return Err(ActionRequestError::UnknownAction { action: request.action });
-                };
-                let registered = registry
-                    .get(&action_id)
-                    .ok_or(ActionRequestError::MissingRegistration { action: action_id })?;
-                if !registered.kind.is_widget() {
-                    return Err(ActionRequestError::NotWidget { action: request.action });
-                }
-                let params = (registered.decode_params)(request.params)
-                    .context(DecodeParamsSnafu { action: request.action })?;
-                let invocation = ActionInvocation { action: action_id, params, dispatch: None };
-                (invocation, registered)
+                (ActionInvocation::new(action_id, params, None), registered)
             }
         };
 
-        invocation.dispatch = resolve_dispatch(&registered.kind, registered.dispatch, None)
-            .context(ResolveDispatchSnafu)?;
+        invocation.set_dispatch(registered.dispatch);
         Ok(Some(invocation))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use serde::Deserialize;
+    use serde::Serialize;
+
+    use super::*;
+    use crate::action::ActionId;
+    use crate::action::ClapParams;
+    use crate::action::PluginTarget;
+    use crate::action::registry::ActionRegistryBuilder;
+    use crate::keymap::ParamsSource;
+    use crate::plugin::Plugin;
+
+    struct Owner;
+    impl Plugin for Owner {
+        type Requires = ();
+    }
+
+    #[derive(Debug, Default, Parser, Serialize, Deserialize)]
+    struct GoArgs {
+        line: u32,
+    }
+
+    struct Go;
+    impl Action for Go {
+        const ID: &'static str = "test.request.go";
+        const TITLE: &'static str = "Go";
+        const DESCRIPTION: &'static str = "Goes to a line.";
+        const CATEGORY: &'static str = "test";
+        type Params = ClapParams<GoArgs>;
+        type Target = PluginTarget<Owner>;
+    }
+
+    #[test]
+    fn an_invocation_by_type_reads_back_only_as_its_action() {
+        let go = ActionInvocation::of::<Go>(GoArgs { line: 7 });
+
+        assert_eq!(go.params_of::<Go>().map(|args| args.line), Some(7));
+        assert!(go.params_of::<Unregistered>().is_none());
+    }
+
+    struct Unregistered;
+    impl Action for Unregistered {
+        const ID: &'static str = "test.request.unregistered";
+        const TITLE: &'static str = "Unregistered";
+        const DESCRIPTION: &'static str = "Never registered.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<Owner>;
+    }
+
+    fn registry() -> ActionRegistry {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_plugin_action::<Go>().expect("registers");
+        builder.finish().expect("finishes")
+    }
+
+    #[test]
+    fn a_typed_request_arrives_with_the_params_it_was_given() {
+        let request = ActionRequest::typed::<Go>(GoArgs { line: 7 }).expect("encodes");
+
+        let invocation = request.resolve(&registry()).expect("resolves").expect("an invocation");
+
+        assert_eq!(invocation.action(), ActionId::of::<Go>());
+        let ParamsSource::Static(params) = invocation.params() else { panic!("static params") };
+        let params = params.downcast_ref::<ClapParams<GoArgs>>().expect("Go's params");
+        assert_eq!(params.line, 7);
+    }
+
+    #[test]
+    fn a_typed_request_for_an_unregistered_action_is_refused() {
+        let request = ActionRequest::typed::<Unregistered>(()).expect("encodes");
+
+        let refused = request.resolve(&registry());
+
+        assert!(matches!(refused, Err(ActionRequestError::UnknownAction { .. })), "{refused:?}");
+    }
+
+    #[test]
+    fn params_that_do_not_fit_the_action_are_refused() {
+        let request = ActionRequest::Typed(TypedRequest {
+            action: Go::ID.to_string(),
+            params: serde_json::json!({ "line": "seven" }),
+        });
+
+        let refused = request.resolve(&registry());
+
+        assert!(matches!(refused, Err(ActionRequestError::DecodeParams { .. })), "{refused:?}");
     }
 }

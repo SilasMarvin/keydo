@@ -9,12 +9,16 @@ use snafu::OptionExt;
 use snafu::ResultExt;
 use snafu::Snafu;
 
-use crate::context::ExecutionContext;
+use crate::context::Ctx;
+use crate::context::CtxScope;
+use crate::context::InWindow;
 use crate::multiplexer::CommandTemplateVars;
 
 #[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum CommandError {
     #[snafu(display("{context} is not valid UTF-8: {input:?}"))]
+    #[non_exhaustive]
     InvalidUtf8 {
         #[snafu(implicit)]
         location: Location,
@@ -23,19 +27,15 @@ pub enum CommandError {
     },
 
     #[snafu(transparent)]
+    #[non_exhaustive]
     Multiplexer { source: crate::multiplexer::MultiplexerError },
 
     #[snafu(display("Failed to run multiplexer command"))]
+    #[non_exhaustive]
     RunMultiplexer {
         #[snafu(implicit)]
         location: Location,
         source: std::io::Error,
-    },
-
-    #[snafu(display("A pane is launched from a window, and this handler ran for none"))]
-    NoWindow {
-        #[snafu(implicit)]
-        location: Location,
     },
 }
 
@@ -45,9 +45,13 @@ pub enum LaunchMode {
     NewPane,
 }
 
-// This would ideally live in keydo_stdx as a `Command` extension, but keydo_core depends on
-// keydo_stdx (and `ExecutionContext` lives here), so placing it there would create a cycle.
-pub trait CommandExt {
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for Command {}
+
+pub trait CommandExt: sealed::Sealed {
     /// Injects Keydo runtime context into the command's environment.
     ///
     /// This always overwrites `KEYDO_SERVER_ID`, `KEYDO_WINDOW_ID`, `KEYDO_ORIGIN_WINDOW_ID`,
@@ -56,36 +60,26 @@ pub trait CommandExt {
     ///
     /// If the command has no working directory configured, this sets it to the parent directory
     /// of the active buffer's path (when available).
-    fn add_keydo_context<C: ExecutionContext + ?Sized>(
-        &mut self,
-        ctx: &mut C,
-    ) -> Result<&mut Self, CommandError>;
+    fn add_keydo_context(&mut self, ctx: Ctx<'_, InWindow>) -> Result<&mut Self, CommandError>;
 
     /// Adds `--server <id>` argument for spawning a kdc instance.
-    fn add_server_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self;
+    fn add_server_arg<S: CtxScope>(&mut self, ctx: Ctx<'_, S>) -> &mut Self;
 
     /// Adds `--origin-window <id>` argument for spawning a kdc widget.
-    fn add_origin_window_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self;
+    fn add_origin_window_arg(&mut self, ctx: Ctx<'_, InWindow>) -> &mut Self;
 
     /// Launches the command via the configured multiplexer.
     ///
     /// The returned `Output` is from the multiplexer invocation, not the target process.
     /// It can be used to detect launch failures, but does not capture the target process output.
-    fn run_in_pane<C: ExecutionContext + ?Sized>(
-        self,
-        ctx: &mut C,
-        mode: LaunchMode,
-    ) -> Result<Output, CommandError>;
+    fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<Output, CommandError>;
 }
 
 impl CommandExt for Command {
-    fn add_keydo_context<C: ExecutionContext + ?Sized>(
-        &mut self,
-        ctx: &mut C,
-    ) -> Result<&mut Self, CommandError> {
+    fn add_keydo_context(&mut self, ctx: Ctx<'_, InWindow>) -> Result<&mut Self, CommandError> {
         let server_id = ctx.server().id;
-        let window_id = ctx.current_window_id().context(NoWindowSnafu)?;
-        let origin_window_id = ctx.current_window().context(NoWindowSnafu)?.origin().window_id;
+        let window_id = ctx.window_id();
+        let origin_window_id = ctx.origin().window_id;
         let log_path = &ctx.server().logging.path;
         let log_path_str = os_to_string(log_path.as_os_str(), "KEYDO_LOG_PATH")?;
 
@@ -110,22 +104,19 @@ impl CommandExt for Command {
         Ok(self)
     }
 
-    fn add_server_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self {
+    fn add_server_arg<S: CtxScope>(&mut self, ctx: Ctx<'_, S>) -> &mut Self {
         self.arg("--server").arg(ctx.server().id.to_string());
         self
     }
 
-    fn add_origin_window_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self {
-        if let Some(window) = ctx.current_window() {
-            let origin = window.origin().window_id;
-            self.arg("--origin-window").arg(origin.to_string());
-        }
+    fn add_origin_window_arg(&mut self, ctx: Ctx<'_, InWindow>) -> &mut Self {
+        self.arg("--origin-window").arg(ctx.origin().window_id.to_string());
         self
     }
 
-    fn run_in_pane<C: ExecutionContext + ?Sized>(
+    fn run_in_pane(
         mut self,
-        ctx: &mut C,
+        ctx: Ctx<'_, InWindow>,
         mode: LaunchMode,
     ) -> Result<Output, CommandError> {
         self.add_keydo_context(ctx)?;
@@ -145,8 +136,8 @@ impl CommandExt for Command {
     }
 }
 
-fn active_buffer_path<C: ExecutionContext + ?Sized>(ctx: &mut C) -> Option<PathBuf> {
-    let buffer_id = ctx.current_window()?.active_buffer_id()?;
+fn active_buffer_path(ctx: Ctx<'_, InWindow>) -> Option<PathBuf> {
+    let buffer_id = ctx.active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
     match &buffer.source {

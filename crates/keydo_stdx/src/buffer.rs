@@ -5,7 +5,13 @@ use ratatui::style::Style;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub trait BufferExt {
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for Buffer {}
+
+pub trait BufferExt: sealed::Sealed {
     fn in_bounds(&self, x: u16, y: u16) -> bool;
 
     #[allow(clippy::too_many_arguments)]

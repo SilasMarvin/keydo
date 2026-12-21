@@ -11,25 +11,26 @@
 //! `Arc::new(HelixMovementFactory)` and adding [`HelixMovementPlugin`] to the
 //! builder.
 
+use keydo_core::context::Ctx;
+use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
-use keydo_core::mode::register_mode;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::tracing;
+use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::register_mode;
 use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::cursor::CursorStyle;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::editor::movement::EditorInputContext;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_jump_list::JumpListPlugin;
+use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
 pub mod actions;
@@ -39,38 +40,38 @@ pub const DEFAULT_LAYER_PRIORITY: i32 = 0;
 
 pub struct EditorNormal;
 
-register_mode! {
-    EditorNormal {
-        const ID: &'static str = "keydo_helix_movement.editor.normal";
-        const TITLE: &'static str = "Normal";
-        const DESCRIPTION: &'static str = "Navigate and manipulate selections.";
-        const COUNTS: bool = true;
-        type Widget = Editor;
-    }
+impl Mode for EditorNormal {
+    const ID: &'static str = "keydo_helix_movement.editor.normal";
+    const TITLE: &'static str = "Normal";
+    const DESCRIPTION: &'static str = "Navigate and manipulate selections.";
+    const COUNTS: bool = true;
+    type Widget = Editor;
 }
+
+register_mode!(EditorNormal);
 
 pub struct EditorInsert;
 
-register_mode! {
-    EditorInsert {
-        const ID: &'static str = "keydo_helix_movement.editor.insert";
-        const TITLE: &'static str = "Insert";
-        const DESCRIPTION: &'static str = "Insert text at the cursor.";
-        type Widget = Editor;
-    }
+impl Mode for EditorInsert {
+    const ID: &'static str = "keydo_helix_movement.editor.insert";
+    const TITLE: &'static str = "Insert";
+    const DESCRIPTION: &'static str = "Insert text at the cursor.";
+    type Widget = Editor;
 }
+
+register_mode!(EditorInsert);
 
 pub struct EditorSelect;
 
-register_mode! {
-    EditorSelect {
-        const ID: &'static str = "keydo_helix_movement.editor.select";
-        const TITLE: &'static str = "Select";
-        const DESCRIPTION: &'static str = "Extend selections while moving.";
-        const COUNTS: bool = true;
-        type Widget = Editor;
-    }
+impl Mode for EditorSelect {
+    const ID: &'static str = "keydo_helix_movement.editor.select";
+    const TITLE: &'static str = "Select";
+    const DESCRIPTION: &'static str = "Extend selections while moving.";
+    const COUNTS: bool = true;
+    type Widget = Editor;
 }
+
+register_mode!(EditorSelect);
 
 pub struct HelixMovementFactory;
 
@@ -80,7 +81,7 @@ impl EditorMovementFactory for HelixMovementFactory {
     }
 
     fn default_mode(&self) -> ModeId {
-        EditorNormal::ID.into()
+        ModeId::of::<EditorNormal>()
     }
 }
 
@@ -94,11 +95,12 @@ impl EditorMovement for HelixMovement {
         &mut self,
         input: &TerminalInput,
         view: EditorView<'_>,
-        ctx: &EditorInputContext<'_>,
+        mode: ModeId,
+        ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome> {
         // Commands are dispatched through mode-scoped keymap bindings before
         // input reaches this handler; only insert-mode text input is left.
-        if ctx.mode() != EditorInsert::ID.into() {
+        if mode != ModeId::of::<EditorInsert>() {
             return None;
         }
 
@@ -109,7 +111,7 @@ impl EditorMovement for HelixMovement {
     }
 
     fn cursor_style(&self, mode: &ModeId) -> CursorStyle {
-        if *mode == EditorInsert::ID.into() { CursorStyle::Bar } else { CursorStyle::Block }
+        if *mode == ModeId::of::<EditorInsert>() { CursorStyle::Bar } else { CursorStyle::Block }
     }
 
     /// In helix the block cursor *is* the selection: a bare cursor selects the
@@ -123,7 +125,7 @@ impl EditorMovement for HelixMovement {
         text: RopeSlice,
         mode: &ModeId,
     ) -> Selection {
-        if *mode == EditorNormal::ID.into() || *mode == EditorSelect::ID.into() {
+        if *mode == ModeId::of::<EditorNormal>() || *mode == ModeId::of::<EditorSelect>() {
             selection.min_width_1(text)
         } else {
             selection
@@ -135,11 +137,13 @@ impl EditorMovement for HelixMovement {
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    type Requires = (JumpListPlugin, LspPlugin);
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         // The movement factory lives in GlobalConfig, which is frozen before
         // plugins load; warn if the user forgot to install it.
         let default_mode = registrar.config().editor_movement.default_mode();
-        if default_mode != EditorNormal::ID.into() {
+        if default_mode != ModeId::of::<EditorNormal>() {
             tracing::warn!(
                 %default_mode,
                 "HelixMovementPlugin is loaded but GlobalConfig::editor_movement is not \
@@ -165,6 +169,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_flash::actions::ExtendToWord;
+    use keydo_flash::actions::JumpToWord;
     use keydo_jump_list::actions::JumpBackward;
     use keydo_jump_list::actions::JumpForward;
     use keydo_jump_list::actions::SaveSelection;
@@ -244,6 +250,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<GotoWindowTop>().keys("g t");
     layer.bind::<EditorNormal>().action::<GotoWindowCenter>().keys("g c");
     layer.bind::<EditorNormal>().action::<GotoWindowBottom>().keys("g b");
+    layer.bind::<EditorNormal>().action::<JumpToWord>().keys("g w");
 
     // Match: the bracket under the cursor.
     layer.bind::<EditorNormal>().action::<GotoMatchingBracket>().keys("m m");
@@ -416,6 +423,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendWindowTop>().keys("g t");
     layer.bind::<EditorSelect>().action::<ExtendWindowCenter>().keys("g c");
     layer.bind::<EditorSelect>().action::<ExtendWindowBottom>().keys("g b");
+    layer.bind::<EditorSelect>().action::<ExtendToWord>().keys("g w");
     layer.bind::<EditorSelect>().action::<ExtendMatchingBracket>().keys("m m");
 
     layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("Ctrl+u");
@@ -580,11 +588,11 @@ mod test {
         install_default_keymap(&mut keymaps);
 
         let layer = &keymaps.layers()[0];
-        assert_eq!(layer.priority, DEFAULT_LAYER_PRIORITY);
-        assert!(!layer.bindings.is_empty());
+        assert_eq!(layer.priority(), DEFAULT_LAYER_PRIORITY);
+        assert!(!layer.bindings().is_empty());
 
         let mut seen = std::collections::HashSet::new();
-        for binding in &layer.bindings {
+        for binding in layer.bindings() {
             assert!(
                 seen.insert((binding.scope, format!("{:?}", binding.sequence))),
                 "duplicate binding for {:?} in {:?}",

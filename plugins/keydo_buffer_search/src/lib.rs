@@ -14,45 +14,46 @@
 //! reuse the same prompt and preview live from the original selection.
 //!
 //! The prompt is its own focusable widget. It reaches the editor with
-//! [`WindowOps::with_focus`] — a deferred, write-only closure at the editor's
+//! [`CtxMut::reach`] — a deferred, write-only closure at the editor's
 //! address — rather than dispatching actions: this is a private, same-window,
 //! one-instance mutation, which is what reach is for. The matching runs in the
 //! widget (it has read access to the shared buffer), so reach is used purely as
 //! a selection setter and never needs to read anything back.
 
-use keydo_core::action::KeydoAction;
+use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::extensions::Extensible;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::LayerId;
-use keydo_core::mode::register_mode;
+use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::PluginRegistrar;
-use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::register_widget_action_in;
+use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::register_action;
+use keydo_core::register_mode;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::selection::keep_or_remove_matches;
 use keydo_core::selection::select_on_matches;
 use keydo_core::selection::split_on_matches;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::DockPosition;
+use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::document::ViewPosition;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::FocusHandle;
+use keydo_core::window::handle::Handle;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::EditorSelect;
 use keydo_jump_list::Location;
@@ -112,14 +113,14 @@ impl PromptMode {
 
 struct SearchMode;
 
-register_mode! {
-    SearchMode {
-        const ID: &'static str = "keydo_buffer_search.search";
-        const TITLE: &'static str = "Search";
-        const DESCRIPTION: &'static str = "Incremental buffer search / regex prompt.";
-        type Widget = SearchPrompt;
-    }
+impl Mode for SearchMode {
+    const ID: &'static str = "keydo_buffer_search.search";
+    const TITLE: &'static str = "Search";
+    const DESCRIPTION: &'static str = "Incremental buffer search / regex prompt.";
+    type Widget = SearchPrompt;
 }
+
+register_mode!(SearchMode);
 
 enum PromptStatus {
     Empty,
@@ -136,7 +137,7 @@ enum PromptStatus {
 
 pub struct SearchPrompt {
     input: InputLine,
-    editor: FocusHandle<Editor>,
+    editor: Handle<Editor>,
     buffer_id: keydo_core::buffer::BufferId,
     origin_selection: Selection,
     origin_view: ViewPosition,
@@ -148,15 +149,15 @@ pub struct SearchPrompt {
 
 impl SearchPrompt {
     fn new(
-        editor: FocusHandle<Editor>,
+        editor: Handle<Editor>,
         buffer_id: keydo_core::buffer::BufferId,
         origin_selection: Selection,
         origin_view: ViewPosition,
         mode: PromptMode,
     ) -> Self {
-        let input = InputLine::new().with_prefix(mode.prefix()).with_mapper(TextInputMapper::new(
-            TextInputConfig { allow_tab: false, allow_enter: false, ..Default::default() },
-        ));
+        let input = InputLine::new()
+            .with_prefix(mode.prefix())
+            .with_mapper(TextInputMapper::new(TextInputConfig::single_line()));
         Self {
             input,
             editor,
@@ -173,7 +174,7 @@ impl SearchPrompt {
     /// the editor's selection. Called on every keystroke. The match/transform
     /// always runs against the *original* selection, so the preview is stable
     /// as the pattern grows.
-    fn run(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
+    fn run(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         self.preview = None;
         let pattern = self.input.text();
         if pattern.is_empty() {
@@ -192,7 +193,7 @@ impl SearchPrompt {
 
         let (selection, status) = {
             let guard = buffer.read();
-            let slice = guard.rope.slice(..);
+            let slice = guard.rope().slice(..);
             match self.mode {
                 PromptMode::Search(direction) => {
                     let from = self.origin_selection.primary().cursor(slice);
@@ -239,19 +240,15 @@ impl SearchPrompt {
         match selection {
             Some(selection) => {
                 self.preview = Some(selection.clone());
-                if let Some(mut window) = ctx.current_window() {
-                    window.with_focus(self.editor, move |e| e.set_selection(selection));
-                }
+                ctx.reach(self.editor, move |e| e.set_selection(selection));
             }
             None => self.restore_origin(ctx),
         }
     }
 
-    fn restore_origin(&self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
+    fn restore_origin(&self, ctx: &mut CtxMut<'_, Of<Self>>) {
         let selection = self.origin_selection.clone();
-        if let Some(mut window) = ctx.current_window() {
-            window.with_focus(self.editor, move |e| e.set_selection(selection));
-        }
+        ctx.reach(self.editor, move |e| e.set_selection(selection));
     }
 
     fn status_text(&self) -> Option<String> {
@@ -266,10 +263,9 @@ impl SearchPrompt {
 
     fn commit(
         &mut self,
-        widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> WidgetActionResult<Self> {
+        ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         // Only navigation writes the search register and jumps; transforms don't.
         if let PromptMode::Search(direction) = self.mode {
             let origin =
@@ -277,7 +273,7 @@ impl SearchPrompt {
             if let Some(selection) = self.preview.take() {
                 let to = Location { buffer: self.buffer_id, selection };
                 if !to.same_place(&origin, ctx.buffers()) {
-                    keydo_jump_list::push(ctx, origin);
+                    keydo_jump_list::push(&mut ctx.in_window_mut(), origin);
                 }
             }
             let pattern = self.input.text();
@@ -287,39 +283,30 @@ impl SearchPrompt {
                 buffer.write().extensions_mut().insert(LastSearch { pattern, direction });
             }
         }
-        if let Some(mut window) = ctx.current_window() {
-            window.remove_widget(widget_id);
-        }
-        Ok(WidgetActionOutcome::Done)
+        ctx.remove();
+        Ok(WidgetActionOutcome::done())
     }
 
     fn cancel(
         &mut self,
-        widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> WidgetActionResult<Self> {
+        ctx: &mut CtxMut<'_, Of<Self>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         let selection = self.origin_selection.clone();
         let view = self.origin_view;
-        if let Some(mut window) = ctx.current_window() {
-            window.with_focus(self.editor, move |e| {
-                e.set_selection(selection);
-                e.document.state.view_position = view;
-            });
-            window.remove_widget(widget_id);
-        }
-        Ok(WidgetActionOutcome::Done)
+        ctx.reach(self.editor, move |e| {
+            e.set_selection(selection);
+            e.document_mut().set_view(view);
+        });
+        ctx.remove();
+        Ok(WidgetActionOutcome::done())
     }
 }
 
 impl Renderable for SearchPrompt {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut keydo_core::plugin::deps::ratatui::buffer::Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let theme = ctx.runtime().theme();
         let text_style = theme.get("ui.text");
 
@@ -329,7 +316,7 @@ impl Renderable for SearchPrompt {
 
         let text = self.input.text();
         let line = Line::from(Span::styled(text, text_style));
-        self.input.render_with(input_area, buf, ctx, |_| line);
+        self.input.render_with(input_area, buf, |_| line);
 
         if let Some(status) = status {
             let muted = theme.get("ui.text.muted");
@@ -337,27 +324,15 @@ impl Renderable for SearchPrompt {
             buf.set_string(x, area.y, &status, muted);
         }
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
 }
 
 impl Focusable for SearchPrompt {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        self.input.cursor(area, ctx)
+    fn cursor(&self, area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
+        self.input.cursor(area)
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) {
-        if self.input.edit(input, ctx) {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
+        if self.input.edit(input, &ctx.config().editor) {
             self.run(ctx);
         }
     }
@@ -369,29 +344,21 @@ impl Focusable for SearchPrompt {
 
 fn open(
     editor: &mut Editor,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
     mode: PromptMode,
-) -> WidgetActionResult<Editor> {
-    let Some(active) =
-        ctx.current_window().and_then(|window| window.focused_widget().typed::<Editor>())
-    else {
-        return Ok(WidgetActionOutcome::Done);
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    let Some(area) = ctx.area() else {
+        return Ok(WidgetActionOutcome::done());
     };
-    let editor_handle = active.handle;
-    let origin_selection = editor.document.selection().clone();
-    let origin_view = editor.document.state.view_position;
-    let buffer_id = editor.document.buffer.read().id;
+    let origin_selection = editor.document().selection().clone();
+    let origin_view = editor.document().laid(area, Some(ctx.mode()), ctx.in_window()).view();
+    let buffer_id = editor.document().buffer().read().id();
 
-    let widget = SearchPrompt::new(editor_handle, buffer_id, origin_selection, origin_view, mode);
-    let Some(mut window) = ctx.current_window() else { return Ok(WidgetActionOutcome::Done) };
-    let handle = window.add_docked_focus::<SearchMode>(
-        widget,
-        DockPosition::Bottom,
-        1,
-        SEARCH_DOCK_PRIORITY,
-    );
-    window.set_focus(handle)?;
-    Ok(WidgetActionOutcome::Done)
+    let widget = SearchPrompt::new(ctx.handle(), buffer_id, origin_selection, origin_view, mode);
+    let handle =
+        ctx.add_docked_focus::<SearchMode>(widget, DockPosition::Bottom, 1, SEARCH_DOCK_PRIORITY);
+    ctx.set_focus(handle);
+    Ok(WidgetActionOutcome::done())
 }
 
 /// Move (or extend) to the next/previous match of the buffer's last search.
@@ -399,7 +366,7 @@ fn open(
 /// search direction folds in the original `/` vs `?` direction so `n` always
 /// repeats the original direction and `N` reverses it.
 fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
-    let buffer = editor.document.buffer.clone();
+    let buffer = editor.document().buffer().clone();
     let guard = buffer.read();
     let Some(last) = guard.extensions().get::<LastSearch>().cloned() else {
         return;
@@ -407,9 +374,9 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     let Some(re) = build_regex(&last.pattern) else {
         return;
     };
-    let slice = guard.rope.slice(..);
+    let slice = guard.rope().slice(..);
     let search_dir = if key_forward { last.direction } else { last.direction.reverse() };
-    let primary = editor.document.selection().primary();
+    let primary = editor.document().selection().primary();
     let from = match search_dir {
         Direction::Forward => primary.to(),
         Direction::Backward => primary.from(),
@@ -421,7 +388,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
         return;
     };
     editor.set_selection(if extend {
-        editor.document.selection().clone().push(Range::new(range.start, range.end))
+        editor.document().selection().clone().push(Range::new(range.start, range.end))
     } else {
         Selection::single(range.start, range.end)
     });
@@ -451,12 +418,12 @@ fn word_bounded(escaped: &str, raw: &str) -> String {
 ///
 /// Empty ranges are skipped, and if that leaves nothing this is a no-op.
 fn search_selection(editor: &mut Editor, word_boundary: bool) {
-    let buffer = editor.document.buffer.clone();
+    let buffer = editor.document().buffer().clone();
     let pattern = {
         let guard = buffer.read();
-        let slice = guard.rope.slice(..);
+        let slice = guard.rope().slice(..);
         let mut pieces = Vec::new();
-        for range in editor.document.selection().iter() {
+        for range in editor.document().selection().iter() {
             if range.is_empty() {
                 continue;
             }
@@ -479,7 +446,7 @@ macro_rules! editor_search_action {
     ($action:ident, $id:literal, $title:literal, $desc:literal, $handler:path) => {
         pub struct $action;
 
-        impl KeydoAction for $action {
+        impl Action for $action {
             const ID: &'static str = $id;
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
@@ -488,7 +455,7 @@ macro_rules! editor_search_action {
             type Target = WidgetTarget<Editor>;
         }
 
-        register_widget_action_in!($action, *, $handler);
+        register_action!($action, in *, $handler);
     };
 }
 
@@ -498,10 +465,9 @@ macro_rules! editor_handler {
     (fn $name:ident($ed:ident, $ctx:ident) $body:block) => {
         fn $name(
             $ed: &mut Editor,
-            _id: WidgetId,
             _payload: &(),
-            $ctx: &mut dyn keydo_core::context::ExecutionContext,
-        ) -> WidgetActionResult<Editor> {
+            $ctx: &mut CtxMut<'_, Of<Editor>>,
+        ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
             $body
         }
     };
@@ -514,12 +480,12 @@ editor_handler!(fn split_selection(editor, ctx) { open(editor, ctx, PromptMode::
 editor_handler!(fn keep_selections(editor, ctx) { open(editor, ctx, PromptMode::Keep { remove: false }) });
 editor_handler!(fn remove_selections(editor, ctx) { open(editor, ctx, PromptMode::Keep { remove: true }) });
 
-editor_handler!(fn search_selection_bounded(editor, _ctx) { search_selection(editor, true); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn search_selection_plain(editor, _ctx) { search_selection(editor, false); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn search_next(editor, _ctx) { search_move(editor, true, false); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn search_prev(editor, _ctx) { search_move(editor, false, false); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn extend_search_next(editor, _ctx) { search_move(editor, true, true); Ok(WidgetActionOutcome::Done) });
-editor_handler!(fn extend_search_prev(editor, _ctx) { search_move(editor, false, true); Ok(WidgetActionOutcome::Done) });
+editor_handler!(fn search_selection_bounded(editor, _ctx) { search_selection(editor, true); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn search_selection_plain(editor, _ctx) { search_selection(editor, false); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn search_next(editor, _ctx) { search_move(editor, true, false); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn search_prev(editor, _ctx) { search_move(editor, false, false); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn extend_search_next(editor, _ctx) { search_move(editor, true, true); Ok(WidgetActionOutcome::done()) });
+editor_handler!(fn extend_search_prev(editor, _ctx) { search_move(editor, false, true); Ok(WidgetActionOutcome::done()) });
 
 editor_search_action!(
     OpenSearch,
@@ -611,7 +577,7 @@ editor_search_action!(
 // ---------------------------------------------------------------------------
 
 struct CommitSearch;
-impl KeydoAction for CommitSearch {
+impl Action for CommitSearch {
     const ID: &'static str = "keydo_buffer_search.commit";
     const TITLE: &'static str = "Commit Search";
     const DESCRIPTION: &'static str = "Confirm the search and close the prompt.";
@@ -620,10 +586,10 @@ impl KeydoAction for CommitSearch {
     type Params = ();
     type Target = WidgetTarget<SearchPrompt>;
 }
-register_widget_action_in!(CommitSearch, SearchMode, SearchPrompt::commit);
+register_action!(CommitSearch, in SearchMode, SearchPrompt::commit);
 
 struct CancelSearch;
-impl KeydoAction for CancelSearch {
+impl Action for CancelSearch {
     const ID: &'static str = "keydo_buffer_search.cancel";
     const TITLE: &'static str = "Cancel Search";
     const DESCRIPTION: &'static str = "Abort the search, restoring the original selection.";
@@ -632,7 +598,7 @@ impl KeydoAction for CancelSearch {
     type Params = ();
     type Target = WidgetTarget<SearchPrompt>;
 }
-register_widget_action_in!(CancelSearch, SearchMode, SearchPrompt::cancel);
+register_action!(CancelSearch, in SearchMode, SearchPrompt::cancel);
 
 // ---------------------------------------------------------------------------
 // Plugin
@@ -641,7 +607,9 @@ register_widget_action_in!(CancelSearch, SearchMode, SearchPrompt::cancel);
 pub struct BufferSearchPlugin;
 
 impl Plugin for BufferSearchPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    type Requires = ();
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_buffer_search.defaults"), 0);
 
@@ -706,11 +674,11 @@ mod tests {
         );
         let mut stage =
             Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
-        stage.act(|editor: &mut Editor, _, ctx| open(editor, ctx, mode).expect("the prompt opens"));
-        stage.act(|prompt: &mut SearchPrompt, widget_id, ctx| {
+        stage.act(|editor: &mut Editor, ctx| open(editor, ctx, mode).expect("the prompt opens"));
+        stage.act(|prompt: &mut SearchPrompt, ctx| {
             prompt.input.set_text(pattern);
             prompt.run(ctx);
-            prompt.commit(widget_id, &(), ctx).expect("the search commits")
+            prompt.commit(&(), ctx).expect("the search commits")
         });
         let extensions = stage.window().read_extensions().expect("unlocked");
         extensions.get::<JumpList>().map_or(0, JumpList::len)
