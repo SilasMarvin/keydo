@@ -25,7 +25,7 @@ serialized Ratatui cells and Crossterm events, so incompatible representations c
 fail during a session. Check both directions with a separately built editor when
 changing these types. Rebuild both binaries and restart the workspace server together.
 
-## Saves and shutdown
+## Saving files
 
 [`save_buffer`](../crates/keydo_core/src/tui/widget/document/save.rs) snapshots the
 text and revision when a save is requested. Writes to a buffer are serialized.
@@ -39,10 +39,9 @@ ACLs or extended attributes from the original. For hard links, the writer keeps
 a backup and writes in place so all names still refer to the same file. If
 rollback fails, the error includes the path to the backup.
 
-The [runner](../crates/keydo/src/server/runner.rs) waits for requested saves when
-the last window closes. A save error that missed the last frame goes back to
-`kdc` in the exit response. The client prints it and exits with a failure status.
-Closing a window never requests a save on its own.
+The writer sends `BufferSaved` on success and `UserNotification` on failure.
+Closing a window neither requests a save nor waits for pending writes. A client
+that exits before a write finishes can miss its notification.
 
 ## Registration
 

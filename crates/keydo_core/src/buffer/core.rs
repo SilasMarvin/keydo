@@ -12,6 +12,7 @@ use std::time::Duration;
 use encoding_rs as encoding;
 use memchr::memchr;
 use memchr::memchr_iter;
+use parking_lot::Mutex;
 use ropey::Rope;
 use ropey::RopeBuilder;
 use snafu::ResultExt;
@@ -132,7 +133,7 @@ pub struct Buffer {
     lifetime: BufferLifetime,
     /// Held across a save; holds the ticket of the newest save written, so an older one is
     /// skipped.
-    saving: Arc<tokio::sync::Mutex<u64>>,
+    saving: Arc<Mutex<u64>>,
     /// The ticket of the newest save asked for.
     save_ticket: u64,
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
@@ -455,7 +456,7 @@ impl Buffer {
         matches!(self.source, BufferSource::File { load: FileLoad::Complete, .. })
     }
 
-    pub(crate) fn saving(&self) -> Arc<tokio::sync::Mutex<u64>> {
+    pub(crate) fn saving(&self) -> Arc<Mutex<u64>> {
         Arc::clone(&self.saving)
     }
 

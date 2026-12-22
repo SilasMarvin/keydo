@@ -136,12 +136,8 @@ impl KeydoClient for ClientCallback {
         let _ = self.push_tx.send(ClientPush::Render(render)).await;
     }
 
-    async fn exit(self, _: context::Context, result: ServerResponse<()>) {
-        let push = match result {
-            ServerResponse::Ok(()) => ClientPush::Exit,
-            ServerResponse::Err(message) => ClientPush::Fatal(message),
-        };
-        let _ = self.push_tx.send(push).await;
+    async fn exit(self, _: context::Context) {
+        let _ = self.push_tx.send(ClientPush::Exit).await;
     }
 
     async fn write_terminal(self, _: context::Context, bytes: Vec<u8>) {

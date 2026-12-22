@@ -96,7 +96,7 @@ pub trait KeydoServer {
 #[tarpc::service]
 pub trait KeydoClient {
     async fn render(render: RenderResult);
-    async fn exit(result: ServerResponse<()>);
+    async fn exit();
     async fn write_terminal(bytes: Vec<u8>);
 }
 

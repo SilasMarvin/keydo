@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -88,7 +87,6 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio::time::sleep_until;
 use tokio_serde::formats::MessagePack;
-use tokio_util::task::TaskTracker;
 
 use crate::server::watch::BufferWatcher;
 
@@ -286,9 +284,8 @@ enum RunnerError {
 }
 
 pub enum ServerMsg {
-    /// Drain saves after handling the inputs queued before the last disconnect.
+    /// Stop after handling the inputs queued before the last disconnect.
     Shutdown,
-    ReportSaveErrors,
     /// Initialize a new window and bootstrap the server-side state.
     Init {
         request: InitRequest,
@@ -336,10 +333,6 @@ impl WindowLookup for Windows {
 }
 
 impl Windows {
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     fn get(&self, window_id: &WindowId) -> Option<&WindowState> {
         self.0.get(window_id)
     }
@@ -384,7 +377,6 @@ pub struct ServerRunner {
     windows: Windows,
     dispatch_sink: Arc<RunnerDispatchSink>,
     shutting_down: bool,
-    unpainted_save_errors: Vec<String>,
     splash_factory: Option<crate::SplashFactory>,
     /// Windows a handler wrote into, to settle and repaint.
     written_to: HashSet<WindowId>,
@@ -429,7 +421,6 @@ impl ServerRunner {
             buffer_watcher,
             dispatch_sink,
             shutting_down: false,
-            unpainted_save_errors: Vec::new(),
             splash_factory,
         })
     }
@@ -469,7 +460,6 @@ impl ServerRunner {
                 break;
             }
         }
-        self.dispatch_sink.finish_saves().await;
     }
 
     /// Handles `batch`, each message with everything it leads to before the next, then paints.
@@ -539,8 +529,6 @@ impl ServerRunner {
             }
             if let Err(err) = self.push_render(window_id).await {
                 tracing::error!("Render error for window {window_id}: {err}");
-            } else {
-                self.unpainted_save_errors.clear();
             }
         }
     }
@@ -553,12 +541,6 @@ impl ServerRunner {
     ) {
         match msg {
             ServerMsg::Shutdown => self.shutting_down = true,
-            ServerMsg::ReportSaveErrors => {
-                for message in self.dispatch_sink.take_save_errors() {
-                    self.notify(Notification::error(message.clone()));
-                    self.unpainted_save_errors.push(message);
-                }
-            }
             ServerMsg::Init { request, reply } => {
                 let span = tracing::info_span!(
                     "server_init",
@@ -1614,17 +1596,6 @@ impl ServerRunner {
         Ok(())
     }
 
-    async fn exit_result(&mut self) -> ServerResponse<()> {
-        self.dispatch_sink.finish_saves().await;
-        let mut errors = std::mem::take(&mut self.unpainted_save_errors);
-        errors.extend(self.dispatch_sink.take_save_errors());
-        if errors.is_empty() {
-            ServerResponse::Ok(())
-        } else {
-            ServerResponse::Err(errors.join("\n"))
-        }
-    }
-
     async fn handle_server_action(
         &mut self,
         origin_window_id: WindowId,
@@ -1639,15 +1610,7 @@ impl ServerRunner {
                 };
                 let client = window_state.client.clone();
                 self.close_window(window_id);
-                let result = if self.windows.is_empty() {
-                    self.exit_result().await
-                } else {
-                    ServerResponse::Ok(())
-                };
-                client
-                    .exit(context::current(), result)
-                    .await
-                    .context(ExitRpcSnafu { window_id })?;
+                client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
             }
             ServerAction::WriteTerminal(bytes) => {
                 self.write_terminal(origin_window_id, bytes).await;
@@ -1777,8 +1740,6 @@ impl Unhandled {
 
 pub struct RunnerDispatchSink {
     tx: mpsc::UnboundedSender<ServerMsg>,
-    saves: TaskTracker,
-    save_errors: Mutex<Vec<String>>,
     loop_id: LoopId,
     /// What the runner's own task sent, handled before the next queued message.
     unhandled: Mutex<Unhandled>,
@@ -1786,23 +1747,7 @@ pub struct RunnerDispatchSink {
 
 impl RunnerDispatchSink {
     pub fn new(tx: mpsc::UnboundedSender<ServerMsg>) -> Self {
-        Self {
-            tx,
-            save_errors: Mutex::default(),
-            saves: TaskTracker::new(),
-            loop_id: LoopId::next(),
-            unhandled: Mutex::default(),
-        }
-    }
-
-    fn take_save_errors(&self) -> Vec<String> {
-        std::mem::take(&mut *self.save_errors.lock())
-    }
-
-    async fn finish_saves(&self) {
-        // Closing lets wait finish at zero. A later connection can still register saves.
-        self.saves.close();
-        self.saves.wait().await;
+        Self { tx, loop_id: LoopId::next(), unhandled: Mutex::default() }
     }
 
     /// Notes how deep the message about to be handled is, for what handling it sends.
@@ -1824,15 +1769,6 @@ impl RunnerDispatchSink {
 }
 
 impl DispatchSink for RunnerDispatchSink {
-    fn save_failed(&self, message: String) {
-        self.save_errors.lock().push(message);
-        let _ = self.tx.send(ServerMsg::ReportSaveErrors);
-    }
-
-    fn spawn_save(&self, save: Pin<Box<dyn Future<Output = ()> + Send>>) {
-        self.saves.spawn(save);
-    }
-
     fn dispatch(&self, message: DispatchMessage) {
         if ON_LOOP.try_with(|loop_id| *loop_id == self.loop_id).unwrap_or(false) {
             self.unhandled.lock().send(message);
@@ -1915,7 +1851,6 @@ mod tests {
     use keydo_core::tui::widget::RenderOnly;
     use keydo_core::tui::widget::RenderOnlyEntry;
     use keydo_core::tui::widget::Renderable;
-    use keydo_core::tui::widget::document::save::save_buffer;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChanged;
     use keydo_core::window::WindowOp;
@@ -3310,65 +3245,6 @@ mod tests {
     fn file_buffer(runner: &ServerRunner, path: &Path) -> BufferHandle {
         let buffer = BufferBuilder::new().from_file(path.to_path_buf()).build().expect("buffer");
         runner.env.buffers().insert(buffer)
-    }
-
-    #[tokio::test]
-    async fn shutdown_finishes_the_latest_requested_save_after_the_window_closes() {
-        let (mut runner, rx) = test_runner();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("document");
-        fs::write(&path, "a").unwrap();
-        let handle = file_buffer(&runner, &path);
-        let window_id = open_window_on(&mut runner, handle.clone());
-        let buffer = runner.env.buffers().get_from_handle(&handle);
-        buffer_edit(&runner, &handle, 0, 1, "b");
-        save_buffer(buffer.clone(), runner.bus());
-        buffer_edit(&runner, &handle, 0, 1, "c");
-        save_buffer(buffer, runner.bus());
-        buffer_edit(&runner, &handle, 0, 1, "d");
-        drop(handle);
-
-        let tx = runner.dispatch_sink.tx.clone();
-        tx.send(ServerMsg::CloseWindow { window_id }).unwrap();
-        tx.send(ServerMsg::Shutdown).unwrap();
-        runner.run(rx).await;
-        assert_eq!(fs::read_to_string(path).unwrap(), "c");
-    }
-
-    #[tokio::test]
-    async fn the_last_client_receives_a_save_failure_that_missed_the_final_paint() {
-        let (mut runner, mut rx) = test_runner();
-        runner.dispatch_sink.save_failed("save refused".into());
-        let message = rx.recv().await.unwrap();
-        run_batch(&mut runner, VecDeque::from([message])).await;
-        let sink = runner.dispatch_sink.clone();
-        runner.dispatch_sink.spawn_save(Box::pin(async move {
-            sink.save_failed("write failed".into());
-        }));
-
-        let result = runner.exit_result().await;
-        assert!(
-            matches!(result, ServerResponse::Err(message) if message == "save refused\nwrite failed")
-        );
-        assert!(matches!(runner.exit_result().await, ServerResponse::Ok(())));
-    }
-
-    #[tokio::test]
-    async fn only_the_last_window_waits_for_explicit_saves_before_exit() {
-        let (mut runner, _rx) = test_runner();
-        let first = open_window(&mut runner);
-        let last = open_window(&mut runner);
-        let (complete, pending) = oneshot::channel();
-        runner.dispatch_sink.spawn_save(Box::pin(async move { pending.await.unwrap() }));
-
-        // The in-memory clients have no RPC server to answer the exit request.
-        let _ = runner.handle_server_action(first, ServerAction::CloseWindow { id: first }).await;
-        assert!(!runner.dispatch_sink.saves.is_closed());
-        let closing = runner.handle_server_action(last, ServerAction::CloseWindow { id: last });
-        tokio::pin!(closing);
-        assert!(futures::poll!(&mut closing).is_pending());
-        complete.send(()).unwrap();
-        let _ = closing.await;
     }
 
     #[tokio::test]

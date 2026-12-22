@@ -23,7 +23,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "s
 clap.workspace = true
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio-serde.workspace = true
-tokio-util = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
 futures.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true

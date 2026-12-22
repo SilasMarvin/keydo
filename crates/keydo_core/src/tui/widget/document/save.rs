@@ -20,6 +20,8 @@ use crate::buffer::disk::FileStamp;
 use crate::buffer::events::BufferSaved;
 use crate::buffer::shared::SharedBuffer;
 use crate::dispatch::DispatchBus;
+use crate::notification::Notification;
+use crate::notification::UserNotification;
 
 mod encode;
 
@@ -42,15 +44,13 @@ pub enum SaveBufferError {
     #[non_exhaustive]
     WriteFile { path: PathBuf, source: io::Error },
 
-    #[snafu(display("Save task for {path:?} failed: {source}"))]
-    #[non_exhaustive]
-    SaveTask { path: PathBuf, source: tokio::task::JoinError },
-
     #[snafu(display("Could not restore {path:?}: {source}. Original contents kept at {backup:?}"))]
     #[non_exhaustive]
     RestoreBackup { path: PathBuf, backup: PathBuf, source: io::Error },
 }
 
+/// Queue a file snapshot for writing. A newer write can supersede a queued snapshot.
+/// The writer sends [`BufferSaved`] on success and [`UserNotification`] on failure.
 pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
     // Snapshot text now. Read the disk stamp only after the preceding save completes.
     let (saving, ticket, buffer_id, path, text, revision, encoding, has_bom) = {
@@ -60,10 +60,9 @@ pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
             return;
         };
         if !guard.holds_whole_file() {
-            dispatch.save_failed(format!(
-                "Save refused: {} holds only part of the file",
-                path.display()
-            ));
+            let message = format!("Save refused: {} holds only part of the file", path.display());
+            drop(guard);
+            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
             return;
         }
         let path = path.clone();
@@ -78,38 +77,34 @@ pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
             guard.has_bom,
         )
     };
-    dispatch.clone().spawn_save(async move {
-        let mut newest_written = saving.lock().await;
+    tokio::task::spawn_blocking(move || {
+        let mut newest_written = saving.lock();
         if *newest_written > ticket {
             return;
         }
         let Some(basis) = Basis::of(&buffer.read()).filter(|basis| basis.path == path) else {
-            dispatch.save_failed(format!(
-                "Save cancelled: the buffer no longer points at {}", path.display()
-            ));
+            let message =
+                format!("Save cancelled: the buffer no longer points at {}", path.display());
+            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
             return;
         };
-        let result = tokio::task::spawn_blocking(move || write_snapshot(&basis, &text, encoding, has_bom))
-            .await
-            .context(SaveTaskSnafu { path: &path })
-            .and_then(|result| result);
-        match result {
+        match write_snapshot(&basis, &text, encoding, has_bom) {
             Ok(stamp) => {
                 *newest_written = ticket;
                 let mut guard = buffer.write();
-                if !matches!(&guard.source, BufferSource::File { path: current, .. } if *current == path) {
+                if guard.source.path() != Some(path.as_path()) {
                     return;
                 }
                 guard.exists = true;
                 guard.saved_stamp = stamp;
                 guard.history.mark_saved(revision);
+                drop(guard);
                 dispatch.dispatch_event::<BufferSaved>(buffer_id);
             }
             Err(err) => {
                 tracing::error!("Failed to save buffer {buffer_id}: {err:#}");
-                dispatch.save_failed(format!(
-                    "Save failed: {err}"
-                ));
+                let message = format!("Save failed: {err}");
+                dispatch.dispatch_event::<UserNotification>(Notification::error(message));
             }
         }
     });
@@ -247,8 +242,16 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::sync::Arc;
 
+    use tokio::sync::mpsc;
+
     use super::*;
     use crate::buffer::core::Buffer;
+    use crate::dispatch::DispatchMessage;
+    use crate::dispatch::DispatchSink;
+    use crate::event::AnyEvent;
+    use crate::notification::NotificationLevel;
+    use crate::syntax::LanguageRegistry;
+    use crate::transaction::Transaction;
 
     /// Every Unicode line break, plus CR and CRLF, with content around them.
     const EXOTIC: &[u8] =
@@ -359,98 +362,113 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_save_leaves_the_buffer_unmodified() {
-        let rt =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        let (mut buffer, _path, _dir) = load(b"a\n");
-        let changes = crate::transaction::Transaction::change(
-            &buffer.rope,
-            [(0, 0, Some("b".into()))].into_iter(),
-        );
-        let base = buffer.history.mutation_epoch();
-        buffer
-            .apply(changes.changes(), base, &crate::syntax::LanguageRegistry::default())
-            .expect("edit");
-        assert!(buffer.is_modified());
-        let buffer = SharedBuffer::new(buffer);
-        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
+    struct Events(mpsc::UnboundedSender<AnyEvent>);
 
-        let saved = rt.block_on(async {
-            save_buffer(buffer.clone(), dispatch);
-            let settled = async {
-                while buffer.read().is_modified() {
-                    tokio::task::yield_now().await;
-                }
-            };
-            tokio::time::timeout(std::time::Duration::from_secs(5), settled).await
-        });
-
-        assert!(saved.is_ok(), "the save finished and cleared the flag");
+    impl DispatchSink for Events {
+        fn dispatch(&self, message: DispatchMessage) {
+            let DispatchMessage::Event(event) = message else { panic!("unexpected {message:?}") };
+            self.0.send(event).unwrap();
+        }
     }
 
-    #[test]
-    fn a_save_writes_the_text_as_it_was_when_asked_for() {
-        let rt =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        let (buffer, path, _dir) = load(b"a\n");
+    fn request_save(buffer: &SharedBuffer) -> mpsc::UnboundedReceiver<AnyEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        save_buffer(buffer.clone(), DispatchBus::new(Arc::new(Events(tx))));
+        rx
+    }
+
+    fn insert(buffer: &SharedBuffer, text: &str) {
+        let mut buffer = buffer.write();
+        let txn = Transaction::change(&buffer.rope, [(0, 0, Some(text.into()))].into_iter());
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(txn.changes(), base, &LanguageRegistry::default()).expect("edit");
+    }
+
+    #[tokio::test]
+    async fn a_save_leaves_the_buffer_unmodified() {
+        let (buffer, _path, _dir) = load(b"a\n");
+        let id = buffer.id;
         let buffer = SharedBuffer::new(buffer);
-        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
-        let edit = |buffer: &SharedBuffer, text: &str| {
-            let mut buffer = buffer.write();
-            let txn = crate::transaction::Transaction::change(
-                &buffer.rope,
-                [(0, 0, Some(text.into()))].into_iter(),
-            );
-            let base = buffer.history.mutation_epoch();
-            buffer
-                .apply(txn.changes(), base, &crate::syntax::LanguageRegistry::default())
-                .expect("edit");
+        insert(&buffer, "b");
+        assert!(buffer.read().is_modified());
+
+        let mut events = request_save(&buffer);
+        let saved = events.recv().await.unwrap().into_payload::<BufferSaved>().unwrap();
+
+        assert_eq!(saved, id);
+        assert!(!buffer.read().is_modified());
+        assert!(events.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_save_writes_the_text_as_it_was_when_asked_for() {
+        let (buffer, path, _dir) = load(b"a\n");
+        let saving = buffer.saving();
+        let buffer = SharedBuffer::new(buffer);
+        let mut events = {
+            let _held = saving.lock();
+            insert(&buffer, "b");
+            let events = request_save(&buffer);
+            insert(&buffer, "c");
+            events
         };
 
-        rt.block_on(async {
-            edit(&buffer, "b");
-            let before = buffer.read().saved_stamp;
-            save_buffer(buffer.clone(), dispatch);
-            edit(&buffer, "c");
-            let written = async {
-                while buffer.read().saved_stamp == before {
-                    tokio::task::yield_now().await;
-                }
-            };
-            tokio::time::timeout(std::time::Duration::from_secs(5), written).await.expect("saved");
-        });
-
-        assert_eq!(std::fs::read(&path).expect("read"), b"ba\n");
+        assert!(events.recv().await.unwrap().is::<BufferSaved>());
+        assert_eq!(fs::read(path).unwrap(), b"ba\n");
         assert!(buffer.read().is_modified(), "the later edit is still unsaved");
     }
 
-    #[test]
-    fn a_save_of_part_of_a_file_leaves_the_file_alone() {
-        let rt =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    #[tokio::test]
+    async fn a_save_of_part_of_a_file_leaves_the_file_alone() {
         let (_, path, _dir) = load(b"a\nb\nc\n");
-        let mut buffer =
+        let buffer =
             Buffer::builder().from_file(path.clone()).with_line_range(0..1).build().expect("load");
-        let txn = crate::transaction::Transaction::change(
-            &buffer.rope,
-            [(0, 0, Some("x".into()))].into_iter(),
-        );
-        let base = buffer.history.mutation_epoch();
-        buffer
-            .apply(txn.changes(), base, &crate::syntax::LanguageRegistry::default())
-            .expect("edit");
         let buffer = SharedBuffer::new(buffer);
-        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
+        insert(&buffer, "x");
 
-        rt.block_on(async {
-            save_buffer(buffer.clone(), dispatch);
-            for _ in 0..100 {
-                tokio::task::yield_now().await;
-            }
-        });
+        let mut events = request_save(&buffer);
+        let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
+        assert_eq!(error.level, NotificationLevel::Error);
+        assert!(error.message.contains("only part of the file"));
+        assert!(events.recv().await.is_none());
+        assert_eq!(fs::read(path).unwrap(), b"a\nb\nc\n");
+        assert!(buffer.read().is_modified());
+    }
 
-        assert_eq!(std::fs::read(&path).expect("read"), b"a\nb\nc\n");
+    #[tokio::test]
+    async fn a_queued_save_is_cancelled_if_the_buffer_changes_files() {
+        let (buffer, path, _dir) = load(b"original");
+        let saving = buffer.saving();
+        let buffer = SharedBuffer::new(buffer);
+        insert(&buffer, "x");
+        let mut events = {
+            let _held = saving.lock();
+            let events = request_save(&buffer);
+            buffer.write().source = BufferSource::Memory { name: "scratch".into() };
+            events
+        };
+
+        let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
+        assert_eq!(error.level, NotificationLevel::Error);
+        assert!(error.message.contains("no longer points at"));
+        assert!(events.recv().await.is_none());
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert!(buffer.read().is_modified());
+    }
+
+    #[tokio::test]
+    async fn a_write_failure_notifies_the_user_and_keeps_the_buffer_modified() {
+        let (buffer, path, _dir) = load(b"original");
+        let buffer = SharedBuffer::new(buffer);
+        insert(&buffer, "x");
+        fs::write(&path, "external change").unwrap();
+
+        let mut events = request_save(&buffer);
+        let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
+        assert_eq!(error.level, NotificationLevel::Error);
+        assert!(error.message.contains("modified by an external process"));
+        assert!(events.recv().await.is_none());
+        assert_eq!(fs::read(path).unwrap(), b"external change");
         assert!(buffer.read().is_modified());
     }
 
@@ -473,40 +491,28 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"longer\n", "the rewrite survives");
     }
 
-    #[test]
-    fn a_save_waits_for_the_one_before_it() {
-        let rt =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        let (mut buffer, path, _dir) = load(b"a\n");
-        let txn = crate::transaction::Transaction::change(
-            &buffer.rope,
-            [(0, 0, Some("b".into()))].into_iter(),
-        );
-        let base = buffer.history.mutation_epoch();
-        buffer
-            .apply(txn.changes(), base, &crate::syntax::LanguageRegistry::default())
-            .expect("edit");
+    #[tokio::test]
+    async fn queued_saves_leave_the_latest_requested_snapshot_on_disk() {
+        let (buffer, path, _dir) = load(b"a\n");
         let saving = buffer.saving();
         let buffer = SharedBuffer::new(buffer);
-        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
+        let (mut first, mut last) = {
+            let _held = saving.lock();
+            insert(&buffer, "b");
+            let first = request_save(&buffer);
+            insert(&buffer, "c");
+            let last = request_save(&buffer);
+            insert(&buffer, "d");
+            assert_eq!(fs::read(&path).unwrap(), b"a\n");
+            (first, last)
+        };
 
-        rt.block_on(async {
-            let earlier = saving.lock().await;
-            save_buffer(buffer.clone(), dispatch);
-            for _ in 0..100 {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(std::fs::read(&path).expect("read"), b"a\n", "nothing written yet");
-            drop(earlier);
-            let settled = async {
-                while buffer.read().is_modified() {
-                    tokio::task::yield_now().await;
-                }
-            };
-            tokio::time::timeout(std::time::Duration::from_secs(5), settled).await.expect("saved");
-        });
-
-        assert_eq!(std::fs::read(&path).expect("read"), b"ba\n");
+        if let Some(event) = first.recv().await {
+            assert!(event.is::<BufferSaved>());
+        }
+        assert!(last.recv().await.unwrap().is::<BufferSaved>());
+        assert_eq!(fs::read(path).unwrap(), b"cba\n");
+        assert!(buffer.read().is_modified());
     }
 
     #[test]
