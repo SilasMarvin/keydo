@@ -31,7 +31,30 @@ fn a_color_comes_from_the_fallback_when_a_style_sets_none() {
 
     assert_eq!(theme.get(ui::ERROR), Style::new().bold());
     assert_eq!(theme.fg(ui::ERROR), Color::Red);
+    assert_eq!(theme.fg(PLUGIN), Color::Red, "through a key set without one");
+    assert_eq!(
+        theme.get(ui::DIAGNOSTIC_ERROR),
+        Style::new().underline_color(Color::Red).underlined()
+    );
     assert_eq!(theme.fg(ui::TEXT), Color::Reset);
+}
+
+#[test]
+fn a_heading_never_takes_the_color_of_the_border_it_is_drawn_over() {
+    let mut themes = Theme::bundled();
+    themes.push(Theme::new("empty"));
+    for theme in themes {
+        assert!(theme.get(ui::HEADING).fg.is_some(), "{}", theme.name());
+    }
+}
+
+#[test]
+fn a_selection_a_theme_leaves_out_does_not_look_like_a_cursor() {
+    let theme = Theme::default();
+    for key in [ui::SELECTION, ui::SELECTION_PRIMARY] {
+        assert_ne!(theme.get(key), theme.get(ui::CURSOR_SECONDARY));
+        assert!(!theme.get(key).add_modifier.contains(Modifier::REVERSED), "{key:?}");
+    }
 }
 
 #[test]
@@ -145,10 +168,10 @@ fn every_bundled_theme_styles_what_it_must() {
 
 #[test]
 fn no_bundled_theme_styles_the_interface_as_syntax() {
-    // Captured by the robots.txt query, and drawn by nothing else.
-    const CAPTURED: &str = "ui.text.directory";
+    // Captured by queries, and drawn by nothing else.
+    const CAPTURED: &[&str] = &["ui.text.directory", "diff.delta.moved"];
     for theme in Theme::bundled() {
-        for name in theme.syntax.keys().filter(|name| *name != CAPTURED) {
+        for name in theme.syntax.keys().filter(|name| !CAPTURED.contains(&name.as_str())) {
             let interface = ["ui.", "diagnostic", "diff."].iter().any(|at| name.starts_with(at));
             assert!(!interface, "{} {name}", theme.name());
         }

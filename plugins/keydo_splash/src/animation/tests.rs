@@ -29,6 +29,7 @@ fn indexed_colors_stay_in_the_terminal_palette() {
 fn themes_with_only_a_header_can_still_shade_the_logo() {
     let mut theme = Theme::default();
     theme.set(ui::SPLASH_HEADER, Style::default().fg(Color::Magenta));
+    assert_eq!(Tones::from_theme(&theme).highlight, Color::Magenta, "no text color to light it");
     theme.set(ui::SELECTION_PRIMARY, Style::default().bg(Color::DarkGray));
     theme.set(ui::TEXT, Style::default().fg(Color::White));
     let tones = Tones::from_theme(&theme);

@@ -32,6 +32,7 @@ use keydo_core::plugin::deps::ratatui::layout::Direction;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::prelude::Widget;
+use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Block;
@@ -473,11 +474,13 @@ impl Renderable for CommandPaletteWidget {
         let id_width = available.saturating_sub(title_width as u16) as usize;
 
         let muted = ctx.runtime().theme().get(ui::TEXT_MUTED);
+        let selected = self.selected.min(self.matches.len().saturating_sub(1));
         let rows: Vec<Row> = self
             .matches
             .iter()
             .filter_map(|index| self.all_actions.get(*index))
-            .map(|entry| {
+            .enumerate()
+            .map(|(row, entry)| {
                 let icon = if entry.is_plugin { "P" } else { "W" };
                 let title = entry.title.as_str();
                 let id = entry.id.as_str();
@@ -486,14 +489,14 @@ impl Renderable for CommandPaletteWidget {
                 Row::new(vec![
                     Cell::from(icon.to_string()),
                     Cell::from(title_trim),
-                    Cell::from(id_trim).style(muted),
+                    // Muted text is hard to read on the chosen row.
+                    Cell::from(id_trim).style(if row == selected { Style::new() } else { muted }),
                 ])
             })
             .collect();
 
         let mut state = TableState::default();
         if !rows.is_empty() {
-            let selected = self.selected.min(rows.len().saturating_sub(1));
             state.select(Some(selected));
         }
         let table = Table::new(

@@ -171,6 +171,7 @@ impl TokyoNight {
                 ("variable.builtin", Style::new().fg(self.red)),
                 ("variable.other.member", Style::new().fg(self.green)),
                 ("variable.parameter", Style::new().fg(self.yellow).italic()),
+                ("diff.delta.moved", Style::new().fg(self.blue)),
                 ("markup.bold", Style::new().bold()),
                 ("markup.heading", Style::new().fg(self.blue).bold()),
                 ("markup.italic", Style::new().italic()),

@@ -17,7 +17,7 @@ pub(super) fn theme() -> Theme {
             (ui::SELECTION_PRIMARY, Style::new().fg(Color::White).bg(Color::Blue)),
             (ui::TEXT_MUTED, Style::new().fg(Color::DarkGray)),
             (ui::BORDER, Style::new().fg(Color::DarkGray)),
-            (ui::HEADING, Style::new().bold()),
+            (ui::HEADING, Style::new().fg(Color::Reset).bold()),
             (ui::SCROLLBAR, Style::new().fg(Color::Gray)),
             (ui::MENU_MATCH, Style::new().bold().underlined()),
             (ui::SIGNATURE_ACTIVE, Style::new().bold().underlined()),

@@ -38,7 +38,8 @@ impl StyleKey {
         Self { name, fallback: Fallback::Like(other) }
     }
 
-    /// A key drawn in what `derive` makes of `other`'s style when a theme does not set it.
+    /// A key drawn in what `derive` makes of `other`'s style when a theme does not set it. The
+    /// style has the foreground [`Theme::fg`](super::Theme::fg) finds for `other`.
     pub const fn derived(
         name: &'static str,
         other: &'static StyleKey,

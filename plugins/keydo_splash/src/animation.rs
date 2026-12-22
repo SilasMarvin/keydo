@@ -120,11 +120,12 @@ struct Tones {
 
 impl Tones {
     fn from_theme(theme: &Theme) -> Self {
-        Self {
-            shadow: theme.fg(ui::SPLASH_SHADOW),
-            face: theme.fg(ui::SPLASH_HEADER),
-            highlight: theme.fg(ui::SPLASH_HIGHLIGHT),
-        }
+        let face = theme.fg(ui::SPLASH_HEADER);
+        let shade = |key| match theme.fg(key) {
+            Color::Reset => face,
+            color => color,
+        };
+        Self { shadow: shade(ui::SPLASH_SHADOW), face, highlight: shade(ui::SPLASH_HIGHLIGHT) }
     }
 
     fn ramp(self) -> [Color; 256] {

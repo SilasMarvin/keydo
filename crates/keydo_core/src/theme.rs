@@ -182,16 +182,26 @@ impl Theme {
     }
 
     /// The color of what is drawn in one color, such as a sign. A style set without a foreground
-    /// leaves it to the key's fallback.
+    /// leaves it to the key's fallback, and [`Color::Reset`] is the end of the line.
     pub fn fg(&self, key: StyleKey) -> Color {
-        self.get(key).fg.or_else(|| self.fallback(key).fg).unwrap_or(Color::Reset)
+        self.try_fg(key).unwrap_or(Color::Reset)
+    }
+
+    fn try_fg(&self, key: StyleKey) -> Option<Color> {
+        let own = self.interface.get(key.name()).and_then(|style| style.fg);
+        own.or_else(|| match key.fallback() {
+            Fallback::Like(other) => self.try_fg(*other),
+            Fallback::Style(_) | Fallback::From(..) => self.fallback(key).fg,
+        })
     }
 
     fn fallback(&self, key: StyleKey) -> Style {
         match key.fallback() {
             Fallback::Style(style) => style,
             Fallback::Like(other) => self.get(*other),
-            Fallback::From(other, derive) => derive(self.get(*other)),
+            Fallback::From(other, derive) => {
+                derive(Style { fg: self.try_fg(*other), ..self.get(*other) })
+            }
         }
     }
 

@@ -13,6 +13,11 @@ fn underline(style: Style) -> Style {
     Style { underline_color: style.fg, ..Style::new() }.underlined()
 }
 
+// Titles are drawn over a border, whose color would show through a heading without one.
+fn heading(style: Style) -> Style {
+    fg(style.fg.unwrap_or(Color::Reset)).bold()
+}
+
 fn background_as_text(style: Style) -> Style {
     Style { fg: style.bg, ..Style::new() }
 }
@@ -24,7 +29,7 @@ pub const TEXT: StyleKey = StyleKey::new("ui.text", Style::new());
 /// Text that matters less than what is around it: details, hints and placeholders.
 pub const TEXT_MUTED: StyleKey = StyleKey::new("ui.text.muted", fg(Color::DarkGray));
 /// Titles and section names in popups and pickers.
-pub const HEADING: StyleKey = StyleKey::new("ui.heading", Style::new().bold());
+pub const HEADING: StyleKey = StyleKey::derived("ui.heading", &TEXT, heading);
 /// The frames of popups and pickers, and the rules inside them.
 pub const BORDER: StyleKey = StyleKey::like("ui.border", &TEXT_MUTED);
 /// The thumb of a scrollbar. Only its foreground is drawn.
@@ -41,8 +46,9 @@ pub const SIGNATURE_ACTIVE: StyleKey =
 pub const LINENR: StyleKey = StyleKey::like("ui.linenr", &TEXT_MUTED);
 /// The number of the cursor's line.
 pub const LINENR_SELECTED: StyleKey = StyleKey::like("ui.linenr.selected", &LINENR);
+// Not reversed, which would hide a cursor drawn by reversing its cell.
 /// Selected text.
-pub const SELECTION: StyleKey = StyleKey::new("ui.selection", Style::new().reversed());
+pub const SELECTION: StyleKey = StyleKey::new("ui.selection", Style::new().bg(Color::DarkGray));
 /// Text in the primary selection.
 pub const SELECTION_PRIMARY: StyleKey = StyleKey::like("ui.selection.primary", &SELECTION);
 /// The cursor of each selection but the primary, whose cursor is the terminal's.
