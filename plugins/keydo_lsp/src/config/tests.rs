@@ -1,4 +1,5 @@
 use keydo_core::config::ThemeConfig;
+use serde_json::json;
 
 use super::*;
 
@@ -20,14 +21,15 @@ fn runtime(edit: impl FnOnce(&mut Catalogs)) -> anyhow::Result<GlobalRuntime> {
 }
 
 #[test]
-fn rust_and_lean_have_servers_out_of_the_box() {
+fn bundled_languages_name_their_servers_the_preferred_first() {
     let runtime = bundled();
     let named = |language| -> Vec<_> {
         servers_for(&runtime, language).into_iter().map(|server| server.name).collect()
     };
     assert_eq!(named("rust"), [RUST_ANALYZER]);
     assert_eq!(named("lean"), [LEAN]);
-    assert!(named("python").is_empty());
+    assert_eq!(named("python"), ["ty", "ruff", "jedi", "pylsp", "zuban"]);
+    assert!(named("comment").is_empty());
 }
 
 #[test]
@@ -38,14 +40,33 @@ fn changing_one_setting_keeps_the_bundled_ones() {
     })
     .unwrap();
 
-    let options = server_named(&runtime, RUST_ANALYZER).initialization_options().unwrap();
+    let options = server_named(&runtime, RUST_ANALYZER).settings().unwrap();
     assert_eq!(options["diagnostics"]["experimental"]["enable"], json!(true));
     assert_eq!(options["check"]["command"], json!("clippy"));
 }
 
 #[test]
-fn a_server_with_no_settings_has_no_options() {
-    assert!(server(&[]).initialization_options().is_none());
+fn a_server_with_no_settings_sends_none() {
+    assert!(server(&[]).settings().is_none());
+}
+
+#[test]
+fn rust_analyzer_is_told_it_has_no_section_so_it_keeps_what_it_started_with() {
+    let settings = server_named(&bundled(), RUST_ANALYZER).settings().unwrap();
+    assert_eq!(section(&settings, Some("rust-analyzer")), Value::Null);
+}
+
+#[test]
+fn a_section_is_found_by_its_dotted_name() {
+    let settings = json!({ "yaml": { "format": { "enable": false } }, "list": [1] });
+
+    assert_eq!(section(&settings, Some("yaml.format.enable")), json!(false));
+    assert_eq!(section(&settings, Some("yaml")), settings["yaml"]);
+    for missing in ["yaml.schemas", "yaml.format.enable.deeper", "list.0", "gopls"] {
+        assert_eq!(section(&settings, Some(missing)), Value::Null, "{missing}");
+    }
+    assert_eq!(section(&settings, Some("")), settings);
+    assert_eq!(section(&settings, None), settings);
 }
 
 #[test]
@@ -125,6 +146,50 @@ fn an_earlier_marker_beats_a_nearer_one() {
         workspace,
         "the workspace root wins over the member the file sits in"
     );
+}
+
+#[test]
+fn a_glob_marks_the_directory_holding_a_name_it_matches() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let solution = dir.path().join("solution");
+    let project = solution.join("app");
+    let deep = project.join("src");
+    std::fs::create_dir_all(&deep).expect("dirs");
+    std::fs::write(solution.join("Shop.sln"), "").expect("solution");
+    std::fs::write(project.join("App.csproj"), "").expect("project");
+    let root_for = |roots| server(roots).root_for(&deep.join("a.cs"), dir.path());
+
+    assert_eq!(root_for(&["*.csproj"]), project);
+    assert_eq!(root_for(&["*.slnx", "*.{sln,csproj}"]), project, "the nearest either matches");
+    assert_eq!(root_for(&["*.sln", "*.csproj"]), solution, "an earlier marker beats a nearer one");
+    assert_eq!(root_for(&["*.sln", "App.csproj"]), solution, "whether or not each is a glob");
+    assert_eq!(root_for(&["*.fsproj"]), dir.path(), "none matches");
+}
+
+#[test]
+fn a_marker_with_a_slash_is_a_path_from_the_root() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("workflow/rules")).expect("dirs");
+
+    let config = server(&["workflow/"]);
+    let file = project.join("workflow/rules/a.smk");
+    assert_eq!(config.root_for(&file, dir.path()), project);
+
+    std::fs::write(dir.path().join("workflow"), "").expect("a file of that name");
+    assert_eq!(config.root_for(&dir.path().join("a.smk"), Path::new("/else")), Path::new("/else"));
+}
+
+#[test]
+fn a_root_marker_that_can_match_nothing_is_an_error() {
+    for marker in ["*.{sln", "src/*.sln"] {
+        let result = runtime(|catalogs| {
+            catalogs.catalog_mut::<ServerConfig>().get_mut(LEAN).unwrap().roots =
+                vec!["lakefile.lean".into(), marker.into()];
+        });
+        let error = result.err().expect("the marker is not usable").to_string();
+        assert!(error.contains(&format!("lean has the root marker `{marker}`")), "{error}");
+    }
 }
 
 #[test]

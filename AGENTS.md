@@ -8,7 +8,7 @@ would make the plugin API harder to maintain.
 
 - `crates/`, `plugins/` and `example_config/` share the root Cargo workspace and lockfile.
 - The starter under `crates/keydo_cli/starter/` becomes a standalone user project at setup.
-- Bundled languages (`syntax/config/bundled.rs`), queries (`queries/`) and themes (`theme/`) are in `crates/keydo_core/`; bundled language servers are in `plugins/keydo_lsp/src/config.rs`.
+- Bundled languages (`syntax/config/bundled/`), queries (`queries/`) and themes (`theme/`) are in `crates/keydo_core/`; bundled language servers are in `plugins/keydo_lsp/src/config/bundled.rs`.
 - Read [Contributing](CONTRIBUTING.md) for the development and release checks.
 
 ## Build, Test, and Development Commands

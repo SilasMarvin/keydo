@@ -14,9 +14,7 @@ fn every_bundled_grammar_has_highlights_and_a_full_commit_hash() {
         let GrammarSource::Git { revision, .. } = &grammar.source else { panic!("{name}") };
         let hash = revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit());
         assert!(hash, "{name}: {revision}");
-        if name != "drools" {
-            assert!(!language.queries.highlights.as_str().trim().is_empty(), "{name}");
-        }
+        assert!(!language.queries.highlights.as_str().trim().is_empty(), "{name}");
     }
 }
 
@@ -40,13 +38,13 @@ fn a_named_injection_is_a_bundled_language() {
     // Helix's queries name these, which it does not define either.
     const UNDEFINED: &[&str] = &["printf", "velocity"];
     let languages = LanguageConfig::bundled();
-    let target = regex::Regex::new(r#"#set! *"?injection\.language"? +"([^"]+)""#).unwrap();
     for language in &languages {
-        for found in target.captures_iter(language.queries.injections.as_str()) {
-            let known = languages.iter().any(|other| other.name == found[1]);
-            assert!(known || UNDEFINED.contains(&&found[1]), "{}: {}", language.name, &found[1]);
+        for named in language.queries.embedded_languages() {
+            let known = languages.iter().any(|other| other.name == named);
+            assert!(known || UNDEFINED.contains(&named), "{}: {named}", language.name);
         }
     }
+    assert!(bundled("html").queries.embedded_languages().any(|named| named == "css"));
 }
 
 #[test]

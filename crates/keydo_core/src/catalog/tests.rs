@@ -1,6 +1,7 @@
 use anyhow::ensure;
 
 use super::*;
+use crate::syntax::config::LanguageConfig;
 
 #[derive(Debug, PartialEq)]
 struct Snack {
@@ -87,4 +88,13 @@ fn validating_reports_a_name_an_edit_made_ambiguous() {
 #[test]
 fn what_keydo_bundles_is_valid() {
     Catalogs::new().validate().unwrap();
+}
+
+#[test]
+fn an_unknown_name_among_many_suggests_the_closest() {
+    let languages = Catalogs::new();
+    let languages = languages.catalog::<LanguageConfig>().expect("bundled");
+    let error = |name| languages.get(name).unwrap_err().to_string();
+    assert_eq!(error("pyhton"), "There is no language named 'pyhton'; did you mean 'python'?");
+    assert_eq!(error("0123"), "There is no language named '0123'");
 }

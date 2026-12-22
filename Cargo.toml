@@ -42,6 +42,7 @@ keydo_unicode_input = { path = "plugins/keydo_unicode_input", version = "0.0.1" 
 inventory = "=0.3.25"
 libc = "0.2.186"
 snafu = "0.8.9"
+strsim = "0.11.1"
 url = "2.5.9"
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 smartstring = "1.0.1"

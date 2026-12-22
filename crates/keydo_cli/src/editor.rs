@@ -27,20 +27,22 @@ pub enum EditorError {
     Failed { job: &'static str, status: ExitStatus },
 }
 
-pub fn fetch_grammars() -> Result<(), EditorError> {
-    run(EDITOR.as_ref(), "--fetch-grammars")
+/// Fetches the grammars of `languages`, or every grammar when there are none.
+pub fn fetch_grammars(languages: &[String]) -> Result<(), EditorError> {
+    run(EDITOR.as_ref(), "--fetch-grammars", languages)
 }
 
-pub fn build_grammars() -> Result<(), EditorError> {
-    run(EDITOR.as_ref(), "--build-grammars")
+/// Builds the grammars of `languages`, or every grammar when there are none.
+pub fn build_grammars(languages: &[String]) -> Result<(), EditorError> {
+    run(EDITOR.as_ref(), "--build-grammars", languages)
 }
 
 pub fn health() -> Result<(), EditorError> {
-    run(EDITOR.as_ref(), "--health")
+    run(EDITOR.as_ref(), "--health", &[])
 }
 
-fn run(editor: &OsStr, job: &'static str) -> Result<(), EditorError> {
-    let status = match Command::new(editor).arg(job).status() {
+fn run(editor: &OsStr, job: &'static str, args: &[String]) -> Result<(), EditorError> {
+    let status = match Command::new(editor).arg(job).args(args).status() {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return NotInstalledSnafu.fail(),
         status => status.context(SpawnSnafu)?,
     };

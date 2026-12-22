@@ -236,13 +236,13 @@ struct Args {
     #[arg(short, long, group = "mode")]
     server: Option<u64>,
 
-    /// Fetch the sources of the grammars this editor's languages use
-    #[arg(long, group = "mode")]
-    fetch_grammars: bool,
+    /// Fetch the grammars of these languages and the ones embedded in them, or every grammar
+    #[arg(long, group = "mode", value_name = "LANGUAGE", num_args = 0..)]
+    fetch_grammars: Option<Vec<String>>,
 
-    /// Build the fetched grammars
-    #[arg(long, group = "mode")]
-    build_grammars: bool,
+    /// Build the grammars `--fetch-grammars` fetches for the same languages
+    #[arg(long, group = "mode", value_name = "LANGUAGE", num_args = 0..)]
+    build_grammars: Option<Vec<String>>,
 
     /// Report on this editor's grammars and queries
     #[arg(long, group = "mode")]
@@ -277,10 +277,10 @@ impl Keydo {
             return self.serve(server).await;
         }
 
-        let done = if args.fetch_grammars {
-            grammars::fetch(grammars::of(&self.runtime))
-        } else if args.build_grammars {
-            grammars::build(grammars::of(&self.runtime))
+        let done = if let Some(languages) = args.fetch_grammars {
+            grammars::of(&self.runtime, &languages).and_then(grammars::fetch)
+        } else if let Some(languages) = args.build_grammars {
+            grammars::of(&self.runtime, &languages).and_then(grammars::build)
         } else {
             print!("{}", health::report(&self.runtime));
             Ok(())

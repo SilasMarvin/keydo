@@ -4,6 +4,8 @@
 //! `ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4`. A language runs the ones it names; the others are
 //! here to be named.
 
+use std::time::Duration;
+
 use serde_json::json;
 
 use crate::config::LEAN;
@@ -236,18 +238,21 @@ pub(super) fn servers() -> Vec<ServerConfig> {
             &["-t", "--lint"],
             &["jsonnetfile.json"],
         ),
-        server(
-            "julia",
-            "julia",
-            &[
-                "--startup-file=no",
-                "--history-file=no",
-                "--quiet",
-                "-e",
-                "using LanguageServer; runserver()",
-            ],
-            &["Manifest.toml", "Project.toml"],
-        ),
+        ServerConfig {
+            startup_timeout: Duration::from_secs(60),
+            ..server(
+                "julia",
+                "julia",
+                &[
+                    "--startup-file=no",
+                    "--history-file=no",
+                    "--quiet",
+                    "-e",
+                    "using LanguageServer; runserver()",
+                ],
+                &["Manifest.toml", "Project.toml"],
+            )
+        },
         server("just-lsp", "just-lsp", &[], &[]),
         server("kcl-lsp", "kcl-language-server", &["server", "--stdio"], &[]),
         server("koka", "koka", &["--language-server", "--lsstdio"], &[]),
@@ -673,6 +678,7 @@ fn server(name: &str, command: &str, args: &[&str], roots: &[&str]) -> ServerCon
 fn rust_analyzer() -> ServerConfig {
     let mut server = ServerConfig::new(RUST_ANALYZER, "rust-analyzer");
     server.roots = vec!["Cargo.lock".into(), "Cargo.toml".into()];
+    // It asks for a `rust-analyzer` section too, and keeps these when told there is none.
     server.settings = json!({ "diagnostics": { "experimental": { "enable": true } } });
 
     // rust-analyzer's own token types and modifiers, over the standard ones.

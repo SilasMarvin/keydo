@@ -15,12 +15,13 @@
 //! let rust_analyzer = catalogs.catalog_mut::<ServerConfig>().get_mut(RUST_ANALYZER)?;
 //! rust_analyzer.settings["check"]["command"] = "clippy".into();
 //!
-//! let mut pyright = ServerConfig::new("pyright", "pyright-langserver");
-//! pyright.args = vec!["--stdio".into()];
-//! pyright.roots = vec!["pyproject.toml".into(), "setup.py".into(), ".git".into()];
-//! catalogs.catalog_mut().add(pyright)?;
-//! let python = catalogs.catalog_mut::<LanguageConfig>().get_mut("python")?;
-//! python.language_servers = vec!["pyright".into()];
+//! let mut roc_ls = ServerConfig::new("roc-ls", "roc_language_server");
+//! roc_ls.roots = vec!["main.roc".into(), ".git".into()];
+//! catalogs.catalog_mut().add(roc_ls)?;
+//! let mut roc = LanguageConfig::new("roc");
+//! roc.file_types = vec!["roc".into()];
+//! roc.language_servers = vec!["roc-ls".into()];
+//! catalogs.catalog_mut().add(roc)?;
 //! # Ok(())
 //! # }
 //! # edit(&mut Catalogs::new()).unwrap();
@@ -28,8 +29,11 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::bail;
+use globset::Glob;
+use globset::GlobMatcher;
 use keydo_core::catalog::Catalog;
 use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
@@ -47,6 +51,8 @@ pub const RUST_ANALYZER: &str = "rust-analyzer";
 /// The server for Lean, `lake serve`.
 pub const LEAN: &str = "lean";
 
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How to start a language server, and how to draw what it says.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -55,11 +61,16 @@ pub struct ServerConfig {
     /// The binary, found on `PATH`. Keydo never downloads one.
     pub command: String,
     pub args: Vec<String>,
-    /// Files that mark a project root, searched upward from the file, in the order given.
+    /// Files or directories that mark a project root, searched upward from the file, in the order
+    /// given. One with any of `*?[{` is a glob over the names in each directory, such as `*.sln`.
     pub roots: Vec<String>,
-    /// Settings for the server itself, sent at startup as its `initializationOptions`. `Null`
-    /// sends none.
+    /// Settings for the server itself, sent at startup as its `initializationOptions` and in
+    /// `workspace/didChangeConfiguration`. `Null` sends neither. A server that asks for its
+    /// configuration is given the part under the dotted section it names, or `null`.
     pub settings: Value,
+    /// How long the server gets to answer `initialize` before it is given up on. 30 seconds
+    /// unless set.
+    pub startup_timeout: Duration,
     /// How the server's semantic tokens are drawn, over the standard types.
     pub semantic_tokens: TokenRules,
 }
@@ -73,6 +84,7 @@ impl ServerConfig {
             args: Vec::new(),
             roots: Vec::new(),
             settings: Value::Null,
+            startup_timeout: STARTUP_TIMEOUT,
             semantic_tokens: TokenRules::default(),
         }
     }
@@ -81,22 +93,50 @@ impl ServerConfig {
         &self.name
     }
 
-    pub(crate) fn initialization_options(&self) -> Option<Value> {
+    /// The settings to send, if there are any.
+    pub(crate) fn settings(&self) -> Option<Value> {
         (!self.settings.is_null()).then(|| self.settings.clone())
     }
 
     /// The root to start this server in for `file`, or `fallback` when no marker matches.
     pub(crate) fn root_for(&self, file: &Path, fallback: &Path) -> PathBuf {
-        for marker in &self.roots {
-            let mut dir = file.parent();
-            while let Some(candidate) = dir {
-                if candidate.join(marker).exists() {
-                    return candidate.to_path_buf();
-                }
-                dir = candidate.parent();
+        // An invalid marker stopped the editor from being built.
+        let markers = self.roots.iter().filter_map(|marker| Marker::read(marker).ok());
+        for marker in markers {
+            if let Some(root) = file.ancestors().skip(1).find(|dir| marker.is_in(dir)) {
+                return root.to_path_buf();
             }
         }
         fallback.to_path_buf()
+    }
+}
+
+/// One of [`ServerConfig::roots`], read.
+enum Marker<'a> {
+    /// A path from the root, which may name a directory.
+    Path(&'a str),
+    /// Matches the name of something in the root.
+    Name(GlobMatcher),
+}
+
+impl<'a> Marker<'a> {
+    fn read(marker: &'a str) -> anyhow::Result<Self> {
+        if !marker.contains(['*', '?', '[', '{']) {
+            return Ok(Self::Path(marker));
+        }
+        if marker.contains('/') {
+            bail!("a glob matches one name, so it cannot contain `/`");
+        }
+        Ok(Self::Name(Glob::new(marker)?.compile_matcher()))
+    }
+
+    fn is_in(&self, dir: &Path) -> bool {
+        match self {
+            Self::Path(path) => dir.join(path).exists(),
+            Self::Name(glob) => std::fs::read_dir(dir).is_ok_and(|entries| {
+                entries.flatten().any(|entry| glob.is_match(entry.file_name()))
+            }),
+        }
     }
 }
 
@@ -116,6 +156,11 @@ impl Entry for ServerConfig {
             if let Some(selector) = server.semantic_tokens.unreadable() {
                 bail!("{} draws `{selector}`, which is not `type.modifier`", server.name);
             }
+            for marker in &server.roots {
+                if let Err(err) = Marker::read(marker) {
+                    bail!("{} has the root marker `{marker}`: {err}", server.name);
+                }
+            }
         }
         for language in all.catalog::<LanguageConfig>().into_iter().flat_map(Catalog::iter) {
             for name in &language.language_servers {
@@ -126,6 +171,13 @@ impl Entry for ServerConfig {
         }
         Ok(())
     }
+}
+
+/// What `settings` holds under a dotted `section`, or `Null`. No section is all of them, and so
+/// is an empty one, which vscode-eslint sends.
+pub(crate) fn section(settings: &Value, section: Option<&str>) -> Value {
+    let mut keys = section.unwrap_or_default().split('.').filter(|key| !key.is_empty());
+    keys.try_fold(settings, |within, key| within.get(key)).cloned().unwrap_or_default()
 }
 
 /// The server named `name` in this editor.

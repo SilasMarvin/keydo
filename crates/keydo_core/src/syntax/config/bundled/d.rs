@@ -254,11 +254,6 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
         },
         LanguageConfig {
             name: "drools".into(),
-            grammar: Some(Grammar::git(
-                "drools",
-                "https://github.com/iByteABit256/tree-sitter-drools",
-                "f1404d2a3974dfcfd4193246e763edeeb4b399c1",
-            )),
             file_types: extensions(&["drl"]),
             language_servers: strings(&["drools-lsp"]),
             ..blank()

@@ -2,8 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use anyhow::bail;
+use regex::Regex;
 
 use crate::catalog::Catalog;
 use crate::catalog::Catalogs;
@@ -39,12 +41,12 @@ pub struct LanguageConfig {
     pub file_types: Vec<FileType>,
     /// The interpreters whose scripts are in this language, such as `python`.
     pub shebangs: Vec<String>,
-    /// What language servers call it, when that is not its name.
-    pub language_id: Option<String>,
     /// Matches the names other languages embed this one by, beyond its own name.
     pub injection_regex: Option<String>,
     pub queries: Queries,
     pub editor: EditorConfigOverride,
+    /// What language servers call it, when that is not its name: `typescriptreact` for `tsx`.
+    pub language_id: Option<String>,
     /// The servers to run for it, by name, the preferred first. A language server plugin reads
     /// them; without one they do nothing.
     pub language_servers: Vec<String>,
@@ -58,10 +60,10 @@ impl LanguageConfig {
             grammar: None,
             file_types: Vec::new(),
             shebangs: Vec::new(),
-            language_id: None,
             injection_regex: None,
             queries: Queries::default(),
             editor: EditorConfigOverride::default(),
+            language_id: None,
             language_servers: Vec::new(),
         }
     }
@@ -169,6 +171,19 @@ pub struct Queries {
     pub injections: Query,
     /// Tells a file's own names apart, for `highlights` to use.
     pub locals: Query,
+}
+
+impl Queries {
+    /// The languages `injections` names outright. One a file names, as a Markdown code block
+    /// does, is not among them.
+    pub fn embedded_languages(&self) -> impl Iterator<Item = &str> {
+        static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"#set!\s+"?injection\.language"?\s+"?([^"\s)]+)"#)
+                .expect("a valid pattern")
+        });
+        let named = NAMED.captures_iter(self.injections.as_str());
+        named.map(|found| found.extract::<1>().1[0])
+    }
 }
 
 /// The text of a Tree-sitter query, compiled when a file first needs it.

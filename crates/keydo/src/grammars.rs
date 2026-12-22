@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::SystemTime;
 
-use keydo_core::catalog::Catalog;
+use keydo_core::catalog::CatalogError;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::config::Grammar;
 use keydo_core::syntax::config::GrammarSource;
@@ -27,6 +27,9 @@ use tempfile::TempPath;
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum GrammarToolsError {
+    #[snafu(transparent)]
+    UnknownLanguage { source: CatalogError },
+
     #[snafu(display("Git is not available"))]
     GitUnavailable {
         source: std::io::Error,
@@ -247,15 +250,33 @@ pub(crate) fn build(grammars: Vec<Grammar>) -> Result<()> {
     Ok(())
 }
 
-/// Each grammar `runtime`'s languages use, once however many share it.
-pub(crate) fn of(runtime: &GlobalRuntime) -> Vec<Grammar> {
-    let languages = runtime.catalog::<LanguageConfig>().into_iter().flat_map(Catalog::iter);
+/// The grammars of the languages `names` and of those embedded in them, or of every language when
+/// `names` is empty. Each is there once, however many languages share it.
+pub(crate) fn of(runtime: &GlobalRuntime, names: &[String]) -> Result<Vec<Grammar>> {
+    let Some(catalog) = runtime.catalog::<LanguageConfig>() else { return Ok(Vec::new()) };
+    let mut languages = Vec::new();
+    if names.is_empty() {
+        languages.extend(catalog.iter());
+    } else {
+        for name in names {
+            languages.push(catalog.get(name)?);
+        }
+        let mut reached: HashSet<_> = languages.iter().map(|language| language.name()).collect();
+        let mut next = 0;
+        while let Some(language) = languages.get(next) {
+            next += 1;
+            let embedded = language.queries.embedded_languages();
+            let embedded = embedded.filter_map(|name| catalog.get(name).ok());
+            languages.extend(embedded.filter(|language| reached.insert(language.name())));
+        }
+    }
     let mut seen = HashSet::new();
-    languages
+    Ok(languages
+        .into_iter()
         .filter_map(|language| language.grammar.as_ref())
         .filter(|grammar| seen.insert(&grammar.name))
         .cloned()
-        .collect()
+        .collect())
 }
 
 fn run_parallel<F, Res>(grammars: Vec<Grammar>, job: F) -> Vec<(String, Result<Res>)>
@@ -309,17 +330,16 @@ impl SourceStatus {
         }
     }
 
-    /// What to do about it, if anything.
+    /// What to do about it, if anything. A grammar never fetched is one nobody asked for.
     pub(crate) fn problem(&self) -> Option<String> {
         match self {
-            SourceStatus::Missing => {
-                Some("its grammar is not fetched; run `kdc --grammar --fetch`".into())
-            }
             SourceStatus::Stale { detail } => Some(format!("its grammar source is {detail}")),
             SourceStatus::LocalMissing { path } => {
                 Some(format!("its grammar source {} does not exist", path.display()))
             }
-            SourceStatus::Fetched { .. } | SourceStatus::Local { .. } => None,
+            SourceStatus::Missing | SourceStatus::Fetched { .. } | SourceStatus::Local { .. } => {
+                None
+            }
         }
     }
 }
@@ -800,5 +820,23 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let grammar = Grammar::local("x", dir.path().to_string_lossy());
         assert!(matches!(inspect_source(&grammar).unwrap(), SourceStatus::Local { .. }));
+    }
+
+    #[test]
+    fn the_grammars_of_a_language_include_the_ones_embedded_in_it() {
+        let runtime = GlobalRuntime::built_in().unwrap();
+        let names = |languages: &[&str]| -> Vec<_> {
+            let languages: Vec<_> = languages.iter().map(ToString::to_string).collect();
+            of(&runtime, &languages).unwrap().into_iter().map(|it| it.name).collect()
+        };
+        let markdown = names(&["markdown"]);
+        for grammar in ["markdown", "markdown_inline", "html", "css"] {
+            assert_eq!(markdown.iter().filter(|name| *name == grammar).count(), 1, "{markdown:?}");
+        }
+        assert!(!markdown.contains(&"lean".to_owned()), "{markdown:?}");
+        assert!(names(&[]).len() > 300);
+
+        let unknown = of(&runtime, &["pyhton".into()]).unwrap_err();
+        assert!(unknown.to_string().contains("did you mean 'python'"), "{unknown}");
     }
 }
