@@ -6,6 +6,7 @@ mod watched;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -59,6 +60,9 @@ use crate::wire::transport;
 pub enum StartError {
     #[snafu(display("No tokio runtime to drive the server connection"))]
     NoRuntime,
+
+    #[snafu(display("{command} is not installed"))]
+    NotInstalled { command: String },
 
     #[snafu(display("Spawning {command}: {source}"))]
     Spawn { command: String, source: std::io::Error },
@@ -283,6 +287,15 @@ impl Drop for ForgetOnDrop {
     }
 }
 
+/// Whether there is a file to run for `command`, run from `root`, executable or not.
+fn is_installed(command: &str, root: &Path) -> bool {
+    if command.contains('/') {
+        return root.join(command).is_file();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| root.join(dir).join(command).is_file())
+}
+
 #[derive(Default, Debug)]
 pub struct Servers {
     running: HashMap<ServerKey, mpsc::UnboundedSender<Outbound>>,
@@ -318,7 +331,15 @@ impl Servers {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|source| StartError::Spawn { command: config.command.clone(), source })?;
+            .map_err(|source| {
+                let command = config.command.clone();
+                // The error's kind does not say: a missing root is `NotFound` too.
+                if is_installed(&command, &key.root) {
+                    StartError::Spawn { command, source }
+                } else {
+                    StartError::NotInstalled { command }
+                }
+            })?;
 
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -635,8 +656,31 @@ mod tests {
         let config = ServerConfig::new("test", "keydo-no-such-language-server");
         let key = ServerKey { name: "missing".into(), root: PathBuf::from(".") };
         let result = servers.ensure_started(&key, &config, &bus(), &watcher());
-        assert!(matches!(result, Err(StartError::Spawn { .. })));
+        assert!(matches!(result, Err(StartError::NotInstalled { .. })));
         assert!(servers.is_empty(), "a server that failed to spawn is not recorded as running");
+    }
+
+    #[tokio::test]
+    async fn only_a_missing_command_counts_as_not_installed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("not-executable"), "").expect("write");
+        let gone = dir.path().join("gone");
+        let start = |command: &str, root: &Path| {
+            let key = ServerKey { name: "start".into(), root: root.to_path_buf() };
+            let config = ServerConfig::new("start", command);
+            Servers::default()
+                .ensure_started(&key, &config, &bus(), &watcher())
+                .expect_err("cannot start")
+        };
+
+        let failed = |error| matches!(error, StartError::Spawn { .. });
+        assert!(failed(start("cat", &gone)), "the root is what is missing");
+        assert!(failed(start("./not-executable", dir.path())), "there, but not runnable");
+
+        let missing = |error| matches!(error, StartError::NotInstalled { .. });
+        assert!(missing(start("keydo-no-such-language-server", dir.path())));
+        assert!(missing(start("keydo-no-such-language-server", &gone)));
+        assert!(missing(start("./no-such-file", dir.path())));
     }
 
     #[tokio::test]

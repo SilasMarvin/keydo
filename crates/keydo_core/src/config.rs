@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::indent::IndentStyle;
+use crate::indent::IndentHeuristic;
+use crate::indent::IndentWidth;
+use crate::indent::Indentation;
 use crate::keymap::KeySequence;
 use crate::keymap::default_leader_sequence;
 use crate::multiplexer::Multiplexer;
@@ -40,10 +42,13 @@ pub struct EditorConfig {
     pub soft_wrap: SoftWrapConfig,
     /// White-space config for rendering.
     pub whitespace: WhitespaceConfig,
-    /// Indent style
-    pub indent_style: IndentStyle,
-    /// Indent width
-    pub indent_width: u16,
+    /// How buffers indent, part by part, where their manual style, `.editorconfig`, text and
+    /// language say nothing.
+    pub indentation: Indentation,
+    /// How a new line's indentation is computed.
+    pub indent_heuristic: IndentHeuristic,
+    /// Enter and opening a line below or above a line comment start the new line with its token.
+    pub continue_comments: bool,
     /// Indent guides
     pub indent_guides: IndentGuidesConfig,
     /// Whether to show the types and parameter names language servers put inside lines.
@@ -57,8 +62,9 @@ impl Default for EditorConfig {
             text_width: 80,
             soft_wrap: SoftWrapConfig::default(),
             whitespace: WhitespaceConfig::default(),
-            indent_style: IndentStyle::Spaces(4),
-            indent_width: 4,
+            indentation: Indentation::spaces(IndentWidth::new(4).expect("4 is 1 to 16")),
+            indent_heuristic: IndentHeuristic::default(),
+            continue_comments: true,
             indent_guides: IndentGuidesConfig::default(),
             inlay_hints: true,
         }

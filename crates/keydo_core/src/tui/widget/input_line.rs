@@ -13,7 +13,9 @@ use crate::config::EditorConfig;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::input::TextInputMapper;
+use crate::input::TextInsertConfig;
 use crate::input::TextState;
+use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::selection::Selection;
 use crate::term::KeyCode;
 use crate::term::TerminalInput;
@@ -72,7 +74,8 @@ impl InputLine {
                 return false;
             }
         }
-        self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, editor.into()))
+        let insert = TextInsertConfig::new(NATIVE_LINE_ENDING, editor.indentation);
+        self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, insert))
     }
 
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {

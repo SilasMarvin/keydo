@@ -83,7 +83,7 @@ fn on_editor<R>(
 /// Applies `changes` through the stage's editor, the one at `at` inserting `snippet`.
 fn insert_with(stage: &mut Stage, changes: Vec<Change>, at: usize, snippet: &str) -> bool {
     let snippet = Snippet::parse(snippet);
-    on_editor(stage, |editor, ctx| insert(editor, changes, at, &snippet, ctx))
+    on_editor(stage, |editor, ctx| insert(editor, changes, at, &snippet, Indenting::Adjusted, ctx))
 }
 
 fn insert_at(stage: &mut Stage, start: usize, end: usize, snippet: &str) {
@@ -297,7 +297,7 @@ fn a_snippet_takes_the_indent_of_its_line() {
 
     insert_at(&mut stage, 4, 4, "if $1 {\n\t$0\n}");
 
-    assert_eq!(text(&stage), "    if  {\n    \t\n    }\n");
+    assert_eq!(text(&stage), "    if  {\n        \n    }\n");
 }
 
 #[test]
@@ -331,7 +331,9 @@ fn a_snippet_with_no_editor_focused_to_move_through_lands_at_its_end() {
         ctx.set_focus(elsewhere);
     });
 
-    on_editor(&mut stage, |editor, ctx| insert(editor, vec![(0, 0, None)], 0, &snippet, ctx));
+    on_editor(&mut stage, |editor, ctx| {
+        insert(editor, vec![(0, 0, None)], 0, &snippet, Indenting::Adjusted, ctx)
+    });
 
     assert_eq!(selected(&mut stage), [(4, 4)]);
     assert!(!in_session(&mut stage));

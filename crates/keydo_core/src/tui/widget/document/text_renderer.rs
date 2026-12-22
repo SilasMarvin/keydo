@@ -11,6 +11,7 @@ use ropey::str_utils::char_to_byte_idx;
 use crate::config::EditorConfig;
 use crate::config::WhitespaceConfig;
 use crate::graphemes::Grapheme;
+use crate::indent::Indentation;
 use crate::position::Position;
 use crate::theme::Theme;
 use crate::tui::widget::document::visible::Viewport;
@@ -29,6 +30,9 @@ pub struct TextRenderer<'a> {
     pub space: String,
     pub tab: String,
     pub virtual_tab: String,
+    /// Columns a tab advances to the next multiple of.
+    pub tab_width: u16,
+    /// Columns between indent guides.
     pub indent_width: u16,
     pub starting_indent: usize,
     pub draw_indent_guides: bool,
@@ -47,19 +51,22 @@ impl<'a> TextRenderer<'a> {
         surface: &'a mut RBuffer,
         theme: &Theme,
         config: &EditorConfig,
+        indentation: Indentation,
         offset: Position,
         viewport: Rect,
     ) -> TextRenderer<'a> {
         let WhitespaceConfig { render: ws_render, characters: ws_chars } = &config.whitespace;
+        let tab_width = indentation.tab_columns();
+        let indent_width = indentation.level_columns();
 
         let tab = if ws_render.tab() == WhitespaceRenderValue::All {
             std::iter::once(ws_chars.tab)
-                .chain(std::iter::repeat_n(ws_chars.tabpad, config.indent_width as usize - 1))
+                .chain(std::iter::repeat_n(ws_chars.tabpad, tab_width - 1))
                 .collect()
         } else {
-            " ".repeat(config.indent_width as usize)
+            " ".repeat(tab_width)
         };
-        let virtual_tab = " ".repeat(config.indent_width as usize);
+        let virtual_tab = " ".repeat(tab_width);
         let newline = if ws_render.newline() == WhitespaceRenderValue::All {
             ws_chars.newline.into()
         } else {
@@ -94,9 +101,10 @@ impl<'a> TextRenderer<'a> {
             tab,
             virtual_tab,
             whitespace_style: theme.get("ui.virtual.whitespace"),
-            indent_width: config.indent_width,
-            starting_indent: offset.col / config.indent_width as usize
-                + !offset.col.is_multiple_of(config.indent_width as usize) as usize
+            tab_width: tab_width as u16,
+            indent_width: indent_width as u16,
+            starting_indent: offset.col / indent_width
+                + !offset.col.is_multiple_of(indent_width) as usize
                 + config.indent_guides.skip_levels as usize,
             indent_guide_style: text_style.patch(
                 theme
@@ -355,6 +363,11 @@ mod tests {
     use ratatui::style::Style;
 
     use super::*;
+    use crate::indent::IndentWidth;
+
+    fn indentation() -> Indentation {
+        Indentation::spaces(IndentWidth::new(4).unwrap())
+    }
 
     #[test]
     fn fill_line_background_survives_text_and_fills_trailing_cells() {
@@ -362,12 +375,13 @@ mod tests {
         let theme = Theme::default();
         let area = Rect::new(0, 0, 5, 2);
         let mut surface = RBuffer::empty(area);
-        let mut renderer = TextRenderer::new(&mut surface, &theme, &cfg, Position::new(0, 0), area);
+        let mut renderer =
+            TextRenderer::new(&mut surface, &theme, &cfg, indentation(), Position::new(0, 0), area);
 
         renderer.fill_line_background(0, Style::new().bg(Color::Blue));
         // A syntax glyph carries only fg; the background must show through.
         renderer.draw_decoration_grapheme(
-            Grapheme::new("x".into(), 0, cfg.indent_width),
+            Grapheme::new("x".into(), 0, renderer.tab_width),
             Style::new().fg(Color::Red),
             Position::new(0, 0),
         );
@@ -384,11 +398,17 @@ mod tests {
         let mut surface = RBuffer::empty(Rect::new(0, 0, 10, 1));
         surface.set_string(0, 0, "##########", Style::new());
         let viewport = Rect::new(0, 0, 5, 1);
-        let mut renderer =
-            TextRenderer::new(&mut surface, &theme, &config, Position::new(0, 0), viewport);
+        let mut renderer = TextRenderer::new(
+            &mut surface,
+            &theme,
+            &config,
+            indentation(),
+            Position::new(0, 0),
+            viewport,
+        );
 
         let drawn = renderer.draw_decoration_grapheme(
-            Grapheme::new("中".into(), 4, config.indent_width),
+            Grapheme::new("中".into(), 4, renderer.tab_width),
             Style::new(),
             Position::new(0, 4),
         );

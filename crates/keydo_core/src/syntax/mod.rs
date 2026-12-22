@@ -11,6 +11,7 @@ use std::time::Duration;
 use Operation::*;
 use regex_cursor::engines::meta::Regex;
 use ropey::RopeSlice;
+use smallvec::SmallVec;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -18,11 +19,16 @@ use snafu::location;
 use tree_house::InjectionLanguageMarker;
 use tree_house::LanguageConfig as SyntaxConfig;
 use tree_house::LanguageLoader;
+use tree_house::Layer;
 use tree_house::Syntax as TreeHouseSyntax;
+use tree_house::TREE_SITTER_MATCH_LIMIT;
 use tree_house::highlighter;
+use tree_house::tree_sitter::Grammar;
+use tree_house::tree_sitter::InactiveQueryCursor;
 use tree_house::tree_sitter::InputEdit;
 use tree_house::tree_sitter::Node;
 use tree_house::tree_sitter::Point;
+use tree_house::tree_sitter::Tree;
 
 pub mod config;
 pub mod scope;
@@ -30,6 +36,7 @@ pub mod scope;
 pub(crate) use tree_house::highlighter::Highlight;
 pub(crate) use tree_house::highlighter::HighlightEvent;
 
+use crate::indent::query::IndentQuery;
 use crate::syntax::config::FileType;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::scope::ScopeId;
@@ -42,10 +49,6 @@ use crate::transaction::Operation;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct EditorConfigOverride {
-    /// Override `EditorConfig::indent_with_tabs`.
-    pub indent_with_tabs: Option<bool>,
-    /// Override `EditorConfig::tab_width`.
-    pub tab_width: Option<u16>,
     /// Override `EditorConfig::text_width`.
     pub text_width: Option<u16>,
     /// Override `EditorConfig::soft_wrap`.
@@ -148,6 +151,95 @@ impl Syntax {
     pub(crate) fn node_for_byte_range(&self, byte_range: Range<usize>) -> Option<Node<'_>> {
         self.inner.descendant_for_byte_range(byte_range.start as u32, byte_range.end as u32)
     }
+
+    /// The smallest named node whose span covers `start..end`.
+    pub(crate) fn named_descendant_for_byte_range(&self, start: u32, end: u32) -> Option<Node<'_>> {
+        self.inner.named_descendant_for_byte_range(start, end)
+    }
+
+    pub(crate) fn root_layer(&self) -> Layer {
+        self.inner.root()
+    }
+
+    pub(crate) fn root_language(&self) -> Language {
+        self.layer_language(self.root_layer())
+    }
+
+    pub(crate) fn layer_language(&self, layer: Layer) -> Language {
+        Language(self.inner.layer(layer).language)
+    }
+
+    /// The smallest injection layer that includes `start..=end`.
+    pub(crate) fn layer_for_byte_range(&self, start: u32, end: u32) -> Layer {
+        self.inner.layer_for_byte_range(start, end)
+    }
+
+    /// The layers that include `start..=end`, from the root to the smallest.
+    pub(crate) fn layers_for_byte_range(
+        &self,
+        start: u32,
+        end: u32,
+    ) -> impl Iterator<Item = Layer> + use<'_> {
+        self.inner.layers_for_byte_range(start, end)
+    }
+
+    pub(crate) fn tree(&self) -> &Tree {
+        self.inner.tree()
+    }
+
+    /// The layer whose tree indents `byte`: the smallest that includes it, or the outermost of
+    /// the layers around it in that one's language, since a same-language injection like a Rust
+    /// macro's token trees has no tree worth indenting by.
+    pub(crate) fn indent_layer(&self, byte: u32) -> Layer {
+        let layers: SmallVec<[Layer; 4]> = self.layers_for_byte_range(byte, byte).collect();
+        let mut layers = layers.into_iter().rev();
+        let mut layer = layers.next().expect("the root layer includes every byte");
+        let language = self.layer_language(layer);
+        for outer in layers {
+            if self.layer_language(outer) != language {
+                break;
+            }
+            layer = outer;
+        }
+        layer
+    }
+
+    /// `layer`'s own tree, which a layer that has not been parsed lacks.
+    pub(crate) fn layer_tree(&self, layer: Layer) -> Option<&Tree> {
+        self.inner.layer(layer).tree()
+    }
+
+    /// Whether a layer at `byte_pos` highlights it as `@comment` or `@comment.*`; `None` when no
+    /// layer there highlights comments.
+    pub(crate) fn is_comment_at(
+        &self,
+        source: RopeSlice,
+        loader: &LanguageRegistry,
+        byte_pos: u32,
+    ) -> Option<bool> {
+        let is_comment = |name: &str| name == "comment" || name.starts_with("comment.");
+        self.layers_for_byte_range(byte_pos, byte_pos)
+            .filter_map(|layer| {
+                let layer = self.inner.layer(layer);
+                let query = &loader.0.get_config(layer.language)?.highlight_query.query;
+                if !query.captures().any(|(_, name)| is_comment(name)) {
+                    return None;
+                }
+                let mut cursor =
+                    InactiveQueryCursor::new(byte_pos..byte_pos + 1, TREE_SITTER_MATCH_LIMIT)
+                        .execute_query(query, &layer.tree()?.root_node(), source);
+                while let Some((mat, idx)) = cursor.next_matched_node() {
+                    let node = mat.matched_node(idx);
+                    if is_comment(query.capture_name(node.capture))
+                        && node.node.byte_range().contains(&byte_pos)
+                    {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            })
+            .reduce(|a, b| a || b)
+    }
 }
 
 #[derive(Debug)]
@@ -155,6 +247,7 @@ pub struct LanguageData {
     config: Arc<LanguageConfig>,
     injection_regex: Option<Regex>,
     syntax: OnceLock<Option<SyntaxConfig>>,
+    indent_query: OnceLock<Option<IndentQuery>>,
 }
 
 impl LanguageData {
@@ -167,7 +260,12 @@ impl LanguageData {
                     location: location!(),
                 }
             })?;
-        Ok(Self { config: Arc::new(config), injection_regex, syntax: OnceLock::new() })
+        Ok(Self {
+            config: Arc::new(config),
+            injection_regex,
+            syntax: OnceLock::new(),
+            indent_query: OnceLock::new(),
+        })
     }
 
     pub fn config(&self) -> &Arc<LanguageConfig> {
@@ -211,7 +309,9 @@ impl LanguageData {
     /// Whether the grammar is installed and the queries compile against it.
     #[doc(hidden)]
     pub fn check_syntax(&self) -> Result<bool, SyntaxConfigError> {
-        Self::compile_syntax_config(&self.config).map(|config| config.is_some())
+        let Some(syntax) = Self::compile_syntax_config(&self.config)? else { return Ok(false) };
+        Self::compile_indent_query(syntax.grammar, &self.config)?;
+        Ok(true)
     }
 
     fn syntax_config(&self) -> Option<&SyntaxConfig> {
@@ -221,6 +321,35 @@ impl LanguageData {
                     .map_err(|err| {
                         tracing::error!("Failed to compile syntax config: {err:?}");
                     })
+                    .ok()
+                    .flatten()
+            })
+            .as_ref()
+    }
+
+    /// Compiles the language's indent query; `None` when it is empty.
+    fn compile_indent_query(
+        grammar: Grammar,
+        config: &LanguageConfig,
+    ) -> Result<Option<IndentQuery>, SyntaxConfigError> {
+        let name = &config.name;
+        let text = config.queries.indents.as_str();
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        IndentQuery::new(grammar, text).map(Some).map_err(|e| SyntaxConfigError::CompileIndents {
+            name: name.to_string(),
+            error: e.to_string(),
+            location: location!(),
+        })
+    }
+
+    fn indent_query(&self) -> Option<&IndentQuery> {
+        self.indent_query
+            .get_or_init(|| {
+                let grammar = self.syntax_config()?.grammar;
+                Self::compile_indent_query(grammar, &self.config)
+                    .map_err(|err| tracing::error!("{err:?}"))
                     .ok()
                     .flatten()
             })
@@ -280,6 +409,15 @@ pub enum SyntaxConfigError {
         #[snafu(implicit)]
         location: Location,
     },
+
+    #[snafu(display("Failed to compile the indent query for '{name}': {error}"))]
+    #[non_exhaustive]
+    CompileIndents {
+        name: String,
+        error: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -310,6 +448,10 @@ impl LanguageRegistry {
 
     pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
         self.0.language_for_shebang(text)
+    }
+
+    pub(crate) fn indent_query(&self, lang: Language) -> Option<&IndentQuery> {
+        self.0.language(lang).indent_query()
     }
 }
 
@@ -509,7 +651,8 @@ struct FileTypeGlob {
 
 impl FileTypeGlob {
     fn new(glob: String, language: Language) -> Result<Self, globset::Error> {
-        let glob = globset::Glob::new(&glob)?;
+        let anywhere = !glob.starts_with('/') && !glob.starts_with("**/");
+        let glob = globset::Glob::new(&if anywhere { format!("**/{glob}") } else { glob })?;
         Ok(Self { glob, language })
     }
 }

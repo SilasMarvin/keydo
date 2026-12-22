@@ -251,6 +251,7 @@ impl LspPlugin {
             return Ok(());
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
+            self.say_unwatched(buffer_id, ctx.dispatch());
             return Ok(());
         };
         if !tracked

@@ -18,6 +18,7 @@ use super::core::FileLoad;
 use super::disk::destination;
 use super::events::Retarget;
 use crate::buffer::shared::SharedBuffer;
+use crate::editorconfig::EditorConfigProperties;
 
 /// What a call reads of the open buffers. Clone is an `Arc` clone, for workers and closures;
 /// the store's writes are on [`CtxMut`](crate::context::CtxMut).
@@ -114,11 +115,12 @@ impl BufferStore {
             .iter()
             .filter_map(|(id, to)| {
                 let buffer = buffers.get(id)?;
+                let editorconfig = EditorConfigProperties::find(to);
                 let mut guard = buffer.write();
                 let BufferSource::File { path, load } = &guard.source else { return None };
                 let from = path.clone();
                 let load = load.clone();
-                guard.set_file_source(to.clone(), load);
+                guard.set_file_source(to.clone(), load, &editorconfig);
                 drop(guard);
                 Some((Retarget::new(*id, from, to.clone()), buffer.clone()))
             })
@@ -337,6 +339,9 @@ mod tests {
 
     use super::*;
     use crate::buffer::core::FileLoad;
+    use crate::config::EditorConfig;
+    use crate::indent::IndentStyle;
+    use crate::line_ending::LineEnding;
 
     fn store() -> Arc<BufferStore> {
         Arc::new(BufferStore::new())
@@ -545,6 +550,33 @@ mod tests {
 
         assert_eq!(under, expected);
         assert_eq!(store.under(Path::new("/work/src/foo.rs")), [(inside.id(), PathBuf::new())]);
+    }
+
+    #[test]
+    fn a_moved_buffer_indents_by_the_editorconfig_where_it_went() {
+        let dir = scratch("editorconfig");
+        for (sub, style, ending) in [("tabs", "tab", "lf"), ("spaces", "space", "crlf")] {
+            std::fs::create_dir_all(dir.join(sub)).expect("dir");
+            let config =
+                format!("root = true\n[*]\nindent_style = {style}\nend_of_line = {ending}\n");
+            std::fs::write(dir.join(sub).join(".editorconfig"), config).expect("write");
+        }
+        let store = store();
+        let from = dir.join("tabs").join("x.rs");
+        std::fs::write(&from, "").expect("write");
+        let handle = store.insert(Buffer::builder().from_file(from).build().expect("builds"));
+        let style = || {
+            let buffer = store.get(handle.id()).expect("still open");
+            buffer.read().indentation(&EditorConfig::default()).style()
+        };
+        assert_eq!(style(), IndentStyle::Tabs);
+
+        store.retarget(&[(handle.id(), dir.join("spaces").join("x.rs"))]);
+
+        assert!(matches!(style(), IndentStyle::Spaces(_)));
+        let line_ending = store.get(handle.id()).expect("still open").read().line_ending();
+        assert_eq!(line_ending, LineEnding::Crlf);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

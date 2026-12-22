@@ -231,6 +231,7 @@ impl Laid<'_> {
             buf,
             theme,
             &self.ctx.config().editor,
+            self.buffer.indentation(&self.ctx.config().editor),
             crate::position::Position::new(view.vertical_offset, view.horizontal_offset),
             text_area,
         );

@@ -34,6 +34,7 @@ use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_snippet::Snippet;
 use keydo_snippet::session;
+use keydo_snippet::session::Indenting;
 use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
@@ -209,6 +210,9 @@ pub(crate) struct ApplyEditsArgs {
     /// The last edit's text is a snippet, whose tabstops are filled in once it is in.
     #[arg(long)]
     pub(crate) snippet: bool,
+    /// The snippet's lines go in as written, not indented like the line it goes in on.
+    #[arg(long)]
+    pub(crate) as_is: bool,
 }
 
 impl Action for ApplyEdits {
@@ -248,11 +252,13 @@ fn stale(path: &Path) -> String {
 /// What a buffer should do with a set of edits.
 enum Planned {
     Apply(Transaction),
-    /// Applied through a snippet session, the change at `at` inserting `snippet`.
+    /// Applied through a snippet session, the change at `at` inserting `snippet`, its lines
+    /// indented as `indenting` says.
     Snippet {
         changes: Vec<keydo_core::transaction::Change>,
         at: usize,
         snippet: Snippet,
+        indenting: Indenting,
     },
     /// Another buffer's edits.
     NotMine,
@@ -300,7 +306,8 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
         && let Some(at) =
             changes.iter().rposition(|(from, to, _)| (*from, *to) == (range.start, range.end))
     {
-        return Planned::Snippet { changes, at, snippet };
+        let indenting = if args.as_is { Indenting::AsIs } else { Indenting::Adjusted };
+        return Planned::Snippet { changes, at, snippet, indenting };
     }
     if changes
         .iter()
@@ -359,8 +366,8 @@ fn apply_edits(
                 tracing::debug!("the editor did not take the server's edits");
             }
         }
-        Planned::Snippet { changes, at, snippet } => {
-            if !session::insert(editor, changes, at, &snippet, ctx) {
+        Planned::Snippet { changes, at, snippet, indenting } => {
+            if !session::insert(editor, changes, at, &snippet, indenting, ctx) {
                 tracing::debug!("the editor did not take the server's snippet");
             }
         }
@@ -1006,6 +1013,7 @@ mod tests {
             origin: Origin { buffer_id: BUFFER, source_generation: 0, epoch: 3 },
             edits: serde_json::to_string(edits).expect("serializable"),
             snippet: false,
+            as_is: false,
         }
     }
 
@@ -1062,7 +1070,7 @@ mod tests {
     fn apply_through(stage: &mut Stage, edits: &[TextEdit], snippet: bool) -> (usize, usize) {
         let origin = stage.read_only(Origin::active).unwrap();
         let edits = serde_json::to_string(edits).expect("json");
-        let args = ApplyEditsArgs { origin, edits, snippet };
+        let args = ApplyEditsArgs { origin, edits, snippet, as_is: false };
         stage.act_on(stage.main::<Editor>(), |editor, ctx| {
             let applied = apply_edits(editor, &ClapParams::new(args), ctx);
             assert!(applied.is_ok());
@@ -1111,12 +1119,12 @@ mod tests {
     }
 
     #[test]
-    fn a_snippet_takes_the_line_endings_of_its_buffer() {
+    fn a_snippet_takes_the_line_endings_and_indentation_of_its_buffer() {
         let mut stage = snippet_stage("\r\n");
 
         apply_through(&mut stage, &[edit(0, 0, 0, "if $1 {\n\t$0\n}")], true);
 
-        assert_eq!(staged_text(&stage), "if  {\r\n\t\r\n}\r\n");
+        assert_eq!(staged_text(&stage), "if  {\r\n    \r\n}\r\n");
     }
 
     #[test]

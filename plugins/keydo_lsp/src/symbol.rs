@@ -588,6 +588,7 @@ impl LspPlugin {
             return Ok(());
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
+            self.say_unwatched(buffer_id, ctx.dispatch());
             return Ok(());
         };
         let path = tracked.path.clone();
@@ -671,6 +672,12 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         if !self.any_server_offers(WorkspaceSymbolRequest::FEATURE) {
+            if let Some(buffer_id) = ctx.active_buffer_id()
+                && !self.tracked.contains_key(&buffer_id)
+            {
+                self.say_unwatched(buffer_id, ctx.dispatch());
+                return Ok(());
+            }
             return Err(crate::nobody_offers(WorkspaceSymbolRequest::FEATURE));
         }
         self.next_search += 1;

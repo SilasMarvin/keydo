@@ -24,6 +24,7 @@ use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferReads;
 use crate::context::CtxMut;
 use crate::context::Global;
+use crate::editorconfig::EditorConfigProperties;
 
 /// A proposed new path for one buffer. Keep this through overwrite confirmation so the
 /// approval applies only to the file the user saw.
@@ -84,19 +85,22 @@ impl SaveTarget {
             (guard.source.path().map(Path::to_owned), Snapshot::take(&mut guard))
         };
         super::write_queued(&buffer);
-        let file = super::stage(
-            &resolved,
-            original.as_ref(),
-            &snapshot.text,
-            snapshot.encoding,
-            snapshot.has_bom,
-        )?;
+        let config = EditorConfigProperties::find(&path);
+        // Match the decoder's precedence when the new file is opened again.
+        let encoding = if snapshot.has_bom {
+            snapshot.encoding
+        } else {
+            config.encoding.unwrap_or(snapshot.encoding)
+        };
+        let file =
+            super::stage(&resolved, original.as_ref(), &snapshot.text, encoding, snapshot.has_bom)?;
         if resolve(&path)? != resolved {
             return ModifiedExternallySnafu { path }.fail();
         }
         let stamp = super::publish(&resolved, original, file)?;
         let mut guard = buffer.write();
-        guard.adopt_file(path.clone(), ctx.runtime().languages());
+        guard.adopt_file(path.clone(), ctx.runtime().languages(), &config);
+        guard.encoding = encoding;
         snapshot.mark_saved(&mut guard, stamp);
         let saved = SavedFile::of(&guard).context(SourceChangedSnafu)?;
         drop(guard);

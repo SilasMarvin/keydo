@@ -10,6 +10,8 @@ use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::Retarget;
 use keydo_core::buffer::events::SavedFile;
 use keydo_core::config::EditorConfig;
+use keydo_core::indent::IndentStyle;
+use keydo_core::line_ending::LineEnding;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::notification::UserNotification;
 use keydo_core::selection::Selection;
@@ -148,6 +150,40 @@ fn saving_scratch_names_the_same_buffer_and_later_saves_use_the_file() {
     assert_eq!(fs::read_to_string(path).unwrap(), "fn main() {}!");
     assert_eq!(buffer.read().source_generation(), 1);
     assert!(!buffer.read().is_modified());
+}
+
+#[test]
+fn save_as_uses_the_destination_editorconfig_for_this_write_and_later_edits() {
+    let mut f = Fixture::new(None);
+    fs::write(
+        f.root.join(".editorconfig"),
+        "root = true\n[*.txt]\nindent_style = tab\nend_of_line = crlf\ncharset = latin1\n",
+    )
+    .unwrap();
+    f.stage.type_text("café");
+    f.save_as(Some("note.txt")).unwrap();
+    let path = f.root.join("note.txt");
+    assert_eq!(fs::read(&path).unwrap(), b"caf\xe9");
+    let buffer = f.buffer();
+    assert_eq!(buffer.read().indentation(&EditorConfig::default()).style(), IndentStyle::Tabs);
+    assert_eq!(buffer.read().line_ending(), LineEnding::Crlf);
+    f.stage.type_text("!");
+    f.save_as(Some("note.txt")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"caf\xe9!");
+    let reopened = Buffer::builder().from_file(path).build().unwrap();
+    assert_eq!(reopened.rope().to_string(), "café!");
+}
+
+#[test]
+fn an_unrepresentable_destination_leaves_the_original_encoding_and_path_intact() {
+    let mut f = Fixture::new(Some("original"));
+    fs::write(f.root.join(".editorconfig"), "root = true\n[*.txt]\ncharset = latin1\n").unwrap();
+    f.stage.type_text("界");
+    assert!(f.save_as(Some("other.txt")).is_err());
+    assert!(!f.root.join("other.txt").exists());
+    assert!(f.buffer().read().is_modified());
+    f.save_as(Some("original")).unwrap();
+    assert_eq!(fs::read_to_string(f.root.join("original")).unwrap(), "界original");
 }
 
 struct Bookmarks;

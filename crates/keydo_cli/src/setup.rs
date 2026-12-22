@@ -69,8 +69,8 @@ pub fn setup(config: Option<&Path>, yes: bool) -> Result<(), SetupError> {
 }
 
 fn build_grammars() -> Result<(), EditorError> {
-    editor::fetch_grammars()?;
-    editor::build_grammars()
+    editor::fetch_grammars(&[])?;
+    editor::build_grammars(&[])
 }
 
 /// `$XDG_CONFIG_HOME/keydo`, else `~/.config/keydo`, on every platform.
@@ -129,8 +129,9 @@ fn run<R: BufRead, W: Write>(
     // The editor builds its own grammars, and one from before a failed install may want others.
     if failure.is_none() {
         prompt.say("")?;
-        built =
-            prompt.confirm(&format!("Fetch and build tree-sitter grammars? Runs {grammars}."))?;
+        built = prompt.confirm(&format!(
+            "Fetch and build every tree-sitter grammar? Takes about 2 GB. Runs {grammars}."
+        ))?;
         if built && let Err(err) = (steps.grammars)() {
             prompt.say(&format!("Grammars failed: {err}"))?;
             built = false;
@@ -144,6 +145,8 @@ fn run<R: BufRead, W: Write>(
     }
     if !built {
         prompt.say(&format!("Fetch and build grammars with {grammars}."))?;
+        prompt
+            .say("Name languages after either to take only those, as in `--fetch rust python`.")?;
     }
     prompt.say(&format!(
         "Run `kdc` to open your editor. To change it, edit {} and run `{install}`.",
