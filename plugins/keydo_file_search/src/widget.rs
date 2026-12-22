@@ -80,7 +80,6 @@ pub fn open_selected(
             }
             FileSearchOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
-                command.arg("run");
                 command.add_server_arg(ctx.read_only());
                 command.arg(item.path().as_os_str());
                 command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;

@@ -70,7 +70,7 @@ pub(crate) fn listed(buffers: Vec<SharedBuffer>, root: &Path) -> Vec<BufferListI
 }
 
 pub(crate) fn open_buffers(ctx: Ctx<'_, InWindow>) -> Vec<BufferListItem> {
-    listed(ctx.buffers().values(), ctx.active_root())
+    listed(ctx.buffers().values(), ctx.origin_root())
 }
 
 /// Lists the open buffers again.

@@ -50,7 +50,7 @@ impl FileSearchPlugin {
 
     pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let dispatch = ctx.dispatch().clone();
-        let root = ctx.active_root().to_path_buf();
+        let root = ctx.origin_root().to_path_buf();
 
         let preview = FilePreviewWidget::new(
             Box::new(|item: &FileSearchItem| FileTarget::new(item.path().clone(), None)),
