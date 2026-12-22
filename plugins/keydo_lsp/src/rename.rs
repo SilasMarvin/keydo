@@ -28,7 +28,6 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
-use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -122,9 +121,8 @@ impl Renderable for RenamePrompt {
         let theme = ctx.runtime().theme();
         PopupFrame::block(theme).title(" Rename to ").render(area, buf);
         let style = theme.get("ui.text");
-        let text = self.input.text();
         let inner = PopupFrame::inner(area);
-        self.input.render_with(inner, buf, |_| Line::from(Span::styled(text, style)));
+        self.input.render_with(inner, buf, |line| Line::styled(line.text, style));
     }
 }
 

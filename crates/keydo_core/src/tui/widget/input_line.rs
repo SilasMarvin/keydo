@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -8,8 +10,12 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::EditorConfig;
+use crate::graphemes::next_grapheme_boundary;
+use crate::graphemes::prev_grapheme_boundary;
 use crate::input::TextInputMapper;
 use crate::input::TextState;
+use crate::selection::Selection;
+use crate::term::KeyCode;
 use crate::term::TerminalInput;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
@@ -25,6 +31,7 @@ pub struct InputLine {
 }
 
 pub struct LineRenderParams<'a> {
+    /// Text starting at the first visible grapheme. The line is clipped to the available width.
     pub text: &'a str,
     pub available_width: u16,
 }
@@ -48,6 +55,23 @@ impl InputLine {
 
     /// Applies `input` to the line; true if the text or cursor changed.
     pub fn edit(&mut self, input: &TerminalInput, editor: &EditorConfig) -> bool {
+        if let TerminalInput::Key(key) = input
+            && key.modifiers.is_empty()
+        {
+            let text = self.text.rope.slice(..);
+            let cursor = self.text.selection.primary().cursor(text);
+            let to = match key.code {
+                KeyCode::Home => Some(0),
+                KeyCode::End => Some(text.len_chars()),
+                KeyCode::Left => Some(prev_grapheme_boundary(text, cursor)),
+                KeyCode::Right => Some(next_grapheme_boundary(text, cursor)),
+                _ => None,
+            };
+            if let Some(to) = to {
+                self.text.selection = Selection::point(to);
+                return cursor != to;
+            }
+        }
         self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, editor.into()))
     }
 
@@ -86,7 +110,7 @@ impl InputLine {
 
     pub fn render_with<F>(&self, area: Rect, buf: &mut Buffer, f: F)
     where
-        F: FnOnce(LineRenderParams<'_>) -> Line<'static>,
+        F: for<'a> FnOnce(LineRenderParams<'a>) -> Line<'a>,
     {
         let inner = if let Some(block) = &self.block {
             let inner = block.inner(area);
@@ -96,95 +120,57 @@ impl InputLine {
             area
         };
 
-        if inner.height == 0 || inner.width == 0 {
+        if inner.is_empty() {
             return;
         }
 
-        let prompt = &self.prefix;
-        let prompt_width = UnicodeWidthStr::width(prompt.as_str()) as u16;
-        let x0 = inner.x;
-        let y = inner.y;
-
-        if prompt_width > 0 && x0 < inner.right() {
-            buf.set_string(x0, y, prompt, Style::default());
-        }
-
-        let available = inner.width.saturating_sub(prompt_width);
-        if available == 0 {
-            return;
-        }
-
-        let text = self.text.to_string();
-        let line = f(LineRenderParams { text: text.as_str(), available_width: available });
-        let line_area = Rect { x: x0 + prompt_width, y, width: available, height: 1 };
+        let line_area = self.text_area(inner);
+        let prefix_width = usize::from(line_area.x - inner.x);
+        buf.set_stringn(inner.x, inner.y, &self.prefix, prefix_width, Style::default());
+        let (start, _) = self.viewport(line_area.width);
+        let text = Cow::from(self.text.rope.byte_slice(start..));
+        let line = f(LineRenderParams { text: &text, available_width: line_area.width });
         line.render(line_area, buf);
     }
 
-    fn render_inner(&self, area: Rect, buf: &mut Buffer) {
-        if area.height == 0 || area.width == 0 {
-            return;
+    fn text_area(&self, inner: Rect) -> Rect {
+        let prefix = self.prefix.width().min(usize::from(inner.width - 1)) as u16;
+        Rect::new(inner.x + prefix, inner.y, inner.width - prefix, 1)
+    }
+
+    /// First visible byte and cursor column. Scroll by whole graphemes, leaving room for the bar.
+    fn viewport(&self, width: u16) -> (usize, u16) {
+        let rope = self.text.rope.slice(..);
+        let cursor = self.text.selection.primary().cursor(rope);
+        let before = Cow::from(rope.slice(..cursor));
+        let mut start = before.len();
+        let mut column = 0;
+        for (byte, grapheme) in before.grapheme_indices(true).rev() {
+            let next = column + grapheme.width();
+            if next >= usize::from(width) {
+                break;
+            }
+            start = byte;
+            column = next;
         }
-
-        let prompt = &self.prefix;
-        let prompt_width = UnicodeWidthStr::width(prompt.as_str()) as u16;
-        let x0 = area.x;
-        let y = area.y;
-
-        // Render prefix
-        if prompt_width > 0 && x0 < area.right() {
-            buf.set_string(x0, y, prompt, ratatui::style::Style::default());
-        }
-
-        // Render text truncated to available space.
-        let available = area.width.saturating_sub(prompt_width);
-        if available == 0 {
-            return;
-        }
-
-        let text = self.text.to_string();
-        let truncated = truncate_to_width(&text, available as usize);
-        buf.set_string(x0 + prompt_width, y, truncated.as_str(), Style::default());
+        (start, column as u16)
     }
 
     fn cursor_position(&self, area: Rect) -> Option<Cursor> {
-        if area.height == 0 || area.width == 0 {
+        if area.is_empty() {
             return None;
         }
-
-        let prompt = &self.prefix;
-        let prompt_width = UnicodeWidthStr::width(prompt.as_str()) as u16;
-
-        let rope = &self.text.rope;
-        let cursor_char = self.text.selection.primary().cursor(rope.slice(..));
-        let prefix = rope.slice(..cursor_char).to_string();
-        let text_width = UnicodeWidthStr::width(prefix.as_str()) as u16;
-
-        let x = area.x + prompt_width + text_width;
-        let y = area.y;
-
-        if x >= area.right() {
-            return Some(
-                Cursor::new(ratatui::layout::Position { x: area.right().saturating_sub(1), y })
-                    .style(self.cursor_style),
-            );
-        }
-
-        Some(Cursor::new(ratatui::layout::Position { x, y }).style(self.cursor_style))
+        let line = self.text_area(area);
+        let (_, column) = self.viewport(line.width);
+        let x = line.x + column;
+        Some(Cursor::new(ratatui::layout::Position { x, y: area.y }).style(self.cursor_style))
     }
 }
 
 impl InputLine {
     /// Draws the line into `area`, inside its block when it has one.
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
-        let inner = if let Some(block) = &self.block {
-            let inner = block.inner(area);
-            block.render(area, buf);
-            inner
-        } else {
-            area
-        };
-
-        self.render_inner(inner, buf);
+        self.render_with(area, buf, |input| Line::from(input.text));
     }
 
     /// Where its cursor is when the line is drawn in `area`.
@@ -194,26 +180,55 @@ impl InputLine {
     }
 }
 
-fn truncate_to_width(text: &str, max_width: usize) -> String {
-    if UnicodeWidthStr::width(text) <= max_width {
-        return text.to_string();
-    }
-
-    let mut width = 0;
-    let mut out = String::new();
-    for g in text.graphemes(true) {
-        let g_width = UnicodeWidthStr::width(g);
-        if width + g_width > max_width {
-            break;
-        }
-        width += g_width;
-        out.push_str(g);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    // Intentionally left empty: widget tests are integration-heavy; behavior is covered
-    // via core input and command palette integration.
+    use super::*;
+    use crate::keymap::KeyChord;
+    use crate::term::KeyModifiers;
+
+    fn press(line: &mut InputLine, code: KeyCode) {
+        let key = KeyChord { code, modifiers: KeyModifiers::empty() };
+        line.edit(&TerminalInput::Key(key), &EditorConfig::default());
+    }
+
+    #[test]
+    fn styled_text_and_cursor_share_the_viewport_inside_the_input_column() {
+        let mut line = InputLine::new().with_prefix(": ");
+        line.set_text("save_as src/café.rs");
+        let mut cells = Buffer::empty(Rect::new(0, 0, 60, 1));
+        let column = Rect::new(4, 0, 10, 1);
+        line.render_with(column, &mut cells, |input| {
+            assert_eq!(input.text, "café.rs");
+            assert_eq!(input.available_width, 8);
+            Line::styled(input.text, Style::default())
+        });
+        assert_eq!(cells[(12, 0)].symbol(), "s");
+        assert_eq!(line.cursor(column).unwrap().primary.x, 13);
+        let narrow = Rect::new(4, 0, 1, 1);
+        line.render(narrow, &mut cells);
+        assert_eq!(line.cursor(narrow).unwrap().primary.x, 4);
+        assert!(line.cursor(Rect::default()).is_none());
+    }
+
+    #[test]
+    fn a_long_line_scrolls_to_its_cursor_without_cutting_a_wide_character() {
+        let area = Rect::new(0, 0, 6, 1);
+        let mut line = InputLine::new().with_prefix("> ");
+        line.set_text("/dir/界x");
+        let mut cells = Buffer::empty(area);
+        line.render(area, &mut cells);
+        assert_eq!(cells[(2, 0)].symbol(), "界");
+        assert_eq!(cells[(4, 0)].symbol(), "x");
+        assert_eq!(line.cursor(area).unwrap().primary.x, 5);
+
+        press(&mut line, KeyCode::Home);
+        assert_eq!(line.cursor(area).unwrap().primary.x, 2);
+        press(&mut line, KeyCode::Right);
+        press(&mut line, KeyCode::Char('a'));
+        assert_eq!(line.text(), "/adir/界x");
+        press(&mut line, KeyCode::End);
+        press(&mut line, KeyCode::Left);
+        press(&mut line, KeyCode::Backspace);
+        assert_eq!(line.text(), "/adir/x");
+    }
 }
