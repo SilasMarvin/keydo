@@ -13,7 +13,7 @@ use ratatui::widgets::Borders;
 use ratatui::widgets::Widget;
 
 use crate::theme::Theme;
-use crate::theme::scope;
+use crate::theme::ui;
 use crate::tui::markdown::CodeHighlighter;
 use crate::tui::markdown::Header;
 use crate::tui::markdown::Layout;
@@ -121,8 +121,8 @@ impl PopupFrame {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(theme.get(scope::UI_BORDER))
-            .title_style(theme.heading())
+            .border_style(theme.get(ui::BORDER))
+            .title_style(theme.get(ui::HEADING))
             .style(theme.base())
     }
 
@@ -165,7 +165,7 @@ fn thumb(track: Rect, buf: &mut Buffer, theme: &Theme, total: u16, top: u16) {
     let thumb = (u32::from(shown) * u32::from(shown) / u32::from(total)).max(1) as u16;
     let travel = u32::from(shown - thumb);
     let offset = (u32::from(top) * travel / u32::from(total - shown)) as u16;
-    let style = theme.get(scope::UI_SCROLLBAR);
+    let style = theme.get(ui::SCROLLBAR);
     let style = Style { bg: None, ..style };
     let first = track.y + offset;
     for y in first..first + thumb {
@@ -212,7 +212,7 @@ impl PanelFrame {
             Self::LeftRule => {
                 Block::default()
                     .borders(Borders::LEFT)
-                    .border_style(theme.get(scope::UI_BORDER))
+                    .border_style(theme.get(ui::BORDER))
                     .style(theme.base())
                     .render(area, buf);
             }

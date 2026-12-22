@@ -28,6 +28,7 @@ use keydo_core::register_mode;
 use keydo_core::term::KeyCode;
 use keydo_core::term::KeyModifiers;
 use keydo_core::term::TerminalInput;
+use keydo_core::theme::ui;
 use keydo_core::tui::popup::PROMPT_Z;
 use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::Floatable;
@@ -162,7 +163,7 @@ impl Renderable for Prompt {
             && inner.height > 1
         {
             let row = Rect::new(inner.x, inner.y + 1, inner.width, 1);
-            Line::styled(error.as_str(), theme.get("error")).render(row, buf);
+            Line::styled(error.as_str(), theme.get(ui::ERROR)).render(row, buf);
         }
     }
 }

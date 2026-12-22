@@ -1787,6 +1787,7 @@ mod tests {
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
     use crate::theme::NOCTIS_BORDO;
+    use crate::theme::ui;
     use crate::tui::widget::Floatable;
     use crate::tui::widget::FloatingFocusEntry;
     use crate::tui::widget::FloatingRenderOnlyEntry;
@@ -2514,7 +2515,7 @@ mod tests {
         let after = GlobalConfig { theme: ThemeConfig::new(NOCTIS_BORDO), ..before };
         let runtime = GlobalRuntime::built_in().expect("runtime");
         let runtime = runtime.with_theme(&after.theme).expect("loads");
-        let background = runtime.theme().get("ui.background").bg.expect("noctis_bordo sets one");
+        let background = runtime.theme().get(ui::BACKGROUND).bg.expect("noctis_bordo sets one");
         let (live_config, _writer) = LiveConfig::new(Arc::new(after), Arc::new(runtime));
         let env = env.with_live_config(live_config);
         let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));

@@ -2091,12 +2091,11 @@ pub mod panel {
     use keydo_core::plugin::deps::ratatui::layout::Position;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
     use keydo_core::plugin::deps::ratatui::layout::Size;
-    use keydo_core::plugin::deps::ratatui::style::Modifier;
     use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
     use keydo_core::plugin::deps::ratatui::widgets::Widget;
-    use keydo_core::theme::scope;
+    use keydo_core::theme::ui;
     use keydo_core::tui::markdown::FenceHighlighter;
     use keydo_core::tui::markdown::Header;
     use keydo_core::tui::popup::MarkdownPanel;
@@ -2565,11 +2564,9 @@ pub mod panel {
             let block = PopupFrame::block(theme);
             let inner = block.inner(list);
             block.render(list, buf);
-            let chosen = theme.selected_row();
-            let dim = theme.try_get(scope::UI_TEXT_MUTED).unwrap_or_default();
-            let matched = theme
-                .try_get_exact(scope::UI_MENU_MATCH)
-                .unwrap_or_else(|| Style::new().add_modifier(Modifier::BOLD));
+            let chosen = theme.get(ui::MENU_SELECTED);
+            let dim = theme.get(ui::TEXT_MUTED);
+            let matched = theme.get(ui::MENU_MATCH);
             let content = PopupFrame::inner(list);
             let (label_width, _) = self.columns;
             let (rows, cursor) = self.window(usize::from(inner.height));

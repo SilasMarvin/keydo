@@ -3,10 +3,9 @@
 
 use keydo_core::context::Ctx;
 use keydo_core::context::Global;
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLine;
 use keydo_core::tui::widget::document::gutter::GutterLines;
@@ -75,17 +74,12 @@ impl GutterRenderer for GitSignsGutter {
         let span = match kind {
             None => Span::raw(" "),
             Some(kind) => {
-                let (glyph, key, fallback) = match kind {
-                    HunkKind::Added => ("▎", scope::DIFF_PLUS, Color::Green),
-                    HunkKind::Modified => ("▎", scope::DIFF_DELTA, Color::Yellow),
-                    HunkKind::Deleted => ("▁", scope::DIFF_MINUS, Color::Red),
+                let (glyph, key) = match kind {
+                    HunkKind::Added => ("▎", ui::DIFF_PLUS),
+                    HunkKind::Modified => ("▎", ui::DIFF_DELTA),
+                    HunkKind::Deleted => ("▁", ui::DIFF_MINUS),
                 };
-                let color = ctx
-                    .runtime()
-                    .theme()
-                    .try_get(key)
-                    .and_then(|style| style.fg.or(style.bg))
-                    .unwrap_or(fallback);
+                let color = ctx.runtime().theme().fg(key);
                 Span::styled(glyph, Style::new().fg(color))
             }
         };

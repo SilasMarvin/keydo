@@ -126,7 +126,7 @@ plugins. This changes the default theme’s keywords and drops a language.
 
 ```rust
 let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
-theme.set("keyword", Color::from_u32(0xf7ab72));
+theme.set_syntax("keyword", Color::from_u32(0xf7ab72));
 
 builder.catalog_mut::<LanguageConfig>().remove("lean")?;
 ```

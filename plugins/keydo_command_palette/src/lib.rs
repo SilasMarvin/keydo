@@ -46,7 +46,7 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::term::TerminalInput;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
@@ -454,14 +454,14 @@ impl Renderable for CommandPaletteWidget {
 
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let [input, list, right] = Self::layout(area);
-        let input_style = ctx.runtime().theme().get(scope::UI_TEXT);
+        let input_style = ctx.runtime().theme().get(ui::TEXT);
         self.input.render_with(input, buf, |line| Line::styled(line.text, input_style));
 
-        let border = ctx.runtime().theme().get(scope::UI_BORDER);
+        let border = ctx.runtime().theme().get(ui::BORDER);
         let list_block = Block::default()
             .borders(Borders::ALL)
             .border_style(border)
-            .title(Span::styled("Commands", ctx.runtime().theme().heading()));
+            .title(Span::styled("Commands", ctx.runtime().theme().get(ui::HEADING)));
         let list_area = list_block.inner(list);
         list_block.render(list, buf);
 
@@ -472,7 +472,7 @@ impl Renderable for CommandPaletteWidget {
         let title_width = (available as usize).saturating_mul(3) / 5;
         let id_width = available.saturating_sub(title_width as u16) as usize;
 
-        let muted = ctx.runtime().theme().get(scope::UI_TEXT_MUTED);
+        let muted = ctx.runtime().theme().get(ui::TEXT_MUTED);
         let rows: Vec<Row> = self
             .matches
             .iter()
@@ -505,12 +505,12 @@ impl Renderable for CommandPaletteWidget {
             ],
         )
         .column_spacing(column_spacing)
-        .row_highlight_style(ctx.runtime().theme().selected_row());
+        .row_highlight_style(ctx.runtime().theme().get(ui::MENU_SELECTED));
         StatefulWidget::render(table, list_area, buf, &mut state);
 
-        let text_style = ctx.runtime().theme().get(scope::UI_TEXT);
-        let muted = ctx.runtime().theme().get(scope::UI_TEXT_MUTED);
-        let section_title = ctx.runtime().theme().heading();
+        let text_style = ctx.runtime().theme().get(ui::TEXT);
+        let muted = ctx.runtime().theme().get(ui::TEXT_MUTED);
+        let section_title = ctx.runtime().theme().get(ui::HEADING);
 
         let (info_title, meta_lines, help_text, bindings) =
             if let Some(info) = self.selected_action() {

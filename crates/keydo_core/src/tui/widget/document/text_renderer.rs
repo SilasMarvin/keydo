@@ -14,7 +14,7 @@ use crate::graphemes::Grapheme;
 use crate::indent::Indentation;
 use crate::position::Position;
 use crate::theme::Theme;
-use crate::theme::scope;
+use crate::theme::ui;
 use crate::tui::widget::document::visible::Viewport;
 use crate::whitespace::WhitespaceRenderValue;
 
@@ -90,7 +90,7 @@ impl<'a> TextRenderer<'a> {
             " ".to_owned()
         };
 
-        let text_style = theme.get(scope::UI_TEXT);
+        let text_style = theme.get(ui::TEXT);
 
         TextRenderer {
             surface,
@@ -101,17 +101,13 @@ impl<'a> TextRenderer<'a> {
             space,
             tab,
             virtual_tab,
-            whitespace_style: theme.get(scope::UI_VIRTUAL_WHITESPACE),
+            whitespace_style: theme.get(ui::VIRTUAL_WHITESPACE),
             tab_width: tab_width as u16,
             indent_width: indent_width as u16,
             starting_indent: offset.col / indent_width
                 + !offset.col.is_multiple_of(indent_width) as usize
                 + config.indent_guides.skip_levels as usize,
-            indent_guide_style: text_style.patch(
-                theme
-                    .try_get(scope::UI_VIRTUAL_INDENT_GUIDE)
-                    .unwrap_or_else(|| theme.get(scope::UI_VIRTUAL_WHITESPACE)),
-            ),
+            indent_guide_style: text_style.patch(theme.get(ui::VIRTUAL_INDENT_GUIDE)),
             text_style,
             draw_indent_guides: config.indent_guides.render,
             viewport,

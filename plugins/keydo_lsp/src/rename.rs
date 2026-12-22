@@ -28,7 +28,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::term::TerminalInput;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core::tui::popup::PROMPT_Z;
 use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::Floatable;
@@ -115,7 +115,7 @@ impl Renderable for RenamePrompt {
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let theme = ctx.runtime().theme();
         PopupFrame::block(theme).title(" Rename to ").render(area, buf);
-        let style = theme.get(scope::UI_TEXT);
+        let style = theme.get(ui::TEXT);
         let inner = PopupFrame::inner(area);
         self.input.render_with(inner, buf, |line| Line::styled(line.text, style));
     }

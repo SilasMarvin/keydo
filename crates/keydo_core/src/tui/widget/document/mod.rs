@@ -26,9 +26,9 @@ use crate::position::visual_offset_from_block;
 use crate::selection::Range;
 use crate::selection::Selection;
 use crate::syntax::Highlighter;
+use crate::theme::StyleKey;
 use crate::theme::Theme;
-use crate::theme::ThemedStyle;
-use crate::theme::scope;
+use crate::theme::ui;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::tui::widget::cursor::CursorStyle;
@@ -458,11 +458,9 @@ impl Document {
         let cursor_doc_line = doc.char_to_line(cursor_char.min(doc.len_chars()));
         let mut selection_cursor = SelectionCursor::new(self.selection.line_ranges(doc).collect());
 
-        // Selection background styling. `ui.selection.primary` falls back to `ui.selection`.
-        let selection_style = theme.try_get(scope::UI_SELECTION);
-        let selection_secondary_cursor_style = theme.try_get(scope::UI_CURSOR_SECONDARY);
-        let primary_selection_style =
-            theme.try_get(scope::UI_SELECTION_PRIMARY).or(selection_style);
+        let selection_style = theme.get(ui::SELECTION);
+        let selection_secondary_cursor_style = theme.get(ui::CURSOR_SECONDARY);
+        let primary_selection_style = theme.get(ui::SELECTION_PRIMARY);
         let primary_idx = self.selection.primary_index();
         let mut selection_style_cursor = SelectionStyleCursor::new(
             self.selection
@@ -489,7 +487,7 @@ impl Document {
         let mut cursor_found = false;
         let mut pending_has_cursor = false;
         // Inline text is drawn a grapheme at a time, each run in one style.
-        let mut resolved: Option<(ThemedStyle, Style)> = None;
+        let mut resolved: Option<(StyleKey, Style)> = None;
 
         for grapheme in visible.by_ref() {
             // apply decorations before rendering a new line
@@ -557,61 +555,60 @@ impl Document {
             }
 
             let mut overlay = None;
-            let grapheme_style = if let GraphemeSource::VirtualText { style: virtual_style } =
-                grapheme.source
-            {
-                let mut style = text_renderer.text_style;
-                if let Some(virtual_style) = virtual_style {
-                    let patch = match resolved {
-                        Some((named, patch)) if named == virtual_style => patch,
-                        _ => virtual_style.resolve(theme),
-                    };
-                    resolved = Some((virtual_style, patch));
-                    style = style.patch(patch);
-                }
-                GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
-            } else {
-                let selection = selection_style_cursor.style_for(grapheme.char_idx, doc);
-                let selection_overlay = match selection {
-                    Some((_, true)) => match cursor_style {
-                        Some(CursorStyle::Bar) => Style::default(),
-                        Some(CursorStyle::Block) => primary_selection_style.unwrap_or_default(),
-                        Some(CursorStyle::Underline) => primary_selection_style.unwrap_or_default(),
+            let grapheme_style =
+                if let GraphemeSource::VirtualText { style: virtual_style } = grapheme.source {
+                    let mut style = text_renderer.text_style;
+                    if let Some(virtual_style) = virtual_style {
+                        let patch = match resolved {
+                            Some((named, patch)) if named == virtual_style => patch,
+                            _ => theme.get(virtual_style),
+                        };
+                        resolved = Some((virtual_style, patch));
+                        style = style.patch(patch);
+                    }
+                    GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
+                } else {
+                    let selection = selection_style_cursor.style_for(grapheme.char_idx, doc);
+                    let selection_overlay = match selection {
+                        Some((_, true)) => match cursor_style {
+                            Some(CursorStyle::Bar) => Style::default(),
+                            Some(CursorStyle::Block) => primary_selection_style,
+                            Some(CursorStyle::Underline) => primary_selection_style,
+                            None => Style::default(),
+                        },
+                        Some((true, false)) => selection_secondary_cursor_style,
+                        Some((_, false)) => selection_style,
                         None => Style::default(),
-                    },
-                    Some((true, false)) => selection_secondary_cursor_style.unwrap_or_default(),
-                    Some((_, false)) => selection_style.unwrap_or_default(),
-                    None => Style::default(),
+                    };
+                    overlay = overlay_cursor.overlay_for(
+                        grapheme.char_idx,
+                        grapheme.doc_chars(),
+                        grapheme.width(),
+                    );
+                    match overlay {
+                        // It is not the text, so it takes none of the text's highlights.
+                        Some(overlay) => GraphemeStyle {
+                            syntax_style: text_renderer.text_style,
+                            overlay_style: overlay.style.patch(selection_overlay),
+                        },
+                        // Decorations sit under the selection: a selected diagnostic keeps its
+                        // underline.
+                        None => GraphemeStyle {
+                            syntax_style: scope_style_cursor.style_for(
+                                grapheme.char_idx,
+                                syntax_highlighter.innermost,
+                                syntax_highlighter.style,
+                                text_renderer.text_style,
+                                theme,
+                            ),
+                            overlay_style: range_style_cursor
+                                .style_for(grapheme.char_idx)
+                                .map_or(selection_overlay, |decoration| {
+                                    decoration.patch(selection_overlay)
+                                }),
+                        },
+                    }
                 };
-                overlay = overlay_cursor.overlay_for(
-                    grapheme.char_idx,
-                    grapheme.doc_chars(),
-                    grapheme.width(),
-                );
-                match overlay {
-                    // It is not the text, so it takes none of the text's highlights.
-                    Some(overlay) => GraphemeStyle {
-                        syntax_style: text_renderer.text_style,
-                        overlay_style: overlay.style.patch(selection_overlay),
-                    },
-                    // Decorations sit under the selection: a selected diagnostic keeps its
-                    // underline.
-                    None => GraphemeStyle {
-                        syntax_style: scope_style_cursor.style_for(
-                            grapheme.char_idx,
-                            syntax_highlighter.innermost,
-                            syntax_highlighter.style,
-                            text_renderer.text_style,
-                            theme,
-                        ),
-                        overlay_style: range_style_cursor
-                            .style_for(grapheme.char_idx)
-                            .map_or(selection_overlay, |decoration| {
-                                decoration.patch(selection_overlay)
-                            }),
-                    },
-                }
-            };
 
             let is_virtual = grapheme.is_virtual();
             match overlay {

@@ -9,7 +9,7 @@ let mut builder = Keydo::builder(config, LoggingConfig::from_env())
     /* ... */;
 
 let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
-theme.set("keyword", Color::from_u32(0xf7ab72));
+theme.set_syntax("keyword", Color::from_u32(0xf7ab72));
 ```
 
 `catalog_mut::<T>()` gives the catalog of one kind of definition:
@@ -42,32 +42,46 @@ colors.keyword = Color::from_u32(0xf7ab72);
 builder.catalog_mut().set(colors.theme(NOCTIS_BORDO));
 ```
 
-This starts again from the bundled theme, so make edits to single scopes after it.
+This starts again from the bundled theme, so make edits to single styles after it.
 
 To make a theme from another, clone it:
 
 ```rust
 let themes = builder.catalog_mut::<Theme>();
 let mut dusk = themes.get(NOCTIS_BORDO)?.clone().renamed("dusk");
-dusk.set("ui.background", Style::new().bg(Color::from_u32(0x1b1720)));
+dusk.set(ui::BACKGROUND, Style::new().bg(Color::from_u32(0x1b1720)));
 themes.add(dusk)?;
 ```
 
-A theme styles two kinds of scope. Syntax scopes, such as `keyword.control`, are the names
-highlight queries give to code. The rest draw the editor itself, and are constants in
-[`keydo_core::theme::scope`](../../crates/keydo_core/src/theme/scope.rs), which says what each one
-draws. A plugin should draw in those too, so it follows every theme:
+A theme styles three things:
 
-| For | Scopes |
-| --- | --- |
-| Text | `ui.text`, `ui.text.muted`, `ui.heading` |
-| Popups and lists | `ui.border`, `ui.scrollbar`, `ui.menu.selected`, `ui.menu.match` |
-| Errors, warnings, information and hints | `error`, `warning`, `info`, `hint` |
-| The text a diagnostic is about | `diagnostic.error` and so on, usually an underline |
-| Diffs | `diff.plus`, `diff.minus` and `diff.delta` for signs, and `diff.plus.line` and so on for lines |
+```rust
+theme.set(ui::BORDER, Style::new().fg(gray)); // the editor itself
+theme.set_mode("insert", Style::new().fg(black).bg(green)); // one mode's block in the status line
+theme.set_syntax("keyword.control", pink); // code
+```
 
-`Theme::new("name").with([...])` starts from nothing. `Color` and `Style` come from
-`keydo_core::plugin::deps::ratatui::style`.
+The editor's own styles are constants in
+[`keydo_core::theme::ui`](../../crates/keydo_core/src/theme/ui.rs), which says what each one draws
+and how it looks when a theme leaves it out. Modes and syntax scopes are names, since plugins add
+modes and highlight queries name scopes. A mode without a style takes `ui::STATUSLINE_MODE`, and
+`keyword.control` without one takes that of `keyword`.
+
+`Theme::new("name").with([...]).with_modes([...]).with_syntax([...])` starts from nothing. `Color`
+and `Style` come from `keydo_core::plugin::deps::ratatui::style`.
+
+### Styles in a plugin
+
+Draw in the styles in `ui` where one fits, so the plugin follows every theme. For anything else,
+declare a constant with the style to fall back to:
+
+```rust
+/// The marker beside a breakpoint.
+pub const BREAKPOINT: StyleKey = StyleKey::like("my_debugger.breakpoint", &ui::ERROR);
+```
+
+Draw it with `theme.get(BREAKPOINT)`. A user changes it with `theme.set(my_debugger::BREAKPOINT, ..)`.
+Begin the name with the plugin's, since two keys with one name share a style.
 
 ## Languages
 

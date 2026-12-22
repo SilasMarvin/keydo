@@ -24,12 +24,11 @@ use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::registrar::PluginRegistrar;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
 use keydo_core_actions::SaveBufferArgs;
@@ -246,12 +245,7 @@ const POSITION_WIDTH: usize = 6;
 
 /// The mode block's style, resolved from the theme
 fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
-    let theme = ctx.runtime().theme();
-    let scope = format!("ui.statusline.mode.{}", mode_text(ctx).to_lowercase());
-    theme
-        .try_get_exact(&scope)
-        .or_else(|| theme.try_get_exact(scope::UI_STATUSLINE_MODE))
-        .unwrap_or_default()
+    ctx.runtime().theme().mode(mode_text(ctx))
 }
 
 /// A powerline separator glyph that carries `block`'s background as its
@@ -264,19 +258,19 @@ fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> 
 /// The solid background painted across the whole bar: the theme's own status
 /// line style, so the bar follows the theme like every other block.
 fn bar_background(ctx: Ctx<'_, InWindow>) -> Style {
-    Style { bg: ctx.runtime().theme().get(scope::UI_STATUSLINE).bg, ..Style::default() }
+    Style { bg: ctx.runtime().theme().get(ui::STATUSLINE).bg, ..Style::default() }
 }
 
 /// The accent used by the cursor blocks (as their background) and the branch
-/// (as its text color): the background of `ui.statusline.mode`.
+/// (as its text color): the background of [`ui::STATUSLINE_MODE`].
 fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
-    ctx.runtime().theme().get(scope::UI_STATUSLINE_MODE)
+    ctx.runtime().theme().get(ui::STATUSLINE_MODE)
 }
 
 fn fancy_status_line() -> StatusLinePlugin {
     let mode_block = Segment::new(|ctx| {
         let mode = mode_style(ctx);
-        let section = ctx.runtime().theme().get(scope::UI_STATUSLINE);
+        let section = ctx.runtime().theme().get(ui::STATUSLINE);
         let label = mode_text(ctx).to_uppercase();
         Some(Line::from(vec![
             Span::styled(format!(" {label} "), mode),
@@ -286,7 +280,7 @@ fn fancy_status_line() -> StatusLinePlugin {
 
     let file_block = Segment::new(|ctx| {
         let name = file_name_text(ctx)?;
-        let section = ctx.runtime().theme().get(scope::UI_STATUSLINE);
+        let section = ctx.runtime().theme().get(ui::STATUSLINE);
         let mark = if modified_flag(ctx) { " [+]" } else { "" };
         Some(Line::from(vec![
             Span::styled(format!(" {name}{mark} "), section),
@@ -312,20 +306,16 @@ fn fancy_status_line() -> StatusLinePlugin {
             return None;
         }
         let theme = ctx.runtime().theme();
-        let severity = |key: &str, fallback: Color| {
-            let color = theme.try_get(key).and_then(|style| style.fg).unwrap_or(fallback);
-            Style::default().fg(color)
-        };
         let mut spans: Vec<Span<'_>> = [
-            (counts.errors, ERROR_ICON, scope::ERROR, Color::Red),
-            (counts.warnings, WARNING_ICON, scope::WARNING, Color::Yellow),
-            (counts.infos, INFO_ICON, scope::INFO, Color::Blue),
-            (counts.hints, HINT_ICON, scope::HINT, Color::Cyan),
+            (counts.errors, ERROR_ICON, ui::ERROR),
+            (counts.warnings, WARNING_ICON, ui::WARNING),
+            (counts.infos, INFO_ICON, ui::INFO),
+            (counts.hints, HINT_ICON, ui::HINT),
         ]
         .into_iter()
         .filter(|&(count, ..)| count > 0)
-        .map(|(count, icon, key, fallback)| {
-            Span::styled(format!(" {icon} {count}"), severity(key, fallback))
+        .map(|(count, icon, key)| {
+            Span::styled(format!(" {icon} {count}"), Style::default().fg(theme.fg(key)))
         })
         .collect();
         spans.push(Span::raw(" "));
@@ -334,9 +324,8 @@ fn fancy_status_line() -> StatusLinePlugin {
 
     let keys = Segment::new(|ctx| {
         let keys = pending_keys_text(ctx);
-        (!keys.is_empty()).then(|| {
-            Line::from(Span::styled(keys, ctx.runtime().theme().get(scope::UI_TEXT_MUTED)))
-        })
+        (!keys.is_empty())
+            .then(|| Line::from(Span::styled(keys, ctx.runtime().theme().get(ui::TEXT_MUTED))))
     });
 
     // Cursor position: an accent block whose powerline wedge rises out of the

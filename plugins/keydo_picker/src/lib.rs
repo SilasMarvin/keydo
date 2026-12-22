@@ -28,7 +28,7 @@ use keydo_core::plugin::deps::ratatui::widgets::ListState;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::term::TerminalInput;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focus;
@@ -716,8 +716,8 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         } else {
             let list_block = Block::default()
                 .borders(Borders::ALL)
-                .border_style(ctx.runtime().theme().get(scope::UI_BORDER))
-                .title(Span::styled(config.title.as_str(), ctx.runtime().theme().heading()));
+                .border_style(ctx.runtime().theme().get(ui::BORDER))
+                .title(Span::styled(config.title.as_str(), ctx.runtime().theme().get(ui::HEADING)));
             let list_inner = list_block.inner(layout[1]);
             list_block.render(layout[1], buf);
             list_inner
@@ -755,7 +755,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         if total > 0 {
             state.select(Some(selected.saturating_sub(start)));
         }
-        let list = List::new(items).highlight_style(ctx.runtime().theme().selected_row());
+        let list = List::new(items).highlight_style(ctx.runtime().theme().get(ui::MENU_SELECTED));
         StatefulWidget::render(list, list_inner, buf, &mut state);
     }
 }

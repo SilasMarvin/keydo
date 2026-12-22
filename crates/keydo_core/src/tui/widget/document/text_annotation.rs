@@ -6,7 +6,7 @@ use std::ptr::NonNull;
 
 use crate::Tendril;
 use crate::position::Position;
-use crate::theme::ThemedStyle;
+use crate::theme::StyleKey;
 use crate::tui::widget::document::formatter::FormattedGrapheme;
 
 /// An inline annotation is continuous text shown
@@ -17,7 +17,7 @@ pub struct InlineAnnotation {
     pub text: Tendril,
     pub char_idx: usize,
     /// Patched over the text style; `None` draws it as plain text.
-    pub style: Option<ThemedStyle>,
+    pub style: Option<StyleKey>,
 }
 
 #[cfg(test)]

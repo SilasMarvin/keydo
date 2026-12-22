@@ -24,7 +24,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::deps::ratatui::widgets::Wrap;
 use keydo_core::plugin::registrar::PluginRegistrar;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core::tui::popup::NOTIFICATION_Z;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::RenderOnly;
@@ -120,11 +120,11 @@ impl Renderable for ToastWidget {
                 NotificationLevel::Error => "Error",
             };
             let level_style = match level {
-                NotificationLevel::Info => ctx.runtime().theme().get(scope::INFO),
-                NotificationLevel::Warning => ctx.runtime().theme().get(scope::WARNING),
-                NotificationLevel::Error => ctx.runtime().theme().get(scope::ERROR),
+                NotificationLevel::Info => ctx.runtime().theme().get(ui::INFO),
+                NotificationLevel::Warning => ctx.runtime().theme().get(ui::WARNING),
+                NotificationLevel::Error => ctx.runtime().theme().get(ui::ERROR),
             };
-            let text_style = ctx.runtime().theme().get(scope::UI_TEXT);
+            let text_style = ctx.runtime().theme().get(ui::TEXT);
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Double)

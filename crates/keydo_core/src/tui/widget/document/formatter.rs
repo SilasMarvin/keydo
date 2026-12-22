@@ -30,7 +30,7 @@ use crate::indent::Indentation;
 use crate::position::Position;
 use crate::syntax::EditorConfigOverride;
 use crate::syntax::SoftWrapConfigOverride;
-use crate::theme::ThemedStyle;
+use crate::theme::StyleKey;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +41,7 @@ pub enum GraphemeSource {
     /// Inline virtual text is not part of the document, so syntax highlighting never reaches it.
     /// It carries its own style instead.
     VirtualText {
-        style: Option<ThemedStyle>,
+        style: Option<StyleKey>,
     },
 }
 
@@ -251,7 +251,7 @@ pub struct DocumentFormatter<'t> {
     line_pos: usize,
     exhausted: bool,
 
-    inline_annotation_graphemes: Option<(Graphemes<'t>, Option<ThemedStyle>)>,
+    inline_annotation_graphemes: Option<(Graphemes<'t>, Option<StyleKey>)>,
 
     // softwrap specific
     /// The indentation of the current line
@@ -298,7 +298,7 @@ impl<'t> DocumentFormatter<'t> {
     fn next_inline_annotation_grapheme(
         &mut self,
         char_pos: usize,
-    ) -> Option<(&'t str, Option<ThemedStyle>)> {
+    ) -> Option<(&'t str, Option<StyleKey>)> {
         loop {
             if let Some(&mut (ref mut annotation, style)) =
                 self.inline_annotation_graphemes.as_mut()

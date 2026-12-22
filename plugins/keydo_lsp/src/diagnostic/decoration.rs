@@ -5,8 +5,6 @@ use keydo_core::context::Ctx;
 use keydo_core::context::Global;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::theme::Theme;
-use keydo_core::theme::ThemedStyle;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::decoration::Visible;
@@ -30,14 +28,6 @@ use crate::diagnostic::Severity;
 const DIAGNOSTIC_PRIORITY: i32 = 200;
 
 pub struct DiagnosticDecorationProvider;
-
-impl DiagnosticDecorationProvider {
-    fn style(theme: &Theme, severity: Severity) -> Style {
-        theme
-            .try_get(severity.underline_scope())
-            .unwrap_or_else(|| Style::new().underline_color(severity.color(theme)).underlined())
-    }
-}
 
 impl DecorationProvider for DiagnosticDecorationProvider {
     fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
@@ -69,7 +59,7 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             }
             sink.range_highlight(
                 displayed_span(doc.text, mark.range),
-                Self::style(ctx.runtime().theme(), diagnostic.severity),
+                ctx.runtime().theme().get(diagnostic.severity.underline_key()),
                 // Worse severities sit on top, so an error's squiggle survives a hint drawn
                 // inside it. Equal severities fall back to emission order.
                 DIAGNOSTIC_PRIORITY - i32::from(u8::from(diagnostic.severity)),
@@ -127,7 +117,7 @@ impl LayoutProvider for DiagnosticLineLayout {
         }
 
         if let Some(((severity, ..), diagnostic)) = at_cursor {
-            let style = ThemedStyle::new(severity.scope());
+            let style = severity.style_key();
             let rows = wrapped(&diagnostic.label(), format.viewport_width as usize)
                 .into_iter()
                 .map(|row| VirtualLine::view_aligned(vec![(row.into(), style)]))
@@ -252,9 +242,10 @@ impl GutterRenderer for DiagnosticGutter {
 
         // Always one cell, blank or not.
         let span = match worst {
-            Some(severity) => {
-                Span::styled(sign(severity), Style::new().fg(severity.color(ctx.runtime().theme())))
-            }
+            Some(severity) => Span::styled(
+                sign(severity),
+                Style::new().fg(ctx.runtime().theme().fg(severity.style_key())),
+            ),
             None => Span::raw(" "),
         };
         items.push(GutterItem { order: SIGN_ORDER, span });

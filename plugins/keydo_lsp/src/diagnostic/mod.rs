@@ -28,9 +28,8 @@ use keydo_core::event::Event;
 use keydo_core::mark::Mark;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::plugin::deps::ratatui::style::Color;
-use keydo_core::theme::Theme;
-use keydo_core::theme::scope;
+use keydo_core::theme::StyleKey;
+use keydo_core::theme::ui;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -61,34 +60,24 @@ impl Severity {
         }
     }
 
-    /// The theme scope this severity is colored in, everywhere but on the text it is about.
-    pub fn scope(self) -> &'static str {
+    /// The style this severity is colored in, everywhere but on the text it is about.
+    pub fn style_key(self) -> StyleKey {
         match self {
-            Self::Error => scope::ERROR,
-            Self::Warning => scope::WARNING,
-            Self::Information => scope::INFO,
-            Self::Hint => scope::HINT,
+            Self::Error => ui::ERROR,
+            Self::Warning => ui::WARNING,
+            Self::Information => ui::INFO,
+            Self::Hint => ui::HINT,
         }
     }
 
-    /// The theme scope marking the text a diagnostic of this severity is about.
-    pub fn underline_scope(self) -> &'static str {
+    /// The style marking the text a diagnostic of this severity is about.
+    pub fn underline_key(self) -> StyleKey {
         match self {
-            Self::Error => scope::DIAGNOSTIC_ERROR,
-            Self::Warning => scope::DIAGNOSTIC_WARNING,
-            Self::Information => scope::DIAGNOSTIC_INFO,
-            Self::Hint => scope::DIAGNOSTIC_HINT,
+            Self::Error => ui::DIAGNOSTIC_ERROR,
+            Self::Warning => ui::DIAGNOSTIC_WARNING,
+            Self::Information => ui::DIAGNOSTIC_INFO,
+            Self::Hint => ui::DIAGNOSTIC_HINT,
         }
-    }
-
-    /// The colour to draw this severity in where a foreground is wanted.
-    pub fn color(self, theme: &Theme) -> Color {
-        theme.try_get(self.scope()).and_then(|style| style.fg).unwrap_or(match self {
-            Self::Error => Color::Red,
-            Self::Warning => Color::Yellow,
-            Self::Information => Color::Blue,
-            Self::Hint => Color::Cyan,
-        })
     }
 }
 

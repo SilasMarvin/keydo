@@ -733,11 +733,10 @@ pub mod panel {
     use keydo_core::plugin::deps::ratatui::layout::Position;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
     use keydo_core::plugin::deps::ratatui::layout::Size;
-    use keydo_core::plugin::deps::ratatui::style::Modifier;
     use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
-    use keydo_core::theme::scope;
+    use keydo_core::theme::ui;
     use keydo_core::tui::markdown::CodeHighlighter;
     use keydo_core::tui::markdown::FenceHighlighter;
     use keydo_core::tui::markdown::Header;
@@ -911,9 +910,7 @@ pub mod panel {
             let docs = Self::docs(signature);
             let theme = ctx.runtime().theme();
             let base = FenceHighlighter::new(ctx.runtime().languages(), theme);
-            let stands_out = theme.try_get_exact(scope::UI_SIGNATURE_ACTIVE).unwrap_or_else(|| {
-                Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-            });
+            let stands_out = theme.get(ui::SIGNATURE_ACTIVE);
             let label = signature.label.trim();
             // Offsets into the label, which the header holds trimmed.
             let lead = signature.label.len() - signature.label.trim_start().len();

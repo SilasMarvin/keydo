@@ -191,7 +191,7 @@ impl<T: Tracking> KeydoBuilder<T> {
     /// # use keydo_core::theme::{NOCTIS_BORDO, Theme};
     /// # fn edit(mut builder: keydo::builder::KeydoBuilder) -> Result<(), keydo::Error> {
     /// let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
-    /// theme.set("keyword", Color::from_u32(0xf7ab72));
+    /// theme.set_syntax("keyword", Color::from_u32(0xf7ab72));
     /// builder.catalog_mut::<LanguageConfig>().remove("lean")?;
     /// # Ok(())
     /// # }

@@ -14,11 +14,10 @@ use keydo_core::context::Ctx;
 use keydo_core::context::InWindow;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core_actions::CloseWindow;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::NewScratchBuffer;
@@ -126,21 +125,16 @@ fn status_line() -> StatusLinePlugin {
 }
 
 fn bar_style(ctx: Ctx<'_, InWindow>) -> Style {
-    Style { bg: ctx.runtime().theme().get(scope::UI_STATUSLINE).bg, ..Style::default() }
+    Style { bg: ctx.runtime().theme().get(ui::STATUSLINE).bg, ..Style::default() }
 }
 
 /// Colors the cursor blocks and, through its background, the branch text.
 fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
-    ctx.runtime().theme().get(scope::UI_STATUSLINE_MODE)
+    ctx.runtime().theme().get(ui::STATUSLINE_MODE)
 }
 
 fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
-    let theme = ctx.runtime().theme();
-    let scope = format!("ui.statusline.mode.{}", mode_text(ctx).to_lowercase());
-    theme
-        .try_get_exact(&scope)
-        .or_else(|| theme.try_get_exact(scope::UI_STATUSLINE_MODE))
-        .unwrap_or_default()
+    ctx.runtime().theme().mode(mode_text(ctx))
 }
 
 /// A wedge that extends `block`'s background over `behind`'s.
@@ -164,7 +158,7 @@ fn file() -> Segment {
     Segment::new(|ctx| {
         let name = file_name_text(ctx)?;
         let mark = if modified_flag(ctx) { " [+]" } else { "" };
-        let style = ctx.runtime().theme().get(scope::UI_STATUSLINE);
+        let style = ctx.runtime().theme().get(ui::STATUSLINE);
         Some(Line::from(Span::styled(format!(" {name}{mark} "), style)))
     })
 }
@@ -172,9 +166,8 @@ fn file() -> Segment {
 fn pending_keys() -> Segment {
     Segment::new(|ctx| {
         let keys = pending_keys_text(ctx);
-        (!keys.is_empty()).then(|| {
-            Line::from(Span::styled(keys, ctx.runtime().theme().get(scope::UI_TEXT_MUTED)))
-        })
+        (!keys.is_empty())
+            .then(|| Line::from(Span::styled(keys, ctx.runtime().theme().get(ui::TEXT_MUTED))))
     })
 }
 
@@ -185,20 +178,16 @@ fn diagnostics() -> Segment {
             return None;
         }
         let theme = ctx.runtime().theme();
-        let severity = |key: &str, fallback: Color| {
-            let color = theme.try_get(key).and_then(|style| style.fg).unwrap_or(fallback);
-            Style::default().fg(color)
-        };
         let mut spans: Vec<Span<'_>> = [
-            (counts.errors, ERROR_ICON, scope::ERROR, Color::Red),
-            (counts.warnings, WARNING_ICON, scope::WARNING, Color::Yellow),
-            (counts.infos, INFO_ICON, scope::INFO, Color::Blue),
-            (counts.hints, HINT_ICON, scope::HINT, Color::Cyan),
+            (counts.errors, ERROR_ICON, ui::ERROR),
+            (counts.warnings, WARNING_ICON, ui::WARNING),
+            (counts.infos, INFO_ICON, ui::INFO),
+            (counts.hints, HINT_ICON, ui::HINT),
         ]
         .into_iter()
         .filter(|&(count, ..)| count > 0)
-        .map(|(count, icon, key, fallback)| {
-            Span::styled(format!(" {icon} {count}"), severity(key, fallback))
+        .map(|(count, icon, key)| {
+            Span::styled(format!(" {icon} {count}"), Style::default().fg(theme.fg(key)))
         })
         .collect();
         spans.push(Span::raw(" "));

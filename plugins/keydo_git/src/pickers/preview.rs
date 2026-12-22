@@ -30,7 +30,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::Syntax;
-use keydo_core::theme::scope;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::document::highlight::highlight_lines;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRefresher;
@@ -199,7 +199,7 @@ fn load(
     // Highlight both sides against their own full parse, so each line is correct.
     let loader = runtime.languages();
     let theme = runtime.theme();
-    let base_style = theme.try_get(scope::UI_TEXT).unwrap_or_default();
+    let base_style = theme.get(ui::TEXT);
     let language = loader.language_for_filename(&target.path);
 
     let new_rope = Rope::from_str(&new_norm);
@@ -368,8 +368,8 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
         };
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(ctx.runtime().theme().get(scope::UI_BORDER))
-            .title_style(ctx.runtime().theme().heading())
+            .border_style(ctx.runtime().theme().get(ui::BORDER))
+            .title_style(ctx.runtime().theme().get(ui::HEADING))
             .title(title.to_string());
         let inner = block.inner(area);
         block.render(area, buf);
@@ -409,16 +409,6 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
     }
 }
 
-/// A foreground color from a theme key (its fg, else bg), or a fallback.
-fn key_fg(ctx: Ctx<'_, InWindow>, key: &str, fallback: Color) -> Color {
-    ctx.runtime().theme().try_get(key).and_then(|style| style.fg.or(style.bg)).unwrap_or(fallback)
-}
-
-/// A background color from a theme key, or a fallback.
-fn key_bg(ctx: Ctx<'_, InWindow>, key: &str, fallback: Color) -> Color {
-    ctx.runtime().theme().try_get(key).and_then(|style| style.bg).unwrap_or(fallback)
-}
-
 impl<T: PickerItem> GitDiffPreview<T> {
     fn render_diff(
         &self,
@@ -427,12 +417,13 @@ impl<T: PickerItem> GitDiffPreview<T> {
         buf: &mut Buffer,
         ctx: Ctx<'_, InWindow>,
     ) {
-        let num_style = Style::new().fg(key_fg(ctx, scope::UI_LINENR, Color::DarkGray));
-        let muted = Style::new().fg(key_fg(ctx, scope::UI_TEXT_MUTED, Color::DarkGray));
-        let plus_bg = key_bg(ctx, scope::DIFF_PLUS_LINE, Color::Rgb(20, 48, 28));
-        let minus_bg = key_bg(ctx, scope::DIFF_MINUS_LINE, Color::Rgb(48, 20, 20));
-        let plus_fg = key_fg(ctx, scope::DIFF_PLUS, Color::Green);
-        let minus_fg = key_fg(ctx, scope::DIFF_MINUS, Color::Red);
+        let theme = ctx.runtime().theme();
+        let num_style = Style::new().fg(theme.fg(ui::LINENR));
+        let muted = Style::new().fg(theme.fg(ui::TEXT_MUTED));
+        let plus_bg = theme.get(ui::DIFF_PLUS_LINE).bg;
+        let minus_bg = theme.get(ui::DIFF_MINUS_LINE).bg;
+        let plus_fg = theme.fg(ui::DIFF_PLUS);
+        let minus_fg = theme.fg(ui::DIFF_MINUS);
 
         let (ow, nw) = (prepared.old_width, prepared.new_width);
         let gutter = ow + 1 + nw + 1; // two right-aligned columns, each followed by a space
@@ -459,8 +450,8 @@ impl<T: PickerItem> GitDiffPreview<T> {
             // Tint the marker + content area (never the number gutter) so syntax
             // foregrounds compose over the diff background.
             if let Some(bg) = match kind {
-                RowKind::Added => Some(plus_bg),
-                RowKind::Removed => Some(minus_bg),
+                RowKind::Added => plus_bg,
+                RowKind::Removed => minus_bg,
                 RowKind::Context => None,
             } {
                 let rect = Rect { x: marker_x, y, width: inner.right() - marker_x, height: 1 };
