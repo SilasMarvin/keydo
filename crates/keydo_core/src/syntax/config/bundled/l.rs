@@ -24,9 +24,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "latex"),
                 injections: query!(injections: "latex"),
+                indents: query!(indents: "latex"),
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["%"]),
             language_servers: strings(&["texlab"]),
             ..blank()
         },
@@ -42,6 +44,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "ld"),
                 injections: query!(injections: "ld"),
+                indents: query!(indents: "ld"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -57,6 +60,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["ldif"]),
             injection_regex: Some("ldif".into()),
             queries: Queries { highlights: query!(highlights: "ldif"), ..Queries::default() },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         lean(),
@@ -75,6 +79,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&[";"]),
             ..blank()
         },
         LanguageConfig {
@@ -89,6 +94,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "less"),
                 injections: query!(injections: "less"),
+                indents: query!(indents: "less"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -108,9 +114,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "llvm"),
                 injections: query!(injections: "llvm"),
                 locals: query!(locals: "llvm"),
-                ..Queries::default()
+                indents: query!(indents: "llvm"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             ..blank()
         },
         LanguageConfig {
@@ -124,9 +131,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "llvm-mir"),
                 injections: query!(injections: "llvm-mir"),
+                indents: query!(indents: "llvm-mir"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             ..blank()
         },
         LanguageConfig {
@@ -136,9 +145,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "yaml", "llvm-mir-yaml"),
                 injections: query!(injections: "yaml", "llvm-mir-yaml"),
+                indents: query!(indents: "llvm-mir-yaml"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -161,6 +172,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["lpf"]),
             queries: Queries { highlights: query!(highlights: "lpf"), ..Queries::default() },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -177,9 +189,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "lua"),
                 injections: query!(injections: "lua"),
                 locals: query!(locals: "lua"),
-                ..Queries::default()
+                indents: query!(indents: "lua"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["--", "---"]),
             language_servers: strings(&["lua-language-server"]),
             ..blank()
         },
@@ -221,9 +234,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "luau"),
                 injections: query!(injections: "luau"),
                 locals: query!(locals: "luau"),
-                ..Queries::default()
+                indents: query!(indents: "luau"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["--", "---"]),
             language_servers: strings(&["luau"]),
             ..blank()
         },

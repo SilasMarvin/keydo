@@ -452,7 +452,14 @@ impl<'a> IndentContext<'a> {
             return None;
         }
         if let Some(token) = self.continued_comment_token(line) {
-            return Some(format!("{token} "));
+            // A run of the token, like Lisp's `;;`, continues as the same run.
+            let slice = self.text.line(line);
+            let rest = slice.slice(slice.first_non_whitespace_char()?..);
+            let len = token.chars().count();
+            let run = (1..)
+                .take_while(|n| rest.get_slice(n * len - len..n * len).is_some_and(|s| s == token))
+                .count();
+            return Some(format!("{} ", token.repeat(run)));
         }
         let slice = self.text.line(line);
         let first = slice.first_non_whitespace_char()?;

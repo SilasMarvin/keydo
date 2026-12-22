@@ -259,6 +259,15 @@ mod with_grammars {
     }
 
     #[test]
+    fn a_run_of_one_comment_token_continues_as_the_run() {
+        let text = ";; a section\n; a line\n";
+        let Some(buffer) = buffer("clojure", text) else { return };
+        let context = context(&buffer, IndentHeuristic::default());
+        assert_eq!(context.continued_prefix(0, usize::MAX).as_deref(), Some(";; "));
+        assert_eq!(context.continued_prefix(1, usize::MAX).as_deref(), Some("; "));
+    }
+
+    #[test]
     fn a_comment_continues_with_its_longest_token() {
         let text = "/// doc\n// line\nlet s = \"// not a comment\";\n";
         let Some(buffer) = buffer("rust", text) else { return };

@@ -34,9 +34,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "yaml"),
                 injections: query!(injections: "yaml"),
+                indents: query!(indents: "yaml"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["yaml-language-server", "ansible-language-server"]),
             ..blank()
         },
@@ -55,6 +57,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["yls"]),
             ..blank()
         },
@@ -70,9 +73,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "yuck"),
                 injections: query!(injections: "yuck"),
+                indents: query!(indents: "yuck"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             ..blank()
         },
     ]

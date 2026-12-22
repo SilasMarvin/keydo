@@ -31,6 +31,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(8),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["asm-lsp"]),
             ..blank()
         },
@@ -46,9 +47,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "gdscript"),
                 injections: query!(injections: "gdscript"),
+                indents: query!(indents: "gdscript"),
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["#", "##"]),
             language_servers: strings(&["godot"]),
             ..blank()
         },
@@ -73,6 +76,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["feature"]),
             queries: Queries { highlights: query!(highlights: "gherkin"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -89,6 +93,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["ghostty-ls"]),
             ..blank()
         },
@@ -105,6 +110,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "git-ignore", "git-attributes"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -118,6 +124,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -135,6 +142,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..EditorConfigOverride::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["commit-lsp"]),
             ..blank()
         },
@@ -165,6 +173,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -194,6 +203,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "git-ignore"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -206,6 +216,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..EditorConfigOverride::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -223,6 +234,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -232,9 +244,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "yaml", "github-action"),
                 injections: query!(injections: "yaml", "github-action"),
+                indents: query!(indents: "yaml", "github-action"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&[
                 "actions-language-server",
                 "yaml-language-server",
@@ -250,9 +264,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "gitlab-ci"),
                 injections: query!(injections: "gitlab-ci"),
+                indents: query!(indents: "yaml", "gitlab-ci"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["yaml-language-server", "gitlab-ci-ls"]),
             ..blank()
         },
@@ -268,9 +284,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_javascript", "_gjs", "gjs"),
                 injections: query!(injections: "_gjs", "ecma", "gjs"),
                 locals: query!(locals: "_javascript", "ecma", "gjs"),
-                ..Queries::default()
+                indents: query!(indents: "ecma", "gjs"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["vscode-eslint-language-server", "ember-language-server"]),
             ..blank()
         },
@@ -290,6 +307,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//", "///", "////"]),
             language_servers: strings(&["gleam"]),
             ..blank()
         },
@@ -323,9 +341,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "c", "glsl"),
                 injections: query!(injections: "c", "glsl"),
                 locals: query!(locals: "c", "glsl"),
-                ..Queries::default()
+                indents: query!(indents: "c", "glsl"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["glsl_analyzer", "glsld"]),
             ..blank()
         },
@@ -344,6 +363,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -357,6 +377,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("gnuplot".into()),
             queries: Queries { highlights: query!(highlights: "gnuplot"), ..Queries::default() },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -372,9 +393,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "go"),
                 injections: query!(injections: "go"),
                 locals: query!(locals: "go"),
-                ..Queries::default()
+                indents: query!(indents: "go"),
             },
             indent: tabs(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["gopls", "golangci-lint-lsp"]),
             ..blank()
         },
@@ -407,6 +429,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&[";"]),
             ..blank()
         },
         LanguageConfig {
@@ -424,6 +447,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["gopls"]),
             ..blank()
         },
@@ -439,6 +463,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["gopls"]),
             ..blank()
         },
@@ -457,6 +482,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["gopls"]),
             ..blank()
         },
@@ -471,6 +497,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("gpr".into()),
             queries: Queries { highlights: query!(highlights: "gpr"), ..Queries::default() },
             indent: spaces(3),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["ada-gpr-language-server"]),
             ..blank()
         },
@@ -489,6 +516,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["graphql-language-service"]),
             ..blank()
         },
@@ -507,6 +535,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["--"]),
             ..blank()
         },
         LanguageConfig {
@@ -528,6 +557,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -542,9 +572,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_typescript", "_gjs", "gts"),
                 injections: query!(injections: "_gjs", "ecma", "gts"),
                 locals: query!(locals: "_typescript", "ecma", "gts"),
-                ..Queries::default()
+                indents: query!(indents: "_typescript", "ecma", "gts"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["vscode-eslint-language-server", "ember-language-server"]),
             ..blank()
         },

@@ -25,9 +25,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "earthfile"),
                 injections: query!(injections: "earthfile"),
+                indents: query!(indents: "earthfile"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["earthlyls"]),
             ..blank()
         },
@@ -90,7 +92,12 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 "d934fb44f1d22bb76be6b56a7b2425ab3b1daf8b",
             )),
             file_types: extensions(&["e"]),
-            queries: Queries { highlights: query!(highlights: "eiffel"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "eiffel"),
+                indents: query!(indents: "eiffel"),
+                ..Queries::default()
+            },
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["eiffel-language-server"]),
             ..blank()
         },
@@ -120,6 +127,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "elisp"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&[";"]),
             ..blank()
         },
         LanguageConfig {
@@ -136,9 +144,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "elixir"),
                 injections: query!(injections: "elixir"),
                 locals: query!(locals: "elixir"),
-                ..Queries::default()
+                indents: query!(indents: "elixir"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["elixir-ls", "expert"]),
             ..blank()
         },
@@ -158,6 +167,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["elm-language-server"]),
             ..blank()
         },
@@ -176,6 +186,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["elvish"]),
             ..blank()
         },
@@ -194,6 +205,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["%#"]),
             ..blank()
         },
         LanguageConfig {
@@ -220,6 +232,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -249,9 +262,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "erlang"),
                 injections: query!(injections: "erlang"),
                 locals: query!(locals: "erlang"),
-                ..Queries::default()
+                indents: query!(indents: "erlang"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["%%"]),
             language_servers: strings(&["erlang-ls", "elp"]),
             ..blank()
         },
@@ -266,6 +280,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("esdl".into()),
             queries: Queries { highlights: query!(highlights: "esdl"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
     ]

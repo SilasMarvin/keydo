@@ -21,6 +21,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("kcl".into()),
             queries: Queries { highlights: query!(highlights: "kcl"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["kcl-lsp"]),
             ..blank()
         },
@@ -36,7 +37,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "kconfig"),
                 injections: query!(injections: "kconfig"),
                 locals: query!(locals: "kconfig"),
-                ..Queries::default()
+                indents: query!(indents: "kconfig"),
             },
             ..blank()
         },
@@ -52,8 +53,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "kdl"),
                 injections: query!(injections: "kdl"),
+                indents: query!(indents: "kdl"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -81,9 +84,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "koka"),
                 injections: query!(injections: "koka"),
+                indents: query!(indents: "koka"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["koka"]),
             ..blank()
         },
@@ -99,9 +104,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "kotlin"),
                 injections: query!(injections: "kotlin"),
                 locals: query!(locals: "kotlin"),
-                ..Queries::default()
+                indents: query!(indents: "kotlin"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["kotlin-language-server"]),
             ..blank()
         },
@@ -118,9 +124,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "koto"),
                 injections: query!(injections: "koto"),
                 locals: query!(locals: "koto"),
-                ..Queries::default()
+                indents: query!(indents: "koto"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["koto-ls"]),
             ..blank()
         },

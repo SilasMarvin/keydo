@@ -83,9 +83,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "bash"),
                 injections: query!(injections: "bash"),
                 locals: query!(locals: "bash"),
-                ..Queries::default()
+                indents: query!(indents: "bash"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["bash-language-server"]),
             ..blank()
         },
@@ -97,8 +98,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 "a98449c11d6c688b54c1ca132148a62d7e586a2a",
             )),
             injection_regex: Some("basic".into()),
-            queries: Queries { highlights: query!(highlights: "basic"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "basic"),
+                indents: query!(indents: "basic"),
+                ..Queries::default()
+            },
             indent: spaces(2),
+            comment_tokens: strings(&["REM"]),
             ..blank()
         },
         LanguageConfig {
@@ -112,6 +118,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("bass".into()),
             queries: Queries { highlights: query!(highlights: "bass"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             language_servers: strings(&["bass"]),
             ..blank()
         },
@@ -127,9 +134,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "batch"),
                 injections: query!(injections: "batch"),
+                indents: query!(indents: "batch"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["REM", "::"]),
             ..blank()
         },
         LanguageConfig {
@@ -143,6 +152,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("beancount".into()),
             queries: Queries { highlights: query!(highlights: "beancount"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             language_servers: strings(&["beancount-language-server"]),
             ..blank()
         },
@@ -157,6 +167,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("bib".into()),
             queries: Queries { highlights: query!(highlights: "bibtex"), ..Queries::default() },
             indent: tabs(4),
+            comment_tokens: strings(&["%"]),
             language_servers: strings(&["texlab"]),
             ..blank()
         },
@@ -170,6 +181,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["bicep", "bicepparam"]),
             queries: Queries { highlights: query!(highlights: "bicep"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["bicep-langserver"]),
             ..blank()
         },
@@ -189,6 +201,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "bitbake"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["bitbake-language-server"]),
             ..blank()
         },
@@ -219,6 +232,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("blueprint".into()),
             queries: Queries { highlights: query!(highlights: "blueprint"), ..Queries::default() },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["blueprint-compiler"]),
             ..blank()
         },

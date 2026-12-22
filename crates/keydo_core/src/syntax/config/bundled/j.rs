@@ -28,9 +28,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "janet"),
                 injections: query!(injections: "janet"),
+                indents: query!(indents: "janet"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -46,9 +48,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "java"),
                 injections: query!(injections: "java"),
                 locals: query!(locals: "java"),
-                ..Queries::default()
+                indents: query!(indents: "java"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["jdtls"]),
             ..blank()
         },
@@ -65,9 +68,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_javascript", "javascript"),
                 injections: query!(injections: "ecma", "javascript"),
                 locals: query!(locals: "_javascript", "ecma", "javascript"),
-                ..Queries::default()
+                indents: query!(indents: "ecma", "javascript"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["typescript-language-server"]),
             ..blank()
         },
@@ -92,9 +96,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "toml", "jjconfig"),
                 injections: query!(injections: "jjconfig"),
+                indents: query!(indents: "toml", "jjconfig"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -116,6 +122,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..EditorConfigOverride::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["JJ:"]),
             ..blank()
         },
         LanguageConfig {
@@ -156,6 +163,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["jq-lsp"]),
             ..blank()
         },
@@ -231,6 +239,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "json"),
                 injections: query!(injections: "json"),
+                indents: query!(indents: "json"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -245,6 +254,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "json", "json-ld"),
                 injections: query!(injections: "json", "json-ld"),
+                indents: query!(indents: "json", "json-ld"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -263,9 +273,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "json5"),
                 injections: query!(injections: "json5"),
+                indents: query!(indents: "json5"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -285,9 +297,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "json", "jsonc"),
                 injections: query!(injections: "json", "jsonc"),
+                indents: query!(indents: "json", "jsonc"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["vscode-json-language-server"]),
             ..blank()
         },
@@ -305,6 +319,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["jsonnet-language-server"]),
             ..blank()
         },
@@ -318,9 +333,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_javascript", "_jsx", "jsx"),
                 injections: query!(injections: "ecma", "jsx"),
                 locals: query!(locals: "_javascript", "ecma", "jsx"),
-                ..Queries::default()
+                indents: query!(indents: "_jsx", "ecma", "jsx"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["typescript-language-server"]),
             ..blank()
         },
@@ -338,9 +354,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "julia"),
                 injections: query!(injections: "julia"),
                 locals: query!(locals: "julia"),
-                ..Queries::default()
+                indents: query!(indents: "julia"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["julia"]),
             ..blank()
         },
@@ -357,9 +374,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "just"),
                 injections: query!(injections: "just"),
                 locals: query!(locals: "just"),
-                ..Queries::default()
+                indents: query!(indents: "just"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["just-lsp"]),
             ..blank()
         },

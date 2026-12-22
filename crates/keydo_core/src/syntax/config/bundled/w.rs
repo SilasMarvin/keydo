@@ -27,6 +27,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "wat", "wast"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&[";;"]),
             ..blank()
         },
         LanguageConfig {
@@ -41,6 +42,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             ),
             file_types: extensions(&["wat"]),
             queries: Queries { highlights: query!(highlights: "wat"), ..Queries::default() },
+            comment_tokens: strings(&[";;"]),
             language_servers: strings(&["wasm-language-tools"]),
             ..blank()
         },
@@ -67,6 +69,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: files(&["werk"], &["Werkfile"]),
             queries: Queries { highlights: query!(highlights: "werk"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -84,6 +87,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -97,9 +101,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "wgsl"),
                 injections: query!(injections: "wgsl"),
+                indents: query!(indents: "wgsl"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["wgsl-analyzer"]),
             ..blank()
         },
@@ -125,8 +131,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["wit"]),
             injection_regex: Some("wit".into()),
-            queries: Queries { highlights: query!(highlights: "wit"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "wit"),
+                indents: query!(indents: "wit"),
+                ..Queries::default()
+            },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -140,9 +151,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "woodpecker-ci"),
                 injections: query!(injections: "woodpecker-ci"),
+                indents: query!(indents: "yaml", "woodpecker-ci"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["yaml-language-server"]),
             ..blank()
         },
@@ -159,7 +172,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "wren"),
                 injections: query!(injections: "wren"),
                 locals: query!(locals: "wren"),
-                ..Queries::default()
+                indents: query!(indents: "wren"),
             },
             indent: spaces(2),
             ..blank()

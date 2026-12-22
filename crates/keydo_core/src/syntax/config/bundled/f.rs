@@ -25,6 +25,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             language_servers: strings(&["fennel-ls"]),
             ..blank()
         },
@@ -41,9 +42,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "fga"),
                 injections: query!(injections: "fga"),
                 locals: query!(locals: "fga"),
-                ..Queries::default()
+                indents: query!(indents: "fga"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -61,6 +63,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -77,9 +80,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "fish"),
                 injections: query!(injections: "fish"),
                 locals: query!(locals: "fish"),
-                ..Queries::default()
+                indents: query!(indents: "fish"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["fish-lsp"]),
             ..blank()
         },
@@ -97,6 +101,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -114,6 +119,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(3),
+            comment_tokens: strings(&["\\"]),
             language_servers: strings(&["forth-lsp"]),
             ..blank()
         },
@@ -129,9 +135,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "fortran"),
                 injections: query!(injections: "fortran"),
+                indents: query!(indents: "fortran"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["!"]),
             language_servers: strings(&["fortls"]),
             ..blank()
         },
@@ -144,8 +152,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["bas", "bi"]),
             injection_regex: Some("freebasic".into()),
-            queries: Queries { highlights: query!(highlights: "freebasic"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "freebasic"),
+                indents: query!(indents: "freebasic"),
+                ..Queries::default()
+            },
             indent: spaces(4),
+            comment_tokens: strings(&["'", "REM"]),
             ..blank()
         },
         LanguageConfig {
@@ -167,6 +180,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//", "///"]),
             language_servers: strings(&["fsharp-ls"]),
             ..blank()
         },
