@@ -427,6 +427,26 @@ async fn redirecting_a_symlink_while_the_prompt_is_open_denies_the_overwrite() {
 }
 
 #[test]
+fn the_prompt_only_adds_a_row_for_errors() {
+    let mut f = Fixture::new(None);
+    let rows = |f: &Fixture| {
+        let area = f.stage.read_only(|ctx| ctx.area_of(ctx.focused_widget().id()).unwrap());
+        PopupFrame::inner(area).height
+    };
+    f.save();
+    assert_eq!(rows(&f), 1);
+    f.confirm();
+    assert_eq!(rows(&f), 2);
+    assert!(f.stage.draw().join("\n").contains("Enter a filename"));
+    f.paste("taken");
+    assert_eq!(rows(&f), 1);
+    fs::write(f.root.join("taken"), "original").unwrap();
+    f.confirm();
+    assert_eq!(rows(&f), 1);
+    assert!(f.stage.draw().join("\n").contains("Overwrite?"));
+}
+
+#[test]
 fn invalid_destinations_leave_the_prompt_editable() {
     let mut f = Fixture::new(None);
     f.save();

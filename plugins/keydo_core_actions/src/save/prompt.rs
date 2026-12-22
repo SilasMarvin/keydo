@@ -208,21 +208,15 @@ impl Renderable for Prompt {
 
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let theme = ctx.runtime().theme();
-        let title =
-            if self.overwrite.is_some() { " Overwrite? " } else { " Save As · all panes " };
+        let title = if self.overwrite.is_some() { " Overwrite? " } else { " Save As " };
         PopupFrame::block(theme).title(title).render(area, buf);
         let inner = PopupFrame::inner(area);
         self.input.render(inner, buf);
-        if inner.height > 1 {
-            let (hint, style) = if let Some(error) = &self.error {
-                (error.as_str(), "error")
-            } else if self.overwrite.is_some() {
-                ("Enter to overwrite · Esc to cancel", "warning")
-            } else {
-                ("Tab complete · Enter save · Esc cancel", "ui.text.muted")
-            };
+        if let Some(error) = &self.error
+            && inner.height > 1
+        {
             let row = Rect::new(inner.x, inner.y + 1, inner.width, 1);
-            Line::styled(hint, theme.get(style)).render(row, buf);
+            Line::styled(error.as_str(), theme.get("error")).render(row, buf);
         }
     }
 }
@@ -256,7 +250,7 @@ impl Focusable for Prompt {
 
 impl Floatable for Prompt {
     fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
-        let height = 2 + PopupFrame::CHROME.height;
+        let height = PopupFrame::CHROME.height + 1 + u16::from(self.error.is_some());
         Some(ctx.window_area().centered(Constraint::Length(80), Constraint::Length(height)))
     }
 }
