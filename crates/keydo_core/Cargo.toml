@@ -15,7 +15,6 @@ arc-swap = "1.7.1"
 smartstring.workspace = true
 smallvec.workspace = true
 ropey.workspace = true
-regex.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 snafu.workspace = true

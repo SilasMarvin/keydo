@@ -2488,7 +2488,6 @@ dependencies = [
  "rand 0.9.5",
  "ratatui",
  "ratatui-widgets",
- "regex",
  "regex-cursor",
  "ropey",
  "serde",

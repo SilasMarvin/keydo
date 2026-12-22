@@ -22,8 +22,8 @@ use super::engine::node_start_line;
 #[derive(Debug, Default)]
 pub(crate) struct IndentQueryPredicates {
     not_kind_eq: Vec<(Capture, Box<str>)>,
-    same_line: Option<(Capture, Capture, bool)>,
-    one_line: Option<(Capture, bool)>,
+    same_line: Vec<(Capture, Capture, bool)>,
+    one_line: Vec<(Capture, bool)>,
 }
 
 impl IndentQueryPredicates {
@@ -40,7 +40,7 @@ impl IndentQueryPredicates {
             }
         }
 
-        if let Some((capture1, capture2, negated)) = self.same_line {
+        for &(capture1, capture2, negated) in &self.same_line {
             let n1 = match_.nodes_for_capture(capture1).next();
             let n2 = match_.nodes_for_capture(capture2).next();
             let satisfied = n1.zip(n2).is_some_and(|(n1, n2)| {
@@ -53,7 +53,7 @@ impl IndentQueryPredicates {
             }
         }
 
-        if let Some((capture, negated)) = self.one_line {
+        for &(capture, negated) in &self.one_line {
             let node = match_.nodes_for_capture(capture).next();
             let satisfied = node.is_some_and(|node| {
                 let one_line = node_start_line(text, node, new_line_byte_pos)
@@ -119,15 +119,15 @@ impl IndentQuery {
                         let capture1 = predicate.capture_arg(0)?;
                         let capture2 = predicate.capture_arg(1)?;
                         let negated = name == "not-same-line?";
-                        predicates.entry(pattern).or_default().same_line =
-                            Some((capture1, capture2, negated));
+                        let same_line = &mut predicates.entry(pattern).or_default().same_line;
+                        same_line.push((capture1, capture2, negated));
                         Ok(())
                     }
                     "one-line?" | "not-one-line?" => {
                         predicate.check_arg_count(1)?;
                         let capture = predicate.capture_arg(0)?;
                         let negated = name == "not-one-line?";
-                        predicates.entry(pattern).or_default().one_line = Some((capture, negated));
+                        predicates.entry(pattern).or_default().one_line.push((capture, negated));
                         Ok(())
                     }
                     _ => Err(InvalidPredicateError::unknown(UserPredicate::Other(predicate))),

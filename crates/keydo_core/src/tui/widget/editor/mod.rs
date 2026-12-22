@@ -1,3 +1,4 @@
+mod auto_indent;
 pub mod builtin_movements;
 #[allow(clippy::module_inception)]
 mod editor;

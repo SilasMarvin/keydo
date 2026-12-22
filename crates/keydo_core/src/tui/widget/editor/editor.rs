@@ -23,9 +23,9 @@ use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
+use crate::tui::widget::editor::auto_indent::AutoIndent;
 use crate::tui::widget::editor::events::SelectionChange;
 use crate::tui::widget::editor::events::SelectionChanged;
-use crate::tui::widget::editor::indenting::AutoIndent;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
@@ -259,10 +259,12 @@ impl Editor {
             None
         };
         let txn = trimmed.as_ref().unwrap_or(txn);
-        // An amendment carries on from where the revision left the selection; commit checks the
-        // revision is this editor's.
+        // An amendment carries on from where the revision left the selection.
         let before = match join {
             Join::Amend => {
+                if !buffer.history.can_amend(self.window) {
+                    return None;
+                }
                 buffer.history.selections(buffer.history.current_revision())?.after.clone()
             }
             Join::New | Join::Typing => selection.clone(),

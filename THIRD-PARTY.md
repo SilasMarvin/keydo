@@ -14,9 +14,11 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 | Rust queries adapted via Helix | [tree-sitter-rust](https://github.com/tree-sitter/tree-sitter-rust/tree/261b20226c04ef601adbdf185a800512a5f66291/queries) | [MIT](crates/keydo_core/queries/rust/LICENSE) |
 | Markdown inline highlights | [tree-sitter-markdown](https://github.com/tree-sitter-grammars/tree-sitter-markdown/tree/f969cd3ae3f9fbd4e43205431d0ae286014c05b5) | [MIT](crates/keydo_core/queries/licenses/tree-sitter-markdown.license) |
 | Markdown injections and inline highlights adapted via [Helix](https://github.com/helix-editor/helix/commit/ea04220874a262c2a2d64f8eb9e9cb3124eb0886) | [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter/tree/002084b1bea4311fdac184f080206bf890937d80/queries) | [Apache 2.0](crates/keydo_core/queries/licenses/nvim-treesitter.license) |
-| Lean queries | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_core/queries/lean/LICENSE) |
+| Lean highlights, injections and locals | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_core/queries/lean/LICENSE) |
 | Noctis Bordo and Noctis Lux | Liviu Schera’s [Noctis](https://github.com/liviuschera/noctis) | [MIT](crates/keydo_core/licenses/noctis.LICENSE) |
 | Unicode input abbreviations | [vscode-lean4](plugins/keydo_unicode_input/data/README.md) | [Apache 2.0](plugins/keydo_unicode_input/data/LICENSE) |
+
+The Rust and Python indent queries and their test corpora come from Helix.
 
 The [Base16](crates/keydo_core/src/theme/base16.rs) and
 [Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt

@@ -310,6 +310,7 @@ fn plan_delete(doc: &Rope, selection: &Selection) -> Option<Transaction> {
 mod tests {
     use super::*;
     use crate::config::EditorConfig;
+    use crate::indent::IndentWidth;
     use crate::line_ending::NATIVE_LINE_ENDING;
 
     impl From<&EditorConfig> for TextInsertConfig {
@@ -394,9 +395,7 @@ mod tests {
         let selection = Selection::point(0);
         let config = EditorConfig::default();
         let insert = TextInsertConfig {
-            indentation: crate::indent::Indentation::spaces(
-                crate::indent::IndentWidth::new(3).expect("1 to 16"),
-            ),
+            indentation: Indentation::spaces(IndentWidth::new(3).expect("1 to 16")),
             ..TextInsertConfig::from(&config)
         };
         let txn = TextIntent::Tab.to_transaction(&rope, &selection, insert).unwrap();

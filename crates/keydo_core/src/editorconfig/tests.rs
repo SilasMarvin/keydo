@@ -14,15 +14,15 @@ fn properties(path: &str, source: &str) -> EditorConfigProperties {
     EditorConfigProperties::from_pairs(&pairs)
 }
 
-fn layer(kind: Option<IndentKind>, width: Option<u8>, tab: Option<u8>) -> IndentLayer {
-    IndentLayer {
+fn settings(kind: Option<IndentKind>, width: Option<u8>, tab: Option<u8>) -> IndentSettings {
+    IndentSettings {
         kind,
         indent_width: width.map(|width| IndentWidth::new(width).expect("1 to 16")),
         tab_width: tab.map(|tab| TabWidth::new(tab).expect("1 to 16")),
     }
 }
 
-fn indent(path: &str, source: &str) -> IndentLayer {
+fn indent(path: &str, source: &str) -> IndentSettings {
     properties(path, source).indent
 }
 
@@ -52,16 +52,16 @@ fn parse_test() {
 
     assert_eq!(
         properties("a.txt", source),
-        EditorConfigProperties { indent: layer(SPACES, None, None), ..Default::default() }
+        EditorConfigProperties { indent: settings(SPACES, None, None), ..Default::default() }
     );
     assert_eq!(
         properties("pkg/Makefile", source),
-        EditorConfigProperties { indent: layer(TABS, None, None), ..Default::default() }
+        EditorConfigProperties { indent: settings(TABS, None, None), ..Default::default() }
     );
     assert_eq!(
         properties("docs/config/editor.txt", source),
         EditorConfigProperties {
-            indent: layer(SPACES, None, None),
+            indent: settings(SPACES, None, None),
             line_ending: Some(LineEnding::Crlf),
             ..Default::default()
         }
@@ -79,48 +79,48 @@ fn empty_alternate_brace_group_test() {
     "#;
 
     for path in ["flake.nix", "config.yml", "flake.nix.foo"] {
-        assert_eq!(indent(path, source), layer(None, Some(2), Some(2)), "{path}");
+        assert_eq!(indent(path, source), settings(None, Some(2), Some(2)), "{path}");
     }
-    assert_eq!(indent("main.rs", source), layer(None, Some(4), Some(4)));
+    assert_eq!(indent("main.rs", source), settings(None, Some(4), Some(4)));
 }
 
 #[test]
 fn style_size_and_tab_width_are_read_apart() {
     let source = "[*]\nindent_style = space\nindent_size = 2\ntab_width = 8\n";
-    assert_eq!(indent("a.rs", source), layer(SPACES, Some(2), Some(8)));
+    assert_eq!(indent("a.rs", source), settings(SPACES, Some(2), Some(8)));
     let source = "[*]\nindent_style = space\nindent_size = tab\ntab_width = 3\n";
-    assert_eq!(indent("a.rs", source), layer(SPACES, Some(3), Some(3)));
+    assert_eq!(indent("a.rs", source), settings(SPACES, Some(3), Some(3)));
     assert_eq!(
         indent("a.rs", "[*]\nindent_size = tab\n"),
-        layer(None, None, None),
+        settings(None, None, None),
         "`tab` without a tab width says nothing"
     );
 }
 
 #[test]
 fn a_style_without_a_size_leaves_the_width_to_other_sources() {
-    assert_eq!(indent("a.lean", "[*]\nindent_style = space\n"), layer(SPACES, None, None));
+    assert_eq!(indent("a.lean", "[*]\nindent_style = space\n"), settings(SPACES, None, None));
 }
 
 #[test]
 fn widths_outside_one_to_sixteen_are_ignored() {
     for source in ["[*]\ntab_width = 0\n", "[*]\ntab_width = 40\n", "[*]\nindent_size = 17\n"] {
-        assert_eq!(indent("a", source), IndentLayer::default(), "{source}");
+        assert_eq!(indent("a", source), IndentSettings::default(), "{source}");
     }
 }
 
 #[test]
 fn unset_drops_an_inherited_value() {
     let source = "[*]\nindent_style = tab\n[*.rs]\nindent_style = unset\n";
-    assert_eq!(indent("a.rs", source), IndentLayer::default());
+    assert_eq!(indent("a.rs", source), IndentSettings::default());
 }
 
 #[test]
 fn a_leading_slash_anchors_and_an_unclosed_bracket_is_literal() {
     let source = "[/top.rs]\nindent_style = tab\n[a[b.rs]\nindent_style = space\n";
-    assert_eq!(indent("top.rs", source), layer(TABS, None, None));
-    assert_eq!(indent("sub/top.rs", source), IndentLayer::default());
-    assert_eq!(indent("a[b.rs", source), layer(SPACES, None, None));
+    assert_eq!(indent("top.rs", source), settings(TABS, None, None));
+    assert_eq!(indent("sub/top.rs", source), IndentSettings::default());
+    assert_eq!(indent("a[b.rs", source), settings(SPACES, None, None));
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn the_closest_file_wins_and_a_root_file_ends_the_search() {
     assert_eq!(
         EditorConfigProperties::find(&inner.join("main.rs")),
         EditorConfigProperties {
-            indent: layer(SPACES, Some(2), Some(2)),
+            indent: settings(SPACES, Some(2), Some(2)),
             line_ending: Some(LineEnding::LF),
             encoding: None,
         },
@@ -159,7 +159,7 @@ fn the_closest_file_wins_and_a_root_file_ends_the_search() {
     );
     assert_eq!(
         EditorConfigProperties::find(&inner.join("notes.txt")).indent,
-        layer(TABS, None, None)
+        settings(TABS, None, None)
     );
 }
 
@@ -176,7 +176,7 @@ fn a_bad_section_leaves_the_rest_of_its_file_and_its_root() {
     .expect("write");
 
     let indent = EditorConfigProperties::find(&project.join("a.rs")).indent;
-    assert_eq!(indent, layer(SPACES, Some(2), Some(2)), "the parent file stays out");
+    assert_eq!(indent, settings(SPACES, Some(2), Some(2)), "the parent file stays out");
 }
 
 #[test]
@@ -193,4 +193,26 @@ fn a_relative_glob_is_relative_to_its_file() {
     assert_eq!(find("src/main.rs"), TABS);
     assert_eq!(find("src/lib/mod.rs"), None, "`*` stops at a separator");
     assert_eq!(find("other/src/main.rs"), None);
+}
+
+#[test]
+fn a_byte_order_mark_does_not_hide_the_first_key_or_section() {
+    let ini = Ini::parse("\u{feff}root = true\n", Path::new(".editorconfig"));
+    assert_eq!(ini.pairs.get("root").map(AsRef::as_ref), Some("true"));
+    assert_eq!(indent("a.rs", "\u{feff}[*]\nindent_style = tab\n"), settings(TABS, None, None));
+}
+
+#[test]
+fn a_section_header_ends_at_its_last_bracket() {
+    let source = "[*.py]\nindent_style = space\n[Makefile] # make\nindent_style = tab\n";
+    assert_eq!(indent("a.py", source), settings(SPACES, None, None));
+    assert_eq!(indent("Makefile", source), settings(TABS, None, None));
+    let source = "[*.py]\nindent_style = space\n[*.rs\nindent_style = tab\n";
+    assert_eq!(indent("a.py", source), settings(SPACES, None, None), "an unclosed header");
+}
+
+#[test]
+fn a_slash_after_an_unclosed_bracket_makes_a_glob_relative() {
+    assert!(is_glob_relative("a[b/c"));
+    assert!(!is_glob_relative("a[b]c"));
 }

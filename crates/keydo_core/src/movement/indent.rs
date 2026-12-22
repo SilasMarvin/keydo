@@ -1,11 +1,11 @@
 //! Pure helpers for indent / unindent edits.
 
-use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 
 use crate::Tendril;
 use crate::indent::IndentStyle;
 use crate::indent::Indentation;
+use crate::indent::leading_width;
 
 /// Indent string to insert at the start of `line`, or `None` when the
 /// line is blank (skipped by the editor method).
@@ -26,8 +26,8 @@ pub(crate) fn indent_unit(
 
     let mut unit: Tendril = Tendril::from(indentation.levels(count.max(1)));
     if let IndentStyle::Spaces(_) = indentation.style() {
-        let offset =
-            slice.line(line).first_non_whitespace_char().unwrap_or(0) % indentation.level_columns();
+        let column = leading_width(slice.line(line), 0, indentation.tab_columns());
+        let offset = column % indentation.level_columns();
         let trimmed = unit.split_off(offset.min(unit.len()));
         unit = trimmed;
     }
@@ -108,6 +108,15 @@ mod tests {
         // total leading whitespace goes 2 -> 8 (2 indent levels).
         let s = slice("  hello\n");
         assert_eq!(indent_unit(s, 0, &spaces(4), 2).unwrap(), "      ");
+    }
+
+    #[test]
+    fn indent_spaces_after_a_tab_aligns_by_columns() {
+        // A 4-column tab then 2 spaces is 6 columns: 2 to the next stop, then a level.
+        let s = slice("\t  hello\n");
+        assert_eq!(indent_unit(s, 0, &spaces(4), 2).unwrap(), "      ");
+        let s = slice("\thello\n");
+        assert_eq!(indent_unit(s, 0, &spaces(4), 1).unwrap(), "    ");
     }
 
     #[test]

@@ -27,7 +27,7 @@ const PAIRS: [(char, char); 6] =
 
 /// Which side of each selected line [`IndentContext::open_lines`] opens a line on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Open {
+pub(crate) enum Open {
     Below,
     Above,
 }
@@ -220,14 +220,14 @@ impl<'a> IndentContext<'a> {
     }
 
     /// `count` new lines on the `open` side of each range's line, each indented as computed or,
-    /// with `continue_comments` and the editor's setting on, continuing the line's comment, with a
-    /// cursor after the indentation of each.
+    /// with `comments` and the editor's setting on, continuing the line's comment, with a cursor
+    /// after the indentation of each.
     pub(crate) fn open_lines(
         &self,
         selection: &Selection,
         open: Open,
         count: usize,
-        continue_comments: bool,
+        comments: bool,
     ) -> Transaction {
         let text = self.text;
         let count = count.max(1);
@@ -248,7 +248,7 @@ impl<'a> IndentContext<'a> {
                 Open::Above => line,
             };
             let above = new_line.saturating_sub(1);
-            let comment = (continue_comments && self.continue_comments)
+            let comment = (comments && self.continue_comments)
                 .then(|| self.continued_comment_token(line))
                 .flatten();
             let (insert_at, insert_at_width) = if new_line == 0 {

@@ -21,23 +21,23 @@ pub enum IndentKind {
 ///
 /// ```
 /// use keydo_core::indent::IndentKind;
-/// use keydo_core::indent::IndentLayer;
+/// use keydo_core::indent::IndentSettings;
 /// use keydo_core::indent::IndentWidth;
 ///
-/// let mut indent = IndentLayer::default();
+/// let mut indent = IndentSettings::default();
 /// indent.kind = Some(IndentKind::Spaces);
 /// indent.indent_width = IndentWidth::new(2);
 /// ```
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct IndentLayer {
+pub struct IndentSettings {
     pub kind: Option<IndentKind>,
     /// The columns a level of spaces takes.
     pub indent_width: Option<IndentWidth>,
     pub tab_width: Option<TabWidth>,
 }
 
-impl IndentLayer {
+impl IndentSettings {
     /// `self`, with what it leaves unsaid taken from `below`.
     pub(crate) fn or(self, below: Self) -> Self {
         Self {
@@ -47,7 +47,7 @@ impl IndentLayer {
         }
     }
 
-    /// `self` over `base`, which says everything. Levels of spaces whose width no layer gives
+    /// `self` over `base`, which says everything. Levels of spaces whose width no source gives
     /// take `base`'s, or its tab width when `base` indents with tabs.
     pub(crate) fn over(self, base: Indentation) -> Indentation {
         let tab_width = self.tab_width.unwrap_or(base.tab_width);
@@ -64,7 +64,7 @@ impl IndentLayer {
     }
 }
 
-impl From<IndentStyle> for IndentLayer {
+impl From<IndentStyle> for IndentSettings {
     fn from(style: IndentStyle) -> Self {
         let indent_width = match style {
             IndentStyle::Spaces(width) => Some(width),
@@ -74,7 +74,7 @@ impl From<IndentStyle> for IndentLayer {
     }
 }
 
-impl From<Option<IndentStyle>> for IndentLayer {
+impl From<Option<IndentStyle>> for IndentSettings {
     fn from(style: Option<IndentStyle>) -> Self {
         style.map(Self::from).unwrap_or_default()
     }
@@ -86,7 +86,7 @@ impl From<Option<IndentStyle>> for IndentLayer {
 pub(crate) struct IndentSources {
     /// Set by the user for this buffer; outlives reloads.
     pub(crate) manual: Option<IndentStyle>,
-    editorconfig: IndentLayer,
+    editorconfig: IndentSettings,
     /// What the text used when it was last opened or reloaded.
     detected: Option<IndentStyle>,
 }
@@ -111,8 +111,8 @@ impl IndentSources {
 
     /// Each part from the first source that gives it: manual, `.editorconfig`, detected,
     /// `language`, `editor`.
-    pub(crate) fn resolve(&self, language: IndentLayer, editor: Indentation) -> Indentation {
-        IndentLayer::from(self.manual)
+    pub(crate) fn resolve(&self, language: IndentSettings, editor: Indentation) -> Indentation {
+        IndentSettings::from(self.manual)
             .or(self.editorconfig)
             .or(self.detected.into())
             .or(language)

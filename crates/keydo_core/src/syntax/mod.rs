@@ -11,6 +11,7 @@ use std::time::Duration;
 use Operation::*;
 use regex_cursor::engines::meta::Regex;
 use ropey::RopeSlice;
+use smallvec::SmallVec;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -190,7 +191,7 @@ impl Syntax {
     /// the layers around it in that one's language, since a same-language injection like a Rust
     /// macro's token trees has no tree worth indenting by.
     pub(crate) fn indent_layer(&self, byte: u32) -> Layer {
-        let layers: Vec<Layer> = self.layers_for_byte_range(byte, byte).collect();
+        let layers: SmallVec<[Layer; 4]> = self.layers_for_byte_range(byte, byte).collect();
         let mut layers = layers.into_iter().rev();
         let mut layer = layers.next().expect("the root layer includes every byte");
         let language = self.layer_language(layer);
@@ -409,7 +410,7 @@ pub enum SyntaxConfigError {
         location: Location,
     },
 
-    #[snafu(display("Failed to compile indents.scm for '{name}': {error}"))]
+    #[snafu(display("Failed to compile the indent query for '{name}': {error}"))]
     #[non_exhaustive]
     CompileIndents {
         name: String,

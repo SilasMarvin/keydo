@@ -8,7 +8,7 @@ use anyhow::bail;
 use crate::catalog::Catalog;
 use crate::catalog::Catalogs;
 use crate::catalog::Entry;
-use crate::indent::IndentLayer;
+use crate::indent::IndentSettings;
 use crate::syntax::EditorConfigOverride;
 
 mod bundled;
@@ -45,7 +45,7 @@ pub struct LanguageConfig {
     pub queries: Queries,
     pub editor: EditorConfigOverride,
     /// How it indents, part by part, where a file's `.editorconfig` and text say nothing.
-    pub indent: IndentLayer,
+    pub indent: IndentSettings,
     /// The tokens that start a line comment, for continuing and joining comment lines.
     pub comment_tokens: Vec<String>,
     /// The servers to run for it, by name, the preferred first. A language server plugin reads
@@ -64,7 +64,7 @@ impl LanguageConfig {
             injection_regex: None,
             queries: Queries::default(),
             editor: EditorConfigOverride::default(),
-            indent: IndentLayer::default(),
+            indent: IndentSettings::default(),
             comment_tokens: Vec::new(),
             language_servers: Vec::new(),
         }

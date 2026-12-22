@@ -1,6 +1,6 @@
 //! The languages every editor starts with.
 
-use crate::indent::IndentLayer;
+use crate::indent::IndentSettings;
 use crate::indent::IndentStyle;
 use crate::indent::IndentWidth;
 use crate::syntax::config::Grammar;
@@ -13,7 +13,7 @@ macro_rules! query {
 }
 
 /// Levels of `width` spaces, leaving the tab width to the editor.
-fn spaces(width: u8) -> IndentLayer {
+fn spaces(width: u8) -> IndentSettings {
     IndentStyle::Spaces(IndentWidth::new(width).expect("1 to 16")).into()
 }
 

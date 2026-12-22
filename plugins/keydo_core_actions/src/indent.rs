@@ -155,7 +155,6 @@ fn set_indent_style(
                     "Indenting with 1 space".to_owned()
                 }
                 IndentStyle::Spaces(width) => format!("Indenting with {} spaces", width.get()),
-                _ => format!("Indenting {} columns a level", indentation.level_width().get()),
             };
             if buffer.indent_override().is_some() {
                 message.push_str(" (set for this buffer)");

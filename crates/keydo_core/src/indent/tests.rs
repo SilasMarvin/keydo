@@ -22,7 +22,7 @@ fn widths_are_one_to_sixteen_columns() {
 }
 
 #[test]
-fn test_indent_level() {
+fn a_lines_level_counts_tabs_to_their_stops() {
     let indentation = spaces(4, 4);
     assert_eq!(indentation.level_of(RopeSlice::from("        fn new")), 2);
     assert_eq!(indentation.level_of(RopeSlice::from("\t\t\tfn new")), 3);
@@ -33,7 +33,7 @@ fn test_indent_level() {
 }
 
 #[test]
-fn test_large_indent_level() {
+fn a_level_can_be_sixteen_columns_wide() {
     let indentation = spaces(16, 16);
     assert_eq!(indentation.level_of(RopeSlice::from(&*" ".repeat(16))), 1);
     assert_eq!(indentation.level_of(RopeSlice::from(&*format!("{}fn new", " ".repeat(32)))), 2);
@@ -95,7 +95,7 @@ fn single_space_steps_count_for_half() {
 }
 
 #[test]
-fn test_relative_indent() {
+fn a_relative_indent_shifts_the_other_lines_whitespace() {
     use super::engine::ComputedIndent;
 
     let indentation = spaces(4, 4);
@@ -182,7 +182,27 @@ mod with_grammars {
     }
 
     #[test]
-    fn test_treesitter_format_reindents_messy_rust() {
+    fn rust_in_an_indented_fence_keeps_the_hosts_columns() {
+        // Markdown indents by two, so a level inside the fence is two past its three columns.
+        let text = "1. item\n\n   ```rust\n   fn a() {\n     b();\n   }\n   ```\n";
+        let Some(buffer) = buffer("markdown", text) else { return };
+        let context = context(&buffer, IndentHeuristic::TreeSitter);
+        let changes = context.reindent(0..buffer.rope().len_lines());
+        assert!(changes.is_empty(), "reindenting changed {changes:?}");
+        let end_of_open = text.find("{\n").expect("a brace") + 1;
+        assert_eq!(context.indent_for_new_line(3, end_of_open, 3), "     ");
+    }
+
+    #[test]
+    fn an_alignment_in_an_indented_fence_counts_the_host_once() {
+        let text = "- a\n\n  ```python\n  foo(x,\n      y)\n  ```\n";
+        let Some(buffer) = buffer("markdown", text) else { return };
+        let context = context(&buffer, IndentHeuristic::TreeSitter);
+        assert_eq!(context.indent_for_line(4).as_deref(), Some("      "));
+    }
+
+    #[test]
+    fn reindenting_messy_rust_settles_in_one_pass() {
         let messy = "fn foo() {\nlet x = 1;\n      if x > 0 {\n   x + 1\n} else {\n            x - 1\n   }\n}\n";
         let expected = "fn foo() {\n    let x = 1;\n    if x > 0 {\n        x + 1\n    } else {\n        x - 1\n    }\n}\n";
         let Some(buffer) = buffer("rust", messy) else { return };

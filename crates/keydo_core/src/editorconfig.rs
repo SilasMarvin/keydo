@@ -12,7 +12,7 @@ use globset::GlobBuilder;
 use globset::GlobMatcher;
 
 use crate::indent::IndentKind;
-use crate::indent::IndentLayer;
+use crate::indent::IndentSettings;
 use crate::indent::IndentWidth;
 use crate::indent::TabWidth;
 use crate::line_ending::LineEnding;
@@ -21,7 +21,7 @@ use crate::line_ending::LineEnding;
 /// none of them says.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EditorConfigProperties {
-    pub(crate) indent: IndentLayer,
+    pub(crate) indent: IndentSettings,
     pub(crate) line_ending: Option<LineEnding>,
     pub(crate) encoding: Option<&'static Encoding>,
 }
@@ -76,7 +76,7 @@ impl EditorConfigProperties {
             "space" => Some(IndentKind::Spaces),
             _ => None,
         });
-        let indent = IndentLayer {
+        let indent = IndentSettings {
             kind,
             indent_width,
             // The spec defaults `tab_width` to a numeric `indent_size`.
@@ -123,11 +123,19 @@ impl Ini {
     /// case.
     fn parse(source: &str, file: &Path) -> Self {
         let mut ini = Ini::default();
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         for line in source.lines().map(str::trim) {
             if line.is_empty() || line.starts_with([';', '#']) {
                 continue;
             }
-            if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if let Some(header) = line.strip_prefix('[') {
+                // Up to the last `]`, as editorconfig-core does; without one the section matches
+                // nothing.
+                let Some((section, _)) = header.rsplit_once(']') else {
+                    tracing::warn!("ignoring the section [{header} in {file:?}: it has no `]`");
+                    ini.sections.push(Section { glob: None, pairs: Pairs::new() });
+                    continue;
+                };
                 let glob = section_glob(section)
                     .inspect_err(|err| {
                         tracing::warn!("ignoring the section [{section}] in {file:?}: {err}");
@@ -171,7 +179,11 @@ fn is_glob_relative(source: &str) -> bool {
         if source[..open].contains('/') {
             return true;
         }
-        idx = source[open..].find(']').map_or(source.len(), |close| open + close);
+        let Some(close) = source[open..].find(']') else {
+            // An unclosed `[` is literal, so a `/` after it counts.
+            return source[open..].contains('/');
+        };
+        idx = open + close;
     }
     source[idx..].contains('/')
 }

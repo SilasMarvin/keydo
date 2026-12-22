@@ -106,9 +106,6 @@ pub enum EditRejected {
     /// The changes do not fit the rope.
     #[snafu(display("the edit does not fit the buffer's text"))]
     DoesNotFit,
-    /// The last revision is not one the edit can join.
-    #[snafu(display("the last revision is not the editor's own to amend"))]
-    NotAmendable,
 }
 
 /// An undo or redo: the changes it applied, and the selection recorded for where it lands.
@@ -565,8 +562,8 @@ impl Buffer {
 
     /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history placed as
     /// `join` says, with the selections of the window that made them, and records the edit.
-    /// Returns the epoch the edit produced. Ignores `txn.selection()`. [`Join::Amend`] is refused,
-    /// changing nothing, unless the last revision is `selections`' window's to amend.
+    /// Returns the epoch the edit produced. Ignores `txn.selection()`. [`Join::Amend`] requires
+    /// that the last revision is `selections`' window's to amend ([`History::can_amend`]).
     pub(crate) fn commit(
         &mut self,
         txn: &Transaction,
@@ -577,10 +574,6 @@ impl Buffer {
         loader: &LanguageRegistry,
     ) -> Result<u64, EditRejected> {
         self.check(txn, base_epoch)?;
-        if join == Join::Amend {
-            let own = selections.as_ref().is_some_and(|own| self.history.can_amend(own.window));
-            ensure!(own, NotAmendableSnafu);
-        }
         let pre_edit_rope = self.rope.clone();
         let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
         let window = selections.as_ref().map(|selections| selections.window);
@@ -830,9 +823,10 @@ fn read_and_detect_encoding<R: Read + ?Sized>(
             Err(err) => return Err(err),
         }
     }
-    let (encoding, has_bom) = encoding_override
-        .map(|enc| (enc, false))
-        .or_else(|| encoding::Encoding::for_bom(&buf[..read]).map(|(enc, _)| (enc, true)))
+    // A byte order mark outranks a named encoding: the bytes say what they are.
+    let (encoding, has_bom) = encoding::Encoding::for_bom(&buf[..read])
+        .map(|(enc, _)| (enc, true))
+        .or_else(|| encoding_override.map(|enc| (enc, false)))
         .unwrap_or_else(|| {
             let mut detector = chardetng::EncodingDetector::new();
             detector.feed(&buf[..read], read < read_limit);
@@ -843,7 +837,7 @@ fn read_and_detect_encoding<R: Read + ?Sized>(
 
 /// Decodes a stream of bytes into UTF-8, returning a `Rope` and the
 /// encoding it was decoded as with BOM information. The optional `encoding`
-/// parameter can be used to override encoding auto-detection.
+/// parameter names the encoding of bytes without a byte order mark, in place of detection.
 pub(crate) fn from_reader<R: Read + ?Sized>(
     reader: &mut R,
     encoding_override: Option<&'static encoding::Encoding>,
@@ -1057,6 +1051,9 @@ mod tests {
     use crate::catalog::Entry;
     use crate::config::EditorConfig;
     use crate::indent::IndentStyle;
+    use crate::indent::Indentation;
+    use crate::indent::TabWidth;
+    use crate::line_ending::LineEnding;
     use crate::mark::MarkNamespace;
     use crate::syntax::LanguageRegistry;
     use crate::syntax::config::LanguageConfig;
@@ -1452,8 +1449,7 @@ mod tests {
             .build()
             .expect("build");
 
-        let tabs =
-            crate::indent::Indentation::tabs(crate::indent::TabWidth::new(8).expect("1 to 16"));
+        let tabs = Indentation::tabs(TabWidth::new(8).expect("1 to 16"));
         let editor = EditorConfig { indentation: tabs, ..EditorConfig::default() };
         let indentation = buffer.indentation(&editor);
         assert_eq!((indentation.style(), indentation.tab_columns()), (IndentStyle::spaces(4), 8));
@@ -1487,6 +1483,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_not_in_the_editorconfig_charset_opens_as_detected() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*]\ncharset = utf-8\n")
+            .expect("write");
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, b"caf\xe9 au lait\n").expect("write");
+        let buffer = Buffer::builder().from_file(path).build().expect("opens");
+        assert_eq!(buffer.rope().to_string(), "café au lait\n");
+        assert_eq!(buffer.encoding, encoding_rs::WINDOWS_1252);
+    }
+
+    #[test]
+    fn a_byte_order_mark_outranks_the_editorconfig_charset() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*]\ncharset = latin1\n")
+            .expect("write");
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, "\u{feff}π\n").expect("write");
+        let buffer = Buffer::builder().from_file(path).build().expect("opens");
+        assert_eq!(buffer.rope().to_string(), "π\n");
+        assert_eq!((buffer.encoding, buffer.has_bom), (encoding_rs::UTF_8, true));
+    }
+
+    #[test]
     fn editorconfig_outranks_the_text_and_names_the_line_ending() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(
@@ -1501,7 +1521,7 @@ mod tests {
         let editor = EditorConfig::default();
         let indentation = buffer.indentation(&editor);
         assert_eq!((indentation.style(), indentation.tab_columns()), (IndentStyle::spaces(2), 2));
-        assert_eq!(buffer.line_ending(), crate::line_ending::LineEnding::Crlf);
+        assert_eq!(buffer.line_ending(), LineEnding::Crlf);
 
         std::fs::write(dir.path().join(".editorconfig"), "root = true\n").expect("write");
         std::fs::write(&path, "fn a() {\n\tc();\n}\n").expect("write");

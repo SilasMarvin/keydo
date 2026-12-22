@@ -7,14 +7,18 @@ use smallvec::SmallVec;
 use super::*;
 use crate::buffer::core::Buffer;
 use crate::buffer::shared::SharedBuffer;
+use crate::history::RevisionId;
 use crate::indent::IndentStyle;
+use crate::indent::skip_without_grammar;
 use crate::input::TextIntent;
+use crate::mark::MarkNamespace;
 use crate::mode::ModeId;
 use crate::tui::widget::editor::NoopEditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
+use crate::window::WindowId;
 
-const WINDOW: crate::window::WindowId = 3;
+const WINDOW: WindowId = 3;
 
 fn runtime() -> &'static GlobalRuntime {
     static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
@@ -42,7 +46,7 @@ fn editor(language: Option<&str>, text: &str) -> Option<Editor> {
     if let Some(language) = language
         && buffer.language().and_then(|state| state.syntax.as_ref()).is_none()
     {
-        crate::indent::skip_without_grammar(language);
+        skip_without_grammar(language);
         return None;
     }
     let mut editor = Editor::new(
@@ -91,7 +95,7 @@ fn input(editor: &mut Editor, intent: TextIntent) {
     }
 }
 
-fn revision(editor: &Editor) -> crate::history::RevisionId {
+fn revision(editor: &Editor) -> RevisionId {
     editor.document.buffer.read().history.current_revision()
 }
 
@@ -498,7 +502,7 @@ fn indentation_kept_through_an_edit_from_elsewhere_stays() {
 fn undoing_an_amended_edit_brings_back_marks_the_amendment_deleted() {
     struct Spans;
 
-    impl crate::mark::MarkNamespace for Spans {
+    impl MarkNamespace for Spans {
         const NAME: &'static str = "test.spans";
         type Payload = ();
     }

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::io::Seek;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -73,11 +74,11 @@ impl OnDisk {
         Self::read_with(path, from_reader)
     }
 
-    /// Reads the file at `path` through `read`, which is given the encoding `.editorconfig` names.
-    /// A missing file reads as empty.
+    /// Reads the file at `path` through `read`, which is given the encoding `.editorconfig` names,
+    /// and again without one when the file is not in that encoding. A missing file reads as empty.
     pub(crate) fn read_with(
         path: &Path,
-        read: impl FnOnce(
+        mut read: impl FnMut(
             &mut fs::File,
             Option<&'static encoding::Encoding>,
         ) -> io::Result<(Rope, EncodingInfo, bool)>,
@@ -99,8 +100,15 @@ impl OnDisk {
         };
         // Stamped before reading, so a write that lands during the read is seen as a change.
         let stamp = file.metadata().ok().as_ref().and_then(FileStamp::of);
-        let (rope, info, binary) =
-            read(&mut file, editorconfig.encoding).context(ReadingSnafu { path })?;
+        let read = match read(&mut file, editorconfig.encoding) {
+            Err(err)
+                if err.kind() == io::ErrorKind::InvalidData && editorconfig.encoding.is_some() =>
+            {
+                file.seek(io::SeekFrom::Start(0)).and_then(|_| read(&mut file, None))
+            }
+            read => read,
+        };
+        let (rope, info, binary) = read.context(ReadingSnafu { path })?;
         ensure!(!binary, BinarySnafu { path });
         Ok(Self {
             exists: true,

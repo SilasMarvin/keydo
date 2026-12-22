@@ -234,3 +234,15 @@ fn a_snippet_as_is_keeps_its_own_lines() {
     let snippet = Snippet::parse("if $1 {\n\t$0\n}");
     assert_eq!(snippet.expand(Indent::AsIs, "\n", |_| Variable::Unknown).text, "if  {\n\t\n}");
 }
+
+#[test]
+fn a_level_counts_from_where_the_lines_own_indent_ends() {
+    let tabs = Indentation::tabs(TabWidth::new(4).unwrap());
+    let expanded = Snippet::parse("a\n\tb").expand(
+        Indent::Adjusted { line_indent: "\t  ", indentation: tabs },
+        "\n",
+        |_| Variable::Unknown,
+    );
+    // Six columns, then a level of four: a tab to column 8 and two spaces.
+    assert_eq!(expanded.text, "a\n\t  \t  b");
+}

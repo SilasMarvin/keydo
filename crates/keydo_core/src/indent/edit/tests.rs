@@ -13,6 +13,7 @@ use crate::config::EditorConfig;
 use crate::indent::IndentWidth;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
+use crate::indent::skip_without_grammar;
 use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::config::LanguageConfig;
@@ -59,7 +60,7 @@ fn buffer(language: Option<&str>, text: &str) -> Option<Buffer> {
     let buffer =
         builder.with_language(id).with_languages(&LANGUAGES).build().expect("a buffer builds");
     if buffer.language().and_then(|state| state.syntax.as_ref()).is_none() {
-        crate::indent::skip_without_grammar(language);
+        skip_without_grammar(language);
         return None;
     }
     Some(buffer)

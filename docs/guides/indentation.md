@@ -1,7 +1,7 @@
 # Indentation
 
-Keydo indents new lines as you type them. It reads each language's tree-sitter indent query,
-ported from Helix, and it follows the style a file already uses.
+Keydo indents new lines as you type them. It reads each language's tree-sitter indent query, a
+port of Helix's, and it follows the style a file already uses.
 
 ## How a buffer is indented
 
@@ -57,7 +57,8 @@ python.comment_tokens = vec!["#".into()];
 - `indent_width` is the columns in a level of spaces, from 1 to 16.
 - `tab_width` is the columns a tab is drawn at, from 1 to 16.
 
-The language's indent query is `queries.indents`. `comment_tokens` are the tokens that start a line comment, which Enter continues.
+The language's indent query is `queries.indents`. `comment_tokens` are the tokens that start a
+line comment, which Enter continues and joining lines removes.
 
 ### The editor's default
 
@@ -82,6 +83,26 @@ query computes. Three `editor.indent_heuristic` values choose how:
 
 A language without an indent query falls back to `Simple`. A line inside an embedded language,
 such as a Rust block in Markdown, uses the embedded language's query.
+
+### Indent queries
+
+An indent query follows [Helix's format](https://docs.helix-editor.com/guides/indent.html), with
+these captures:
+
+- `@indent` adds a level to the lines inside the captured node; scopes that open on one line
+  count once. `@outdent` takes a level off the line the captured token begins. `@indent.always`
+  and `@outdent.always` count every time.
+- `@align` lines continuation lines up with the `@anchor` in the same match.
+- `@extend` extends a node over the lines that follow it while they are indented further;
+  `@extend.prevent-once` stops that for one node.
+- `@opaque` marks a node, such as a multi-line string, whose inner lines keep the indentation they
+  have.
+
+The predicates are `#not-kind-eq?`, `#same-line?`, `#not-same-line?`, `#one-line?` and
+`#not-one-line?`. The one property is `(#set! "scope" "header")`: the scope of an `@indent` then
+opens on its parent's first line, so the first line of a body without braces, such as
+Python's after `if x:`, is inside it. Helix's `"tail"` and `"all"` scopes are not supported, and a
+query that uses them does not compile; `kdc --health` reports it.
 
 With `editor.continue_comments` on, a new line opened from a line comment starts with the
 comment's token. The `set_continue_comments` action switches it while the editor runs.

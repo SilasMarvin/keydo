@@ -192,8 +192,9 @@ impl<'s> Expanding<'_, 's> {
             if !mem::take(&mut first) {
                 self.push_raw(self.line_ending);
                 if let Indent::Adjusted { line_indent, .. } = self.indent {
-                    self.push_raw(line_indent);
+                    // From the line's own indent, so the snippet's levels land on tab stops.
                     self.line_start = Some(self.text.len());
+                    self.push_raw(line_indent);
                 }
             }
             if let Some(line_start) = self.line_start {

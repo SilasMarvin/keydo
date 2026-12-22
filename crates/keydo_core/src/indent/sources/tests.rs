@@ -12,7 +12,7 @@ fn spaces(columns: u8) -> IndentStyle {
     IndentStyle::Spaces(width(columns))
 }
 
-const LEAN: IndentLayer = IndentLayer {
+const LEAN: IndentSettings = IndentSettings {
     kind: Some(IndentKind::Spaces),
     indent_width: IndentWidth::new(2),
     tab_width: TabWidth::new(2),
@@ -23,13 +23,13 @@ fn editor() -> Indentation {
 }
 
 fn editorconfig(kind: Option<IndentKind>, indent_width: Option<u8>) -> IndentSources {
-    let indent = IndentLayer { kind, indent_width: indent_width.map(width), tab_width: None };
+    let indent = IndentSettings { kind, indent_width: indent_width.map(width), tab_width: None };
     IndentSources { editorconfig: indent, ..IndentSources::default() }
 }
 
 #[test]
 fn with_no_source_the_editor_decides() {
-    assert_eq!(IndentSources::default().resolve(IndentLayer::default(), editor()), editor());
+    assert_eq!(IndentSources::default().resolve(IndentSettings::default(), editor()), editor());
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn a_manual_style_outranks_everything_but_keeps_the_tab_width() {
 fn spaces_without_a_width_over_tabs_take_the_tab_width() {
     let sources = editorconfig(Some(IndentKind::Spaces), None);
     let base = Indentation::tabs(tab(3));
-    assert_eq!(sources.resolve(IndentLayer::default(), base), Indentation::spaces(width(3)));
+    assert_eq!(sources.resolve(IndentSettings::default(), base), Indentation::spaces(width(3)));
 }
 
 #[test]

@@ -25,6 +25,7 @@ use super::TabWidth;
 use crate::buffer::core::Buffer;
 use crate::catalog::Entry;
 use crate::config::EditorConfig;
+use crate::indent::skip_without_grammar;
 use crate::syntax::Language;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::config::LanguageConfig;
@@ -70,7 +71,7 @@ fn columns(text: &str) -> usize {
     text.chars().map(|c| if c == '\t' { TAB_WIDTH } else { 1 }).sum()
 }
 
-/// How many checks of each kind ran and failed for one corpus file.
+/// How many checks ran for one corpus file, and the failures among them.
 #[derive(Default)]
 struct Tally {
     checked: usize,
@@ -277,7 +278,7 @@ fn the_indent_corpus_indents_as_written() {
                     eprintln!("{file} ({heuristic:?}): {} checks, {failed} failed", tally.checked);
                     failures.extend(tally.failures);
                 }
-                None => crate::indent::skip_without_grammar(file),
+                None => skip_without_grammar(file),
             }
         }
     }

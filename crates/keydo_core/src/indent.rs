@@ -5,22 +5,23 @@
 
 mod edit;
 mod engine;
-mod layer;
 pub(crate) mod query;
+mod sources;
 
 use std::num::NonZeroU8;
 use std::ops::Range;
 
 pub use edit::LineEdge;
 pub(crate) use edit::Open;
+use engine::Target;
 use keydo_stdx::rope::RopeSliceExt;
-pub use layer::IndentKind;
-pub use layer::IndentLayer;
-pub(crate) use layer::IndentSources;
 use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use serde::Serialize;
+pub use sources::IndentKind;
+pub use sources::IndentSettings;
+pub(crate) use sources::IndentSources;
 
 use crate::Tendril;
 use crate::buffer::core::Buffer;
@@ -110,7 +111,6 @@ const INDENTS: &str = "                ";
 
 /// What one level of indentation is made of.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum IndentStyle {
     /// One tab.
     Tabs,
@@ -219,7 +219,7 @@ impl Indentation {
 
     /// The whole levels `line`'s leading whitespace makes up.
     pub(crate) fn level_of(&self, line: RopeSlice) -> usize {
-        leading_width(line, self.tab_columns()) / self.level_columns()
+        leading_width(line, 0, self.tab_columns()) / self.level_columns()
     }
 
     /// `line`, a line of text inserted after `prefix` on its row, split into its leading
@@ -238,14 +238,7 @@ impl Indentation {
     pub(crate) fn leading_in_style(&self, prefix: RopeSlice, line: RopeSlice) -> String {
         let tab_width = self.tab_columns();
         let start = visual_width(prefix, tab_width);
-        let mut end = start;
-        for ch in line.chars() {
-            match ch {
-                '\t' => end += tab_width_at(end, tab_width),
-                ' ' => end += 1,
-                _ => break,
-            }
-        }
+        let end = leading_width(line, start, tab_width);
         let mut leading = String::new();
         let mut column = start;
         if self.style == IndentStyle::Tabs {
@@ -331,11 +324,8 @@ impl<'a> IndentContext<'a> {
     /// The indentation for a new line made by breaking `line` at `pos`, the text after `pos`
     /// moving down with it. Without an indent query for the buffer's language, or with
     /// [`IndentHeuristic::Simple`], it is `fallback_line`'s indentation, as wide, in the buffer's
-    /// style.
-    ///
-    /// Enter passes the cursor's line and position for both. `o` passes the line's end. `O` passes
-    /// the end of the line above and the cursor's line as `fallback_line`; on the first line, `0`
-    /// for all three.
+    /// style. `fallback_line` is the line the new one should copy: `line` itself, or the line
+    /// below when the new line opens above it.
     pub(crate) fn indent_for_new_line(
         &self,
         line: usize,
@@ -344,16 +334,8 @@ impl<'a> IndentContext<'a> {
     ) -> String {
         if self.heuristic != IndentHeuristic::Simple
             && let Some((syntax, query)) = self.query_at(pos)
-            && let Some(indent) = engine::treesitter_indent_for_pos(
-                query,
-                syntax,
-                self.languages,
-                &self.indentation,
-                self.text,
-                line,
-                pos,
-                true,
-            )
+            && let Some(indent) =
+                engine::treesitter_indent_for_pos(self, query, syntax, line, pos, Target::NewLine)
         {
             if self.heuristic == IndentHeuristic::Hybrid
                 && let Some(relative) = self.relative_to_line_above(syntax, query, line, &indent)
@@ -389,14 +371,12 @@ impl<'a> IndentContext<'a> {
             .take(MAX_ATTEMPTS)
             .find_map(|(line_idx, first)| {
                 let computed = engine::treesitter_indent_for_pos(
+                    self,
                     query,
                     syntax,
-                    self.languages,
-                    &self.indentation,
-                    self.text,
                     line_idx,
                     self.text.line_to_char(line_idx) + first,
-                    false,
+                    Target::Existing,
                 )?;
                 let leading_whitespace = self.text.line(line_idx).slice(..first);
                 indent.relative_indent(&computed, leading_whitespace, &self.indentation)
@@ -410,14 +390,12 @@ impl<'a> IndentContext<'a> {
         let first = self.text.line(line).first_non_whitespace_char()?;
         let (syntax, query) = self.query_at(self.text.line_to_char(line) + first)?;
         engine::treesitter_indent_for_pos(
+            self,
             query,
             syntax,
-            self.languages,
-            &self.indentation,
-            self.text,
             line,
             self.text.line_to_char(line) + first,
-            false,
+            Target::Existing,
         )
         .map(|indent| indent.to_string(&self.indentation))
     }
@@ -501,8 +479,9 @@ fn comment_token<'c>(text: RopeSlice, line: usize, config: &'c LanguageConfig) -
 }
 
 /// The columns `line`'s leading spaces and tabs take.
-fn leading_width(line: RopeSlice, tab_width: usize) -> usize {
-    let mut len = 0;
+/// The column `line`'s leading whitespace ends at, when the line starts at column `from`.
+pub(crate) fn leading_width(line: RopeSlice, from: usize, tab_width: usize) -> usize {
+    let mut len = from;
     for ch in line.chars() {
         match ch {
             '\t' => len += tab_width_at(len, tab_width),
@@ -612,14 +591,14 @@ pub(crate) fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
 }
 
 /// Says a test is skipped because `what`'s grammar isn't built, or fails it when
-/// `KEYDO_REQUIRE_GRAMMARS` is set, as CI sets it, so a missing grammar cannot pass for success.
+/// `KEYDO_REQUIRE_GRAMMARS` is set, so a run that means to test with grammars cannot skip.
 #[cfg(test)]
 pub(crate) fn skip_without_grammar(what: &str) {
     assert!(
         std::env::var_os("KEYDO_REQUIRE_GRAMMARS").is_none(),
         "the {what} grammar isn't built, and KEYDO_REQUIRE_GRAMMARS is set"
     );
-    eprintln!("skipping: the {what} grammar isn't built; `kdc --setup` builds it");
+    eprintln!("skipping: the {what} grammar isn't built; `kdc --grammar --build` builds it");
 }
 
 #[cfg(test)]

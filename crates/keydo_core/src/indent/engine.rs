@@ -11,6 +11,7 @@ use tree_house::TREE_SITTER_MATCH_LIMIT;
 use tree_house::tree_sitter::InactiveQueryCursor;
 use tree_house::tree_sitter::Node;
 
+use super::IndentContext;
 use super::Indentation;
 use super::query::IndentQuery;
 use crate::syntax::LanguageRegistry;
@@ -54,6 +55,20 @@ impl ComputedIndent<'_> {
         let base = self.align.map_or_else(String::new, whitespace_with_same_width);
         indentation.add_levels(base, self.net_indent())
     }
+}
+
+/// Whether an indentation is computed for an existing line or for a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    Existing,
+    NewLine,
+}
+
+/// What the scopes around a position give it.
+enum Contained<'a> {
+    Indent(ComputedIndent<'a>),
+    /// Inside an `@opaque` node that began on an earlier line, whose lines keep their own.
+    Opaque,
 }
 
 /// Tabs and spaces as wide as `text`, whatever the tab width.
@@ -503,29 +518,28 @@ pub(super) fn is_opaque_interior(
 
 /// The indentation of `line` from the syntax tree.
 ///
-/// With `new_line` false, `pos` is in the first node on the existing `line`, and the result is
-/// what that line should have. With `new_line` true, it is what a line would have if the text
-/// after `pos` moved onto a new line below.
-#[allow(clippy::too_many_arguments)]
+/// For [`Target::Existing`], `pos` is in the first node on `line`, and the result is what that
+/// line should have. For [`Target::NewLine`], it is what a line would have if the text after
+/// `pos` moved onto a new line below.
 pub(super) fn treesitter_indent_for_pos<'a>(
+    context: &IndentContext<'a>,
     query: &IndentQuery,
     syntax: &Syntax,
-    languages: &LanguageRegistry,
-    indentation: &Indentation,
-    text: RopeSlice<'a>,
     line: usize,
     pos: usize,
-    new_line: bool,
+    target: Target,
 ) -> Option<ComputedIndent<'a>> {
+    let (languages, indentation, text) = (context.languages, &context.indentation, context.text);
+    let new_line = target == Target::NewLine;
     let mut byte_pos = text.char_to_byte(pos) as u32;
     if new_line && text.get_byte(byte_pos as usize) == Some(b'\r') {
         byte_pos += 1;
     }
     let (query, root, injected) = layer_at(query, syntax, languages, byte_pos);
 
-    let (mut result, opaque) =
+    let contained =
         containment_accounting(query, &root, text, indentation, line, byte_pos, new_line)?;
-    if opaque {
+    let Contained::Indent(mut result) = contained else {
         let line_slice = text.line(line);
         let first =
             line_slice.first_non_whitespace_char().unwrap_or_else(|| line_slice.len_chars());
@@ -533,17 +547,18 @@ pub(super) fn treesitter_indent_for_pos<'a>(
             align: Some(line_slice.slice(..first)),
             ..Default::default()
         });
-    }
-    // An injection's tree starts at level 0; shift it to where the host placed the block.
-    if injected {
-        result.indent += injection_base_level(syntax, text, byte_pos, indentation);
+    };
+    // An injection's tree starts at column 0; shift it to where the host placed the block. An
+    // alignment is already measured in the host's text.
+    if injected && result.align.is_none() {
+        result.align = Some(injection_base(syntax, text, byte_pos));
     }
     Some(result)
 }
 
 /// The level of a line is the number of `@indent` scopes containing it, scopes opening on the
 /// same line counting once, minus the `@outdent`s whose token begins it. `@align`, `@extend` and
-/// `@opaque` apply on top. Returns whether the position is inside an `@opaque` node instead.
+/// `@opaque` apply on top.
 fn containment_accounting<'a>(
     query: &IndentQuery,
     root: &Node,
@@ -552,13 +567,13 @@ fn containment_accounting<'a>(
     line: usize,
     byte_pos: u32,
     new_line: bool,
-) -> Option<(ComputedIndent<'a>, bool)> {
+) -> Option<Contained<'a>> {
     let new_line_byte_pos = new_line.then_some(byte_pos);
     let IndentStart { node: start_node, captures, opaque_ranges, open_ended } =
         init_indent_query(query, root, text, indentation, line, byte_pos, new_line_byte_pos)?;
 
     if opaque_ranges.iter().any(|r| opaque_hit(r.start, r.end, byte_pos, text)) {
-        return Some((ComputedIndent::default(), true));
+        return Some(Contained::Opaque);
     }
 
     // In the text as it is once the new line is inserted.
@@ -651,19 +666,17 @@ fn containment_accounting<'a>(
             counted_start_lines[..inner].iter().filter(|&&start| start != align_start).count();
         indent_always = inner_always;
     }
-    Some((
-        ComputedIndent { indent: indent_levels, indent_always, outdent, outdent_always, align },
-        false,
-    ))
+    Some(Contained::Indent(ComputedIndent {
+        indent: indent_levels,
+        indent_always,
+        outdent,
+        outdent_always,
+        align,
+    }))
 }
 
-/// The host-document level of the first content line of the injection at `byte_pos`.
-fn injection_base_level(
-    syntax: &Syntax,
-    text: RopeSlice,
-    byte_pos: u32,
-    indentation: &Indentation,
-) -> usize {
+/// The leading whitespace of the first content line of the injection at `byte_pos`.
+fn injection_base<'a>(syntax: &Syntax, text: RopeSlice<'a>, byte_pos: u32) -> RopeSlice<'a> {
     let layer = syntax.indent_layer(byte_pos);
     // A line whose first token is in the layer or one inside it, unlike an opening `<script>`
     // line.
@@ -695,7 +708,8 @@ fn injection_base_level(
         }
         f
     };
-    indentation.level_of(text.line(first))
+    let line = text.line(first);
+    line.slice(..line.first_non_whitespace_char().unwrap_or(0))
 }
 
 /// Whether the token at `byte_pos`, first on its line, is captured `@outdent` or
