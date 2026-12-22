@@ -130,6 +130,7 @@ struct TrackedBuffer {
     uri: String,
     /// The same file as `uri`, decoded.
     path: PathBuf,
+    /// What servers call its language, which need not be the language's name.
     language_id: String,
     servers: Vec<ServerKey>,
 }
@@ -360,7 +361,7 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
-        let (path, language_id, version, rope) = {
+        let (path, language, version, rope) = {
             let buffer = buffer_arc.read();
             let BufferSource::File { path, load } = buffer.source() else {
                 // A scratch buffer has no URI to name.
@@ -376,16 +377,17 @@ impl LspPlugin {
             };
             (
                 path.clone(),
-                language.config.name().to_owned(),
+                Arc::clone(&language.config),
                 document_version(buffer.history().mutation_epoch()),
                 buffer.rope().clone(),
             )
         };
 
-        let configured = config::servers_for(ctx.runtime(), &language_id);
+        let configured = config::servers_for(ctx.runtime(), language.name());
         if configured.is_empty() {
             return Ok(());
         }
+        let language_id = language.language_id.as_deref().unwrap_or(language.name()).to_owned();
 
         // Servers report diagnostics against their own canonical path.
         let path = path.canonicalize().unwrap_or(path);
@@ -1607,6 +1609,7 @@ mod sync_tests {
     use super::*;
     use crate::diagnostic::Diagnostics;
     use crate::diagnostic::PublishedDiagnostics;
+    use crate::extension::Reopen;
     use crate::servers::Outbound;
 
     /// A plugin serving Rust through one fake server, and a stage over a file of its own.
@@ -1622,6 +1625,11 @@ mod sync_tests {
 
     impl Serving {
         pub(crate) fn new(text: &str) -> Self {
+            Self::with_catalogs(text, |_| ())
+        }
+
+        /// The same, over catalogs `edit` has changed.
+        fn with_catalogs(text: &str, edit: impl FnOnce(&mut Catalogs)) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let root = dir.path().canonicalize().expect("a canonical root");
             let path = root.join("main.rs");
@@ -1630,6 +1638,7 @@ mod sync_tests {
             catalogs.catalog_mut().set(ServerConfig::new("fake", "keydo-fake-server"));
             let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").expect("bundled");
             rust.language_servers = vec!["fake".into()];
+            edit(&mut catalogs);
             let env = runtime::env_with_catalogs(EditorConfig::default(), catalogs);
             let mut plugged = Plugged::new(LspPlugin::default(), &env);
             let plugin = plugged.plugin();
@@ -1727,6 +1736,33 @@ mod sync_tests {
         assert_eq!(*uri, uri::from_path(&serving.path));
         assert_eq!(language_id, "rust");
         assert_eq!(text.to_string(), "fn main() {}\n");
+    }
+
+    #[tokio::test]
+    async fn a_language_is_announced_by_its_protocol_id_and_served_by_its_name() {
+        let mut serving = Serving::with_catalogs("fn main() {}\n", |catalogs| {
+            let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").expect("bundled");
+            rust.language_id = Some("rustreact".into());
+        });
+        let buffer_id = serving.buffer_id();
+        serving.deliver::<BufferOpened>(buffer_id);
+
+        let reopen = Reopen { server: "fake".into(), buffer_ids: vec![buffer_id] };
+        let plugin = serving.plugged.plugin();
+        serving.stage.handle(|ctx| plugin.reopen_documents(&reopen, ctx)).expect("reopened");
+        let renamed = serving.path.with_file_name("renamed.rs");
+        let moving = serving.stage.env().buffers().under(&serving.path);
+        serving.stage.handle_windowless(|ctx| plugin.reopen_renamed(&renamed, &moving, ctx));
+
+        let announced: Vec<_> = serving
+            .notices()
+            .into_iter()
+            .filter_map(|notice| match notice {
+                Notice::DidOpen { language_id, .. } => Some(language_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(announced, ["rustreact"; 3], "opened, reopened and renamed");
     }
 
     #[tokio::test]

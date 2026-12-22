@@ -30,6 +30,9 @@ python.language_servers = vec!["pyright".into()];
 - **`settings`** is JSON handed to the server at startup as its `initializationOptions`. What
   belongs in it is the server's own business; see its documentation.
 
+Servers are told the language's name in `didOpen`. Set `language_id` on the language when the
+protocol calls it something else, such as `typescriptreact` for `tsx`.
+
 A language naming a server that is not defined is an error when the editor is built.
 
 ## Changing a bundled server

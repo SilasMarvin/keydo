@@ -43,6 +43,8 @@ pub struct LanguageConfig {
     pub injection_regex: Option<String>,
     pub queries: Queries,
     pub editor: EditorConfigOverride,
+    /// What language servers call it, when that is not its name: `typescriptreact` for `tsx`.
+    pub language_id: Option<String>,
     /// The servers to run for it, by name, the preferred first. A language server plugin reads
     /// them; without one they do nothing.
     pub language_servers: Vec<String>,
@@ -59,6 +61,7 @@ impl LanguageConfig {
             injection_regex: None,
             queries: Queries::default(),
             editor: EditorConfigOverride::default(),
+            language_id: None,
             language_servers: Vec::new(),
         }
     }
