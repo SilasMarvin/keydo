@@ -78,8 +78,8 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
-        let preview_area = frame().inner(area);
-        frame().render(area, buf);
+        let preview_area = frame(ctx.runtime().theme()).inner(area);
+        frame(ctx.runtime().theme()).render(area, buf);
 
         match &self.state {
             PreviewState::Idle => Paragraph::new("No selection.").render(preview_area, buf),
@@ -97,7 +97,11 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
         if let PreviewState::Ready(document) = &mut self.state {
             document.clamp_selection();
             if let Some(area) = area {
-                document.settle_view(frame().inner(area), None, ctx.read_only());
+                document.settle_view(
+                    frame(ctx.runtime().theme()).inner(area),
+                    None,
+                    ctx.read_only(),
+                );
             }
         }
     }

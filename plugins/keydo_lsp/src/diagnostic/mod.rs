@@ -28,8 +28,8 @@ use keydo_core::event::Event;
 use keydo_core::mark::Mark;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::plugin::deps::ratatui::style::Color;
-use keydo_core::theme::Theme;
+use keydo_core::theme::StyleKey;
+use keydo_core::theme::ui;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -60,38 +60,24 @@ impl Severity {
         }
     }
 
-    /// The theme scope for this severity's message, which themes set as a foreground. Its
-    /// `diagnostic.*` scope is the squiggle's underline and would draw a message underlined.
-    pub fn message_scope(self) -> &'static str {
+    /// The style this severity is colored in, everywhere but on the text it is about.
+    pub fn style_key(self) -> StyleKey {
         match self {
-            Self::Error => "error",
-            Self::Warning => "warning",
-            Self::Information => "info",
-            Self::Hint => "hint",
+            Self::Error => ui::ERROR,
+            Self::Warning => ui::WARNING,
+            Self::Information => ui::INFO,
+            Self::Hint => ui::HINT,
         }
     }
 
-    /// The theme key for this severity's inline style.
-    pub fn theme_key(self) -> &'static str {
+    /// The style marking the text a diagnostic of this severity is about.
+    pub fn underline_key(self) -> StyleKey {
         match self {
-            Self::Error => "diagnostic.error",
-            Self::Warning => "diagnostic.warning",
-            Self::Information => "diagnostic.info",
-            Self::Hint => "diagnostic.hint",
+            Self::Error => ui::DIAGNOSTIC_ERROR,
+            Self::Warning => ui::DIAGNOSTIC_WARNING,
+            Self::Information => ui::DIAGNOSTIC_INFO,
+            Self::Hint => ui::DIAGNOSTIC_HINT,
         }
-    }
-
-    /// The colour to draw this severity in where a foreground is wanted.
-    pub fn color(self, theme: &Theme) -> Color {
-        theme
-            .try_get(self.theme_key())
-            .and_then(|style| style.fg.or(style.underline_color))
-            .unwrap_or(match self {
-                Self::Error => Color::Red,
-                Self::Warning => Color::Yellow,
-                Self::Information => Color::Blue,
-                Self::Hint => Color::Cyan,
-            })
     }
 }
 

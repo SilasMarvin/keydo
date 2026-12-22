@@ -19,7 +19,7 @@ use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Block;
 use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::List;
@@ -28,6 +28,7 @@ use keydo_core::plugin::deps::ratatui::widgets::ListState;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::term::TerminalInput;
+use keydo_core::theme::ui;
 use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focus;
@@ -709,12 +710,14 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             .split(area);
 
         input.render(layout[0], buf);
-        buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
 
         let list_inner = if framed {
             layout[1]
         } else {
-            let list_block = Block::default().borders(Borders::ALL).title(config.title.as_str());
+            let list_block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(ctx.runtime().theme().get(ui::BORDER))
+                .title(Span::styled(config.title.as_str(), ctx.runtime().theme().get(ui::HEADING)));
             let list_inner = list_block.inner(layout[1]);
             list_block.render(layout[1], buf);
             list_inner
@@ -752,7 +755,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         if total > 0 {
             state.select(Some(selected.saturating_sub(start)));
         }
-        let list = List::new(items).highlight_style(Style::default().reversed());
+        let list = List::new(items).highlight_style(ctx.runtime().theme().get(ui::MENU_SELECTED));
         StatefulWidget::render(list, list_inner, buf, &mut state);
     }
 }

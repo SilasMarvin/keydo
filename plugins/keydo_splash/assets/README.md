@@ -8,7 +8,7 @@ text when the logo would be narrower than 26 cells.
 
 The active theme supplies the foregrounds of `ui.splash.shadow`, `ui.splash.header` and
 `ui.splash.highlight`. Missing shadow and highlight colors use the
-primary selection background and focused text foreground, respectively, then the header
+primary selection background and text foreground, respectively, then the header
 color. The header falls back to `ui.text`. RGB themes interpolate colors. Indexed themes
 use the nearest endpoint.
 

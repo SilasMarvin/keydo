@@ -16,7 +16,7 @@ use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
 use keydo_core::test::runtime::Plugged;
 use keydo_core::test::runtime::Stage;
-use keydo_core::theme::ThemedStyle;
+use keydo_core::theme::ui;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::document::formatter::TextFormat;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
@@ -272,7 +272,7 @@ impl LayoutProvider for Hint {
         _: &TextFormat,
         sink: &mut LayoutSink,
     ) {
-        sink.inline_text(self.0, self.1, ThemedStyle::new("ui.virtual"));
+        sink.inline_text(self.0, self.1, ui::TEXT_MUTED);
     }
 }
 

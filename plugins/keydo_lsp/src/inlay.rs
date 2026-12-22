@@ -20,7 +20,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
-use keydo_core::theme::ThemedStyle;
+use keydo_core::theme::ui;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::document::formatter::TextFormat;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
@@ -284,7 +284,7 @@ impl LayoutProvider for InlayLayout {
         let Some(tree) = doc.marks.get::<Hints>() else {
             return;
         };
-        let style = ThemedStyle::new("ui.virtual.inlay-hint");
+        let style = ui::VIRTUAL_INLAY_HINT;
         let everywhere = Range { start: 0, end: doc.text.len_chars() + 1 };
         for (mark, hint) in tree.overlapping_with(everywhere) {
             sink.inline_text(mark.range.start, hint.text.clone(), style);

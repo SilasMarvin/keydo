@@ -19,10 +19,8 @@ use keydo_core::extensions::Extensible;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::plugin::deps::ratatui::style::Modifier;
-use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::registrar::PluginRegistrar;
-use keydo_core::theme::Theme;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::decoration::Visible;
@@ -30,9 +28,6 @@ use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::labels::Target;
-
-/// The theme key a label is drawn in.
-pub const LABEL_STYLE: &str = "ui.virtual.jump-label";
 
 /// Above any other plugin's overlay on the same grapheme.
 const LABEL_PRIORITY: i32 = 1000;
@@ -102,20 +97,13 @@ impl DecorationProvider for LabelProvider {
         if session.epoch != doc.epoch {
             return;
         }
-        let style = label_style(ctx.runtime().theme());
+        let style = ctx.runtime().theme().get(ui::VIRTUAL_JUMP_LABEL);
         for target in session.live() {
             for (char_idx, key) in target.cells() {
                 sink.overlay(char_idx, key.encode_utf8(&mut [0; 4]), style, LABEL_PRIORITY);
             }
         }
     }
-}
-
-/// [`LABEL_STYLE`], or bold reversed text in a theme that does not name it.
-fn label_style(theme: &Theme) -> Style {
-    theme
-        .try_get_exact(LABEL_STYLE)
-        .unwrap_or_else(|| Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED))
 }
 
 pub struct FlashPlugin;

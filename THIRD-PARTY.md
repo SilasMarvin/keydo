@@ -28,6 +28,6 @@ definitions come from [Helix](https://github.com/helix-editor/helix/tree/ffcec2e
 also come from Helix. The [rope diff](crates/keydo_core/src/diff.rs) adapts Helix's
 `compare_ropes`.
 
-The [Base16](crates/keydo_core/src/theme/base16.rs) and
+The [Terminal](crates/keydo_core/src/theme/terminal.rs) and
 [Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt
-NNB’s and Paul Graydon’s Helix themes respectively.
+NNB’s Base16 and Paul Graydon’s Tokyo Night themes for Helix respectively.

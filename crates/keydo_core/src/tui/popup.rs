@@ -13,6 +13,7 @@ use ratatui::widgets::Borders;
 use ratatui::widgets::Widget;
 
 use crate::theme::Theme;
+use crate::theme::ui;
 use crate::tui::markdown::CodeHighlighter;
 use crate::tui::markdown::Header;
 use crate::tui::markdown::Layout;
@@ -114,18 +115,15 @@ impl PopupFrame {
     pub const CHROME: Size =
         Size { width: 2 * (Self::BORDER + Self::PADDING), height: 2 * Self::BORDER };
 
-    /// The border, in `ui.popup.border`, over the editor's own background: a fill of its own
+    /// The border, in `ui.border`, over the editor's own background: a fill of its own
     /// would show half a cell outside the border's line.
     pub fn block(theme: &Theme) -> Block<'static> {
-        let background = theme.try_get("ui.background").unwrap_or_default();
-        let text = theme.try_get("ui.text").unwrap_or_default();
-        let border =
-            theme.try_get_exact("ui.popup.border").unwrap_or_else(|| theme.get("ui.text.muted"));
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(border)
-            .style(Style { fg: text.fg, bg: background.bg, ..Style::new() })
+            .border_style(theme.get(ui::BORDER))
+            .title_style(theme.get(ui::HEADING))
+            .style(theme.base())
     }
 
     /// Where a popup framed in `area` writes: inside its border and padding.
@@ -145,7 +143,7 @@ impl PopupFrame {
         Position { x, y: text.y }
     }
 
-    /// A thumb down the right border of the popup framed in `area`, in `ui.menu.scroll`, when its
+    /// A thumb down the right border of the popup framed in `area`, in `ui.scrollbar`, when its
     /// inside shows fewer than `total` rows, from row `top`.
     pub fn scrollbar(area: Rect, buf: &mut Buffer, theme: &Theme, total: u16, top: u16) {
         if area.width == 0 {
@@ -156,7 +154,7 @@ impl PopupFrame {
     }
 }
 
-/// A thumb down the one-column `track`, in `ui.menu.scroll`, when it is shorter than `total`
+/// A thumb down the one-column `track`, in `ui.scrollbar`, when it is shorter than `total`
 /// rows, for the rows from `top`.
 fn thumb(track: Rect, buf: &mut Buffer, theme: &Theme, total: u16, top: u16) {
     let shown = track.height;
@@ -167,7 +165,7 @@ fn thumb(track: Rect, buf: &mut Buffer, theme: &Theme, total: u16, top: u16) {
     let thumb = (u32::from(shown) * u32::from(shown) / u32::from(total)).max(1) as u16;
     let travel = u32::from(shown - thumb);
     let offset = (u32::from(top) * travel / u32::from(total - shown)) as u16;
-    let style = theme.try_get("ui.menu.scroll").unwrap_or_else(|| theme.get("ui.text.muted"));
+    let style = theme.get(ui::SCROLLBAR);
     let style = Style { bg: None, ..style };
     let first = track.y + offset;
     for y in first..first + thumb {
@@ -181,7 +179,7 @@ pub enum PanelFrame {
     /// A [`PopupFrame`], for a panel floating over the text.
     #[default]
     Popup,
-    /// A rule down its left edge, in `ui.window`, and a column of padding either side of the
+    /// A rule down its left edge, in `ui.border`, and a column of padding either side of the
     /// text, for a panel docked to the right of the text.
     LeftRule,
 }
@@ -212,17 +210,10 @@ impl PanelFrame {
         match self {
             Self::Popup => PopupFrame::block(theme).render(area, buf),
             Self::LeftRule => {
-                let background = theme.try_get("ui.background").unwrap_or_default();
-                let text = theme.try_get("ui.text").unwrap_or_default();
-                let rule = theme.try_get_exact("ui.window").unwrap_or_else(|| {
-                    theme
-                        .try_get_exact("ui.popup.border")
-                        .unwrap_or_else(|| theme.get("ui.text.muted"))
-                });
                 Block::default()
                     .borders(Borders::LEFT)
-                    .border_style(rule)
-                    .style(Style { fg: text.fg, bg: background.bg, ..Style::new() })
+                    .border_style(theme.get(ui::BORDER))
+                    .style(theme.base())
                     .render(area, buf);
             }
         }

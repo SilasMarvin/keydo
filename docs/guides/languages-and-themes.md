@@ -9,7 +9,7 @@ let mut builder = Keydo::builder(config, LoggingConfig::from_env())
     /* ... */;
 
 let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
-theme.set("keyword", Color::from_u32(0xf7ab72));
+theme.set_syntax("keyword", Color::from_u32(0xf7ab72));
 ```
 
 `catalog_mut::<T>()` gives the catalog of one kind of definition:
@@ -33,7 +33,7 @@ install. Afterwards run `kdc --install --config .` and restart the workspace ser
 Set `config.theme = ThemeConfig::new("name")` to start in a theme.
 
 To change one color wherever a bundled theme uses it, change it in the theme's palette and
-replace the theme. `Noctis` (`bordo()` and `lux()`) and `TokyoNight` have palettes. Base16 has
+replace the theme. `Noctis` (`bordo()` and `lux()`) and `TokyoNight` have palettes. `terminal` has
 none, since its colors are the terminal's.
 
 ```rust
@@ -42,19 +42,46 @@ colors.keyword = Color::from_u32(0xf7ab72);
 builder.catalog_mut().set(colors.theme(NOCTIS_BORDO));
 ```
 
-This starts again from the bundled theme, so make edits to single scopes after it.
+This starts again from the bundled theme, so make edits to single styles after it.
 
 To make a theme from another, clone it:
 
 ```rust
 let themes = builder.catalog_mut::<Theme>();
 let mut dusk = themes.get(NOCTIS_BORDO)?.clone().renamed("dusk");
-dusk.set("ui.background", Style::new().bg(Color::from_u32(0x1b1720)));
+dusk.set(ui::BACKGROUND, Style::new().bg(Color::from_u32(0x1b1720)));
 themes.add(dusk)?;
 ```
 
-`Theme::new("name").with([...])` starts from nothing. `Color` and `Style` come from
-`keydo_core::plugin::deps::ratatui::style`.
+A theme styles three things:
+
+```rust
+theme.set(ui::BORDER, Style::new().fg(gray)); // the editor itself
+theme.set_mode("insert", Style::new().fg(black).bg(green)); // one mode's block in the status line
+theme.set_syntax("keyword.control", pink); // code
+```
+
+The editor's own styles are constants in
+[`keydo_core::theme::ui`](../../crates/keydo_core/src/theme/ui.rs), which says what each one draws
+and how it looks when a theme leaves it out. Modes and syntax scopes are names, since plugins add
+modes and highlight queries name scopes. A mode without a style takes `ui::STATUSLINE_MODE`, and
+`keyword.control` without one takes that of `keyword`.
+
+`Theme::new("name").with([...]).with_modes([...]).with_syntax([...])` starts from nothing. `Color`
+and `Style` come from `keydo_core::plugin::deps::ratatui::style`.
+
+### Styles in a plugin
+
+Draw in the styles in `ui` where one fits, so the plugin follows every theme. For anything else,
+declare a constant with the style to fall back to:
+
+```rust
+/// The marker beside a breakpoint.
+pub const BREAKPOINT: StyleKey = StyleKey::like("my_debugger.breakpoint", &ui::ERROR);
+```
+
+Draw it with `theme.get(BREAKPOINT)`. A user changes it with `theme.set(my_debugger::BREAKPOINT, ..)`.
+Begin the name with the plugin's, since two keys with one name share a style.
 
 ## Languages
 

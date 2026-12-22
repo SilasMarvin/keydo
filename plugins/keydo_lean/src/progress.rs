@@ -5,9 +5,9 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::mark::MarkNamespace;
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLine;
 use keydo_core::tui::widget::document::gutter::GutterLines;
@@ -120,12 +120,11 @@ impl GutterRenderer for ProgressGutter {
         let span = match kind {
             Some(kind) => {
                 let theme = ctx.runtime().theme();
-                let (scope, fallback) = match kind {
-                    Kind::Checking => ("warning", Color::Yellow),
-                    Kind::Stopped => ("error", Color::Red),
+                let key = match kind {
+                    Kind::Checking => ui::WARNING,
+                    Kind::Stopped => ui::ERROR,
                 };
-                let color = theme.try_get(scope).and_then(|style| style.fg).unwrap_or(fallback);
-                Span::styled("▎", Style::new().fg(color))
+                Span::styled("▎", Style::new().fg(theme.fg(key)))
             }
             None => Span::raw(" "),
         };

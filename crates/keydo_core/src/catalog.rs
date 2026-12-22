@@ -18,7 +18,7 @@
 //!
 //! # fn edit(catalogs: &mut Catalogs) -> Result<(), keydo_core::catalog::CatalogError> {
 //! let themes = catalogs.catalog_mut::<Theme>();
-//! themes.get_mut(NOCTIS_BORDO)?.set("keyword", Color::from_u32(0xf7ab72));
+//! themes.get_mut(NOCTIS_BORDO)?.set_syntax("keyword", Color::from_u32(0xf7ab72));
 //!
 //! let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust")?;
 //! rust.queries.highlights.append("(macro_invocation) @function.macro");

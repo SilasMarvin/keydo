@@ -12,10 +12,10 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::register_action;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLine;
 use keydo_core::tui::widget::document::gutter::GutterLines;
@@ -107,8 +107,8 @@ impl GutterRenderer for BlameGutter {
             .flatten();
 
         let theme = ctx.runtime().theme();
-        let text_fg = theme.try_get("ui.text.muted").and_then(|s| s.fg).unwrap_or(Color::DarkGray);
-        let sep_fg = theme.try_get("ui.linenr").and_then(|s| s.fg).unwrap_or(Color::DarkGray);
+        let text_fg = theme.fg(ui::TEXT_MUTED);
+        let sep_fg = theme.fg(ui::LINENR);
 
         items.push(GutterItem {
             order: BLAME_ORDER,

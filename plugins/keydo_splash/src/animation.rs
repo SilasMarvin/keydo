@@ -12,6 +12,7 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::layout::Size;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::theme::Theme;
+use keydo_core::theme::ui;
 use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
 
 use super::SplashWidget;
@@ -172,19 +173,12 @@ struct Tones {
 
 impl Tones {
     fn from_theme(theme: &Theme) -> Self {
-        let face =
-            theme.get("ui.splash.header").fg.or(theme.get("ui.text").fg).unwrap_or(Color::Reset);
-        let shadow = theme
-            .try_get_exact("ui.splash.shadow")
-            .and_then(|style| style.fg)
-            .or_else(|| theme.get("ui.selection.primary").bg)
-            .unwrap_or(face);
-        let highlight = theme
-            .try_get_exact("ui.splash.highlight")
-            .and_then(|style| style.fg)
-            .or_else(|| theme.get("ui.text.focus").fg)
-            .unwrap_or(face);
-        Self { shadow, face, highlight }
+        let face = theme.fg(ui::SPLASH_HEADER);
+        let shade = |key| match theme.fg(key) {
+            Color::Reset => face,
+            color => color,
+        };
+        Self { shadow: shade(ui::SPLASH_SHADOW), face, highlight: shade(ui::SPLASH_HIGHLIGHT) }
     }
 
     fn ramp(self) -> [Color; 256] {

@@ -24,6 +24,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::deps::ratatui::widgets::Wrap;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::theme::ui;
 use keydo_core::tui::popup::NOTIFICATION_Z;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::RenderOnly;
@@ -119,17 +120,17 @@ impl Renderable for ToastWidget {
                 NotificationLevel::Error => "Error",
             };
             let level_style = match level {
-                NotificationLevel::Info => ctx.runtime().theme().get("ui.notification.info"),
-                NotificationLevel::Warning => ctx.runtime().theme().get("ui.notification.warning"),
-                NotificationLevel::Error => ctx.runtime().theme().get("ui.notification.error"),
+                NotificationLevel::Info => ctx.runtime().theme().get(ui::INFO),
+                NotificationLevel::Warning => ctx.runtime().theme().get(ui::WARNING),
+                NotificationLevel::Error => ctx.runtime().theme().get(ui::ERROR),
             };
-            let text_style = ctx.runtime().theme().get("ui.notification.text");
+            let text_style = ctx.runtime().theme().get(ui::TEXT);
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Double)
                 .title(title)
                 .border_style(level_style)
-                .title_style(level_style);
+                .title_style(level_style.bold());
             let inner = block.inner(*rect);
             block.render(*rect, buf);
             paragraph.style(text_style).render(inner, buf);

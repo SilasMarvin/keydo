@@ -693,7 +693,7 @@ mod tests {
 
         fn theme() -> Theme {
             let fg = |color| Style::new().fg(Color::from_u32(color));
-            Theme::new("test").with([
+            Theme::new("test").with_syntax([
                 ("variable", fg(1)),
                 ("variable.parameter", fg(2)),
                 ("keyword", fg(3).bold()),
@@ -784,7 +784,8 @@ mod tests {
             let lowered =
                 LoweredDecorations::lower(sink(0..3, "keyword.control", ScopeMerge::Refine));
             // Styled as plain `keyword`, inside an outer italic layer.
-            let syntax_style = theme.get("keyword").add_modifier(Modifier::ITALIC);
+            let syntax_style =
+                theme.syntax("keyword").expect("styled").add_modifier(Modifier::ITALIC);
 
             let style = lowered.scope_highlights().style_for(
                 1,

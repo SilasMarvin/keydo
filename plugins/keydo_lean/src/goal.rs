@@ -17,11 +17,10 @@ use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::plugin::deps::ratatui::style::Modifier;
-use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_action;
+use keydo_core::theme::ui;
 use keydo_core::transaction::Assoc;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::tui::markdown::FenceHighlighter;
@@ -155,9 +154,7 @@ impl Renderable for GoalPanel {
         let panel = MarkdownPanel::new(Header::Absent, &self.markdown).frame(FRAME).code_indent(0);
         panel.render(area, buf, theme, &highlight, None);
         if panel.is_empty() {
-            let dim =
-                theme.try_get("ui.text.muted").unwrap_or(Style::new().add_modifier(Modifier::DIM));
-            Line::styled(NOTHING, dim).render(FRAME.inner(area), buf);
+            Line::styled(NOTHING, theme.get(ui::TEXT_MUTED)).render(FRAME.inner(area), buf);
         }
     }
 }

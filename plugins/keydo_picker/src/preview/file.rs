@@ -275,8 +275,8 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
-        let preview_area = frame().inner(area);
-        frame().render(area, buf);
+        let preview_area = frame(ctx.runtime().theme()).inner(area);
+        frame(ctx.runtime().theme()).render(area, buf);
 
         match &self.preview_state {
             PreviewState::Idle => {
@@ -306,7 +306,11 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
             document.clamp_selection();
             if let Some(area) = area {
-                document.settle_view(frame().inner(area), None, ctx.read_only());
+                document.settle_view(
+                    frame(ctx.runtime().theme()).inner(area),
+                    None,
+                    ctx.read_only(),
+                );
             }
         }
     }

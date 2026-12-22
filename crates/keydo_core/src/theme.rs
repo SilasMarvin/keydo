@@ -1,4 +1,7 @@
-//! Themes: the style each scope is drawn in.
+//! Themes: the style each part of the interface and each syntax scope is drawn in.
+//!
+//! The interface is styled by [`StyleKey`]: Keydo's own are in [`ui`], and a plugin declares any it
+//! adds. Code is styled by scope name, since names come from highlight queries.
 //!
 //! The bundled themes with a palette expose it as a struct of colors, [`Noctis`]
 //! and [`TokyoNight`]. Changing a color there changes every scope drawn
@@ -28,18 +31,23 @@ use crate::catalog::Entry;
 use crate::syntax::Highlight;
 use crate::syntax::scope::ScopeId;
 use crate::theme::noctis::Noctis;
+use crate::theme::style_key::Fallback;
 use crate::theme::tokyo_night::TokyoNight;
 
-mod base16;
 pub mod noctis;
+mod style_key;
+mod terminal;
 pub mod tokyo_night;
+pub mod ui;
+
+pub use style_key::StyleKey;
 
 /// The theme a fresh config uses.
 pub const NOCTIS_BORDO: &str = "noctis_bordo";
 pub const NOCTIS_LUX: &str = "noctis_lux";
-pub const TOKYO_NIGHT: &str = "tokyonight";
+pub const TOKYO_NIGHT: &str = "tokyo_night";
 /// Drawn in the terminal's own sixteen colors.
-pub const BASE16: &str = "base16";
+pub const TERMINAL: &str = "terminal";
 
 impl Entry for Theme {
     const KIND: &'static str = "theme";
@@ -50,7 +58,7 @@ impl Entry for Theme {
 
     fn bundled() -> Vec<Self> {
         vec![
-            base16::theme(),
+            terminal::theme(),
             Noctis::bordo().theme(NOCTIS_BORDO),
             Noctis::lux().theme(NOCTIS_LUX),
             TokyoNight::default().theme(TOKYO_NIGHT),
@@ -61,8 +69,11 @@ impl Entry for Theme {
 #[derive(Clone, Debug, Default)]
 pub struct Theme {
     name: String,
-
-    styles: HashMap<String, Style>,
+    /// By [`StyleKey::name`], holding only what the theme sets.
+    interface: HashMap<&'static str, Style>,
+    /// By lowercase mode title.
+    modes: HashMap<String, Style>,
+    syntax: HashMap<String, Style>,
     resolved: ResolvedScopes,
 }
 
@@ -91,23 +102,6 @@ impl std::fmt::Debug for ResolvedScopes {
     }
 }
 
-/// A theme scope, named where a style is needed but the theme is not in hand, and resolved when
-/// it is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThemedStyle {
-    scope: &'static str,
-}
-
-impl ThemedStyle {
-    pub const fn new(scope: &'static str) -> Self {
-        Self { scope }
-    }
-
-    pub fn resolve(&self, theme: &Theme) -> Style {
-        theme.get(self.scope)
-    }
-}
-
 impl Theme {
     /// A theme that styles nothing yet.
     pub fn new(name: impl Into<String>) -> Self {
@@ -122,9 +116,30 @@ impl Theme {
 
     /// This theme with each of `styles` [`set`](Self::set).
     #[must_use]
-    pub fn with<S: Into<String>>(mut self, styles: impl IntoIterator<Item = (S, Style)>) -> Self {
+    pub fn with(mut self, styles: impl IntoIterator<Item = (StyleKey, Style)>) -> Self {
+        for (key, style) in styles {
+            self.set(key, style);
+        }
+        self
+    }
+
+    /// This theme with each of `styles` set as [`set_mode`](Self::set_mode) does.
+    #[must_use]
+    pub fn with_modes<'a>(mut self, styles: impl IntoIterator<Item = (&'a str, Style)>) -> Self {
+        for (title, style) in styles {
+            self.set_mode(title, style);
+        }
+        self
+    }
+
+    /// This theme with each of `styles` set as [`set_syntax`](Self::set_syntax) does.
+    #[must_use]
+    pub fn with_syntax<S: Into<String>>(
+        mut self,
+        styles: impl IntoIterator<Item = (S, Style)>,
+    ) -> Self {
         for (scope, style) in styles {
-            self.set(scope, style);
+            self.set_syntax(scope, style);
         }
         self
     }
@@ -135,13 +150,13 @@ impl Theme {
         ScopeId::of(highlight).and_then(|scope| self.scope_style(scope)).unwrap_or_default()
     }
 
-    /// The style of `scope`, or of the nearest scope it is beneath that this theme styles.
+    /// The style of `scope`, as [`syntax`](Self::syntax) finds it.
     pub fn scope_style(&self, scope: ScopeId) -> Option<Style> {
         let at = scope.index();
         let known = self.resolved.0.read().get(at).copied().unwrap_or_default();
         let resolved = match known {
             Resolved::Unresolved => {
-                let found = self.try_get(scope.name()).map_or(Resolved::Unstyled, Resolved::Styled);
+                let found = self.syntax(scope.name()).map_or(Resolved::Unstyled, Resolved::Styled);
                 let mut resolved = self.resolved.0.write();
                 if resolved.len() <= at {
                     resolved.resize(at + 1, Resolved::Unresolved);
@@ -161,128 +176,81 @@ impl Theme {
         &self.name
     }
 
-    pub fn get(&self, scope: &str) -> Style {
-        self.try_get(scope).unwrap_or_default()
+    /// The style of `key`: what this theme sets, or else the key's fallback.
+    pub fn get(&self, key: StyleKey) -> Style {
+        self.interface.get(key.name()).copied().unwrap_or_else(|| self.fallback(key))
     }
 
-    /// Draws `scope` in `style`, in place of the whole style it had. A lone color is the
-    /// foreground.
-    pub fn set(&mut self, scope: impl Into<String>, style: impl Into<Style>) {
-        self.resolved = ResolvedScopes::default();
-        self.styles.insert(scope.into(), style.into());
+    /// The color of what is drawn in one color, such as a sign. A style set without a foreground
+    /// leaves it to the key's fallback, and [`Color::Reset`] is the end of the line.
+    pub fn fg(&self, key: StyleKey) -> Color {
+        self.try_fg(key).unwrap_or(Color::Reset)
     }
 
-    /// Get the style of a scope, falling back to dot separated broader
-    /// scopes. For example if `ui.text.focus` is not defined in the theme,
-    /// `ui.text` is tried and then `ui` is tried.
-    pub fn try_get(&self, scope: &str) -> Option<Style> {
-        std::iter::successors(Some(scope), |s| Some(s.rsplit_once('.')?.0))
-            .find_map(|s| self.styles.get(s).copied())
-    }
-
-    /// Get the style of a scope, without falling back to dot separated broader
-    /// scopes. For example if `ui.text.focus` is not defined in the theme, it
-    /// will return `None`, even if `ui.text` is.
-    pub fn try_get_exact(&self, scope: &str) -> Option<Style> {
-        self.styles.get(scope).copied()
-    }
-
-    pub fn is_16_color(&self) -> bool {
-        self.styles.iter().all(|(_, style)| {
-            [style.fg, style.bg].into_iter().all(|color| !matches!(color, Some(Color::Rgb(..))))
+    fn try_fg(&self, key: StyleKey) -> Option<Color> {
+        let own = self.interface.get(key.name()).and_then(|style| style.fg);
+        own.or_else(|| match key.fallback() {
+            Fallback::Like(other) => self.try_fg(*other),
+            Fallback::Style(_) | Fallback::From(..) => self.fallback(key).fg,
         })
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_themed_style_is_the_theme_s_style_for_its_scope() {
-        let mut theme = Theme::default();
-        theme.set("diff.minus", Style::new().fg(Color::Red));
-
-        let themed = ThemedStyle::new("diff.minus").resolve(&theme);
-        let silent = ThemedStyle::new("diff.plus").resolve(&theme);
-
-        assert_eq!(themed, Style::new().fg(Color::Red));
-        assert_eq!(silent, Style::default(), "a theme that says nothing draws plain text");
-    }
-
-    #[test]
-    fn a_themed_style_falls_back_to_the_scope_around_it() {
-        let mut theme = Theme::default();
-        theme.set("ui.virtual", Style::new().fg(Color::Gray));
-
-        let hint = ThemedStyle::new("ui.virtual.inlay-hint").resolve(&theme);
-
-        assert_eq!(hint, Style::new().fg(Color::Gray));
-    }
-
-    #[test]
-    fn a_highlight_naming_no_scope_has_no_style() {
-        assert_eq!(
-            Theme::default().highlight(Highlight::new(Highlight::MAX - 1)),
-            Style::default()
-        );
-    }
-
-    #[test]
-    fn a_scope_is_styled_as_the_theme_scope_matching_most_of_it() {
-        let theme = Theme::new("test").with([
-            ("keyword", Style::new().fg(Color::Red)),
-            ("keyword.control", Style::new().fg(Color::Green)),
-            ("keyword.control.import.alias", Style::new().fg(Color::Blue)),
-        ]);
-        let fg = |name| theme.scope_style(ScopeId::intern(name)).and_then(|style| style.fg);
-
-        assert_eq!(fg("keyword.control.import"), Some(Color::Green));
-        assert_eq!(fg("keyword.operator"), Some(Color::Red));
-        assert_eq!(fg("comment"), None);
-    }
-
-    #[test]
-    fn a_style_set_after_a_scope_resolved_is_drawn() {
-        let mut theme = Theme::default();
-        let scope = ScopeId::intern("theme.test.set");
-        assert_eq!(theme.scope_style(scope), None);
-
-        theme.set("theme.test", Style::new().fg(Color::Red));
-
-        assert_eq!(theme.highlight(scope.highlight()).fg, Some(Color::Red));
-    }
-
-    #[test]
-    fn every_bundled_theme_styles_what_the_editor_draws() {
-        for theme in Theme::bundled() {
-            for scope in ["ui.virtual.inlay-hint", "ui.selection", "ui.statusline", "keyword"] {
-                assert_ne!(theme.get(scope), Style::default(), "{} {scope}", theme.name());
+    fn fallback(&self, key: StyleKey) -> Style {
+        match key.fallback() {
+            Fallback::Style(style) => style,
+            Fallback::Like(other) => self.get(*other),
+            Fallback::From(other, derive) => {
+                derive(Style { fg: self.try_fg(*other), ..self.get(*other) })
             }
         }
     }
 
-    #[test]
-    fn a_palette_color_reaches_every_scope_drawn_in_it() {
-        let mut colors = Noctis::bordo();
-        colors.keyword = Color::Red;
-        let theme = colors.theme("mine");
-
-        assert_eq!(theme.name(), "mine");
-        assert_eq!(theme.get("keyword").fg, Some(Color::Red));
-        assert_eq!(theme.get("operator").fg, Some(Color::Red));
-        assert_eq!(theme.get("ui.statusline.mode").bg, Some(Color::Red));
-        assert_eq!(theme.get("ui.text"), Noctis::bordo().theme(NOCTIS_BORDO).get("ui.text"));
+    /// Draws `key` in `style`, in place of the whole style it had.
+    pub fn set(&mut self, key: StyleKey, style: Style) {
+        // Queries capture some keys by name.
+        self.resolved = ResolvedScopes::default();
+        self.interface.insert(key.name(), style);
     }
 
-    #[test]
-    fn a_renamed_theme_is_changed_apart_from_the_original() {
-        let original = Noctis::bordo().theme(NOCTIS_BORDO);
-        let mut mine = original.clone().renamed("mine");
-        mine.set("comment", Color::Red);
+    /// The status line's mode block in the mode titled `title`, or [`ui::STATUSLINE_MODE`] for a
+    /// mode this theme does not style.
+    pub fn mode(&self, title: &str) -> Style {
+        let own = self.modes.get(&title.to_lowercase()).copied();
+        own.unwrap_or_else(|| self.get(ui::STATUSLINE_MODE))
+    }
 
-        assert_eq!(mine.get("comment"), Style::new().fg(Color::Red));
-        assert_ne!(original.get("comment"), mine.get("comment"));
-        assert_eq!(mine.get("string"), original.get("string"));
+    /// Draws the mode block in `style` in any mode titled `title`, in upper or lower case.
+    pub fn set_mode(&mut self, title: &str, style: Style) {
+        self.modes.insert(title.to_lowercase(), style);
+    }
+
+    /// The style of the syntax scope `scope`, or of the nearest scope it is beneath that this
+    /// theme styles: `keyword.control` and then `keyword`.
+    ///
+    /// Queries for diffs and logs capture names such as `diff.plus` and `error`. Those take the
+    /// style set for the key in [`ui`] of that name, unless the theme styles the scope itself.
+    pub fn syntax(&self, scope: &str) -> Option<Style> {
+        std::iter::successors(Some(scope), |s| Some(s.rsplit_once('.')?.0)).find_map(|s| {
+            let captured = || {
+                let key = ui::CAPTURED.iter().find(|key| key.name() == s)?;
+                self.interface.get(key.name())
+            };
+            self.syntax.get(s).or_else(captured).copied()
+        })
+    }
+
+    /// Draws code in `scope` in `style`, in place of the whole style it had. A lone color is the
+    /// foreground.
+    pub fn set_syntax(&mut self, scope: impl Into<String>, style: impl Into<Style>) {
+        self.resolved = ResolvedScopes::default();
+        self.syntax.insert(scope.into(), style.into());
+    }
+
+    /// What everything is drawn over: the text color on the background.
+    pub fn base(&self) -> Style {
+        Style { fg: self.get(ui::TEXT).fg, bg: self.get(ui::BACKGROUND).bg, ..Style::new() }
     }
 }
+
+#[cfg(test)]
+mod tests;

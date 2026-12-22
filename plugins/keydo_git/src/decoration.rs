@@ -6,9 +6,10 @@ use std::sync::atomic::Ordering;
 
 use keydo_core::context::Ctx;
 use keydo_core::context::Global;
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
-use keydo_core::theme::ThemedStyle;
+use keydo_core::theme::StyleKey;
+use keydo_core::theme::Theme;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::decoration::Visible;
@@ -26,19 +27,11 @@ use crate::state::GitState;
 const DIFF_PRIORITY: i32 = 100;
 
 /// Removed lines carry no syntax highlighting of their own, so the theme's foreground applies.
-const REMOVED_LINE: ThemedStyle = ThemedStyle::new("diff.minus");
+const REMOVED_LINE: StyleKey = ui::DIFF_MINUS_LINE;
 
-/// Style a full-line highlight from a `diff.*` theme entry: background only, so the line's
-/// syntax highlighting survives.
-///
-/// Most themes set `diff.*` as a foreground (`"diff.plus" = "green"`), which suits a sign
-/// glyph but would repaint the whole line here. Only an explicit background wins over
-/// `fallback`.
-fn line_highlight_style(themed: Option<Style>, fallback: Style) -> Style {
-    match themed.and_then(|style| style.bg) {
-        Some(bg) => Style::new().bg(bg),
-        None => fallback,
-    }
+/// A line's tint alone, so its syntax highlighting survives a foreground the theme sets.
+fn line_tint(theme: &Theme, key: StyleKey) -> Style {
+    Style { bg: theme.get(key).bg, ..Style::new() }
 }
 
 /// Tints added and modified lines.
@@ -67,11 +60,9 @@ impl DecorationProvider for DiffDecorationProvider {
         let Some(state) = doc.buffer_ext.get::<GitState>() else {
             return;
         };
-        let theme = |key| ctx.runtime().theme().try_get(key);
-        let plus =
-            line_highlight_style(theme("diff.plus"), Style::new().bg(Color::Rgb(20, 48, 28)));
-        let delta =
-            line_highlight_style(theme("diff.delta"), Style::new().bg(Color::Rgb(48, 40, 16)));
+        let theme = ctx.runtime().theme();
+        let plus = line_tint(theme, ui::DIFF_PLUS_LINE);
+        let delta = line_tint(theme, ui::DIFF_DELTA_LINE);
 
         for hunk in &state.hunks {
             let style = match hunk.kind {
@@ -127,26 +118,17 @@ impl LayoutProvider for RemovedLinesLayout {
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::plugin::deps::ratatui::style::Color;
+
     use super::*;
 
-    const FALLBACK_BG: Color = Color::Rgb(20, 48, 28);
-
     #[test]
-    fn a_foreground_only_theme_entry_does_not_repaint_the_line() {
-        // How every shipped theme sets `diff.plus`: a foreground, no background.
-        let themed = Some(Style::new().fg(Color::Green));
-        let style = line_highlight_style(themed, Style::new().bg(FALLBACK_BG));
+    fn a_line_is_tinted_without_repainting_its_text() {
+        let tint = Color::Rgb(1, 2, 3);
+        let mut theme = Theme::default();
+        theme.set(ui::DIFF_PLUS_LINE, Style::new().fg(Color::Green).bg(tint));
 
-        assert_eq!(style.bg, Some(FALLBACK_BG), "keeps the fallback tint");
-        assert_eq!(style.fg, None, "would otherwise override syntax highlighting");
-    }
-
-    #[test]
-    fn an_explicit_theme_background_wins() {
-        let themed = Some(Style::new().fg(Color::Green).bg(Color::Rgb(1, 2, 3)));
-        let style = line_highlight_style(themed, Style::new().bg(FALLBACK_BG));
-
-        assert_eq!(style.bg, Some(Color::Rgb(1, 2, 3)));
-        assert_eq!(style.fg, None);
+        assert_eq!(line_tint(&theme, ui::DIFF_PLUS_LINE), Style::new().bg(tint));
+        assert_eq!(line_tint(&theme, ui::DIFF_DELTA_LINE), Style::new());
     }
 }

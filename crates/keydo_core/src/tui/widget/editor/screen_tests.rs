@@ -33,7 +33,8 @@ use crate::selection::Selection;
 use crate::test::runtime;
 use crate::test::runtime::NoopDispatchSink;
 use crate::test::runtime::Stage;
-use crate::theme::ThemedStyle;
+use crate::theme::StyleKey;
+use crate::theme::ui;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
@@ -62,7 +63,7 @@ use crate::tui::widget::editor::Editor;
 use crate::window::Window;
 use crate::window::handle::Handle;
 
-const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual");
+const VIRTUAL: StyleKey = ui::TEXT_MUTED;
 
 /// Rows of `~` or of given text after lines, and text before chars, fixed for the test.
 #[derive(Default)]

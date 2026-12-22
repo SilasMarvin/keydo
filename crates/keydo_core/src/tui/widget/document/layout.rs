@@ -7,7 +7,7 @@
 //! A [`DocumentView`] carries the primary cursor, but not the rest of the selection, the mode or
 //! the viewport, so a layout changes only when stored state or the cursor does. A
 //! movement is measured against the layout from before it moves; a line that follows the cursor
-//! moves under its new line on the next frame. Styles are named with [`ThemedStyle`] and resolved
+//! moves under its new line on the next frame. Styles are named by [`StyleKey`] and resolved
 //! only when drawn.
 
 use parking_lot::RwLock;
@@ -21,8 +21,8 @@ use crate::graphemes::Grapheme;
 use crate::graphemes::ensure_grapheme_boundary_prev;
 use crate::line_ending;
 use crate::position::Position;
+use crate::theme::StyleKey;
 use crate::theme::Theme;
-use crate::theme::ThemedStyle;
 use crate::tui::widget::document::LinePos;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::provider::DocumentView;
@@ -58,7 +58,7 @@ pub trait LayoutProvider: Send + Sync {
 /// One virtual (non-document) display line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualLine {
-    pub spans: Vec<(Tendril, ThemedStyle)>,
+    pub spans: Vec<(Tendril, StyleKey)>,
     pub align: RowAlign,
 }
 
@@ -75,12 +75,12 @@ pub enum RowAlign {
 
 impl VirtualLine {
     /// A row whose columns are the document's.
-    pub fn text_aligned(spans: Vec<(Tendril, ThemedStyle)>) -> Self {
+    pub fn text_aligned(spans: Vec<(Tendril, StyleKey)>) -> Self {
         Self { spans, align: RowAlign::Text }
     }
 
     /// A row that stays at the view's left edge however far the text is scrolled.
-    pub fn view_aligned(spans: Vec<(Tendril, ThemedStyle)>) -> Self {
+    pub fn view_aligned(spans: Vec<(Tendril, StyleKey)>) -> Self {
         Self { spans, align: RowAlign::View }
     }
 }
@@ -93,7 +93,7 @@ pub struct LayoutSink {
 
 impl LayoutSink {
     /// Text drawn before the character at `char_idx`, pushing the rest of the line along.
-    pub fn inline_text(&mut self, char_idx: usize, text: impl Into<Tendril>, style: ThemedStyle) {
+    pub fn inline_text(&mut self, char_idx: usize, text: impl Into<Tendril>, style: StyleKey) {
         self.inline.push(InlineAnnotation { char_idx, text: text.into(), style: Some(style) });
     }
 
@@ -276,7 +276,7 @@ impl ViewLayout {
                 RowAlign::View => renderer.offset.col,
             };
             for (text, style) in &line.spans {
-                let style = style.resolve(theme);
+                let style = theme.get(*style);
                 for g in text.graphemes(true) {
                     let grapheme = Grapheme::new(g.into(), col, tab_width);
                     let width = grapheme.width();
@@ -326,6 +326,7 @@ mod tests {
 
     use super::*;
     use crate::position::visual_offset_from_block;
+    use crate::theme::ui;
 
     fn text_format(soft_wrap: bool) -> TextFormat {
         TextFormat {
@@ -339,7 +340,7 @@ mod tests {
         }
     }
 
-    const PLAIN: ThemedStyle = ThemedStyle::new("ui.virtual");
+    const PLAIN: StyleKey = ui::TEXT_MUTED;
 
     /// A layout of `(anchor_doc_line, row_count)` blocks.
     fn with_blocks(doc: RopeSlice, blocks: &[(usize, usize)], soft_wrap: bool) -> ViewLayout {

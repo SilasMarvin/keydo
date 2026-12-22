@@ -44,6 +44,7 @@ use keydo_core::selection::keep_or_remove_matches;
 use keydo_core::selection::select_on_matches;
 use keydo_core::selection::split_on_matches;
 use keydo_core::term::TerminalInput;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
@@ -313,13 +314,13 @@ impl Renderable for SearchPrompt {
 
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let theme = ctx.runtime().theme();
-        let text_style = theme.get("ui.text");
+        let text_style = theme.get(ui::TEXT);
 
         let (input_area, status) = self.layout(area);
         self.input.render_with(input_area, buf, |line| Line::styled(line.text, text_style));
 
         if let Some(status) = status {
-            let muted = theme.get("ui.text.muted");
+            let muted = theme.get(ui::TEXT_MUTED);
             buf.set_string(input_area.right(), area.y, &status, muted);
         }
     }

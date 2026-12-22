@@ -15,6 +15,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_mode;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::FocusEntry;
 use keydo_core::tui::widget::Focusable;
@@ -143,10 +144,10 @@ impl Renderable for SplashWidget {
         if let Some((animation, size)) = animation {
             animation.draw(logo.centered_horizontally(Constraint::Length(size.width)), buf);
         } else {
-            Line::styled(HEADER_TEXT, theme.get("ui.splash.header")).centered().render(logo, buf);
+            Line::styled(HEADER_TEXT, theme.get(ui::SPLASH_HEADER)).centered().render(logo, buf);
         }
         if tagline {
-            Line::styled(POSITIVE_TEXT, theme.get("ui.splash.positive"))
+            Line::styled(POSITIVE_TEXT, theme.get(ui::SPLASH_POSITIVE))
                 .centered()
                 .render(message, buf);
         }

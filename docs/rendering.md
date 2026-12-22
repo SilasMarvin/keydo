@@ -356,11 +356,11 @@ Key structs:
 - `GraphemeSource`
   - `Document { codepoints }`: backing text in the rope (codepoints count).
   - `VirtualText { style }`: inline virtual text not present in the rope, carrying an optional
-    `ThemedStyle` resolved when it is drawn.
+    `StyleKey` resolved when it is drawn.
 
 Virtual graphemes are those with `GraphemeSource::VirtualText`. They have:
 - `doc_chars() == 0` so they do not advance document character positions.
-- An optional `ThemedStyle` carried by the formatter (since syntax highlight is
+- An optional `StyleKey` carried by the formatter (since syntax highlight is
   computed from document text and cannot color non-document text).
 
 ### 3.1 Grapheme processing and EOF behavior
@@ -382,7 +382,7 @@ grapheme. They are created by `InlineAnnotation` and returned by
 Inline annotation graphemes:
 - Have `GraphemeSource::VirtualText`.
 - Do not advance `char_idx`.
-- Can carry a `ThemedStyle`, resolved against the theme when drawn.
+- Can carry a `StyleKey`, resolved against the theme when drawn.
 
 ### 3.3 Soft wrap integration
 
@@ -454,8 +454,8 @@ Important details:
   the end), moves inline text back to a grapheme boundary, replaces line endings inside it with
   spaces, and merges blocks that share an anchor. The last line has no line ending, so its block is
   never reserved by the walk, only drawn after the final row.
-- **Styles are `ThemedStyle`s**, resolved when drawn: a theme scope patched over a fallback, or a
-  function of the theme.
+- **Styles are `StyleKey`s**, resolved when drawn: what the theme sets for the key, or the key's
+  own fallback.
 
 A row can line up with the document's columns (`RowAlign::Text`, what a row standing in for text
 wants) or stay at the view's left edge however far the text is scrolled (`RowAlign::View`, what a
@@ -551,10 +551,10 @@ Virtual graphemes (`GraphemeSource::VirtualText`) are not part of the document,
 so they cannot be highlighted by the syntax highlighter.
 
 Instead:
-- Inline annotations carry an optional `ThemedStyle`.
-- Wrap indicators carry none and take `ui.text`.
+- Inline annotations carry an optional `StyleKey`.
+- Wrap indicators carry none and take `ui::TEXT`.
 - When a grapheme is virtual, `Document::render_text` resolves that style against the theme and
-  patches it on top of `ui.text`. A run of graphemes in one style is resolved once.
+  patches it on top of `ui::TEXT`. A run of graphemes in one style is resolved once.
 
 ### 7.3 Selection and decoration styles
 

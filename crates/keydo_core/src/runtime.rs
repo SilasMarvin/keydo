@@ -10,7 +10,7 @@ use crate::config::ThemeConfig;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::LanguageRegistryError;
 use crate::syntax::config::LanguageConfig;
-use crate::theme::BASE16;
+use crate::theme::TERMINAL;
 use crate::theme::Theme;
 
 #[derive(Debug, Snafu)]
@@ -51,9 +51,9 @@ impl GlobalRuntime {
         })
     }
 
-    /// Keydo's own languages and the base16 theme, rather than the user's.
+    /// Keydo's own languages and the terminal theme, rather than the user's.
     pub fn built_in() -> GlobalRuntimeResult<Self> {
-        Self::new(&ThemeConfig::new(BASE16), Catalogs::new())
+        Self::new(&ThemeConfig::new(TERMINAL), Catalogs::new())
     }
 
     /// This runtime with `theme` in place of its own, sharing its languages.
