@@ -18,16 +18,16 @@ mod bundled;
 /// use keydo_core::syntax::config::Grammar;
 /// use keydo_core::syntax::config::LanguageConfig;
 ///
-/// let mut zig = LanguageConfig::new("zig");
-/// zig.file_types = vec!["zig".into(), "zon".into()];
-/// zig.grammar = Some(Grammar::git(
-///     "zig",
-///     "https://github.com/tree-sitter-grammars/tree-sitter-zig",
-///     "6479aa13f32f701c383083d8b28360ebd682fb7d",
+/// let mut roc = LanguageConfig::new("roc");
+/// roc.file_types = vec!["roc".into()];
+/// roc.grammar = Some(Grammar::git(
+///     "roc",
+///     "https://github.com/faldor20/tree-sitter-roc",
+///     "dbff3e8d78c7c2defd727188466fc91d4ee61ca8",
 /// ));
-/// // In a real project, `include_str!("../queries/zig/highlights.scm").into()`.
-/// zig.queries.highlights = "(comment) @comment".into();
-/// zig.language_servers = vec!["zls".into()];
+/// // In a real project, `include_str!("../queries/roc/highlights.scm").into()`.
+/// roc.queries.highlights = "(line_comment) @comment".into();
+/// roc.language_servers = vec!["roc-ls".into()];
 /// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -39,6 +39,8 @@ pub struct LanguageConfig {
     pub file_types: Vec<FileType>,
     /// The interpreters whose scripts are in this language, such as `python`.
     pub shebangs: Vec<String>,
+    /// What language servers call it, when that is not its name.
+    pub language_id: Option<String>,
     /// Matches the names other languages embed this one by, beyond its own name.
     pub injection_regex: Option<String>,
     pub queries: Queries,
@@ -56,6 +58,7 @@ impl LanguageConfig {
             grammar: None,
             file_types: Vec::new(),
             shebangs: Vec::new(),
+            language_id: None,
             injection_regex: None,
             queries: Queries::default(),
             editor: EditorConfigOverride::default(),
@@ -103,7 +106,8 @@ impl Entry for LanguageConfig {
 pub enum FileType {
     /// A file extension, without its dot.
     Extension(String),
-    /// A pattern over the whole path, tried before any extension.
+    /// A pattern tried before any extension. It matches from the start of any directory in the
+    /// path, or the whole path when it starts with `/`. `*` crosses directories.
     Glob(String),
 }
 

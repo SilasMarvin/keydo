@@ -509,7 +509,8 @@ struct FileTypeGlob {
 
 impl FileTypeGlob {
     fn new(glob: String, language: Language) -> Result<Self, globset::Error> {
-        let glob = globset::Glob::new(&glob)?;
+        let anywhere = !glob.starts_with('/') && !glob.starts_with("**/");
+        let glob = globset::Glob::new(&if anywhere { format!("**/{glob}") } else { glob })?;
         Ok(Self { glob, language })
     }
 }
