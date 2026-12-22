@@ -1,5 +1,3 @@
-use std::cmp::min;
-
 use ratatui::buffer::Buffer;
 use ratatui::style::Style;
 use unicode_segmentation::UnicodeSegmentation;
@@ -38,10 +36,7 @@ impl BufferExt for Buffer {
             && y < self.area.bottom()
     }
 
-    /// Print at most the first `width` characters of a string if enough space is available
-    /// until the end of the line. If `ellipsis` is true appends a `…` at the end of
-    /// truncated lines. If `truncate_start` is `true`, truncate the beginning of the string
-    /// instead of the end.
+    /// Fit whole graphemes in the available cells. Return the first column after the text.
     #[allow(clippy::too_many_arguments)]
     fn set_string_truncated(
         &mut self,
@@ -53,72 +48,106 @@ impl BufferExt for Buffer {
         ellipsis: bool,
         truncate_start: bool,
     ) -> (u16, u16) {
-        // prevent panic if out of range
         if !self.in_bounds(x, y) || width == 0 {
             return (x, y);
         }
 
-        let mut index = self.index_of(x, y);
-        let mut x_offset = x as usize;
-        let width = if ellipsis { width - 1 } else { width };
-        let graphemes = string.grapheme_indices(true);
-        let max_offset = min(self.area.right() as usize, width.saturating_add(x as usize));
-        if !truncate_start {
-            for (byte_offset, s) in graphemes {
-                let width = s.width();
-                if width == 0 {
-                    continue;
-                }
-                // `x_offset + width > max_offset` could be integer overflow on 32-bit machines if
-                // we change dimensions to usize or u32 and someone resizes the
-                // terminal to 1x2^32.
-                if width > max_offset.saturating_sub(x_offset) {
-                    break;
-                }
-
-                self.content[index].set_symbol(s);
-                self.content[index].set_style(style(byte_offset));
-                // Reset following cells if multi-width (they would be hidden by the grapheme),
-                for i in index + 1..index + width {
-                    self.content[i].reset();
-                }
-                index += width;
-                x_offset += width;
-            }
-            if ellipsis && x_offset - (x as usize) < string.width() {
-                self.content[index].set_symbol("…");
-            }
-        } else {
-            let mut start_index = self.index_of(x, y);
-            let mut index = self.index_of(max_offset as u16, y);
-
-            let content_width = string.width();
-            let truncated = content_width > width;
-            if ellipsis && truncated {
-                self.content[start_index].set_symbol("…");
-                start_index += 1;
-            }
-            if !truncated {
-                index -= width - content_width;
-            }
-            for (byte_offset, s) in graphemes.rev() {
-                let width = s.width();
-                if width == 0 {
-                    continue;
-                }
-                let start = index - width;
-                if start < start_index {
-                    break;
-                }
-                self.content[start].set_symbol(s);
-                self.content[start].set_style(style(byte_offset));
-                for i in start + 1..index {
-                    self.content[i].reset();
-                }
-                index -= width;
-                x_offset += width;
+        let available = width.min(usize::from(self.area.right() - x));
+        let truncated = string.width() > available;
+        let marker = ellipsis && truncated;
+        let limit = available - usize::from(marker);
+        let mut first = 0;
+        if truncate_start && truncated {
+            let mut remaining = limit;
+            first = string.len();
+            for (offset, grapheme) in string.grapheme_indices(true).rev() {
+                let Some(rest) = remaining.checked_sub(grapheme.width()) else { break };
+                remaining = rest;
+                first = offset;
             }
         }
-        (x_offset as u16, y)
+
+        let start = self.index_of(x, y);
+        let row = &mut self.content[start..start + available];
+        let mut written = 0;
+        if marker && truncate_start {
+            row[0].set_symbol("…");
+            written += 1;
+        }
+        let end = written + limit;
+        for (offset, grapheme) in string[first..].grapheme_indices(true) {
+            let width = grapheme.width();
+            if width == 0 {
+                continue;
+            }
+            if width > end - written {
+                break;
+            }
+            row[written].set_symbol(grapheme).set_style(style(first + offset));
+            for hidden in &mut row[written + 1..written + width] {
+                hidden.reset();
+            }
+            written += width;
+        }
+        if marker && !truncate_start {
+            row[written].set_symbol("…");
+            written += 1;
+        }
+        (x + written as u16, y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Rect;
+
+    use super::*;
+
+    #[test]
+    fn truncation_stays_within_the_last_row_and_only_marks_clipped_text() {
+        for (text, width, from_start, expected) in [
+            ("abcd", 4, false, "abcd"),
+            ("abcd", 4, true, "abcd"),
+            ("abcde", 10, false, "abc…"),
+            ("abcde", 10, true, "…cde"),
+            ("界", 1, true, "…"),
+            ("界", 1, false, "…"),
+        ] {
+            let mut buffer = Buffer::empty(Rect::new(5, 6, 4, 1));
+            let end = buffer.set_string_truncated(
+                5,
+                6,
+                text,
+                width,
+                |_| Style::default(),
+                true,
+                from_start,
+            );
+            assert_eq!(end, (5 + expected.width() as u16, 6));
+            let drawn: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert_eq!(drawn.trim_end(), expected);
+        }
+    }
+
+    #[test]
+    fn a_wide_suffix_clears_its_hidden_cell_and_keeps_original_style_offsets() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+        buffer.set_string(0, 0, "old", Style::default());
+        let end = buffer.set_string_truncated(
+            0,
+            0,
+            "ab界",
+            3,
+            |offset| {
+                assert_eq!(offset, 2);
+                Style::default()
+            },
+            true,
+            true,
+        );
+        assert_eq!(end, (3, 0));
+        assert_eq!(buffer[(0, 0)].symbol(), "…");
+        assert_eq!(buffer[(1, 0)].symbol(), "界");
+        assert_eq!(buffer[(2, 0)].symbol(), " ");
     }
 }
