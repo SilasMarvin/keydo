@@ -33,7 +33,7 @@ use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Selection;
 use keydo_core::syntax::config::LanguageConfig;
 use keydo_core::test::runtime;
-use keydo_core::theme::BASE16;
+use keydo_core::theme::TERMINAL;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use ropey::Rope;
@@ -206,7 +206,7 @@ impl Bench {
         register_actions(&mut actions, &log);
         let actions = actions.finish().expect("the actions register");
 
-        let runtime = GlobalRuntime::new(&ThemeConfig::new(BASE16), catalogs).expect("runtime");
+        let runtime = GlobalRuntime::new(&ThemeConfig::new(TERMINAL), catalogs).expect("runtime");
         let formatters = registry.resolve(runtime.catalog()).expect("every name is registered");
         let runtime = runtime.with_formatters(formatters);
         let mut editor = EditorConfig::default();
