@@ -15,7 +15,7 @@ use snafu::ResultExt;
 use snafu::Snafu;
 use tempfile::NamedTempFile;
 
-use crate::buffer::core::Buffer;
+use crate::action::invocation::ActionInvocation;
 use crate::buffer::disk::Basis;
 use crate::buffer::disk::FileStamp;
 use crate::buffer::disk::QueuedSave;
@@ -24,10 +24,16 @@ use crate::buffer::disk::destination;
 use crate::buffer::events::BufferSaved;
 use crate::buffer::events::SavedFile;
 use crate::buffer::shared::SharedBuffer;
+use crate::config::EditorConfig;
+use crate::context::CtxMut;
+use crate::context::CtxScope;
 use crate::dispatch::DispatchBus;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
+use crate::syntax::LanguageRegistry;
+use crate::window::WindowId;
 
+pub(crate) mod cleanup;
 mod encode;
 mod target;
 
@@ -77,14 +83,80 @@ pub enum SaveBufferError {
     RestoreBackup { path: PathBuf, backup: PathBuf, source: io::Error },
 }
 
-fn current_file(buffer: &mut Buffer) -> Result<Snapshot, SaveBufferError> {
-    if buffer.source.path().is_none() {
-        return NoPathSnafu.fail();
+/// An action to run in a window once a save has written its file.
+#[derive(Debug, Clone)]
+pub struct AfterSave {
+    window_id: WindowId,
+    invocation: ActionInvocation,
+}
+
+impl AfterSave {
+    pub fn new(window_id: WindowId, invocation: ActionInvocation) -> Self {
+        Self { window_id, invocation }
     }
-    if !buffer.holds_whole_file() {
-        return PartialFileSnafu.fail();
+
+    fn send(self, dispatch: &DispatchBus) {
+        dispatch.dispatch_invocation_in(self.window_id, self.invocation);
     }
-    Ok(Snapshot::take(buffer))
+}
+
+/// Saves `buffer`'s whole file in the background, then runs `then`.
+///
+/// First applies the whitespace cleanups [`format_config`] asks for, as one undo step, and takes
+/// the text as it then stands; later edits stay unsaved. A newer save of the buffer replaces this
+/// one if it has yet to start writing, and runs `then` after its own write.
+///
+/// Once the file is written, sends [`BufferSaved`] and then `then`. A failed write sends a
+/// [`UserNotification`] instead and drops `then`, as does a reload that discards the queued text.
+/// A buffer without a file is left alone.
+///
+/// [`format_config`]: crate::buffer::core::Buffer::format_config
+pub fn request_save<S: CtxScope>(
+    buffer: &SharedBuffer,
+    then: Option<AfterSave>,
+    ctx: &CtxMut<'_, S>,
+) {
+    let languages = ctx.runtime().languages();
+    queue_save(buffer, then, &ctx.config().editor, languages, ctx.dispatch().clone());
+}
+
+fn queue_save(
+    buffer: &SharedBuffer,
+    then: Option<AfterSave>,
+    editor: &EditorConfig,
+    languages: &LanguageRegistry,
+    dispatch: DispatchBus,
+) {
+    let saving = {
+        let mut guard = buffer.write();
+        if guard.source.path().is_none() {
+            tracing::warn!("Skipping save for non-file buffer {}", guard.id);
+            return;
+        }
+        if !guard.holds_whole_file() {
+            drop(guard);
+            return failed(&dispatch, SaveBufferError::PartialFile);
+        }
+        let format = guard.format_config(editor);
+        let line_ending = guard.line_ending;
+        cleanup::clean_up(&mut guard, &format, line_ending, languages);
+        let snapshot = Snapshot::take(&mut guard);
+        let superseded = guard.queued_save.take().map(|queued| queued.then);
+        let waiting = superseded.is_some();
+        let mut pending = superseded.unwrap_or_default();
+        pending.extend(then);
+        guard.queued_save = Some(Box::new(QueuedSave { snapshot, dispatch, then: pending }));
+        // The worker already waiting for the lock writes the newer snapshot.
+        if waiting {
+            return;
+        }
+        guard.saving()
+    };
+    let buffer = buffer.clone();
+    tokio::task::spawn_blocking(move || {
+        let _saving = saving.lock();
+        write_queued(&buffer);
+    });
 }
 
 fn write_current(
@@ -101,59 +173,9 @@ fn write_current(
     SavedFile::of(&guard).context(SourceChangedSnafu)
 }
 
-/// Save a whole file on the calling thread. Waits for any write or disk check already in
-/// progress, then writes the current revision and dispatches [`BufferSaved`] before returning.
-/// Errors go to the caller. Use [`SaveTarget`] to give a scratch buffer a path.
-pub fn save_buffer_sync(
-    buffer: &SharedBuffer,
-    dispatch: &DispatchBus,
-) -> Result<(), SaveBufferError> {
-    let saving = buffer.read().saving();
-    let saved = {
-        let _saving = saving.lock();
-        let (snapshot, basis) = {
-            let mut guard = buffer.write();
-            let snapshot = current_file(&mut guard)?;
-            guard.queued_save = None;
-            (snapshot, Basis::of(&guard).context(NoPathSnafu)?)
-        };
-        write_current(buffer, basis, snapshot)?
-    };
-    dispatch.dispatch_event::<BufferSaved>(saved);
-    Ok(())
-}
-
-/// Queue a file snapshot for writing. A newer save to the same file replaces a queued one.
-/// The writer sends [`BufferSaved`] on success and [`UserNotification`] on failure.
-pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
-    let saving = {
-        let mut guard = buffer.write();
-        let snapshot = match current_file(&mut guard) {
-            Ok(snapshot) => snapshot,
-            Err(SaveBufferError::NoPath) => {
-                tracing::warn!("Skipping save for non-file buffer {}", guard.id);
-                return;
-            }
-            Err(err) => {
-                drop(guard);
-                return failed(&dispatch, err);
-            }
-        };
-        let queued = Box::new(QueuedSave { snapshot, dispatch });
-        if guard.queued_save.replace(queued).is_some() {
-            return;
-        }
-        guard.saving()
-    };
-    tokio::task::spawn_blocking(move || {
-        let _saving = saving.lock();
-        write_queued(&buffer);
-    });
-}
-
 // The worker and Save As take the same lock before claiming a queued snapshot.
 fn write_queued(buffer: &SharedBuffer) {
-    let (QueuedSave { snapshot, dispatch }, basis) = {
+    let (QueuedSave { snapshot, dispatch, then }, basis) = {
         let mut guard = buffer.write();
         let Some(queued) = guard.queued_save.take() else { return };
         // Take the file stamp after the preceding write, in the same borrow as the request.
@@ -164,7 +186,12 @@ fn write_queued(buffer: &SharedBuffer) {
     let result =
         basis.context(SourceChangedSnafu).and_then(|basis| write_current(buffer, basis, snapshot));
     match result {
-        Ok(saved) => dispatch.dispatch_event::<BufferSaved>(saved),
+        Ok(saved) => {
+            dispatch.dispatch_event::<BufferSaved>(saved);
+            for then in then {
+                then.send(&dispatch);
+            }
+        }
         Err(err) => failed(&dispatch, err),
     }
 }
@@ -313,16 +340,24 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::sync::Arc;
 
+    use clap::Parser;
+    use serde::Deserialize;
+    use serde::Serialize;
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::action::Action;
+    use crate::action::ClapParams;
+    use crate::action::PluginTarget;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
-    use crate::config::EditorConfig;
+    use crate::config::FormatConfig;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
     use crate::event::AnyEvent;
+    use crate::line_ending::LineEnding;
     use crate::notification::NotificationLevel;
+    use crate::plugin::Plugin;
     use crate::syntax::LanguageRegistry;
     use crate::test::runtime;
     use crate::test::runtime::Recorder;
@@ -447,10 +482,72 @@ mod tests {
         }
     }
 
-    fn request_save(buffer: &SharedBuffer) -> mpsc::UnboundedReceiver<AnyEvent> {
+    fn save_with(buffer: &SharedBuffer, then: Option<AfterSave>, dispatch: DispatchBus) {
+        let languages = LanguageRegistry::default();
+        queue_save(buffer, then, &EditorConfig::default(), &languages, dispatch);
+    }
+
+    fn save(buffer: &SharedBuffer) -> mpsc::UnboundedReceiver<AnyEvent> {
+        save_formatted(buffer, FormatConfig::default())
+    }
+
+    fn save_formatted(
+        buffer: &SharedBuffer,
+        format: FormatConfig,
+    ) -> mpsc::UnboundedReceiver<AnyEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
-        save_buffer(buffer.clone(), DispatchBus::new(Arc::new(Events(tx))));
+        let editor = EditorConfig { format, ..EditorConfig::default() };
+        let dispatch = DispatchBus::new(Arc::new(Events(tx)));
+        queue_save(buffer, None, &editor, &LanguageRegistry::default(), dispatch);
         rx
+    }
+
+    fn cleanups() -> FormatConfig {
+        FormatConfig { trim_trailing_whitespace: true, insert_final_newline: true }
+    }
+
+    struct Owner;
+
+    impl Plugin for Owner {
+        type Requires = ();
+    }
+
+    #[derive(Debug, Default, Parser, Serialize, Deserialize)]
+    struct Step {
+        n: u32,
+    }
+
+    struct Then;
+
+    impl Action for Then {
+        const ID: &'static str = "test.save.then";
+        const TITLE: &'static str = "Then";
+        const DESCRIPTION: &'static str = "Runs after a save.";
+        const CATEGORY: &'static str = "test";
+        type Params = ClapParams<Step>;
+        type Target = PluginTarget<Owner>;
+    }
+
+    fn then(n: u32) -> Option<AfterSave> {
+        Some(AfterSave::new(1, ActionInvocation::of::<Then>(Step { n })))
+    }
+
+    fn steps(recorder: &Recorder) -> Vec<u32> {
+        recorder.take_actions_of::<Then>().iter().map(|step| step.n).collect()
+    }
+
+    /// Reads the file as each action is dispatched.
+    struct ReadOnAction {
+        path: PathBuf,
+        read: parking_lot::Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl DispatchSink for ReadOnAction {
+        fn dispatch(&self, message: DispatchMessage) {
+            if let DispatchMessage::Action { .. } = message {
+                self.read.lock().push(fs::read(&self.path).unwrap());
+            }
+        }
     }
 
     fn insert(buffer: &SharedBuffer, text: &str) {
@@ -471,42 +568,107 @@ mod tests {
     }
 
     #[test]
-    fn a_synchronous_save_supersedes_an_older_queued_write() {
+    fn a_continuation_runs_once_the_file_is_written() {
+        let (buffer, path, _dir) = load(b"a");
+        let buffer = SharedBuffer::new(buffer);
+        let sink = Arc::new(ReadOnAction { path: path.clone(), read: Default::default() });
+        with_worker_held(|| {
+            insert(&buffer, "b");
+            save_with(&buffer, then(1), DispatchBus::new(sink.clone()));
+        });
+        assert_eq!(*sink.read.lock(), [b"ba".to_vec()]);
+    }
+
+    #[test]
+    fn a_newer_save_replaces_a_queued_one_and_runs_both_continuations() {
         let (buffer, path, _dir) = load(b"a");
         let buffer = SharedBuffer::new(buffer);
         let events = Arc::new(Recorder::default());
         let dispatch = DispatchBus::new(events.clone());
         with_worker_held(|| {
             insert(&buffer, "b");
-            save_buffer(buffer.clone(), dispatch.clone());
+            save_with(&buffer, then(1), dispatch.clone());
             insert(&buffer, "c");
-            save_buffer_sync(&buffer, &dispatch).unwrap();
-            assert_eq!(fs::read(&path).unwrap(), b"cba");
-            assert!(!buffer.read().is_modified());
+            save_with(&buffer, then(2), dispatch.clone());
+            assert_eq!(fs::read(&path).unwrap(), b"a");
         });
-        assert_eq!(events.take_events::<BufferSaved>(), [SavedFile::of(&buffer.read()).unwrap()]);
         assert_eq!(fs::read(path).unwrap(), b"cba");
+        assert_eq!(events.take_events::<BufferSaved>(), [SavedFile::of(&buffer.read()).unwrap()]);
+        assert_eq!(steps(&events), [1, 2]);
+        assert!(!buffer.read().is_modified());
     }
 
     #[test]
-    fn a_failed_sync_save_does_not_fall_back_to_writing_older_text() {
-        let (mut buffer, path, _dir) = load(b"a");
-        buffer.encoding = encoding::WINDOWS_1252;
+    fn a_failed_save_reports_the_error_and_drops_its_continuation() {
+        let (buffer, path, _dir) = load(b"a");
         let buffer = SharedBuffer::new(buffer);
+        insert(&buffer, "b");
+        fs::write(&path, b"external").unwrap();
         let events = Arc::new(Recorder::default());
-        let dispatch = DispatchBus::new(events.clone());
-        with_worker_held(|| {
-            insert(&buffer, "b");
-            save_buffer(buffer.clone(), dispatch.clone());
-            insert(&buffer, "界");
-            assert!(matches!(
-                save_buffer_sync(&buffer, &dispatch),
-                Err(SaveBufferError::WriteFile { .. })
-            ));
-        });
-        assert_eq!(fs::read(path).unwrap(), b"a");
-        assert!(buffer.read().is_modified());
+        with_worker_held(|| save_with(&buffer, then(1), DispatchBus::new(events.clone())));
+        let errors = events.take_events::<UserNotification>();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("modified by an external process"));
+        assert!(steps(&events).is_empty());
         assert!(events.take().is_empty());
+        assert!(buffer.read().is_modified());
+    }
+
+    #[test]
+    fn a_buffer_without_a_file_saves_nothing_and_runs_nothing() {
+        let events = Arc::new(Recorder::default());
+        let scratch = SharedBuffer::new(Buffer::builder().scratch("scratch").build().unwrap());
+        insert(&scratch, "text");
+        save_with(&scratch, then(1), DispatchBus::new(events.clone()));
+        assert!(events.take().is_empty());
+        assert!(events.take_actions().is_empty());
+        assert!(scratch.read().is_modified());
+    }
+
+    #[tokio::test]
+    async fn cleanups_keep_crlf_and_one_undo_takes_them_back() {
+        let (buffer, path, _dir) = load(b"a \t\r\nb\r\n  \r\nc  ");
+        let buffer = SharedBuffer::new(buffer);
+        assert_eq!(buffer.read().line_ending(), LineEnding::Crlf);
+        let mut events = save_formatted(&buffer, cleanups());
+        assert!(events.recv().await.unwrap().is::<BufferSaved>());
+        assert_eq!(fs::read(&path).unwrap(), b"a\r\nb\r\n\r\nc\r\n");
+        assert!(!buffer.read().is_modified());
+
+        let mut buffer = buffer.write();
+        buffer.undo(1, &LanguageRegistry::default()).expect("the cleanup undoes");
+        assert_eq!(buffer.rope.to_string(), "a \t\r\nb\r\n  \r\nc  ");
+        assert!(buffer.undo(1, &LanguageRegistry::default()).is_none(), "one step");
+    }
+
+    #[tokio::test]
+    async fn clean_text_saves_without_a_cleanup_revision() {
+        let (buffer, path, _dir) = load(b"a\n");
+        let buffer = SharedBuffer::new(buffer);
+        insert(&buffer, "b");
+        let epoch = buffer.read().history.mutation_epoch();
+        let mut events = save_formatted(&buffer, cleanups());
+        assert!(events.recv().await.unwrap().is::<BufferSaved>());
+        assert_eq!(fs::read(path).unwrap(), b"ba\n");
+        assert_eq!(buffer.read().history.mutation_epoch(), epoch);
+        assert!(!buffer.read().is_modified());
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_is_in_the_snapshot_and_later_edits_stay_unsaved() {
+        let (buffer, path, _dir) = load(b"a");
+        let saving = buffer.saving();
+        let buffer = SharedBuffer::new(buffer);
+        let mut events = {
+            let _held = saving.try_lock().expect("free");
+            insert(&buffer, "b ");
+            let events = save_formatted(&buffer, cleanups());
+            insert(&buffer, "c ");
+            events
+        };
+        assert!(events.recv().await.unwrap().is::<BufferSaved>());
+        assert_eq!(fs::read(path).unwrap(), b"b a\n");
+        assert!(buffer.read().is_modified());
     }
 
     #[test]
@@ -519,12 +681,12 @@ mod tests {
         let buffer = stage.env().buffers().get(id).unwrap();
         with_worker_held(|| {
             insert(&buffer, "b");
-            save_buffer(buffer.clone(), DispatchBus::new(events.clone()));
+            save_with(&buffer, None, DispatchBus::new(events.clone()));
             insert(&buffer, "c");
             stage.handle_windowless(|ctx| {
                 SaveTarget::prepare(ctx.buffers(), id, new_path.clone())
                     .unwrap()
-                    .save(ctx)
+                    .save(None, ctx)
                     .unwrap();
             });
             assert_eq!(fs::read(&path).unwrap(), b"ba");
@@ -549,45 +711,19 @@ mod tests {
         let buffer = stage.env().buffers().get(id).unwrap();
         with_worker_held(|| {
             insert(&buffer, "b");
-            save_buffer(buffer.clone(), DispatchBus::new(events.clone()));
+            save_with(&buffer, None, DispatchBus::new(events.clone()));
             fs::write(&path, b"external").unwrap();
             buffer.write().refresh_from_disk(&LanguageRegistry::default()).unwrap();
             stage.handle_windowless(|ctx| {
                 SaveTarget::prepare(ctx.buffers(), id, new_path.clone())
                     .unwrap()
-                    .save(ctx)
+                    .save(None, ctx)
                     .unwrap();
             });
         });
         assert_eq!(fs::read(path).unwrap(), b"external");
         assert_eq!(fs::read(new_path).unwrap(), b"external");
         assert_eq!(events.take_events::<BufferSaved>(), [SavedFile::of(&buffer.read()).unwrap()]);
-    }
-
-    #[test]
-    fn synchronous_save_returns_errors_without_dispatching_or_marking_saved() {
-        let events = Arc::new(Recorder::default());
-        let dispatch = DispatchBus::new(events.clone());
-        let scratch = SharedBuffer::new(Buffer::builder().scratch("scratch").build().unwrap());
-        assert!(matches!(save_buffer_sync(&scratch, &dispatch), Err(SaveBufferError::NoPath)));
-
-        let (buffer, path, _dir) = load(b"original");
-        let partial =
-            Buffer::builder().from_file(path.clone()).with_line_range(0..1).build().unwrap();
-        assert!(matches!(
-            save_buffer_sync(&SharedBuffer::new(partial), &dispatch),
-            Err(SaveBufferError::PartialFile)
-        ));
-        let buffer = SharedBuffer::new(buffer);
-        insert(&buffer, "edit");
-        fs::write(&path, b"changed outside").unwrap();
-        assert!(matches!(
-            save_buffer_sync(&buffer, &dispatch),
-            Err(SaveBufferError::ModifiedExternally { .. })
-        ));
-        assert_eq!(fs::read(path).unwrap(), b"changed outside");
-        assert!(buffer.read().is_modified());
-        assert!(events.take().is_empty());
     }
 
     #[tokio::test]
@@ -598,7 +734,7 @@ mod tests {
         insert(&buffer, "b");
         assert!(buffer.read().is_modified());
 
-        let mut events = request_save(&buffer);
+        let mut events = save(&buffer);
         let saved = events.recv().await.unwrap().into_payload::<BufferSaved>().unwrap();
 
         assert_eq!(saved.buffer_id, id);
@@ -614,7 +750,7 @@ mod tests {
         let mut events = {
             let _held = saving.try_lock().expect("free");
             insert(&buffer, "b");
-            let events = request_save(&buffer);
+            let events = save(&buffer);
             insert(&buffer, "c");
             events
         };
@@ -632,7 +768,7 @@ mod tests {
         let buffer = SharedBuffer::new(buffer);
         insert(&buffer, "x");
 
-        let mut events = request_save(&buffer);
+        let mut events = save(&buffer);
         let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
         assert_eq!(error.level, NotificationLevel::Error);
         assert!(error.message.contains("only part of the file"));
@@ -649,7 +785,7 @@ mod tests {
         insert(&buffer, "x");
         let mut events = {
             let _held = saving.try_lock().expect("free");
-            let events = request_save(&buffer);
+            let events = save(&buffer);
             buffer.write().source = BufferSource::Memory { name: "scratch".into() };
             events
         };
@@ -669,7 +805,7 @@ mod tests {
         insert(&buffer, "x");
         fs::write(&path, "external change").unwrap();
 
-        let mut events = request_save(&buffer);
+        let mut events = save(&buffer);
         let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
         assert_eq!(error.level, NotificationLevel::Error);
         assert!(error.message.contains("modified by an external process"));
@@ -705,9 +841,9 @@ mod tests {
         let (mut first, mut last) = {
             let _held = saving.try_lock().expect("free");
             insert(&buffer, "b");
-            let first = request_save(&buffer);
+            let first = save(&buffer);
             insert(&buffer, "c");
-            let last = request_save(&buffer);
+            let last = save(&buffer);
             insert(&buffer, "d");
             assert_eq!(fs::read(&path).unwrap(), b"a\n");
             (first, last)

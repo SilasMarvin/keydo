@@ -1,6 +1,7 @@
 pub mod core;
 pub mod disk;
 pub mod events;
+pub mod save;
 pub mod shared;
 pub mod store;
 

@@ -1697,6 +1697,7 @@ mod sync_tests {
 
     use keydo_core::action::invocation::ActionInvocation;
     use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::save::SaveTarget;
     use keydo_core::catalog::Catalogs;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::RuntimeEnv;
@@ -1708,7 +1709,6 @@ mod sync_tests {
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_core::transaction::Transaction;
-    use keydo_core::tui::widget::document::save::SaveTarget;
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -1776,7 +1776,7 @@ mod sync_tests {
             self.stage.handle_windowless(|ctx| {
                 SaveTarget::prepare(ctx.buffers(), id, self.path.clone())
                     .unwrap()
-                    .save(ctx)
+                    .save(None, ctx)
                     .unwrap();
             });
             self.pump();

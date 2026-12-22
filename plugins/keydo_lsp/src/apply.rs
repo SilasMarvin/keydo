@@ -710,11 +710,11 @@ mod tests {
     use gen_lsp_types::Position;
     use gen_lsp_types::Range;
     use keydo_core::buffer::core::BufferSource;
+    use keydo_core::buffer::save::SaveTarget;
     use keydo_core::config::EditorConfig;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
-    use keydo_core::tui::widget::document::save::SaveTarget;
     use keydo_snippet::session::SnippetSession;
 
     use super::*;
@@ -1654,7 +1654,7 @@ mod tests {
         let id = bench.open(&old);
         let origin = Origin::of(&bench.buffers().get(id).unwrap().read());
         bench.stage.handle_windowless(|ctx| {
-            SaveTarget::prepare(ctx.buffers(), id, new.clone()).unwrap().save(ctx).unwrap();
+            SaveTarget::prepare(ctx.buffers(), id, new.clone()).unwrap().save(None, ctx).unwrap();
         });
         assert_eq!(bench.epoch(id), origin.epoch);
 

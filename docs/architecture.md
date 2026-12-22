@@ -27,25 +27,35 @@ changing these types. Rebuild both binaries and restart the workspace server tog
 
 ## Saving files
 
-[`save_buffer`](../crates/keydo_core/src/tui/widget/document/save.rs) queues a
-snapshot of the current revision on a worker. Save and Save All use this by
-default. The worker reports failures through `UserNotification`.
+Every save goes through [`request_save`](../crates/keydo_core/src/buffer/save.rs), which
+takes the buffer and an optional `then`: an `AfterSave`, naming an action and the window to run
+it in. Save, Save All, the buffer list and Save As to the current path call it. It applies the
+whitespace cleanups, takes a snapshot of the resulting revision and queues it on a worker. Once
+the file is written, the worker dispatches `BufferSaved` and then `then`. A failed write sends a
+`UserNotification` instead and drops `then`. Both come from the worker, so they queue behind
+input already waiting.
 
-For a named buffer, `document.save_buffer_sync(ctx.dispatch())?` waits for any
-active write or disk check, then writes the current revision on the calling
-thread. It returns errors directly. Plugins holding a `SharedBuffer` can use
-`save::save_buffer_sync(&buffer, ctx.dispatch())?`.
+Save-then-quit chains the quit as the continuation, so the window closes only once its text is
+on disk. Bind `.action_with::<SaveBuffer>(SaveBufferArgs::then(request))` with an
+`ActionRequest` for `CloseWindow`, or run
+`keydo_core_actions.save_buffer --then keydo_core_actions.close_window` in the command palette.
+The action is resolved when the save is requested, so a mistyped one fails before anything is
+written. A scratch buffer prompts for a filename first, and its `then` runs once Save As writes.
+The `kdc --action` client returns as soon as the server queues a request.
 
-Bind `.action_with::<SaveBuffer>(SaveBufferArgs { sync: true })` or run
-`keydo_core_actions.save_buffer --sync` in the command palette to finish the
-write before the editor handles its next action. A scratch buffer still needs a
-filename. The `kdc --action` client returns as soon as the server queues a request,
-even when the action itself runs synchronously.
+Before taking the snapshot, a save trims trailing spaces and tabs from each line and ends the
+text with the buffer's line ending, as `Buffer::format_config` says. Each setting comes from
+`.editorconfig` (`trim_trailing_whitespace`, `insert_final_newline`), then the language's
+`editor.format`, then `EditorConfig::format`; both are off by default, and the bundled Markdown
+language never trims, since trailing spaces are hard line breaks. The config is read when the
+save is requested. The cleanup is one revision no window made, so one undo takes it back and
+leaves what was typed. Text that needs no cleanup adds no revision.
 
 Writes to a buffer are serialized. A newer save to the same file replaces a
-queued snapshot, even if the newer write fails. Reloading the file discards any
-queued snapshot. Save As finishes a queued save to the original path before
-writing the new file. Edits made after a snapshot stay unsaved.
+queued snapshot, even if the newer write fails, and inherits its `then`, which
+runs after the newer write. Reloading the file discards any queued snapshot and
+its `then`. Save As finishes a queued save to the original path before writing
+the new file. Edits made after a snapshot stay unsaved.
 
 Each successful write dispatches `BufferSaved`. Its `SavedFile` payload names
 the path written. A worker can report a save after the buffer has changed
@@ -60,10 +70,12 @@ rollback fails, the error includes the path to the backup.
 
 [`SaveAs`](../plugins/keydo_core_actions/src/save.rs) prompts for a path or accepts
 one as an argument. Relative paths start in the file's directory, or the working
-directory for a scratch buffer. Once confirmed, Save As runs synchronously on
-the editor loop, including when saving to the current path. A slow write blocks
-input in every connected window. On failure the buffer keeps its original path.
-The prompt shows the error and stays open so the user can retry.
+directory for a scratch buffer. Saving to the current path is a plain save. Once
+confirmed, Save As to a new path runs synchronously on the editor loop, applying
+the cleanups the destination's `.editorconfig`, language and the editor ask for.
+A slow write blocks input in every connected window. On failure the buffer keeps
+its original path. The prompt shows the error and stays open so the user can
+retry.
 
 Save As uses the destination's `.editorconfig` charset when specified. A byte
 order mark takes precedence, as it does when opening a file. When saving UTF-16
@@ -72,7 +84,7 @@ reopened. If the text cannot be encoded, the destination and the buffer's
 settings stay unchanged. After a successful write, indentation and new line
 breaks follow the new path's settings. Existing line breaks stay intact.
 
-[`SaveTarget`](../crates/keydo_core/src/tui/widget/document/save/target.rs)
+[`SaveTarget`](../crates/keydo_core/src/buffer/save/target.rs)
 refuses a different destination held by an open buffer or shared by multiple
 hard links. Overwrite confirmation applies only to the file inspected when the
 prompt appeared. The destination must still be available when the user confirms.

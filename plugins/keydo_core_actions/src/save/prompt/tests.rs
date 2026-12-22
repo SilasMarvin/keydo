@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use keydo_core::action::ActionParams;
 use keydo_core::action::ClapParams;
+use keydo_core::action::registry::ActionRegistryBuilder;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::BufferSaved;
@@ -15,17 +16,21 @@ use keydo_core::line_ending::LineEnding;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::notification::UserNotification;
 use keydo_core::selection::Selection;
+use keydo_core::syntax::LanguageRegistry;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Recorder;
 use keydo_core::test::runtime::Stage;
+use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_stdx::range::Range;
 use tempfile::TempDir;
 
 use super::*;
+use crate::CloseWindow;
 use crate::SaveAs;
 use crate::SaveAsArgs;
 use crate::SaveBufferArgs;
+use crate::save::save_all;
 use crate::save::save_as;
 use crate::save::save_buffer;
 
@@ -36,11 +41,27 @@ struct Fixture {
     _dir: TempDir,
 }
 
+/// Runs `test` with a worker for background saves, then waits for every save it queued.
+fn joined<R>(test: impl FnOnce() -> R) -> R {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let _entered = runtime.enter();
+    test()
+}
+
+const CLOSE_WINDOW: &str = "keydo_core_actions.close_window";
+
 impl Fixture {
     fn new(file: Option<&str>) -> Self {
+        Self::with_editor(file, EditorConfig::default())
+    }
+
+    fn with_editor(file: Option<&str>, editor: EditorConfig) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let env = runtime::env(EditorConfig::default());
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_linked().unwrap();
+        actions.register_plugin_action::<CloseWindow>().unwrap();
+        let env = runtime::env(editor).with_actions(actions.finish().unwrap());
         let buffer = match file {
             None => Buffer::builder().scratch("scratch").build(),
             Some(name) => {
@@ -65,16 +86,26 @@ impl Fixture {
     }
 
     fn save(&mut self) {
-        self.stage
-            .act::<Editor, _>(|editor, ctx| save_buffer(editor, &ClapParams::default(), ctx))
-            .unwrap();
+        self.save_with(ClapParams::default());
+    }
+
+    fn save_then_close(&mut self) {
+        self.save_with(ClapParams::parse(&["--then".into(), CLOSE_WINDOW.into()]).unwrap());
+    }
+
+    fn save_with(&mut self, args: ClapParams<SaveBufferArgs>) {
+        self.stage.act::<Editor, _>(|editor, ctx| save_buffer(editor, &args, ctx)).unwrap();
         for args in self.sink.take_actions_of::<SaveAs>() {
             self.stage.handle(|ctx| save_as(&mut CoreActionsPlugin, &args, ctx)).unwrap();
         }
     }
 
     fn save_as(&mut self, name: Option<&str>) -> anyhow::Result<()> {
-        let args = ClapParams::new(SaveAsArgs { path: name.map(PathBuf::from), buffer_id: None });
+        let args = ClapParams::new(SaveAsArgs {
+            path: name.map(PathBuf::from),
+            buffer_id: None,
+            then: None,
+        });
         self.stage.handle(|ctx| save_as(&mut CoreActionsPlugin, &args, ctx))
     }
 
@@ -144,8 +175,7 @@ fn saving_scratch_names_the_same_buffer_and_later_saves_use_the_file() {
     assert_eq!(buffer.read().language().unwrap().config.name(), "rust");
     assert_eq!(fs::read_to_string(&path).unwrap(), "fn main() {}");
     f.stage.type_text("!");
-    let args = ClapParams::<SaveBufferArgs>::parse(&["--sync".into()]).unwrap();
-    f.stage.act::<Editor, _>(|editor, ctx| save_buffer(editor, &args, ctx)).unwrap();
+    joined(|| f.save());
     assert_eq!(f.sink.take_events::<BufferSaved>(), [SavedFile::of(&buffer.read()).unwrap()]);
     assert_eq!(fs::read_to_string(path).unwrap(), "fn main() {}!");
     assert_eq!(buffer.read().source_generation(), 1);
@@ -168,7 +198,7 @@ fn save_as_uses_the_destination_editorconfig_for_this_write_and_later_edits() {
     assert_eq!(buffer.read().indentation(&EditorConfig::default()).style(), IndentStyle::Tabs);
     assert_eq!(buffer.read().line_ending(), LineEnding::Crlf);
     f.stage.type_text("!");
-    f.save_as(Some("note.txt")).unwrap();
+    joined(|| f.save_as(Some("note.txt"))).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"caf\xe9!");
     let reopened = Buffer::builder().from_file(path).build().unwrap();
     assert_eq!(reopened.rope().to_string(), "café!");
@@ -191,7 +221,7 @@ fn a_copy_of_configured_utf16_reopens_without_the_original_editorconfig() {
         let reopened = Buffer::builder().from_file(copy.clone()).build().unwrap();
         assert_eq!(reopened.rope().to_string(), "hello");
         f.stage.type_text("!");
-        f.save_as(Some("copy.txt")).unwrap();
+        joined(|| f.save_as(Some("copy.txt"))).unwrap();
         let reopened = Buffer::builder().from_file(copy).build().unwrap();
         assert_eq!(reopened.rope().to_string(), "hello!");
     }
@@ -216,7 +246,7 @@ fn an_unrepresentable_destination_leaves_the_original_encoding_and_path_intact()
     assert!(f.save_as(Some("other.txt")).is_err());
     assert!(!f.root.join("other.txt").exists());
     assert!(f.buffer().read().is_modified());
-    f.save_as(Some("original")).unwrap();
+    joined(|| f.save_as(Some("original"))).unwrap();
     assert_eq!(fs::read_to_string(f.root.join("original")).unwrap(), "界original");
 }
 
@@ -357,18 +387,18 @@ fn naming_a_new_file_never_clobbers_a_file_created_after_preparation() {
         SaveTarget::prepare(ctx.buffers(), f.stage.buffer().id(), path.clone()).unwrap()
     });
     fs::write(&path, "someone else").unwrap();
-    let err = f.stage.handle_windowless(|ctx| target.save(ctx)).unwrap_err();
+    let err = f.stage.handle_windowless(|ctx| target.save(None, ctx)).unwrap_err();
     assert!(matches!(err, save::SaveBufferError::ModifiedExternally { .. }));
     assert!(f.buffer().read().source().path().is_none());
     assert_eq!(fs::read_to_string(&path).unwrap(), "someone else");
 }
 
 #[test]
-fn confirming_the_current_path_finishes_before_the_prompt_closes() {
+fn confirming_the_current_path_saves_it_as_a_save_does() {
     let mut f = Fixture::new(Some("old"));
     f.stage.type_text("edit");
     f.save_as(None).unwrap();
-    f.confirm();
+    joined(|| f.confirm());
     assert!(f.stage.window().focused_widget().typed::<Editor>().is_some());
     assert_eq!(fs::read_to_string(f.root.join("old")).unwrap(), "editoriginal");
     assert_eq!(f.sink.take_events::<BufferSaved>(), [SavedFile::of(&f.buffer().read()).unwrap()]);
@@ -383,8 +413,10 @@ fn the_current_path_keeps_normal_external_change_protection() {
     let path = f.root.join("old");
     fs::write(&path, "outside changes").unwrap();
     f.save_as(None).unwrap();
-    f.confirm();
-    f.assert_error("modified by an external process");
+    joined(|| f.confirm());
+    let errors = f.sink.take_events::<UserNotification>();
+    assert!(errors[0].message.contains("modified by an external process"), "{errors:?}");
+    assert!(f.sink.take_events::<BufferSaved>().is_empty());
     assert_eq!(fs::read_to_string(path).unwrap(), "outside changes");
     assert!(f.buffer().read().is_modified());
 }
@@ -407,8 +439,8 @@ fn aliases_of_the_original_cannot_silently_change_it() {
 fn an_explicit_save_as_path_returns_write_errors_to_the_caller() {
     let mut f = Fixture::new(Some("original"));
     f.stage.type_text("edit");
-    fs::write(f.root.join("original"), "external change").unwrap();
-    let error = f.save_as(Some("original")).unwrap_err();
+    fs::create_dir(f.root.join("directory")).unwrap();
+    let error = f.save_as(Some("directory")).unwrap_err();
     assert!(error.is::<save::SaveBufferError>());
     assert!(f.buffer().read().is_modified());
     assert!(f.sink.take_events::<BufferSaved>().is_empty());
@@ -498,4 +530,101 @@ fn invalid_destinations_leave_the_prompt_editable() {
     });
     assert!(!f.root.join("missing").exists());
     assert!(f.buffer().read().source().path().is_none());
+}
+
+#[test]
+fn save_then_runs_its_action_only_after_a_successful_write() {
+    let mut f = Fixture::new(Some("file"));
+    let path = f.root.join("file");
+    f.stage.type_text("a");
+    joined(|| f.save_then_close());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "aoriginal");
+    assert_eq!(f.sink.take_events::<BufferSaved>().len(), 1);
+    assert_eq!(f.sink.take_actions_of::<CloseWindow>().len(), 1);
+
+    f.stage.type_text("b");
+    fs::write(&path, "outside changes").unwrap();
+    joined(|| f.save_then_close());
+    assert_eq!(f.sink.take_events::<UserNotification>().len(), 1);
+    assert!(f.sink.take_actions_of::<CloseWindow>().is_empty());
+    assert!(f.buffer().read().is_modified());
+}
+
+#[test]
+fn a_mistyped_continuation_fails_before_saving() {
+    let mut f = Fixture::new(Some("file"));
+    f.stage.type_text("a");
+    let args = ClapParams::parse(&["--then".into(), "no_such.action".into()]).unwrap();
+    let result = joined(|| f.stage.act::<Editor, _>(|editor, ctx| save_buffer(editor, &args, ctx)));
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(f.root.join("file")).unwrap(), "original");
+    assert!(f.buffer().read().is_modified());
+}
+
+#[test]
+fn saving_scratch_then_runs_its_action_once_save_as_writes() {
+    let mut f = Fixture::new(None);
+    f.stage.type_text("text");
+    f.save_then_close();
+    f.paste("new.txt");
+    assert!(f.sink.take_actions_of::<CloseWindow>().is_empty());
+    fs::create_dir(f.root.join("new.txt")).unwrap();
+    f.confirm();
+    assert!(f.sink.take_actions_of::<CloseWindow>().is_empty(), "the write failed");
+    f.paste(".copy");
+    f.confirm();
+    f.saved_as(None, f.root.join("new.txt.copy"));
+    assert_eq!(f.sink.take_actions_of::<CloseWindow>().len(), 1);
+}
+
+#[test]
+fn save_as_cleans_up_by_the_destination_rules_and_keeps_them() {
+    let mut f = Fixture::new(None);
+    fs::write(
+        f.root.join(".editorconfig"),
+        "root = true\n[*.txt]\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n",
+    )
+    .unwrap();
+    f.stage.type_text("a  ");
+    f.save_as(Some("note.txt")).unwrap();
+    let note = f.root.join("note.txt");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "a\n");
+    assert!(!f.buffer().read().is_modified());
+
+    f.stage.type_text(" b ");
+    joined(|| f.save());
+    let saved = fs::read_to_string(&note).unwrap();
+    assert_eq!(saved, f.buffer().read().rope().to_string());
+    assert!(saved.lines().all(|line| !line.ends_with(' ')), "{saved:?}");
+    assert!(saved.ends_with('\n'));
+
+    f.stage.type_text("c  ");
+    f.save_as(Some("notes.md")).unwrap();
+    let markdown = fs::read_to_string(f.root.join("notes.md")).unwrap();
+    assert!(markdown.contains("c  "), "{markdown:?}");
+}
+
+#[test]
+fn save_all_cleans_up_and_saves_every_modified_file() {
+    let mut editor = EditorConfig::default();
+    editor.format.trim_trailing_whitespace = true;
+    let mut f = Fixture::with_editor(Some("shown"), editor);
+    f.stage.type_text("a ");
+    let other = f.root.join("other");
+    fs::write(&other, "b \n").unwrap();
+    let mut buffer = Buffer::builder().from_file(other.clone()).build().unwrap();
+    let insert = Transaction::change(buffer.rope(), [(0, 0, Some("x".into()))].into_iter());
+    let epoch = buffer.history().mutation_epoch();
+    buffer.apply(insert.changes(), epoch, &LanguageRegistry::default()).unwrap();
+    let _other = f.stage.env().buffers().insert(buffer);
+    let clean = f.root.join("clean");
+    fs::write(&clean, "c \n").unwrap();
+    let _clean =
+        f.stage.env().buffers().insert(Buffer::builder().from_file(clean.clone()).build().unwrap());
+
+    joined(|| f.stage.handle(|ctx| save_all(&mut CoreActionsPlugin, &(), ctx))).unwrap();
+    assert_eq!(fs::read_to_string(f.root.join("shown")).unwrap(), "a original");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "xb\n");
+    assert_eq!(fs::read_to_string(&clean).unwrap(), "c \n", "an unmodified file is left alone");
+    assert_eq!(f.sink.take_events::<BufferSaved>().len(), 2);
 }

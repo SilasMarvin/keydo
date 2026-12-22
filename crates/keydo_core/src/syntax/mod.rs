@@ -53,6 +53,18 @@ pub struct EditorConfigOverride {
     pub text_width: Option<u16>,
     /// Override `EditorConfig::soft_wrap`.
     pub soft_wrap: Option<SoftWrapConfigOverride>,
+    /// Override `EditorConfig::format`, under what `.editorconfig` says.
+    pub format: FormatConfigOverride,
+}
+
+/// Optional overrides for [`crate::config::FormatConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FormatConfigOverride {
+    /// Override `FormatConfig::trim_trailing_whitespace`.
+    pub trim_trailing_whitespace: Option<bool>,
+    /// Override `FormatConfig::insert_final_newline`.
+    pub insert_final_newline: Option<bool>,
 }
 
 /// Optional overrides for [`crate::config::SoftWrapConfig`].

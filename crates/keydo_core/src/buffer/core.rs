@@ -27,9 +27,12 @@ use super::disk::OnDisk;
 use super::disk::QueuedSave;
 use super::disk::Reload;
 use super::events::BufferEdit;
+use super::save::cleanup;
 use crate::config::EditorConfig;
+use crate::config::FormatConfig;
 use crate::diff;
 use crate::editorconfig::EditorConfigProperties;
+use crate::editorconfig::WhitespaceProperties;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::history::History;
@@ -128,6 +131,8 @@ pub struct Buffer {
     pub(crate) has_bom: bool,
     pub(crate) language: Option<LanguageState>,
     pub(crate) indent: IndentSources,
+    /// What `.editorconfig` said a save does to whitespace when the file was last read or moved.
+    editorconfig_whitespace: WhitespaceProperties,
     pub(crate) tags: HashSet<&'static str>,
     pub(crate) history: History,
     /// Positions and ranges that track the text. Spliced in the same borrow as `rope`.
@@ -355,6 +360,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             has_bom,
             language,
             indent,
+            editorconfig_whitespace: editorconfig.whitespace,
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
@@ -395,6 +401,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             has_bom: false,
             language,
             indent,
+            editorconfig_whitespace: WhitespaceProperties::default(),
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
@@ -450,6 +457,13 @@ impl Buffer {
     pub fn indentation(&self, editor: &EditorConfig) -> Indentation {
         let language = self.language.as_ref().map(|state| state.config.indent).unwrap_or_default();
         self.indent.resolve(language, editor.indentation)
+    }
+
+    /// What a save does to the text before writing it: what `.editorconfig` says, then its
+    /// language's `editor.format`, then `editor`'s.
+    pub fn format_config(&self, editor: &EditorConfig) -> FormatConfig {
+        let language = self.language.as_ref().map(|state| &*state.config);
+        cleanup::resolve(self.editorconfig_whitespace, language, &editor.format)
     }
 
     /// Makes `style` the buffer's indent style over every other source, across reloads, until
@@ -517,6 +531,7 @@ impl Buffer {
         }
         self.source = BufferSource::File { path, load };
         self.indent.take_editorconfig(editorconfig);
+        self.editorconfig_whitespace = editorconfig.whitespace;
         if let Some(line_ending) = editorconfig.line_ending {
             self.line_ending = line_ending;
         }
@@ -563,6 +578,7 @@ impl Buffer {
             has_bom: false,
             language,
             indent,
+            editorconfig_whitespace: WhitespaceProperties::default(),
             tags: HashSet::new(),
             history: History::default(),
             extensions: Extensions::new(),
@@ -781,6 +797,7 @@ impl Buffer {
         }
         self.line_ending = detect_line_ending(&self.rope, &editorconfig);
         self.indent.detect(&self.rope, &editorconfig);
+        self.editorconfig_whitespace = editorconfig.whitespace;
         self.exists = exists;
         self.saved_stamp = stamp;
         self.encoding = encoding;
@@ -812,6 +829,16 @@ fn resolve_language(
 ) -> Option<LanguageState> {
     let language = detect_language(loader, rope, path)?;
     language_state(loader, rope, language)
+}
+
+/// The config of the language a buffer holding `rope` would take at `path`.
+pub(crate) fn language_config_at(
+    loader: &LanguageRegistry,
+    rope: &Rope,
+    path: &Path,
+) -> Option<Arc<LanguageConfig>> {
+    let language = detect_language(loader, rope, Some(path))?;
+    Some(Arc::clone(loader.language(language).config()))
 }
 
 fn detect_language(

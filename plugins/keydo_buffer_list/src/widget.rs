@@ -7,6 +7,7 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferLifetime;
+use keydo_core::buffer::save;
 use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::buffer::store::RemoveBufferError;
 use keydo_core::command::CommandExt;
@@ -19,7 +20,6 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
-use keydo_core::tui::widget::document::save;
 use keydo_core_actions::SaveAs;
 use keydo_core_actions::SaveAsArgs;
 use keydo_core_actions::ShowBuffer;
@@ -146,7 +146,7 @@ pub fn save_selected(
     if buffer.read().source().path().is_none() {
         ctx.dispatch_action_here::<SaveAs>(SaveAsArgs::for_buffer(item.buffer_id));
     } else {
-        save::save_buffer(buffer, ctx.dispatch().clone());
+        save::request_save(&buffer, None, ctx);
     }
     Ok(WidgetActionOutcome::done())
 }
