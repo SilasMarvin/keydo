@@ -110,13 +110,9 @@ pub enum ActionRegistryError {
         action: ActionId,
     },
 
-    #[snafu(display("Failed to parse action params: {source}"))]
+    #[snafu(transparent)]
     #[non_exhaustive]
-    ParseParams {
-        #[snafu(implicit)]
-        location: Location,
-        source: ActionParamsError,
-    },
+    ParseParams { source: ActionParamsError },
 
     #[snafu(display("Failed to build action search index: {source}"))]
     #[non_exhaustive]
@@ -504,7 +500,7 @@ impl ActionRegistry {
             return MissingRegistrationSnafu { action: action_id }.fail();
         };
 
-        let params = (registered.parse_params)(argv).context(ParseParamsSnafu)?;
+        let params = (registered.parse_params)(argv)?;
         Ok(Some(ActionInvocation::new(action_id, params, registered.dispatch)))
     }
 

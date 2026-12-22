@@ -107,6 +107,7 @@ mod tests {
 
     use super::*;
     use crate::action::ActionId;
+    use crate::action::ActionParams;
     use crate::action::ClapParams;
     use crate::action::PluginTarget;
     use crate::action::registry::ActionRegistryBuilder;
@@ -155,6 +156,14 @@ mod tests {
         let mut builder = ActionRegistryBuilder::new();
         builder.register_plugin_action::<Go>().expect("registers");
         builder.finish().expect("finishes")
+    }
+
+    #[test]
+    fn a_malformed_command_reports_the_parser_error_without_dropping_arguments() {
+        let request = ActionRequest::command_line("test.request.go --invalid 7");
+        let args = ["--invalid".to_owned(), "7".to_owned()];
+        let error = ClapParams::<GoArgs>::parse(&args).unwrap_err();
+        assert_eq!(request.resolve(&registry()).unwrap_err().to_string(), error.to_string());
     }
 
     #[test]
