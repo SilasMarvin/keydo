@@ -4,6 +4,8 @@ use super::*;
 use crate::indent::IndentWidth;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
+use crate::indent::skip_without_grammar;
+use crate::syntax::LanguageRegistry;
 
 fn bundled(name: &str) -> LanguageConfig {
     LanguageConfig::bundled().into_iter().find(|language| language.name == name).expect(name)
@@ -106,5 +108,27 @@ fn the_bundled_languages_say_how_they_indent() {
     };
     for (name, width) in [("rust", 4), ("python", 4), ("markdown", 2), ("lean", 2)] {
         assert_eq!(bundled(name).indent.over(editor), spaces(width), "{name}");
+    }
+}
+
+#[test]
+fn every_bundled_indent_query_compiles_against_its_grammar() {
+    let languages =
+        LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages");
+    let (mut failures, mut unbuilt) = (Vec::new(), Vec::new());
+    for language in LanguageConfig::bundled() {
+        if language.queries.indents.as_str().trim().is_empty() {
+            continue;
+        }
+        let id = languages.language_for_name(language.name.as_str()).expect("a bundled language");
+        match languages.language(id).check_syntax() {
+            Ok(true) => {}
+            Ok(false) => unbuilt.push(language.name),
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    assert!(failures.is_empty(), "{} failed:\n{}", failures.len(), failures.join("\n"));
+    if !unbuilt.is_empty() {
+        skip_without_grammar(&unbuilt.join(", "));
     }
 }

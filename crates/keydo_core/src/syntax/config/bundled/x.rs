@@ -6,6 +6,7 @@ use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::query;
 use crate::syntax::config::bundled::spaces;
+use crate::syntax::config::bundled::strings;
 use crate::syntax::config::bundled::xml_grammar;
 
 pub(super) fn languages() -> Vec<LanguageConfig> {
@@ -115,6 +116,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "xml"),
                 injections: query!(injections: "xml"),
+                indents: query!(indents: "xml"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -129,6 +131,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["xtc", "xpc", "xoa"]),
             queries: Queries { highlights: query!(highlights: "xtc"), ..Queries::default() },
+            comment_tokens: strings(&[";"]),
             ..blank()
         },
         LanguageConfig {

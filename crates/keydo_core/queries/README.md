@@ -7,3 +7,6 @@ reads are here. The languages named by the injections of `llvm-mir-yaml/` and `x
 `; inherits:` lines do nothing in Keydo. Which files make up a language's query, and in what order,
 is written in [the language's definition](../src/syntax/config/bundled.rs). Directories starting
 with `_`, and `ecma`, are parts for other languages rather than languages themselves.
+
+`quarto/` and `rmarkdown/` indent queries only inherit Markdown's, which Helix does not have, so
+those languages have no indent query.

@@ -31,6 +31,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(8),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -50,6 +51,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["haskell-language-server"]),
             ..blank()
         },
@@ -68,6 +70,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["haskell-language-server"]),
             ..blank()
         },
@@ -84,6 +87,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["--"]),
             ..blank()
         },
         LanguageConfig {
@@ -102,6 +106,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//", "///"]),
             ..blank()
         },
         LanguageConfig {
@@ -113,9 +118,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "hcl"),
                 injections: query!(injections: "hcl"),
+                indents: query!(indents: "hcl"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["terraform-ls"]),
             ..blank()
         },
@@ -167,6 +174,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "gotmpl", "helm"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["helm_ls"]),
             ..blank()
         },
@@ -181,8 +189,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 &[],
                 &["**/src/*/resources/**/*.conf", "*scalafmt*.conf", "*scalafix*.conf"],
             ),
-            queries: Queries { highlights: query!(highlights: "hocon"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "hocon"),
+                indents: query!(indents: "hocon"),
+                ..Queries::default()
+            },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -196,6 +209,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("hoon".into()),
             queries: Queries { highlights: query!(highlights: "hoon"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["::"]),
             ..blank()
         },
         LanguageConfig {
@@ -207,6 +221,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: files(&[], &["hosts"]),
             queries: Queries { highlights: query!(highlights: "hosts"), ..Queries::default() },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -220,6 +235,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "html"),
                 injections: query!(injections: "html"),
+                indents: query!(indents: "html"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -254,9 +270,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "hurl"),
                 injections: query!(injections: "hurl"),
+                indents: query!(indents: "hurl"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -268,6 +286,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(1),
+            comment_tokens: strings(&[";"]),
             language_servers: strings(&["hyuga"]),
             ..blank()
         },
@@ -282,8 +301,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "hyprlang"),
                 injections: query!(injections: "hyprlang"),
+                indents: query!(indents: "hyprlang"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["hyprls"]),
             ..blank()
         },

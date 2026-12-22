@@ -27,7 +27,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ocaml"),
                 injections: query!(injections: "ocaml"),
                 locals: query!(locals: "ocaml"),
-                ..Queries::default()
+                indents: query!(indents: "ocaml"),
             },
             indent: spaces(2),
             language_servers: strings(&["ocamllsp"]),
@@ -50,6 +50,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["(**)"]),
             language_servers: strings(&["ocamllsp"]),
             ..blank()
         },
@@ -64,9 +65,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "odin"),
                 injections: query!(injections: "odin"),
+                indents: query!(indents: "odin"),
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["ols"]),
             ..blank()
         },
@@ -82,9 +85,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "ohm"),
                 injections: query!(injections: "ohm"),
+                indents: query!(indents: "ohm"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -99,8 +104,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "opencl"),
                 injections: query!(injections: "c", "opencl"),
+                indents: query!(indents: "c", "opencl"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["clangd"]),
             ..blank()
         },
@@ -120,6 +127,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["openscad-lsp"]),
             ..blank()
         },
