@@ -20,8 +20,6 @@ impl Default for WhitespaceRender {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum WhitespaceRenderValue {
     None,
-    // TODO
-    // Selection,
     All,
 }
 

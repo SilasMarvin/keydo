@@ -13,7 +13,7 @@
 //!   active when the key resolved; a mode change caused by an earlier outcome in the same batch
 //!   does not re-interpret later replays. The same staleness window applies to digit
 //!   classification: a digit swallowed as a count just before a queued mode change lands is
-//!   discarded by the reset, not replayed (see the stale-mode item in TODO.md).
+//!   discarded by the reset.
 //! - In modes that opt in ([`ModeId::counts`]), plain digit keys typed before a sequence accumulate
 //!   a count prefix (`3w`); `1-9` start a count and `0` only continues one, so `0` stays bindable.
 //!   The count is handed to the first binding that fires and dies when its sequence resolves to raw

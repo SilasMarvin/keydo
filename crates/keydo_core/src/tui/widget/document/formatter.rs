@@ -269,18 +269,13 @@ pub struct DocumentFormatter<'t> {
 }
 
 impl<'t> DocumentFormatter<'t> {
-    /// Creates a new formatter at the last block before `char_idx`.
-    /// A block is a chunk which always ends with a linebreak.
-    /// This is usually just a normal line break.
-    /// However very long lines are always wrapped at constant intervals that can be cheaply
-    /// calculated to avoid pathological behaviour.
+    /// Starts at the beginning of the document line containing `char_idx`.
     pub fn new_at_prev_checkpoint(
         text: RopeSlice<'t>,
         text_fmt: &'t TextFormat,
         annotations: &'t TextAnnotations,
         char_idx: usize,
     ) -> Self {
-        // TODO divide long lines into blocks to avoid bad performance for long lines
         let block_line_idx = text.char_to_line(char_idx.min(text.len_chars()));
         let block_char_idx = text.line_to_char(block_line_idx);
         annotations.reset_pos(block_char_idx);

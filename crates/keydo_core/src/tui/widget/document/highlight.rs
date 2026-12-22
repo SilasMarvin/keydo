@@ -103,8 +103,7 @@ pub fn highlight_lines(
     let mut run = String::new();
     let mut run_style = base;
 
-    // Walk ropey's line index instead of scanning for '\n'. Ropey also breaks on
-    // CRLF/CR/VT/FF/NEL/LS/PS, and callers index what we return by document line.
+    // Use the rope’s line index so CR, CRLF and LF match the document’s line numbers.
     for line_idx in start_line..end_line {
         let line_start = text.line_to_char(line_idx);
         let content_end = line_ending::line_end_char_index(&text, line_idx);

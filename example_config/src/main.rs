@@ -71,15 +71,11 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn build_editor() -> Result<Keydo, Error> {
-    //////////////////////////////////////////////////////////
     // Global Config
-    //////////////////////////////////////////////////////////
     let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
 
-    //////////////////////////////////////////////////////////
     // Editor + Plugins
-    //////////////////////////////////////////////////////////
     let line_numbers = LineNumberPlugin::new(LineNumberConfig::Hybrid {
         relative: RelativeConfig {
             // Relative numbers everywhere except while inserting.
@@ -117,16 +113,8 @@ fn build_editor() -> Result<Keydo, Error> {
         // StatusLine. The basic version is the shipped default:
         // `.add_plugin(StatusLinePlugin::default().right(keydo_git::branch()))?`
         .add_plugin(fancy_status_line())?
-        // Set a fun splash screen -- see it by running: `kdc` with no file to open
-        //
-        // TODO: Create a configure splash helper that:
-        // 1. Builds the spash factory with the appropriate actions shown
-        // 2. Sets the appropriate keybindings
         .set_splash_factory(build_splash_factory);
 
-    //////////////////////////////////////////////////////////
-    // Keymaps
-    //////////////////////////////////////////////////////////
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
     // Splash
@@ -145,9 +133,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .keys("e");
     layer.bind::<Splash>().action::<keydo_core_actions::CloseWindow>().keys("q");
 
-    //////////////////////////////////////////////////////////
-    // Save
-    //////////////////////////////////////////////////////////
+    // Leave insert mode and save with j k.
     layer
         .bind::<EditorInsert>()
         .func(|ctx| {
@@ -157,14 +143,10 @@ fn build_editor() -> Result<Keydo, Error> {
         })
         .keys("j k");
 
-    //////////////////////////////////////////////////////////
     // Close
-    //////////////////////////////////////////////////////////
     layer.bind::<EditorNormal>().action::<keydo_core_actions::CloseWindow>().keys("Ctrl+q");
 
-    //////////////////////////////////////////////////////////
     // Keymaps: Editor UI
-    //////////////////////////////////////////////////////////
     layer
         .bind::<EditorNormal>()
         .func(|ctx| {
@@ -199,9 +181,7 @@ fn build_editor() -> Result<Keydo, Error> {
         })
         .keys("Leader p");
 
-    //////////////////////////////////////////////////////////
     // Keymaps: Git
-    //////////////////////////////////////////////////////////
     layer
         .bind::<EditorNormal>()
         .action_with::<OpenChangedFiles>(BaseArgs { base: "branch:main".to_string() })
@@ -211,9 +191,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .action_with::<OpenHunks>(BaseArgs { base: "branch:main".to_string() })
         .keys("Leader g m h");
 
-    //////////////////////////////////////////////////////////
     // Keymaps: Lean
-    //////////////////////////////////////////////////////////
     layer.bind::<EditorNormal>().action::<keydo_lean::goal::ToggleGoals>().keys("Leader l g");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
@@ -251,9 +229,7 @@ impl SavedToastPlugin {
     }
 }
 
-//////////////////////////////////////////////////////////
-// Status line: my fancy powerline build
-//////////////////////////////////////////////////////////
+// Status line with Powerline separators
 
 const SEP_RIGHT: &str = "";
 const SEP_LEFT: &str = "";
