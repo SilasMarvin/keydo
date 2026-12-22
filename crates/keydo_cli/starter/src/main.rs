@@ -15,6 +15,7 @@ use keydo_core::keymap::LayerId;
 use keydo_core_actions::CloseWindow;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::NewScratchBuffer;
+use keydo_core_actions::SaveAs;
 use keydo_core_actions::SaveBuffer;
 use keydo_file_search::FileSearchPlugin;
 use keydo_file_search::OpenFileSearch;
@@ -80,6 +81,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<OpenBufferList>().keys("Leader b");
     layer.bind::<EditorNormal>().action::<OpenThemePicker>().keys("Leader t");
     layer.bind::<EditorNormal>().action::<SaveBuffer>().keys("Ctrl+s");
+    layer.bind::<EditorNormal>().action::<SaveAs>().keys("Leader w");
     layer.bind::<EditorNormal>().action::<CloseWindow>().keys("Ctrl+q");
 
     builder.build()

@@ -39,6 +39,20 @@ ACLs or extended attributes from the original. For hard links, the writer keeps
 a backup and writes in place so all names still refer to the same file. If
 rollback fails, the error includes the path to the backup.
 
+[`SaveAs`](../plugins/keydo_core_actions/src/save.rs) prompts for a path or accepts
+one as an argument. Relative paths start in the file's directory, or the working
+directory for a scratch buffer. Choosing the current path runs a normal save.
+Keydo refuses a different destination held by an open buffer or shared by multiple
+hard links. For other existing files, confirmation applies to the file inspected
+when the prompt appeared.
+
+[`SaveTarget`](../crates/keydo_core/src/tui/widget/document/save/target.rs) stages
+the snapshot on a worker. A plugin event handler rechecks the destination on the
+editor loop before publishing the file and changing the shared buffer's path.
+The buffer keeps its ID and undo history. `BufferRetargeted` reports the previous
+path as `None` on a scratch buffer's first save. A save queued behind Save As
+follows the new path and cancels if the path change fails.
+
 The writer sends `BufferSaved` on success and `UserNotification` on failure.
 Closing a window neither requests a save nor waits for pending writes. A client
 that exits before a write finishes can miss its notification.

@@ -59,7 +59,8 @@ A `[+]` marks unsaved changes.
 | Normal | `h` `j` `k` `l` | Move left, down, up or right |
 | Normal | `i` | Enter insert mode |
 | Insert | `Esc` | Return to normal mode |
-| Normal | `Ctrl+s` | Save the current file |
+| Normal | `Ctrl+s` | Save the current buffer or name a scratch buffer |
+| Normal | `Space w` | Save As |
 | Normal | `Ctrl+q` | Close this window |
 | Normal | `/` | Search the buffer and press `Enter` to select a match |
 | Normal | `n` `N` | Jump to the next or previous match |
@@ -69,6 +70,10 @@ A `[+]` marks unsaved changes.
 | Normal | `Space b` | Switch buffers |
 | Normal | `Space f` | Find a file |
 | Normal | `Space /` | Search project contents |
+
+Save As changes the path in every pane showing the buffer and leaves the original
+file on disk. Use `Tab` to complete a path, `Enter` to save or `Esc` to cancel.
+Press `Enter` again to confirm an overwrite.
 
 The command palette, buffer list, file finder and project search open in floating
 panes and require Bash and [tmux, Zellij or Rex](/docs/guides/multiplexers.md).

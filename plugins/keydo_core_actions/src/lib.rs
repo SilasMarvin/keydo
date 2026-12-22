@@ -18,6 +18,8 @@ pub use redo::Redo;
 pub use refresh::RefreshAll;
 pub use refresh::RefreshBuffer;
 pub use save::SaveAll;
+pub use save::SaveAs;
+pub use save::SaveAsArgs;
 pub use save::SaveBuffer;
 pub use undo::Undo;
 pub use windows::CloseWindow;
@@ -40,7 +42,8 @@ impl CoreActionsPlugin {
 impl Plugin for CoreActionsPlugin {
     type Requires = ();
 
-    fn setup(&mut self, _registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+        save::setup(registrar);
         Ok(())
     }
 }

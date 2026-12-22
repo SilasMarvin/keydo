@@ -20,6 +20,8 @@ use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::tui::widget::document::save;
+use keydo_core_actions::SaveAs;
+use keydo_core_actions::SaveAsArgs;
 use keydo_core_actions::ShowBuffer;
 use keydo_core_actions::ShowBufferArgs;
 use keydo_picker::NucleoMatcher;
@@ -141,11 +143,11 @@ pub fn save_selected(
     let Some(buffer) = ctx.buffers().get(item.buffer_id) else {
         return Ok(WidgetActionOutcome::done());
     };
-    if buffer.read().source().path().is_none() {
-        notify_error(ctx.dispatch(), format!("{} has no file to save to", item.name));
-        return Ok(WidgetActionOutcome::done());
+    if buffer.read().save_path().is_none() {
+        ctx.dispatch_action_here::<SaveAs>(SaveAsArgs::for_buffer(item.buffer_id));
+    } else {
+        save::save_buffer(buffer, ctx.dispatch().clone());
     }
-    save::save_buffer(buffer, ctx.dispatch().clone());
     Ok(WidgetActionOutcome::done())
 }
 
