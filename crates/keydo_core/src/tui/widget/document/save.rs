@@ -14,20 +14,46 @@ use snafu::ResultExt;
 use snafu::Snafu;
 use tempfile::NamedTempFile;
 
-use crate::buffer::core::BufferSource;
+use crate::buffer::core::Buffer;
 use crate::buffer::disk::Basis;
 use crate::buffer::disk::FileStamp;
+use crate::buffer::disk::destination;
 use crate::buffer::events::BufferSaved;
 use crate::buffer::shared::SharedBuffer;
 use crate::dispatch::DispatchBus;
+use crate::history::RevisionId;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
 
 mod encode;
+mod target;
+
+pub use target::SaveTarget;
+pub use target::StagedSave;
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum SaveBufferError {
+    #[snafu(display("The buffer no longer holds the original document"))]
+    #[non_exhaustive]
+    SourceChanged,
+
+    #[snafu(display("A save or disk check is in progress. Try Save As again."))]
+    #[non_exhaustive]
+    Busy,
+
+    #[snafu(display("Cannot save a partial file"))]
+    #[non_exhaustive]
+    PartialFile,
+
+    #[snafu(display("Already open in Keydo: {path:?}"))]
+    #[non_exhaustive]
+    AlreadyOpen { path: PathBuf },
+
+    #[snafu(display("Save As would overwrite multiple hard links: {path:?}"))]
+    #[non_exhaustive]
+    MultipleLinks { path: PathBuf },
+
     #[snafu(display("File modified by an external process: {path:?}"))]
     #[non_exhaustive]
     ModifiedExternally { path: PathBuf },
@@ -49,36 +75,58 @@ pub enum SaveBufferError {
     RestoreBackup { path: PathBuf, backup: PathBuf, source: io::Error },
 }
 
+struct Snapshot {
+    text: Rope,
+    revision: RevisionId,
+    encoding: &'static encoding::Encoding,
+    has_bom: bool,
+    ticket: u64,
+}
+
+impl Snapshot {
+    fn take(buffer: &mut Buffer) -> Self {
+        Self {
+            text: buffer.rope.clone(),
+            revision: buffer.history.seal_current(),
+            encoding: buffer.encoding,
+            has_bom: buffer.has_bom,
+            ticket: buffer.take_save_ticket(),
+        }
+    }
+}
+
+fn saved(buffer: &mut Buffer, stamp: Option<FileStamp>, revision: RevisionId) {
+    buffer.exists = true;
+    buffer.saved_stamp = stamp;
+    buffer.history.mark_saved(revision);
+}
+
+fn failed(dispatch: &DispatchBus, err: SaveBufferError) {
+    tracing::error!("Save failed: {err:#}");
+    dispatch.dispatch_event::<UserNotification>(Notification::error(format!("Save failed: {err}")));
+}
+
 /// Queue a file snapshot for writing. A newer write can supersede a queued snapshot.
 /// The writer sends [`BufferSaved`] on success and [`UserNotification`] on failure.
 pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
     // Snapshot text now. Read the disk stamp only after the preceding save completes.
-    let (saving, ticket, buffer_id, path, text, revision, encoding, has_bom) = {
+    let (saving, buffer_id, path, snapshot) = {
         let mut guard = buffer.write();
-        let BufferSource::File { path, .. } = &guard.source else {
+        let Some(path) = guard.save_path() else {
             tracing::warn!("Skipping save for non-file buffer {}", guard.id);
             return;
         };
-        if !guard.holds_whole_file() {
+        if guard.source.path().is_some() && !guard.holds_whole_file() {
             let message = format!("Save refused: {} holds only part of the file", path.display());
             drop(guard);
             dispatch.dispatch_event::<UserNotification>(Notification::error(message));
             return;
         }
-        let path = path.clone();
-        (
-            guard.saving(),
-            guard.take_save_ticket(),
-            guard.id,
-            path,
-            guard.rope.clone(),
-            guard.history.seal_current(),
-            guard.encoding,
-            guard.has_bom,
-        )
+        (guard.saving(), guard.id, path, Snapshot::take(&mut guard))
     };
     tokio::task::spawn_blocking(move || {
-        let mut newest_written = saving.lock();
+        let mut newest_written = saving.blocking_lock();
+        let Snapshot { ticket, text, encoding, has_bom, revision } = snapshot;
         if *newest_written > ticket {
             return;
         }
@@ -95,52 +143,23 @@ pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
                 if guard.source.path() != Some(path.as_path()) {
                     return;
                 }
-                guard.exists = true;
-                guard.saved_stamp = stamp;
-                guard.history.mark_saved(revision);
+                saved(&mut guard, stamp, revision);
                 drop(guard);
                 dispatch.dispatch_event::<BufferSaved>(buffer_id);
             }
-            Err(err) => {
-                tracing::error!("Failed to save buffer {buffer_id}: {err:#}");
-                let message = format!("Save failed: {err}");
-                dispatch.dispatch_event::<UserNotification>(Notification::error(message));
-            }
+            Err(err) => failed(&dispatch, err),
         }
     });
 }
 
-fn destination(path: &Path) -> io::Result<PathBuf> {
-    match fs::canonicalize(path) {
-        Ok(target) => Ok(target),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            // A dangling symlink to a new file should stay a symlink.
-            match fs::read_link(path) {
-                Ok(target) => Ok(path.parent().unwrap_or(Path::new(".")).join(target)),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(path.to_path_buf()),
-                Err(err) => Err(err),
-            }
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn inspect(path: &Path, basis: &Basis) -> Result<Option<Metadata>, SaveBufferError> {
+fn inspect(path: &Path) -> Result<Option<Metadata>, SaveBufferError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            if basis.existed && basis.saved.is_some() {
-                return ModifiedExternallySnafu { path }.fail();
-            }
-            return Ok(None);
-        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err).context(WriteFileSnafu { path }),
     };
     if !metadata.is_file() {
         return IrregularFileSnafu { path }.fail();
-    }
-    if !basis.existed || basis.saved.is_some_and(|saved| FileStamp::of(&metadata) != Some(saved)) {
-        return ModifiedExternallySnafu { path }.fail();
     }
     if metadata.permissions().readonly() {
         return ReadOnlySnafu { path }.fail();
@@ -156,8 +175,28 @@ fn write_snapshot(
 ) -> Result<Option<FileStamp>, SaveBufferError> {
     let target = destination(&basis.path).context(WriteFileSnafu { path: &basis.path })?;
     let path = target.as_path();
+    let original = inspect(path)?;
+    let changed = match &original {
+        Some(meta) => {
+            !basis.existed || basis.saved.is_some_and(|saved| FileStamp::of(meta) != Some(saved))
+        }
+        None => basis.existed && basis.saved.is_some(),
+    };
+    if changed {
+        return ModifiedExternallySnafu { path }.fail();
+    }
+    let staged = stage(path, original.as_ref(), text, encoding, has_bom)?;
+    publish(path, original, staged)
+}
+
+fn stage(
+    path: &Path,
+    original: Option<&Metadata>,
+    text: &Rope,
+    encoding: &'static encoding::Encoding,
+    has_bom: bool,
+) -> Result<NamedTempFile, SaveBufferError> {
     let parent = path.parent().unwrap_or(Path::new("."));
-    let original = inspect(path, basis)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(".keydo-");
     if original.is_none() {
@@ -166,13 +205,21 @@ fn write_snapshot(
     }
     let mut staged = builder.tempfile_in(parent).context(WriteFileSnafu { path })?;
     encode::write_text(&mut staged, encoding, has_bom, text).context(WriteFileSnafu { path })?;
-    if let Some(meta) = &original {
+    if let Some(meta) = original {
         staged.as_file().set_permissions(meta.permissions()).context(WriteFileSnafu { path })?;
     }
     staged.as_file().sync_all().context(WriteFileSnafu { path })?;
 
+    Ok(staged)
+}
+
+fn publish(
+    path: &Path,
+    original: Option<Metadata>,
+    staged: NamedTempFile,
+) -> Result<Option<FileStamp>, SaveBufferError> {
     let written = if let Some(meta) = original {
-        let current = inspect(path, basis)?;
+        let current = inspect(path)?;
         if !current.is_some_and(|now| same_file(&meta, &now)) {
             return ModifiedExternallySnafu { path }.fail();
         }
@@ -198,6 +245,8 @@ fn same_file(before: &Metadata, after: &Metadata) -> bool {
         && before.ino() == after.ino()
         && before.nlink() == after.nlink()
         && before.mode() == after.mode()
+        && before.ctime() == after.ctime()
+        && before.ctime_nsec() == after.ctime_nsec()
         && FileStamp::of(before) == FileStamp::of(after)
 }
 
@@ -246,6 +295,7 @@ mod tests {
 
     use super::*;
     use crate::buffer::core::Buffer;
+    use crate::buffer::core::BufferSource;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
     use crate::event::AnyEvent;
@@ -406,7 +456,7 @@ mod tests {
         let saving = buffer.saving();
         let buffer = SharedBuffer::new(buffer);
         let mut events = {
-            let _held = saving.lock();
+            let _held = saving.try_lock().expect("free");
             insert(&buffer, "b");
             let events = request_save(&buffer);
             insert(&buffer, "c");
@@ -442,7 +492,7 @@ mod tests {
         let buffer = SharedBuffer::new(buffer);
         insert(&buffer, "x");
         let mut events = {
-            let _held = saving.lock();
+            let _held = saving.try_lock().expect("free");
             let events = request_save(&buffer);
             buffer.write().source = BufferSource::Memory { name: "scratch".into() };
             events
@@ -497,7 +547,7 @@ mod tests {
         let saving = buffer.saving();
         let buffer = SharedBuffer::new(buffer);
         let (mut first, mut last) = {
-            let _held = saving.lock();
+            let _held = saving.try_lock().expect("free");
             insert(&buffer, "b");
             let first = request_save(&buffer);
             insert(&buffer, "c");

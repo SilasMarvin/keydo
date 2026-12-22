@@ -15,6 +15,7 @@ use super::core::Buffer;
 use super::core::BufferLifetime;
 use super::core::BufferSource;
 use super::core::FileLoad;
+use super::disk::destination;
 use super::events::Retarget;
 use crate::buffer::shared::SharedBuffer;
 
@@ -118,20 +119,22 @@ impl BufferStore {
                 let from = path.clone();
                 guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
                 drop(guard);
-                Some((Retarget { buffer_id: *id, from, to: to.clone() }, buffer.clone()))
+                Some((Retarget::new(*id, from, to.clone()), buffer.clone()))
             })
             .collect();
-        let mut retargeted = self.retargeted.write();
         for (retarget, _) in &moved {
-            match retargeted.iter_mut().find(|queued| queued.buffer_id == retarget.buffer_id) {
-                Some(queued) => queued.to.clone_from(&retarget.to),
-                None => retargeted.push(retarget.clone()),
-            }
-        }
-        if !moved.is_empty() {
-            self.advance();
+            self.record_retarget(retarget.clone());
         }
         moved
+    }
+
+    pub(crate) fn record_retarget(&self, retarget: Retarget) {
+        let mut retargeted = self.retargeted.write();
+        match retargeted.iter_mut().find(|queued| queued.buffer_id == retarget.buffer_id) {
+            Some(queued) => queued.to = retarget.to,
+            None => retargeted.push(retarget),
+        }
+        self.advance();
     }
 
     /// Every buffer whose file is `path` or inside it, with its path inside; asked while it exists.
@@ -206,7 +209,9 @@ impl BufferStore {
     pub fn take_retargeted(&self) -> Vec<Retarget> {
         let mut retargeted = std::mem::take(&mut *self.retargeted.write());
         let buffers = self.buffers.read();
-        retargeted.retain(|moved| moved.from != moved.to && buffers.contains_key(&moved.buffer_id));
+        retargeted.retain(|moved| {
+            moved.from.as_ref() != Some(&moved.to) && buffers.contains_key(&moved.buffer_id)
+        });
         retargeted
     }
 }
@@ -214,10 +219,7 @@ impl BufferStore {
 /// `path` with its symlinks resolved. A file not on disk yet resolves through its directory, or
 /// stands as it is when that is missing too.
 pub fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .ok()
-        .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
-        .unwrap_or_else(|| path.to_path_buf())
+    destination(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl Default for BufferStore {
@@ -450,6 +452,9 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).expect("link");
 
         assert_eq!(canonical(&link.join("new.rs")), canonical(&real).join("new.rs"));
+        let dangling = dir.path().join("alias.rs");
+        std::os::unix::fs::symlink("link/new.rs", &dangling).unwrap();
+        assert_eq!(canonical(&dangling), canonical(&real.join("new.rs")));
         assert_eq!(canonical(Path::new("/no/such/dir/x.rs")), Path::new("/no/such/dir/x.rs"));
     }
 
@@ -488,7 +493,7 @@ mod tests {
 
         let moved = Retarget {
             buffer_id: handle.id(),
-            from: PathBuf::from("/work/foo.rs"),
+            from: Some(PathBuf::from("/work/foo.rs")),
             to: PathBuf::from("/work/baz.rs"),
         };
         assert_eq!(store.take_retargeted(), [moved]);

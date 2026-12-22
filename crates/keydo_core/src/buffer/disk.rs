@@ -41,6 +41,28 @@ pub enum FileReadError {
     },
 }
 
+/// The file a write would reach, including a dangling symlink's target and a new file's parent.
+pub(crate) fn destination(path: &Path) -> io::Result<PathBuf> {
+    match path.canonicalize() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let target = match path.read_link() {
+                Ok(link) => path.parent().unwrap_or(Path::new(".")).join(link),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => path.to_owned(),
+                Err(err) => return Err(err),
+            };
+            let Some(name) = target.file_name() else { return Err(err) };
+            // A trailing slash or "/." requires an existing directory.
+            if !target.as_os_str().as_encoded_bytes().ends_with(name.as_encoded_bytes()) {
+                return Err(err);
+            }
+            let parent =
+                target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            Ok(parent.canonicalize()?.join(name))
+        }
+        other => other,
+    }
+}
+
 /// When a file was last written and how long it was, to tell whether it has changed since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
@@ -158,7 +180,7 @@ impl DiskCheck {
 /// Blocks while the buffer saves, so must not be called from async code.
 pub fn check_disk(buffer: &SharedBuffer) -> Result<Option<DiskCheck>, FileReadError> {
     let saving = buffer.read().saving();
-    let _saving = saving.lock();
+    let _saving = saving.blocking_lock();
     let Some(basis) = Basis::of(&buffer.read()) else { return Ok(None) };
     let gone = |basis: Basis| {
         let change = basis.existed.then_some(DiskChange::Missing);

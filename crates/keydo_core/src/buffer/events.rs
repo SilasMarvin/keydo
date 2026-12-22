@@ -28,19 +28,19 @@ impl Event for BufferClosed {
 #[non_exhaustive]
 pub struct Retarget {
     pub buffer_id: BufferId,
-    /// As the buffer held it.
-    pub from: PathBuf,
+    /// The previous path, or `None` when a memory buffer first became a file.
+    pub from: Option<PathBuf>,
     /// As the move named it.
     pub to: PathBuf,
 }
 
 impl Retarget {
-    pub fn new(buffer_id: BufferId, from: PathBuf, to: PathBuf) -> Self {
-        Self { buffer_id, from, to }
+    pub fn new(buffer_id: BufferId, from: impl Into<Option<PathBuf>>, to: PathBuf) -> Self {
+        Self { buffer_id, from: from.into(), to }
     }
 }
 
-/// A buffer now holds a different path: its file, or a directory above it, was renamed.
+/// A buffer acquired a path or changed paths, including through a filesystem rename.
 pub struct BufferRetargeted;
 
 impl Event for BufferRetargeted {

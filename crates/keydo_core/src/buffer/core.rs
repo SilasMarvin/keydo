@@ -7,18 +7,19 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Weak;
 use std::time::Duration;
 
 use encoding_rs as encoding;
 use memchr::memchr;
 use memchr::memchr_iter;
-use parking_lot::Mutex;
 use ropey::Rope;
 use ropey::RopeBuilder;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
+use tokio::sync::Mutex;
 use url::Url;
 
 use super::BufferId;
@@ -134,6 +135,8 @@ pub struct Buffer {
     /// Held across a save; holds the ticket of the newest save written, so an older one is
     /// skipped.
     saving: Arc<Mutex<u64>>,
+    /// Owned by the pending write. Dropping it also clears the destination on any failure.
+    pub(crate) saving_as: Weak<PathBuf>,
     /// The ticket of the newest save asked for.
     save_ticket: u64,
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
@@ -356,6 +359,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
+            saving_as: Weak::new(),
             save_ticket: 0,
             announced_modified: false,
         })
@@ -393,6 +397,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
+            saving_as: Weak::new(),
             save_ticket: 0,
             announced_modified: false,
         })
@@ -456,8 +461,25 @@ impl Buffer {
         matches!(self.source, BufferSource::File { load: FileLoad::Complete, .. })
     }
 
+    /// Where a save requested now would write. A save queued behind Save As follows its new
+    /// path, and is cancelled if the buffer never acquires that path.
+    pub fn save_path(&self) -> Option<PathBuf> {
+        self.saving_as
+            .upgrade()
+            .map(|path| (*path).clone())
+            .or_else(|| self.source.path().map(Path::to_owned))
+    }
+
     pub(crate) fn saving(&self) -> Arc<Mutex<u64>> {
         Arc::clone(&self.saving)
+    }
+
+    pub(crate) fn adopt_file(&mut self, path: PathBuf, loader: &LanguageRegistry) {
+        let language = detect_language(loader, &self.rope, Some(&path));
+        if self.language.as_ref().map(|state| state.language) != language {
+            self.language = language.and_then(|lang| language_state(loader, &self.rope, lang));
+        }
+        self.source = BufferSource::File { path, load: FileLoad::Complete };
     }
 
     /// A ticket for a save asked for now, newer than every one before it.
@@ -511,6 +533,7 @@ impl Buffer {
             pending_edits: Vec::new(),
             lifetime: BufferLifetime::default(),
             saving: Arc::default(),
+            saving_as: Weak::new(),
             save_ticket: 0,
             announced_modified: false,
         }
@@ -750,13 +773,17 @@ fn resolve_language(
     rope: &Rope,
     path: Option<&Path>,
 ) -> Option<LanguageState> {
-    let language = match path {
-        Some(p) => loader
-            .language_for_filename(p)
-            .or_else(|| loader.language_for_shebang(rope.slice(..)))?,
-        None => loader.language_for_shebang(rope.slice(..))?,
-    };
+    let language = detect_language(loader, rope, path)?;
     language_state(loader, rope, language)
+}
+
+fn detect_language(
+    loader: &LanguageRegistry,
+    rope: &Rope,
+    path: Option<&Path>,
+) -> Option<Language> {
+    path.and_then(|p| loader.language_for_filename(p))
+        .or_else(|| loader.language_for_shebang(rope.slice(..)))
 }
 
 /// Build a [`LanguageState`] for an already-resolved language, parsing its syntax tree.
