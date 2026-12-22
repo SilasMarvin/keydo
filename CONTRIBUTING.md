@@ -32,6 +32,26 @@ with their [queries](crates/keydo_core/queries/) beside the crate’s source, an
 [themes](crates/keydo_core/src/theme/) are Rust modules. Bundled language servers are in
 [keydo_lsp](plugins/keydo_lsp/src/config/bundled.rs). Add the license notice of anything adapted.
 
+## Upgrading grammars
+
+Each language's definition pins its grammar to a repository and a commit. Move the pins to the
+latest upstream commits with
+
+```sh
+mise run grammars upgrade rust python
+```
+
+Name no languages to try every one. A pin moves only if the grammar builds and the queries of every
+language using it compile. The rest keep their commit, and the reason is printed. The first run
+over every grammar needs about 2 GB under `target/grammars`.
+
+A query that compiles can still miss new syntax or color it wrongly, so read the linked upstream
+changes and look at a file in the language. When a query fails, fix it in
+[queries](crates/keydo_core/queries/), set the new commit and run `mise run grammars check NAME`.
+CI runs the check over every grammar when these files change.
+
+## Packaging
+
 For packaging changes, run `cargo package --locked --workspace --exclude keydo_user_instance`
 from a clean checkout.
 
