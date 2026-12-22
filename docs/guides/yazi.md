@@ -2,7 +2,7 @@
 
 [Yazi](https://github.com/sxyazi/yazi) is a terminal file manager. With one binding in your config and two in Yazi, it becomes a file picker for your editor.
 
-This guide assumes you are running your editor inside Zellij with Yazi 26.5. For tmux, see [Using tmux](#using-tmux).
+This guide assumes you are running your editor inside Zellij with Yazi 26.5. For other multiplexers, see [Using tmux](#using-tmux) or [Using Rex](#using-rex).
 
 ## 1. Configure your multiplexer
 
@@ -88,3 +88,49 @@ once the command succeeds. Outside Keydo both keys call Yazi’s `open` command.
 ## Using tmux
 
 In the `Ctrl+v` binding, replace `zellij run --` with `tmux split-window`.
+
+## Using Rex
+
+Yazi runs in a floating layer, where `rex split` would split Yazi’s own pane. Save this script,
+which prints the first tiled pane in Yazi’s tab:
+
+```lua
+-- ~/.config/yazi/tiled-pane.lua
+
+for _, window in ipairs(assert(rex.session.view {}).windows) do
+    local has_yazi, tiled = false, nil
+    for _, layer in ipairs(window.layers) do
+        for _, block in ipairs(layer.blocks) do
+            has_yazi = has_yazi or block.block_id == rex.block_id
+            if layer.kind == "tiled" then tiled = tiled or block.block_id end
+        end
+    end
+    if has_yazi then
+        assert(tiled, "Yazi’s tab has no tiled pane")
+        print(tiled)
+        return
+    end
+end
+error("Yazi’s pane is not in a tab")
+```
+
+Then replace the `Ctrl+v` binding with this one, which splits that pane:
+
+```toml
+# Open in a new pane (Ctrl+v)
+[[mgr.prepend_keymap]]
+on = "<C-v>"
+run = '''shell --orphan -- bash -c '
+if [[ $KEYDO_YAZI_CONTEXT != picker ]]; then
+  exec ya emit open
+fi
+[[ -n $1 ]] || exit 0
+pane=$(rex do ~/.config/yazi/tiled-pane.lua) || exit
+rex split --block "$pane" --env PATH -- \
+  kdc --server "$KEYDO_SERVER_ID" -- "$1" && ya emit quit
+' _ %h'''
+desc = "Open in a new Keydo pane"
+```
+
+`--env PATH` lets the new pane find `kdc`. If the tab has several tiled panes, the split opens beside
+the first one, which may not be the one Keydo runs in. The `Enter` binding needs no changes.
