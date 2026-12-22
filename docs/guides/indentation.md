@@ -82,7 +82,8 @@ query computes. Three `editor.indent_heuristic` values choose how:
 - `TreeSitter` uses what the query computes.
 - `Simple` copies the indentation of the line the cursor is on.
 
-The bundled languages that Helix gives an indent query use it unchanged. A language without
+The bundled languages that Helix gives an indent query use it unchanged, and Lean uses Keydo's
+own. A language without
 one, such as Markdown, falls back to `Simple`. A line inside an embedded language,
 such as a Rust block in Markdown, uses the embedded language's query.
 

@@ -5,7 +5,7 @@ use crate::indent::IndentWidth;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
 use crate::indent::skip_without_grammar;
-use crate::syntax::LanguageRegistry;
+use crate::syntax::LanguageData;
 
 fn bundled(name: &str) -> LanguageConfig {
     LanguageConfig::bundled().into_iter().find(|language| language.name == name).expect(name)
@@ -111,20 +111,69 @@ fn the_bundled_languages_say_how_they_indent() {
     }
 }
 
+/// A language's indent query as Helix assembles it: the queries its file inherits, each assembled
+/// the same way, then the file itself. `None` when it has no file.
+fn helix_indents(queries: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(queries.join(name).join("indents.scm")).ok()?;
+    let inherits = regex::Regex::new(r"^;+\s*inherits\s*:?\s*([a-z_,()-]+)").expect("a regex");
+    let mut assembled = String::new();
+    let mut code_seen = false;
+    for line in text.lines() {
+        if let Some(parents) = inherits.captures(line) {
+            // `query!` concatenates files, which matches Helix's splice only above any pattern.
+            assert!(!code_seen, "{name}: `; inherits:` below a pattern");
+            for parent in parents[1].split(',') {
+                assembled.push_str(&helix_indents(queries, parent).unwrap_or_default());
+            }
+        } else if !line.trim().is_empty() && !line.trim_start().starts_with(';') {
+            code_seen = true;
+        }
+    }
+    Some(assembled + text.as_str() + "\n")
+}
+
+#[test]
+fn every_bundled_indent_query_is_its_files_and_their_inherits() {
+    let queries = Path::new(env!("CARGO_MANIFEST_DIR")).join("queries");
+    let languages = LanguageConfig::bundled();
+    for language in &languages {
+        let name = language.name.as_str();
+        let wired = language.queries.indents.as_str();
+        match helix_indents(&queries, name) {
+            // A file that only inherits from a language without one indents nothing.
+            Some(_) if ["quarto", "rmarkdown"].contains(&name) => {
+                assert!(wired.is_empty(), "{name}")
+            }
+            Some(expected) => assert_eq!(wired, expected, "{name}"),
+            None => assert!(wired.is_empty(), "{name} has no queries/{name}/indents.scm"),
+        }
+    }
+    for entry in std::fs::read_dir(&queries).expect("the queries directory") {
+        let dir = entry.expect("a directory entry").file_name().into_string().expect("UTF-8");
+        let part = dir.starts_with('_') || dir == "ecma";
+        if part || !queries.join(&dir).join("indents.scm").is_file() {
+            continue;
+        }
+        assert!(languages.iter().any(|language| language.name == dir), "{dir} is no language");
+    }
+}
+
 #[test]
 fn every_bundled_indent_query_compiles_against_its_grammar() {
-    let languages =
-        LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages");
     let (mut failures, mut unbuilt) = (Vec::new(), Vec::new());
     for language in LanguageConfig::bundled() {
+        let Some(grammar) = &language.grammar else { continue };
         if language.queries.indents.as_str().trim().is_empty() {
             continue;
         }
-        let id = languages.language_for_name(language.name.as_str()).expect("a bundled language");
-        match languages.language(id).check_syntax() {
-            Ok(true) => {}
-            Ok(false) => unbuilt.push(language.name),
-            Err(error) => failures.push(error.to_string()),
+        match keydo_loader::grammar::get_language(&grammar.name) {
+            Ok(Some(grammar)) => {
+                if let Err(error) = LanguageData::compile_indent_query(grammar, &language) {
+                    failures.push(error.to_string());
+                }
+            }
+            Ok(None) => unbuilt.push(language.name),
+            Err(error) => failures.push(format!("{}: {error}", language.name)),
         }
     }
     assert!(failures.is_empty(), "{} failed:\n{}", failures.len(), failures.join("\n"));

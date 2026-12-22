@@ -24,7 +24,8 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 | Unicode input abbreviations | [vscode-lean4](plugins/keydo_unicode_input/data/README.md) | [Apache 2.0](plugins/keydo_unicode_input/data/LICENSE) |
 
 The other languages, their [queries](crates/keydo_core/queries/) and the language server
-definitions come from [Helix](https://github.com/helix-editor/helix/tree/ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4), under the MPL. The Rust and Python indent test corpora also come from Helix.
+definitions come from [Helix](https://github.com/helix-editor/helix/tree/ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4), under the MPL. Every indent query except Lean's, and the Rust and Python indent test corpora,
+also come from Helix.
 
 The [Base16](crates/keydo_core/src/theme/base16.rs) and
 [Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt
