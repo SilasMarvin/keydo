@@ -49,8 +49,10 @@ Both installation paths install a binary named `keydo_user_instance` in Cargo’
 binary directory. Installing another editor replaces it. Save your work and close
 all clients in a workspace to use the new binary there.
 
-Open an existing file with `kdc path/to/file`. With no path, the starter opens a
-scratch buffer. Its keybindings include the following.
+Run `kdc path/to/file` to open a file or create it on first save. With no path,
+the starter shows its shortcuts. Press `n` for a scratch buffer or `q` to quit.
+The status line shows the mode, file name and current Git branch when available.
+A `[+]` marks unsaved changes.
 
 | Mode | Keys | Action |
 | --- | --- | --- |
@@ -59,11 +61,18 @@ scratch buffer. Its keybindings include the following.
 | Insert | `Esc` | Return to normal mode |
 | Normal | `Ctrl+s` | Save the current file |
 | Normal | `Ctrl+q` | Close this window |
+| Normal | `/` | Search the buffer and press `Enter` to select a match |
+| Normal | `n` `N` | Jump to the next or previous match |
+| Normal | `g w` | Jump to a word by its label |
+| Normal | `Space t` | Preview and choose a theme |
+| Normal | `:` | Browse commands and their keybindings |
+| Normal | `Space b` | Switch buffers |
 | Normal | `Space f` | Find a file |
 | Normal | `Space /` | Search project contents |
 
-Editing works in a single terminal. The two search pickers open a floating pane
-and require Bash and [tmux, Zellij or Rex](/docs/guides/multiplexers.md).
+The command palette, buffer list, file finder and project search open in floating
+panes and require Bash and [tmux, Zellij or Rex](/docs/guides/multiplexers.md).
+In-buffer search and the theme picker work in a single terminal.
 
 ## Change a binding
 
