@@ -28,6 +28,7 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::bail;
 use globset::Glob;
@@ -49,6 +50,8 @@ pub const RUST_ANALYZER: &str = "rust-analyzer";
 /// The bundled Lean server, `lake serve`.
 pub const LEAN: &str = "lean";
 
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How to start a language server, and how to draw what it says.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -64,6 +67,9 @@ pub struct ServerConfig {
     /// `workspace/didChangeConfiguration`. `Null` sends neither. A server that asks for its
     /// configuration is given the part under the dotted section it names, or `null`.
     pub settings: Value,
+    /// How long the server gets to answer `initialize` before it is given up on. 30 seconds
+    /// unless set.
+    pub startup_timeout: Duration,
     /// How the server's semantic tokens are drawn, over the standard types.
     pub semantic_tokens: TokenRules,
 }
@@ -77,6 +83,7 @@ impl ServerConfig {
             args: Vec::new(),
             roots: Vec::new(),
             settings: Value::Null,
+            startup_timeout: STARTUP_TIMEOUT,
             semantic_tokens: TokenRules::default(),
         }
     }

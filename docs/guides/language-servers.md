@@ -35,6 +35,7 @@ python.language_servers = vec!["pyright".into()];
   of its configuration, such as `yaml.format`, gets what `settings` holds under those keys, or
   `null`. What belongs in it, and under which section, is the server's own business; see its
   documentation.
+- **`startup_timeout`** is how long the server gets to initialize, 30 seconds unless set.
 
 Servers are told the language's name in `didOpen`. Set `language_id` on the language when the
 protocol calls it something else, such as `typescriptreact` for `tsx`.
@@ -117,8 +118,8 @@ open it again.
 The LSP plugin sends notifications when an installed server fails to start or a request arrives
 before initialization finishes. The starter and the example display them through
 `NotificationToastPlugin`.
-Keydo gives the server 30 seconds to answer `initialize`. Indexing may continue
-after initialization.
+Keydo gives a server 30 seconds to answer `initialize`, or its `startup_timeout` if you set one.
+Indexing may continue after initialization.
 
 The default log is `~/Library/Application Support/com.keydo.keydo/keydo.log`
 on macOS and `$XDG_STATE_HOME/keydo/keydo.log` on Linux (normally

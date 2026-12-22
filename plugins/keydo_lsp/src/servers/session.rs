@@ -119,6 +119,9 @@ pub(crate) struct Session {
     gave_up: Option<String>,
     /// When to stop waiting for that answer.
     wind_down_by: Option<tokio::time::Instant>,
+    /// How long the server gets to answer `initialize`. Until it does, every request for it waits
+    /// and the loading panel stays up.
+    startup_timeout: Duration,
     /// When to stop waiting for the answer to `initialize`; cleared once it arrives.
     handshake_by: Option<tokio::time::Instant>,
     /// This server sends `experimental/serverStatus`, which says when loading is over.
@@ -158,10 +161,6 @@ const SERVER_STATUS: &str = "experimental/serverStatus";
 
 /// How long a server asked to wind down gets to exit before it is killed.
 pub(crate) const WIND_DOWN: Duration = Duration::from_secs(2);
-
-/// How long a server gets to answer `initialize`. A server that never does holds every request
-/// for it and keeps the loading panel up, so it is given up on rather than waited for.
-pub(crate) const HANDSHAKE: Duration = Duration::from_secs(30);
 
 enum Event {
     Received(Message),
@@ -226,6 +225,7 @@ impl Session {
             shutting_down: false,
             gave_up: None,
             wind_down_by: None,
+            startup_timeout: config.startup_timeout,
             handshake_by: None,
             reports_status: false,
             quiescent: false,
@@ -246,7 +246,8 @@ impl Session {
             tracing::error!(server = %self.key.name, "connection closed before initialize was sent");
             return Ended::Lost(None);
         }
-        self.handshake_by = Some(tokio::time::Instant::now() + HANDSHAKE);
+        // Too long to count is no deadline.
+        self.handshake_by = tokio::time::Instant::now().checked_add(self.startup_timeout);
 
         loop {
             let deadline = self.wind_down_by.or(self.handshake_by);
@@ -262,7 +263,7 @@ impl Session {
                         tracing::warn!(server = %self.key.name, "no answer to shutdown; giving up");
                     } else {
                         let reason =
-                            format!("no answer to initialize in {}s", HANDSHAKE.as_secs());
+                            format!("no answer to initialize in {:?}", self.startup_timeout);
                         tracing::error!(server = %self.key.name, "{reason}; giving up");
                         self.gave_up = Some(reason);
                     }
@@ -1913,8 +1914,23 @@ mod tests {
 
         // No `initialized` follows, and the handshake deadline ends the session rather than
         // leaving every request queued behind a server that never answered.
-        tokio::time::advance(HANDSHAKE + Duration::from_secs(1)).await;
+        tokio::time::advance(Duration::from_secs(31)).await;
         assert!(harness.from_session.recv().await.is_none(), "the session gives up and closes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_given_longer_to_start_is_waited_for() {
+        let (mut session, harness) = session_for("slow-test", "/slow", None);
+        session.startup_timeout = Duration::from_secs(60);
+        let started = tokio::time::Instant::now();
+
+        let running = tokio::spawn(session.run());
+
+        assert_eq!(
+            told(&harness.events, "slow-test", running).await,
+            ["slow-test disconnected: no answer to initialize in 60s"]
+        );
+        assert_eq!(started.elapsed().as_secs(), 60);
     }
 
     #[tokio::test]
@@ -2041,8 +2057,8 @@ mod tests {
         server: &str,
         running: tokio::task::JoinHandle<Ended>,
     ) -> Vec<String> {
-        // Past the handshake deadline, so a test on paused time can reach it.
-        let ended = tokio::time::timeout(HANDSHAKE * 2, running)
+        // Past any startup timeout set here, so a test on paused time can reach it.
+        let ended = tokio::time::timeout(Duration::from_secs(120), running)
             .await
             .expect("the session should end")
             .expect("the session should not panic");
