@@ -20,4 +20,3 @@ url.workspace = true
 keydo_core = { workspace = true, features = ["test-support"] }
 ropey.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync"] }

@@ -31,6 +31,7 @@ use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
+use keydo_core_actions::SaveBufferArgs;
 use keydo_core_actions::settings::SetSoftWrap;
 use keydo_core_actions::settings::Switch;
 use keydo_file_search::FileSearchPlugin;
@@ -138,7 +139,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .bind::<EditorInsert>()
         .func(|ctx| {
             ctx.dispatch_action_here::<ExitInsertMode>(());
-            ctx.dispatch_action_here::<SaveBuffer>(());
+            ctx.dispatch_action_here::<SaveBuffer>(SaveBufferArgs::default());
             Ok(())
         })
         .keys("j k");

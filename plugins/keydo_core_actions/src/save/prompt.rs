@@ -40,7 +40,6 @@ use keydo_core::tui::widget::document::save::SaveTarget;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_stdx::path::expand_tilde;
 
-use super::SaveAsReady;
 use crate::CoreActionsPlugin;
 
 struct SaveAsMode;
@@ -102,7 +101,7 @@ impl Prompt {
         ensure!(!text.is_empty() && !text.ends_with('/'), "Enter a filename");
         let path = self.base.join(expand_tilde(Path::new(&text)));
         if self.from.as_ref() == Some(&path) {
-            save::save_buffer(buffer, ctx.dispatch().clone());
+            save::save_buffer_sync(&buffer, ctx.dispatch())?;
             return Ok(true);
         }
         let target = match self.overwrite.take() {
@@ -116,7 +115,7 @@ impl Prompt {
                 target
             }
         };
-        target.submit::<SaveAsReady>(ctx)?;
+        target.save(ctx)?;
         Ok(true)
     }
 
@@ -216,7 +215,7 @@ macro_rules! prompt_action {
 prompt_action!(Confirm, "confirm_save_as", "Confirm Save As", confirm);
 prompt_action!(Cancel, "cancel_save_as", "Cancel Save As", cancel);
 
-pub(super) fn bind(registrar: &mut PluginRegistrar<'_, CoreActionsPlugin>) {
+pub(crate) fn bind(registrar: &mut PluginRegistrar<'_, CoreActionsPlugin>) {
     let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_core_actions.defaults"), 0);
     layer.bind::<SaveAsMode>().action::<Confirm>().keys("Enter");
     layer.bind::<SaveAsMode>().action::<Cancel>().keys("Esc");

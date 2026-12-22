@@ -10,10 +10,12 @@ use std::path::PathBuf;
 
 use encoding_rs as encoding;
 use ropey::Rope;
+use snafu::OptionExt;
 use snafu::ResultExt;
 use snafu::Snafu;
 use tempfile::NamedTempFile;
 
+use crate::buffer::BufferId;
 use crate::buffer::core::Buffer;
 use crate::buffer::disk::Basis;
 use crate::buffer::disk::FileStamp;
@@ -29,7 +31,6 @@ mod encode;
 mod target;
 
 pub use target::SaveTarget;
-pub use target::StagedSave;
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
@@ -38,11 +39,11 @@ pub enum SaveBufferError {
     #[non_exhaustive]
     SourceChanged,
 
-    #[snafu(display("A save or disk check is in progress. Try Save As again."))]
+    #[snafu(display("The buffer has no file path"))]
     #[non_exhaustive]
-    Busy,
+    NoPath,
 
-    #[snafu(display("Cannot save a partial file"))]
+    #[snafu(display("Cannot save a buffer holding only part of the file"))]
     #[non_exhaustive]
     PartialFile,
 
@@ -93,63 +94,92 @@ impl Snapshot {
             ticket: buffer.take_save_ticket(),
         }
     }
+
+    fn mark_saved(self, buffer: &mut Buffer, newest: &mut u64, stamp: Option<FileStamp>) {
+        *newest = self.ticket;
+        buffer.exists = true;
+        buffer.saved_stamp = stamp;
+        buffer.history.mark_saved(self.revision);
+    }
 }
 
-fn saved(buffer: &mut Buffer, stamp: Option<FileStamp>, revision: RevisionId) {
-    buffer.exists = true;
-    buffer.saved_stamp = stamp;
-    buffer.history.mark_saved(revision);
+struct FileSave {
+    path: PathBuf,
+    snapshot: Snapshot,
 }
 
-fn failed(dispatch: &DispatchBus, err: SaveBufferError) {
-    tracing::error!("Save failed: {err:#}");
-    dispatch.dispatch_event::<UserNotification>(Notification::error(format!("Save failed: {err}")));
+impl FileSave {
+    fn take(buffer: &SharedBuffer) -> Result<Self, SaveBufferError> {
+        let mut guard = buffer.write();
+        let path = guard.source.path().context(NoPathSnafu)?.to_owned();
+        if !guard.holds_whole_file() {
+            return PartialFileSnafu.fail();
+        }
+        Ok(Self { path, snapshot: Snapshot::take(&mut guard) })
+    }
+
+    fn write(self, buffer: &SharedBuffer, newest: &mut u64) -> Result<BufferId, SaveBufferError> {
+        // Read the disk stamp only after the preceding save completes.
+        let basis = Basis::of(&buffer.read())
+            .filter(|basis| basis.path == self.path)
+            .context(SourceChangedSnafu)?;
+        let snapshot = self.snapshot;
+        let stamp = write_snapshot(&basis, &snapshot.text, snapshot.encoding, snapshot.has_bom)?;
+        let mut guard = buffer.write();
+        if guard.source.path() != Some(self.path.as_path()) {
+            return SourceChangedSnafu.fail();
+        }
+        snapshot.mark_saved(&mut guard, newest, stamp);
+        Ok(guard.id)
+    }
+}
+
+/// Save a whole file on the calling thread. Waits for any write or disk check already in
+/// progress, then writes the current revision and dispatches [`BufferSaved`] before returning.
+/// Errors go to the caller. Use [`SaveTarget`] to give a scratch buffer a path.
+pub fn save_buffer_sync(
+    buffer: &SharedBuffer,
+    dispatch: &DispatchBus,
+) -> Result<(), SaveBufferError> {
+    let saving = buffer.read().saving();
+    let id = {
+        let mut newest = saving.lock();
+        FileSave::take(buffer)?.write(buffer, &mut newest)?
+    };
+    dispatch.dispatch_event::<BufferSaved>(id);
+    Ok(())
 }
 
 /// Queue a file snapshot for writing. A newer write can supersede a queued snapshot.
 /// The writer sends [`BufferSaved`] on success and [`UserNotification`] on failure.
 pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
-    // Snapshot text now. Read the disk stamp only after the preceding save completes.
-    let (saving, buffer_id, path, snapshot) = {
-        let mut guard = buffer.write();
-        let Some(path) = guard.save_path() else {
-            tracing::warn!("Skipping save for non-file buffer {}", guard.id);
-            return;
-        };
-        if guard.source.path().is_some() && !guard.holds_whole_file() {
-            let message = format!("Save refused: {} holds only part of the file", path.display());
-            drop(guard);
-            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
+    let save = match FileSave::take(&buffer) {
+        Ok(save) => save,
+        Err(SaveBufferError::NoPath) => {
+            tracing::warn!("Skipping save for non-file buffer {}", buffer.read().id);
             return;
         }
-        (guard.saving(), guard.id, path, Snapshot::take(&mut guard))
+        Err(err) => return failed(&dispatch, err),
     };
     tokio::task::spawn_blocking(move || {
-        let mut newest_written = saving.blocking_lock();
-        let Snapshot { ticket, text, encoding, has_bom, revision } = snapshot;
-        if *newest_written > ticket {
-            return;
-        }
-        let Some(basis) = Basis::of(&buffer.read()).filter(|basis| basis.path == path) else {
-            let message =
-                format!("Save cancelled: the buffer no longer points at {}", path.display());
-            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
-            return;
-        };
-        match write_snapshot(&basis, &text, encoding, has_bom) {
-            Ok(stamp) => {
-                *newest_written = ticket;
-                let mut guard = buffer.write();
-                if guard.source.path() != Some(path.as_path()) {
-                    return;
-                }
-                saved(&mut guard, stamp, revision);
-                drop(guard);
-                dispatch.dispatch_event::<BufferSaved>(buffer_id);
+        let saving = buffer.read().saving();
+        let result = {
+            let mut newest = saving.lock();
+            if *newest > save.snapshot.ticket {
+                return;
             }
+            save.write(&buffer, &mut newest)
+        };
+        match result {
+            Ok(id) => dispatch.dispatch_event::<BufferSaved>(id),
             Err(err) => failed(&dispatch, err),
         }
     });
+}
+
+fn failed(dispatch: &DispatchBus, err: SaveBufferError) {
+    tracing::error!("Save failed: {err:#}");
+    dispatch.dispatch_event::<UserNotification>(Notification::error(format!("Save failed: {err}")));
 }
 
 fn inspect(path: &Path) -> Result<Option<Metadata>, SaveBufferError> {
@@ -301,6 +331,7 @@ mod tests {
     use crate::event::AnyEvent;
     use crate::notification::NotificationLevel;
     use crate::syntax::LanguageRegistry;
+    use crate::test::runtime::Recorder;
     use crate::transaction::Transaction;
 
     /// Every Unicode line break, plus CR and CRLF, with content around them.
@@ -434,6 +465,57 @@ mod tests {
         buffer.apply(txn.changes(), base, &LanguageRegistry::default()).expect("edit");
     }
 
+    #[test]
+    fn a_synchronous_save_supersedes_an_older_queued_write() {
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().unwrap();
+        // Hold the only worker until the newer revision is on disk.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || wait.recv());
+        runtime.block_on(async {
+            let (buffer, path, _dir) = load(b"a");
+            let id = buffer.id;
+            let buffer = SharedBuffer::new(buffer);
+            insert(&buffer, "b");
+            let mut queued = request_save(&buffer);
+            insert(&buffer, "c");
+            let events = Arc::new(Recorder::default());
+            save_buffer_sync(&buffer, &DispatchBus::new(events.clone())).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"cba");
+            assert_eq!(events.take_events::<BufferSaved>(), [id]);
+            assert!(!buffer.read().is_modified());
+            drop(release);
+            assert!(queued.recv().await.is_none());
+            assert_eq!(fs::read(&path).unwrap(), b"cba");
+        });
+    }
+
+    #[test]
+    fn synchronous_save_returns_errors_without_dispatching_or_marking_saved() {
+        let events = Arc::new(Recorder::default());
+        let dispatch = DispatchBus::new(events.clone());
+        let scratch = SharedBuffer::new(Buffer::builder().scratch("scratch").build().unwrap());
+        assert!(matches!(save_buffer_sync(&scratch, &dispatch), Err(SaveBufferError::NoPath)));
+
+        let (buffer, path, _dir) = load(b"original");
+        let partial =
+            Buffer::builder().from_file(path.clone()).with_line_range(0..1).build().unwrap();
+        assert!(matches!(
+            save_buffer_sync(&SharedBuffer::new(partial), &dispatch),
+            Err(SaveBufferError::PartialFile)
+        ));
+        let buffer = SharedBuffer::new(buffer);
+        insert(&buffer, "edit");
+        fs::write(&path, b"changed outside").unwrap();
+        assert!(matches!(
+            save_buffer_sync(&buffer, &dispatch),
+            Err(SaveBufferError::ModifiedExternally { .. })
+        ));
+        assert_eq!(fs::read(path).unwrap(), b"changed outside");
+        assert!(buffer.read().is_modified());
+        assert!(events.take().is_empty());
+    }
+
     #[tokio::test]
     async fn a_save_leaves_the_buffer_unmodified() {
         let (buffer, _path, _dir) = load(b"a\n");
@@ -500,7 +582,7 @@ mod tests {
 
         let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
         assert_eq!(error.level, NotificationLevel::Error);
-        assert!(error.message.contains("no longer points at"));
+        assert!(error.message.contains("no longer holds the original document"));
         assert!(events.recv().await.is_none());
         assert_eq!(fs::read(path).unwrap(), b"original");
         assert!(buffer.read().is_modified());

@@ -27,10 +27,24 @@ changing these types. Rebuild both binaries and restart the workspace server tog
 
 ## Saving files
 
-[`save_buffer`](../crates/keydo_core/src/tui/widget/document/save.rs) snapshots the
-text and revision when a save is requested. Writes to a buffer are serialized.
-If a newer snapshot reaches disk first, the older request is discarded. Edits made
-after the snapshot stay unsaved.
+[`save_buffer`](../crates/keydo_core/src/tui/widget/document/save.rs) queues a
+snapshot of the current revision on a worker. Save and Save All use this by
+default. The worker reports failures through `UserNotification`.
+
+For a named buffer, `document.save_buffer_sync(ctx.dispatch())?` waits for any
+active write or disk check, then writes the current revision on the calling
+thread. It returns errors directly. Plugins holding a `SharedBuffer` can use
+`save::save_buffer_sync(&buffer, ctx.dispatch())?`.
+
+Bind `.action_with::<SaveBuffer>(SaveBufferArgs { sync: true })` or run
+`keydo_core_actions.save_buffer --sync` in the command palette to finish the
+write before the editor handles its next action. A scratch buffer still needs a
+filename. The `kdc --action` client returns as soon as the server queues a request,
+even when the action itself runs synchronously.
+
+Both paths dispatch `BufferSaved` after a successful write. Writes to a buffer
+are serialized. If a newer snapshot reaches disk first, the older queued request
+is discarded. Edits made after a snapshot stay unsaved.
 
 The writer encodes the snapshot in a temporary file beside the destination and
 checks for external changes before replacing it. Replacement preserves Unix mode
@@ -41,21 +55,21 @@ rollback fails, the error includes the path to the backup.
 
 [`SaveAs`](../plugins/keydo_core_actions/src/save.rs) prompts for a path or accepts
 one as an argument. Relative paths start in the file's directory, or the working
-directory for a scratch buffer. Choosing the current path runs a normal save.
-Keydo refuses a different destination held by an open buffer or shared by multiple
-hard links. For other existing files, confirmation applies to the file inspected
-when the prompt appeared.
+directory for a scratch buffer. Once confirmed, Save As runs synchronously on
+the editor loop, including when saving to the current path. A slow write blocks
+input in every connected window. On failure the buffer keeps its original path.
+The prompt shows the error and stays open so the user can retry.
 
-[`SaveTarget`](../crates/keydo_core/src/tui/widget/document/save/target.rs) stages
-the snapshot on a worker. A plugin event handler rechecks the destination on the
-editor loop before publishing the file and changing the shared buffer's path.
-The buffer keeps its ID and undo history. `BufferRetargeted` reports the previous
-path as `None` on a scratch buffer's first save. A save queued behind Save As
-follows the new path and cancels if the path change fails.
+[`SaveTarget`](../crates/keydo_core/src/tui/widget/document/save/target.rs)
+refuses a different destination held by an open buffer or shared by multiple
+hard links. Overwrite confirmation applies only to the file inspected when the
+prompt appeared. The destination must still be available when the user confirms.
+After writing the file, Keydo updates the shared buffer's path and keeps its ID
+and undo history. `BufferRetargeted` reports the previous path as `None` on a
+scratch buffer's first save.
 
-The writer sends `BufferSaved` on success and `UserNotification` on failure.
-Closing a window neither requests a save nor waits for pending writes. A client
-that exits before a write finishes can miss its notification.
+Closing a window neither requests a save nor waits for background writes. A
+client that exits before a write finishes can miss its notification.
 
 ## Registration
 

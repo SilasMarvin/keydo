@@ -21,6 +21,7 @@ pub use save::SaveAll;
 pub use save::SaveAs;
 pub use save::SaveAsArgs;
 pub use save::SaveBuffer;
+pub use save::SaveBufferArgs;
 pub use undo::Undo;
 pub use windows::CloseWindow;
 pub use windows::CloseWindowArgs;
@@ -43,7 +44,7 @@ impl Plugin for CoreActionsPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        save::setup(registrar);
+        save::bind(registrar);
         Ok(())
     }
 }

@@ -7,19 +7,18 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Weak;
 use std::time::Duration;
 
 use encoding_rs as encoding;
 use memchr::memchr;
 use memchr::memchr_iter;
+use parking_lot::Mutex;
 use ropey::Rope;
 use ropey::RopeBuilder;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
-use tokio::sync::Mutex;
 use url::Url;
 
 use super::BufferId;
@@ -135,8 +134,6 @@ pub struct Buffer {
     /// Held across a save; holds the ticket of the newest save written, so an older one is
     /// skipped.
     saving: Arc<Mutex<u64>>,
-    /// Owned by the pending write. Dropping it also clears the destination on any failure.
-    pub(crate) saving_as: Weak<PathBuf>,
     /// The ticket of the newest save asked for.
     save_ticket: u64,
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
@@ -359,7 +356,6 @@ impl<'a> BufferBuilder<'a, FileSource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
-            saving_as: Weak::new(),
             save_ticket: 0,
             announced_modified: false,
         })
@@ -397,7 +393,6 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
-            saving_as: Weak::new(),
             save_ticket: 0,
             announced_modified: false,
         })
@@ -459,15 +454,6 @@ impl Buffer {
     /// Whether the buffer holds a whole file, so saving it cannot drop the file's other text.
     pub fn holds_whole_file(&self) -> bool {
         matches!(self.source, BufferSource::File { load: FileLoad::Complete, .. })
-    }
-
-    /// Where a save requested now would write. A save queued behind Save As follows its new
-    /// path, and is cancelled if the buffer never acquires that path.
-    pub fn save_path(&self) -> Option<PathBuf> {
-        self.saving_as
-            .upgrade()
-            .map(|path| (*path).clone())
-            .or_else(|| self.source.path().map(Path::to_owned))
     }
 
     pub(crate) fn saving(&self) -> Arc<Mutex<u64>> {
@@ -533,7 +519,6 @@ impl Buffer {
             pending_edits: Vec::new(),
             lifetime: BufferLifetime::default(),
             saving: Arc::default(),
-            saving_as: Weak::new(),
             save_ticket: 0,
             announced_modified: false,
         }

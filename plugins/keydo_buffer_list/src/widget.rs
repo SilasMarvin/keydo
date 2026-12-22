@@ -143,7 +143,7 @@ pub fn save_selected(
     let Some(buffer) = ctx.buffers().get(item.buffer_id) else {
         return Ok(WidgetActionOutcome::done());
     };
-    if buffer.read().save_path().is_none() {
+    if buffer.read().source().path().is_none() {
         ctx.dispatch_action_here::<SaveAs>(SaveAsArgs::for_buffer(item.buffer_id));
     } else {
         save::save_buffer(buffer, ctx.dispatch().clone());

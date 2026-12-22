@@ -308,8 +308,14 @@ impl Document {
         }
     }
 
+    /// Queue a snapshot of this document for [background saving](save::save_buffer).
     pub fn save_buffer(&self, dispatch: DispatchBus) {
         save::save_buffer(self.buffer.clone(), dispatch);
+    }
+
+    /// [Save this document synchronously](save::save_buffer_sync), returning any write error.
+    pub fn save_buffer_sync(&self, dispatch: &DispatchBus) -> Result<(), save::SaveBufferError> {
+        save::save_buffer_sync(&self.buffer, dispatch)
     }
 
     /// This document as a frame drawn now in `area` shows it, for a widget in `mode` (`None` for

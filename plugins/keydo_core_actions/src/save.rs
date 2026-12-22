@@ -9,11 +9,8 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
-use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
-use keydo_core::event::Event;
-use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::tui::widget::document::save;
 use keydo_core::tui::widget::editor::Editor;
@@ -24,29 +21,23 @@ use crate::CoreActionsPlugin;
 
 mod prompt;
 
-struct SaveAsReady;
-
-impl Event for SaveAsReady {
-    type Payload = save::StagedSave;
-    type Scope = Global;
-}
-
-pub(super) fn setup(registrar: &mut PluginRegistrar<'_, CoreActionsPlugin>) {
-    registrar.on::<SaveAsReady>().call(|_, staged, ctx| {
-        staged.commit(ctx);
-        Ok(())
-    });
-    prompt::bind(registrar);
-}
+pub(super) use prompt::bind;
 
 pub struct SaveBuffer;
+
+#[derive(Debug, Clone, Default, Parser, Serialize, Deserialize)]
+pub struct SaveBufferArgs {
+    /// Save a named buffer before returning. Scratch buffers still prompt for a path.
+    #[arg(long)]
+    pub sync: bool,
+}
 
 impl Action for SaveBuffer {
     const ID: &'static str = "keydo_core_actions.save_buffer";
     const TITLE: &'static str = "Save Buffer";
     const DESCRIPTION: &'static str = "Save the currently focused editor buffer.";
     const CATEGORY: &'static str = "Core";
-    type Params = ();
+    type Params = ClapParams<SaveBufferArgs>;
     type Target = WidgetTarget<Editor>;
 }
 
@@ -107,12 +98,14 @@ register_action!(SaveAll, save_all);
 
 fn save_buffer(
     editor: &mut Editor,
-    _payload: &(),
+    params: &ClapParams<SaveBufferArgs>,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let buffer = editor.document().buffer();
-    if buffer.read().save_path().is_none() {
+    if buffer.read().source().path().is_none() {
         ctx.dispatch_action_here::<SaveAs>(SaveAsArgs::for_buffer(buffer.read().id()));
+    } else if params.sync {
+        editor.document().save_buffer_sync(ctx.dispatch())?;
     } else {
         editor.document().save_buffer(ctx.dispatch().clone());
     }
