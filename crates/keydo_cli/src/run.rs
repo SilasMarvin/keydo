@@ -9,6 +9,7 @@ use crossterm::cursor::MoveTo;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::cursor::Show;
 use crossterm::event::Event;
+use crossterm::event::poll;
 use crossterm::event::read;
 use crossterm::execute;
 use crossterm::style::Print;
@@ -432,6 +433,9 @@ pub async fn run(
     };
     let client = get_client(resolved_server_id, ConnectMode::SpawnIfMissing).await?;
 
+    // The first poll installs crossterm's SIGWINCH handler, so a resize after the size is measured
+    // is queued for the input loop. Rex resizes a new float just after starting its program.
+    poll(Duration::ZERO).context(CrosstermEventSnafu)?;
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
