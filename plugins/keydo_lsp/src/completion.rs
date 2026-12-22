@@ -49,6 +49,7 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use keydo_core::window::handle::ActiveHandle;
 use keydo_core::window::handle::Handle;
+use keydo_snippet::session::Indenting;
 use nucleo::Config;
 use nucleo::Matcher;
 use nucleo::Utf32Str;
@@ -219,9 +220,9 @@ pub(crate) struct Item {
     pub additional: Vec<TextEdit>,
     /// The server left `additional` out, to send when the item is resolved.
     pub edits_left_out: bool,
-    /// `text`'s later lines take the indentation of the line it goes in on, as they do unless
-    /// the server says `asIs`.
-    pub adjust_indentation: bool,
+    /// How `text`'s later lines are indented: like the line it goes in on unless the server
+    /// says `asIs`.
+    pub indenting: Indenting,
     /// What it is, in the server's prose, shown beside the list while it is chosen.
     pub documentation: Option<String>,
     /// The item as sent, handed back to `completionItem/resolve` for what the server left out.
@@ -307,7 +308,10 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         additional: additional_text_edits.unwrap_or_default(),
         edits_left_out,
         // The client's default, as in VS Code, is to adjust.
-        adjust_indentation: insert_text_mode != Some(InsertTextMode::AsIs),
+        indenting: match insert_text_mode {
+            Some(InsertTextMode::AsIs) => Indenting::AsIs,
+            _ => Indenting::Adjusted,
+        },
         documentation,
         resolve,
         preselect: preselect.unwrap_or(false),
@@ -475,7 +479,7 @@ pub(crate) fn edits_for(
     let mut edits: Vec<TextEdit> =
         item.additional.iter().filter(|edit| fresh || untouched(edit)).cloned().collect();
     // A snippet is adjusted as it expands.
-    let new_text = if item.adjust_indentation && !item.snippet {
+    let new_text = if item.indenting == Indenting::Adjusted && !item.snippet {
         adjust_indentation(&item.text, indent, indentation)
     } else {
         item.text.clone()
@@ -1062,7 +1066,7 @@ impl LspPlugin {
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
             snippet: item.snippet,
-            as_is: !item.adjust_indentation,
+            as_is: item.indenting == Indenting::AsIs,
         });
         Ok(name_start)
     }
@@ -1240,7 +1244,7 @@ mod tests {
                 TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() },
             ],
             edits_left_out: false,
-            adjust_indentation: false,
+            indenting: Indenting::AsIs,
             documentation: None,
             resolve: None,
             preselect: false,
@@ -1285,7 +1289,7 @@ mod tests {
         ]);
         let adjusts: Vec<(String, bool)> = items_of(result, &offering_server(), false)
             .into_iter()
-            .map(|item| (item.label, item.adjust_indentation))
+            .map(|item| (item.label, item.indenting == Indenting::Adjusted))
             .collect();
         assert_eq!(
             adjusts,
@@ -1296,7 +1300,8 @@ mod tests {
     #[test]
     fn an_item_asking_to_adjust_indentation_takes_the_lines_indentation() {
         let text = "match x {\n    _ => {}\n}".to_string();
-        let adjusted = Item { text: text.clone(), adjust_indentation: true, ..println_item() };
+        let adjusted =
+            Item { text: text.clone(), indenting: Indenting::Adjusted, ..println_item() };
         let as_is = Item { text: text.clone(), ..println_item() };
 
         let new_text = |item: &Item| {
@@ -1524,7 +1529,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
-                adjust_indentation: false,
+                indenting: Indenting::AsIs,
                 documentation: None,
                 resolve: None,
                 preselect: false,
@@ -1762,7 +1767,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
-                adjust_indentation: false,
+                indenting: Indenting::AsIs,
                 documentation: None,
                 resolve: Some(Arc::new(sent(label))),
                 preselect: false,
@@ -1919,7 +1924,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
-                adjust_indentation: false,
+                indenting: Indenting::AsIs,
                 documentation: Some(documentation.into()),
                 resolve: None,
                 preselect: false,
@@ -2652,6 +2657,8 @@ pub mod panel {
     #[cfg(test)]
     mod tests {
 
+        use keydo_snippet::session::Indenting;
+
         use super::*;
         use crate::completion::Landing;
         use crate::completion::landing;
@@ -2712,7 +2719,7 @@ pub mod panel {
                     snippet: false,
                     additional: Vec::new(),
                     edits_left_out: false,
-                    adjust_indentation: false,
+                    indenting: Indenting::AsIs,
                     documentation: None,
                     resolve: None,
                     preselect: false,
