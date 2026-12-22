@@ -3,8 +3,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use keydo_stdx::range::Range as MarkRange;
+
 use super::*;
 use crate::buffer::shared::SharedBuffer;
+use crate::mark::MarkNamespace;
+use crate::selection::Selection;
 use crate::syntax::LanguageRegistry;
 use crate::transaction::Transaction;
 
@@ -91,6 +95,36 @@ fn a_file_changed_on_disk_is_reloaded_once() {
     assert_eq!(text(&buffer), "two\n");
     assert!(!buffer.read().is_modified());
     assert!(check(&buffer).is_none(), "once");
+}
+
+struct Spans;
+
+impl MarkNamespace for Spans {
+    const NAME: &'static str = "test.disk.spans";
+    type Payload = ();
+}
+
+#[test]
+fn a_reindent_on_disk_leaves_cursors_and_marks_on_their_text() {
+    let before = "fn main() {\nprintln!(\"hi\");\n}\n";
+    let after = "fn main() {\n    println!(\"hi\");\n}\n";
+    let (buffer, path, _dir) = opened(before);
+    let println = before.find("println").expect("println");
+    let hi = before.find("hi").expect("hi");
+    let mark = buffer
+        .write()
+        .marks_mut()
+        .get_mut::<Spans>()
+        .insert(MarkRange { start: println, end: println + 7 }, ());
+    write(&path, after, 2_000);
+
+    assert!(follow(&buffer));
+
+    let edits = buffer.write().take_pending_edits();
+    let cursor = edits.iter().fold(Selection::point(hi), |cursor, edit| cursor.map(&edit.changes));
+    assert_eq!(&after[cursor.primary().head..][..2], "hi");
+    let range = buffer.read().marks().resolve(mark).expect("kept").range;
+    assert_eq!(&after[range.start..range.end], "println");
 }
 
 #[test]
