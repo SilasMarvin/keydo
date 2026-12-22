@@ -286,8 +286,8 @@ fn fancy_status_line() -> StatusLinePlugin {
     });
 
     let file_block = Segment::new(|ctx| {
+        let name = file_name_text(ctx)?;
         let section = ctx.runtime().theme().get("ui.statusline");
-        let name = file_name_text(ctx).unwrap_or_else(|| "[no name]".to_string());
         let mark = if modified_flag(ctx) { " [+]" } else { "" };
         Some(Line::from(vec![
             Span::styled(format!(" {name}{mark} "), section),
