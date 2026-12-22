@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -62,7 +60,6 @@ struct Prompt {
     base: PathBuf,
     input: InputLine,
     overwrite: Option<SaveTarget>,
-    matches: VecDeque<String>,
     error: Option<String>,
 }
 
@@ -85,15 +82,7 @@ pub(super) fn open(
         ensure!(!text.chars().any(char::is_control), "Invalid character in filename");
         input.set_text(text);
     }
-    let mut prompt = Prompt {
-        buffer: id,
-        from,
-        base,
-        input,
-        overwrite: None,
-        matches: VecDeque::new(),
-        error: None,
-    };
+    let mut prompt = Prompt { buffer: id, from, base, input, overwrite: None, error: None };
     if path.is_some() && prompt.submit(&mut ctx.global_mut())? {
         return Ok(());
     }
@@ -153,54 +142,6 @@ impl Prompt {
         ctx.remove();
         Ok(WidgetActionOutcome::done())
     }
-
-    fn complete(
-        &mut self,
-        _: &(),
-        _: &mut CtxMut<'_, Of<Self>>,
-    ) -> anyhow::Result<WidgetActionOutcome<Self>> {
-        self.overwrite = None;
-        self.error = None;
-        if self.matches.is_empty() {
-            match completions(&self.base, &self.input.text()) {
-                Ok(matches) => self.matches = matches.into(),
-                Err(err) => {
-                    self.error = Some(err.to_string());
-                    return Ok(WidgetActionOutcome::done());
-                }
-            }
-        }
-        if let Some(next) = self.matches.front() {
-            self.input.set_text(next);
-            if self.matches.len() == 1 {
-                self.matches.clear();
-            } else {
-                self.matches.rotate_left(1);
-            }
-        } else {
-            self.error = Some("No matching paths".into());
-        }
-        Ok(WidgetActionOutcome::done())
-    }
-}
-
-fn completions(base: &Path, text: &str) -> anyhow::Result<Vec<String>> {
-    let (directory, prefix) = text.split_at(text.rfind('/').map_or(0, |i| i + 1));
-    let root = base.join(expand_tilde(Path::new(directory)));
-    let mut matches = Vec::new();
-    for entry in fs::read_dir(&root).with_context(|| format!("Cannot read {}", root.display()))? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        if !name.starts_with(prefix) || name.chars().any(char::is_control) {
-            continue;
-        }
-        let kind = entry.file_type()?;
-        let directory_entry = kind.is_dir() || (kind.is_symlink() && entry.path().is_dir());
-        let suffix = if directory_entry { "/" } else { "" };
-        matches.push(format!("{directory}{name}{suffix}"));
-    }
-    matches.sort_unstable();
-    Ok(matches)
 }
 
 impl Renderable for Prompt {
@@ -242,7 +183,6 @@ impl Focusable for Prompt {
         } else if !self.input.edit(input, &ctx.config().editor) {
             return;
         }
-        self.matches.clear();
         self.overwrite = None;
         self.error = None;
     }
@@ -275,13 +215,11 @@ macro_rules! prompt_action {
 
 prompt_action!(Confirm, "confirm_save_as", "Confirm Save As", confirm);
 prompt_action!(Cancel, "cancel_save_as", "Cancel Save As", cancel);
-prompt_action!(Complete, "complete_save_as", "Complete File Path", complete);
 
 pub(super) fn bind(registrar: &mut PluginRegistrar<'_, CoreActionsPlugin>) {
     let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_core_actions.defaults"), 0);
     layer.bind::<SaveAsMode>().action::<Confirm>().keys("Enter");
     layer.bind::<SaveAsMode>().action::<Cancel>().keys("Esc");
-    layer.bind::<SaveAsMode>().action::<Complete>().keys("Tab");
 }
 
 #[cfg(test)]

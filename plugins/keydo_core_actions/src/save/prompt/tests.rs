@@ -1,3 +1,4 @@
+use std::fs;
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
 use std::time::Duration;
@@ -309,35 +310,6 @@ fn aliases_of_the_original_cannot_silently_change_it() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
 }
 
-#[test]
-fn completion_cycles_matches_and_descends_into_directories() {
-    let mut f = Fixture::new(None);
-    fs::create_dir(f.root.join("dir")).unwrap();
-    for name in ["é2", "é1", "dir/with space"] {
-        fs::write(f.root.join(name), "").unwrap();
-    }
-    f.save();
-    f.paste("é");
-    f.stage.act::<Prompt, _>(|prompt, ctx| {
-        for name in ["é1", "é2", "é1"] {
-            prompt.complete(&(), ctx).unwrap();
-            assert_eq!(prompt.input.text(), name);
-        }
-        prompt.handle_input(
-            &TerminalInput::Key(keydo_core::keymap::KeyChord {
-                code: KeyCode::Char('u'),
-                modifiers: KeyModifiers::CONTROL,
-            }),
-            ctx,
-        );
-        prompt.handle_input(&TerminalInput::Paste("di".into()), ctx);
-        prompt.complete(&(), ctx).unwrap();
-        assert_eq!(prompt.input.text(), "dir/");
-        prompt.complete(&(), ctx).unwrap();
-        assert_eq!(prompt.input.text(), "dir/with space");
-    });
-}
-
 #[tokio::test]
 async fn a_later_save_follows_the_pending_path_and_never_writes_the_original() {
     for original in [Some("original"), None] {
@@ -451,11 +423,6 @@ fn invalid_destinations_leave_the_prompt_editable() {
     let mut f = Fixture::new(None);
     f.save();
     f.paste("missing/name");
-    f.stage.act::<Prompt, _>(|prompt, ctx| {
-        prompt.complete(&(), ctx).unwrap();
-        assert!(prompt.error.as_deref().unwrap().contains("Cannot read"));
-        assert_eq!(prompt.input.text(), "missing/name");
-    });
     f.confirm();
     f.stage.act::<Prompt, _>(|prompt, ctx| {
         assert!(prompt.error.is_some());

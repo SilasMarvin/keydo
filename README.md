@@ -72,8 +72,8 @@ A `[+]` marks unsaved changes.
 | Normal | `Space /` | Search project contents |
 
 Save As changes the path in every pane showing the buffer and leaves the original
-file on disk. Use `Tab` to complete a path, `Enter` to save or `Esc` to cancel.
-Press `Enter` again to confirm an overwrite.
+file on disk. Press `Enter` to save or `Esc` to cancel. Press `Enter` again to
+confirm an overwrite.
 
 The command palette, buffer list, file finder and project search open in floating
 panes and require Bash and [tmux, Zellij or Rex](/docs/guides/multiplexers.md).
