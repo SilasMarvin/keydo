@@ -187,10 +187,25 @@ impl RevisionSalvage {
 }
 
 /// Map a mark's range through `changes`; endpoints that would cross meet at `start`.
-pub(crate) fn map_range(changes: &ChangeSet, range: Range, opts: MarkOptions) -> Range {
-    let start = changes.map_pos(range.start, opts.start_assoc);
-    let end = changes.map_pos(range.end, opts.end_assoc);
-    Range { start, end: end.max(start) }
+#[cfg(test)]
+pub(crate) fn map_range(changes: &ChangeSet, mut range: Range, opts: MarkOptions) -> Range {
+    map_ranges(changes, [(&mut range, opts)]);
+    range
+}
+
+/// Map marks' ranges through `changes`, in one pass over it when they are sorted by start.
+pub(crate) fn map_ranges<'a>(
+    changes: &ChangeSet,
+    ranges: impl IntoIterator<Item = (&'a mut Range, MarkOptions)>,
+) {
+    let mut ranges: Vec<_> = ranges.into_iter().collect();
+    changes.update_positions(ranges.iter_mut().flat_map(|(range, opts)| {
+        let Range { start, end } = &mut **range;
+        [(start, opts.start_assoc), (end, opts.end_assoc)]
+    }));
+    for (range, _) in ranges {
+        range.end = range.end.max(range.start);
+    }
 }
 
 #[cfg(test)]

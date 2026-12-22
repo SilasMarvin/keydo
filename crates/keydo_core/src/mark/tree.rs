@@ -9,7 +9,7 @@ use super::MarkFlags;
 use super::MarkId;
 use super::MarkOptions;
 use super::SalvageEntry;
-use super::map_range;
+use super::map_ranges;
 use crate::transaction::Change;
 use crate::transaction::ChangeSet;
 
@@ -361,9 +361,11 @@ impl<P> MarkTree<P> {
             }
         }
 
-        for placed in touched {
+        touched.sort_unstable_by_key(|placed| placed.range.start);
+        let mut mapped: Vec<Range> = touched.iter().map(|placed| placed.range).collect();
+        map_ranges(changes, mapped.iter_mut().zip(&touched).map(|(range, p)| (range, p.opts)));
+        for (placed, range) in touched.into_iter().zip(mapped) {
             let old = placed.range;
-            let range = map_range(changes, old, placed.opts);
             // Collapsing to a point means every character between the endpoints is gone. A
             // mark that was already a point has no range to delete, so it only moves.
             let erased = old.end > old.start && range.start == range.end;
@@ -1006,9 +1008,12 @@ impl<P> MarkTree<P> {
 /// Whether the edits destroy information about where a mark was, so mapping it forward
 /// cannot be undone by mapping it back.
 fn lossy(placed: &Placed, edits: &[Change]) -> bool {
-    edits
+    // Edits are sorted and disjoint, so none before the first that ends at or after the start.
+    let first = edits.partition_point(|(_, to, _)| *to < placed.range.start);
+    edits[first..]
         .iter()
-        .any(|(from, to, _)| to > from && placed.range.start <= *to && placed.range.end >= *from)
+        .take_while(|(from, _, _)| *from <= placed.range.end)
+        .any(|(from, to, _)| to > from)
 }
 
 #[cfg(test)]
@@ -1020,6 +1025,7 @@ mod tests {
 
     use super::*;
     use crate::Tendril;
+    use crate::mark::map_range;
     use crate::transaction::Assoc;
     use crate::transaction::Transaction;
 
