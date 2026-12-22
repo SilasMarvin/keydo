@@ -163,10 +163,9 @@ impl History {
             }
             let folded = self.current;
             self.fold_into_current(transaction, original_doc, selections, salvage);
-            // A fold that cancels the revision out retracts it; its parent was not typed.
-            if self.current == folded {
-                self.mark_typed(join);
-            }
+            // Only an amendment can cancel a revision out; typing never deletes.
+            debug_assert!(join != Join::Typing || self.current == folded);
+            self.mark_typed(join);
             return RevisionId(self.current);
         }
 
@@ -190,9 +189,17 @@ impl History {
         new_id
     }
 
+    /// Ends the typing `window` was doing, so its next keystroke starts a revision of its own.
+    pub(crate) fn end_typing(&mut self, window: WindowId) {
+        let current = &mut self.revisions[self.current];
+        if current.selections.as_ref().is_some_and(|own| own.window == window) {
+            current.typed_at = None;
+        }
+    }
+
     /// Lets later typing continue the current revision when `join` typed into it.
     fn mark_typed(&mut self, join: Join) {
-        if join == Join::Typing && !self.at_root() {
+        if join == Join::Typing {
             self.revisions[self.current].typed_at = Some(self.mutation_epoch);
         }
     }

@@ -667,3 +667,10 @@ fn enter_in_a_block_quote_continues_it() {
     input(&mut editor, TextIntent::Enter);
     assert_eq!(show(&editor), "> > a\n> > |\n");
 }
+
+#[test]
+fn enter_between_quote_markers_keeps_the_depth() {
+    let Some(mut editor) = editor(Some("markdown"), "> |> a\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    assert_eq!(show(&editor), ">\n> |> a\n");
+}

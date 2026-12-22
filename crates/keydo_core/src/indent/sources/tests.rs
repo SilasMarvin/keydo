@@ -93,3 +93,12 @@ fn an_indent_size_of_tab_without_a_tab_width_takes_the_resolved_one() {
     sources.manual = Some(spaces(3));
     assert_eq!(sources.resolve(python, editor).style(), spaces(3), "the buffer's own style wins");
 }
+
+#[test]
+fn an_indent_size_of_tab_leaves_tabs_alone() {
+    let mut sources = editorconfig(Some(IndentKind::Tabs), None);
+    sources.editorconfig_size_is_tab_width = true;
+    let editor = Indentation::spaces(width(4)).with_tab_width(tab(8));
+    let resolved = sources.resolve(IndentSettings::from(spaces(4)), editor);
+    assert_eq!(resolved.style(), IndentStyle::Tabs);
+}

@@ -134,7 +134,7 @@ impl<'a> IndentContext<'a> {
     fn break_line(&self, line: usize, pos: usize, end: usize) -> (String, usize) {
         let text = self.text;
         let line_ending = self.line_ending.as_str();
-        let continued = self.continued_prefix(line);
+        let continued = self.continued_prefix(line, pos);
         let slice = text.line(line);
         let indent = match slice.first_non_whitespace_char() {
             Some(first) if continued.is_some() => slice.slice(..first).to_string(),
@@ -246,7 +246,8 @@ impl<'a> IndentContext<'a> {
                 Open::Above => line,
             };
             let above = new_line.saturating_sub(1);
-            let continued = comments.then(|| self.continued_prefix(line)).flatten();
+            let line_end = line_end_char_index(&text, line);
+            let continued = comments.then(|| self.continued_prefix(line, line_end)).flatten();
             let (insert_at, insert_at_width) = if new_line == 0 {
                 (0, 0)
             } else {

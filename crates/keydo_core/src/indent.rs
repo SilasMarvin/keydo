@@ -363,14 +363,15 @@ impl<'a> IndentContext<'a> {
                 let first = self.text.line(line_idx).first_non_whitespace_char()?;
                 Some((line_idx, first))
             })
-            .map_while(|(line_idx, first)| {
-                let pos = self.text.line_to_char(line_idx) + first;
-                let (computed, other) =
-                    engine::treesitter_indent_for_pos(self, line_idx, pos, Target::Existing)?;
-                std::ptr::eq(other, query).then_some((line_idx, first, computed))
+            .take_while(|&(line_idx, first)| {
+                let byte = self.text.char_to_byte(self.text.line_to_char(line_idx) + first) as u32;
+                self.indent_tree_at(byte).is_some_and(|tree| std::ptr::eq(tree.query, query))
             })
             .take(MAX_ATTEMPTS)
-            .find_map(|(line_idx, first, computed)| {
+            .find_map(|(line_idx, first)| {
+                let pos = self.text.line_to_char(line_idx) + first;
+                let (computed, _) =
+                    engine::treesitter_indent_for_pos(self, line_idx, pos, Target::Existing)?;
                 let leading_whitespace = self.text.line(line_idx).slice(..first);
                 indent.relative_indent(&computed, leading_whitespace, &self.indentation)
             })
@@ -443,9 +444,10 @@ impl<'a> IndentContext<'a> {
 
     /// What a new line below `line` starts with after its indentation to stay in the comment
     /// or block quote `line` is in: a comment token, or the quote markers `line` starts with,
-    /// like `> > ` in Markdown, each followed by a space. `None` without either, or when
+    /// like `> > ` in Markdown, each followed by a space; only the markers before `until`, the
+    /// char where the line breaks. `None` without either, or when
     /// [`EditorConfig::continue_comments`](crate::config::EditorConfig) is off.
-    pub(crate) fn continued_prefix(&self, line: usize) -> Option<String> {
+    pub(crate) fn continued_prefix(&self, line: usize, until: usize) -> Option<String> {
         if !self.continue_comments {
             return None;
         }
@@ -457,6 +459,7 @@ impl<'a> IndentContext<'a> {
         let byte = self.text.char_to_byte(self.text.line_to_char(line) + first) as u32;
         let config = self.languages_at(byte).into_iter().find(|c| !c.quote_tokens.is_empty())?;
         let rest = slice.slice(first..);
+        let limit = until.saturating_sub(self.text.line_to_char(line) + first);
         let (mut end, mut at) = (0, 0);
         loop {
             let blank = rest.chars_at(at).take_while(|ch| *ch == ' ' || *ch == '\t').count();
@@ -466,6 +469,9 @@ impl<'a> IndentContext<'a> {
                 break;
             };
             at += blank + token.chars().count();
+            if at > limit {
+                break;
+            }
             end = at;
         }
         if end == 0 {

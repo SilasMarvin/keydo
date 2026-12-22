@@ -52,7 +52,7 @@ pub struct LanguageConfig {
     pub comment_tokens: Vec<String>,
     /// The markers that open a line of a block quote, like Markdown's `>`, which Enter continues
     /// where the language highlights a quote (`@markup.quote`).
-    pub quote_tokens: Vec<String>,
+    pub(crate) quote_tokens: Vec<String>,
     /// What language servers call it, when that is not its name: `typescriptreact` for `tsx`.
     pub language_id: Option<String>,
     /// The servers to run for it, by name, the preferred first. A language server plugin reads

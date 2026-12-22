@@ -273,11 +273,11 @@ mod with_grammars {
         let text = "> quoted\n> > nested\n>no space\nplain > not\n\n```sh\n> prompt\n```\n";
         let Some(buffer) = buffer("markdown", text) else { return };
         let context = context(&buffer, IndentHeuristic::default());
-        assert_eq!(context.continued_prefix(0).as_deref(), Some("> "));
-        assert_eq!(context.continued_prefix(1).as_deref(), Some("> > "));
-        assert_eq!(context.continued_prefix(2).as_deref(), Some("> "));
-        assert_eq!(context.continued_prefix(3), None);
-        assert_eq!(context.continued_prefix(6), None, "a `>` in code is not a quote");
+        assert_eq!(context.continued_prefix(0, usize::MAX).as_deref(), Some("> "));
+        assert_eq!(context.continued_prefix(1, usize::MAX).as_deref(), Some("> > "));
+        assert_eq!(context.continued_prefix(2, usize::MAX).as_deref(), Some("> "));
+        assert_eq!(context.continued_prefix(3, usize::MAX), None);
+        assert_eq!(context.continued_prefix(6, usize::MAX), None, "a `>` in code is not a quote");
     }
 
     #[test]
@@ -285,7 +285,7 @@ mod with_grammars {
         let text = "> ```sh\n> echo\n> ```\n";
         let Some(buffer) = buffer("markdown", text) else { return };
         let context = context(&buffer, IndentHeuristic::default());
-        assert_eq!(context.continued_prefix(1).as_deref(), Some("> "));
+        assert_eq!(context.continued_prefix(1, usize::MAX).as_deref(), Some("> "));
     }
 
     #[test]

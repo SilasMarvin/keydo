@@ -133,6 +133,8 @@ impl Editor {
     }
 
     pub fn set_selection(&mut self, selection: Selection) {
+        // A motion ends the typing, even one that comes back to where the typing left off.
+        self.document.buffer.write().history.end_typing(self.window);
         self.replacing = None;
         self.document.set_selection(selection);
     }
@@ -437,6 +439,37 @@ mod tests {
     }
 
     crate::register_mode!(LeftInsert);
+
+    #[test]
+    fn a_jump_within_the_buffer_keeps_the_auto_indentation_to_empty() {
+        let env = runtime::env(EditorConfig::default());
+        let configured = env.live_config.load();
+        let languages = configured.runtime.languages();
+        let rust = languages.language_for_name("rust").expect("a built-in language");
+        let text = Buffer::builder()
+            .from_rope("jumps", Rope::from_str("fn a() {}\nfn b() {}\n"))
+            .with_language(rust)
+            .with_languages(languages)
+            .build()
+            .expect("a memory buffer builds");
+        drop(configured);
+        if text.language().and_then(|state| state.syntax.as_ref()).is_none() {
+            crate::indent::skip_without_grammar("rust");
+            return;
+        }
+        let mut stage = Stage::new(env, text, Arc::new(Recorder::default()));
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(8)));
+        stage.input(TextIntent::Enter);
+        let before = stage.main::<Editor>();
+        let handle = stage.buffer().clone();
+        stage.handle(|ctx| ctx.set_active_buffer_with_selection(handle, Selection::point(0)));
+        let jumped = stage.main::<Editor>();
+        assert_ne!(before.id(), jumped.id(), "the jump made a fresh editor");
+        stage.handle(|ctx| ctx.set_mode::<LeftInsert>(jumped));
+        let rope =
+            stage.act(|editor: &mut Editor, _| editor.document.buffer.read().rope.to_string());
+        assert_eq!(rope, "fn a() {\n\n}\nfn b() {}\n");
+    }
 
     #[test]
     fn leaving_the_mode_empties_an_auto_indented_line_before_announcing_the_move() {
@@ -1323,6 +1356,29 @@ mod tests {
             editor.document.selection().primary().cursor(rope(&editor).slice(..)),
             5,
             "where the cursor was before this editor's own edit"
+        );
+    }
+
+    #[test]
+    fn a_motion_back_to_where_typing_stopped_still_ends_it() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+        for (at, ch) in [(0, "a"), (1, "b")] {
+            let txn = insert_txn(&rope(&editor), &Selection::point(at), ch);
+            let edit =
+                PreparedEdit::new(txn, editor.document.buffer.read().history.mutation_epoch())
+                    .allow_history_coalescing(true);
+            assert!(editor.apply_prepared_edit(&edit, test_runtime()));
+            if at == 0 {
+                editor.set_selection(Selection::point(0));
+                editor.set_selection(Selection::point(1));
+            }
+        }
+        assert_eq!(rope(&editor).to_string(), "ab");
+        assert_eq!(
+            editor.document.buffer.read().history.current_revision().index(),
+            2,
+            "two typing runs, two undo steps"
         );
     }
 
