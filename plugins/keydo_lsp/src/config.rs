@@ -57,8 +57,9 @@ pub struct ServerConfig {
     pub args: Vec<String>,
     /// Files that mark a project root, searched upward from the file, in the order given.
     pub roots: Vec<String>,
-    /// Settings for the server itself, sent at startup as its `initializationOptions`. `Null`
-    /// sends none.
+    /// Settings for the server itself, sent at startup as its `initializationOptions` and in
+    /// `workspace/didChangeConfiguration`. `Null` sends neither. A server that asks for its
+    /// configuration is given the part under the dotted section it names, or `null`.
     pub settings: Value,
     /// How the server's semantic tokens are drawn, over the standard types.
     pub semantic_tokens: TokenRules,
@@ -81,7 +82,8 @@ impl ServerConfig {
         &self.name
     }
 
-    pub(crate) fn initialization_options(&self) -> Option<Value> {
+    /// The settings to send, if there are any.
+    pub(crate) fn settings(&self) -> Option<Value> {
         (!self.settings.is_null()).then(|| self.settings.clone())
     }
 
@@ -128,6 +130,13 @@ impl Entry for ServerConfig {
     }
 }
 
+/// What `settings` holds under a dotted `section`, or `Null`. No section is all of them, and so
+/// is an empty one, which vscode-eslint sends.
+pub(crate) fn section(settings: &Value, section: Option<&str>) -> Value {
+    let mut keys = section.unwrap_or_default().split('.').filter(|key| !key.is_empty());
+    keys.try_fold(settings, |within, key| within.get(key)).cloned().unwrap_or_default()
+}
+
 /// The server named `name` in this editor.
 pub(crate) fn server<'a>(runtime: &'a GlobalRuntime, name: &str) -> Option<&'a ServerConfig> {
     runtime.catalog::<ServerConfig>()?.get(name).ok()
@@ -146,6 +155,7 @@ pub(crate) fn servers_for(runtime: &GlobalRuntime, language: &str) -> Vec<Server
 fn rust_analyzer() -> ServerConfig {
     let mut server = ServerConfig::new(RUST_ANALYZER, "rust-analyzer");
     server.roots = vec!["Cargo.lock".into(), "Cargo.toml".into()];
+    // It asks for a `rust-analyzer` section too, and keeps these when told there is none.
     server.settings = json!({ "diagnostics": { "experimental": { "enable": true } } });
 
     // rust-analyzer's own token types and modifiers, over the standard ones.

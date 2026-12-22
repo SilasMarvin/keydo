@@ -38,14 +38,33 @@ fn changing_one_setting_keeps_the_bundled_ones() {
     })
     .unwrap();
 
-    let options = server_named(&runtime, RUST_ANALYZER).initialization_options().unwrap();
+    let options = server_named(&runtime, RUST_ANALYZER).settings().unwrap();
     assert_eq!(options["diagnostics"]["experimental"]["enable"], json!(true));
     assert_eq!(options["check"]["command"], json!("clippy"));
 }
 
 #[test]
-fn a_server_with_no_settings_has_no_options() {
-    assert!(server(&[]).initialization_options().is_none());
+fn a_server_with_no_settings_sends_none() {
+    assert!(server(&[]).settings().is_none());
+}
+
+#[test]
+fn rust_analyzer_is_told_it_has_no_section_so_it_keeps_what_it_started_with() {
+    let settings = server_named(&bundled(), RUST_ANALYZER).settings().unwrap();
+    assert_eq!(section(&settings, Some("rust-analyzer")), Value::Null);
+}
+
+#[test]
+fn a_section_is_found_by_its_dotted_name() {
+    let settings = json!({ "yaml": { "format": { "enable": false } }, "list": [1] });
+
+    assert_eq!(section(&settings, Some("yaml.format.enable")), json!(false));
+    assert_eq!(section(&settings, Some("yaml")), settings["yaml"]);
+    for missing in ["yaml.schemas", "yaml.format.enable.deeper", "list.0", "gopls"] {
+        assert_eq!(section(&settings, Some(missing)), Value::Null, "{missing}");
+    }
+    assert_eq!(section(&settings, Some("")), settings);
+    assert_eq!(section(&settings, None), settings);
 }
 
 #[test]

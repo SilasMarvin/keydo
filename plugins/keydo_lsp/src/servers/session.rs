@@ -8,7 +8,10 @@ use gen_lsp_types::ApplyWorkspaceEditRequest;
 use gen_lsp_types::ApplyWorkspaceEditResult;
 use gen_lsp_types::CancelNotification;
 use gen_lsp_types::CancelParams;
+use gen_lsp_types::ConfigurationRequest;
 use gen_lsp_types::DiagnosticRefreshRequest;
+use gen_lsp_types::DidChangeConfigurationNotification;
+use gen_lsp_types::DidChangeConfigurationParams;
 use gen_lsp_types::DidChangeWatchedFilesRegistrationOptions;
 use gen_lsp_types::ExitNotification;
 use gen_lsp_types::Id;
@@ -40,6 +43,7 @@ use tokio::sync::mpsc;
 
 use crate::apply::EditRequested;
 use crate::apply::ResolvedEdit;
+use crate::config;
 use crate::config::ServerConfig;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
@@ -125,8 +129,8 @@ pub(crate) struct Session {
     progress: Vec<(ProgressToken, Activity)>,
     /// What each open document currently holds, as last sent.
     documents: HashMap<String, OpenDocument>,
-    /// The server's own settings, sent once with the handshake.
-    initialization_options: Option<Value>,
+    /// The server's own settings, sent around the handshake and whenever it asks for them.
+    settings: Option<Value>,
     /// The semantic token types and modifiers the server is told this client reads.
     token_names: TokenNames,
     watcher: FileWatcher,
@@ -213,7 +217,7 @@ impl Session {
             incoming: connection.incoming,
             outgoing_queue,
             dispatch,
-            initialization_options: config.initialization_options(),
+            settings: config.settings(),
             token_names: config.semantic_tokens.names(),
             handshaken: false,
             queued: Vec::new(),
@@ -236,11 +240,7 @@ impl Session {
     pub(crate) async fn run(mut self) -> Ended {
         let request = Message::ask::<InitializeRequest>(
             INITIALIZE_ID,
-            capabilities::client(
-                &self.key.root,
-                self.initialization_options.clone(),
-                self.token_names.clone(),
-            ),
+            capabilities::client(&self.key.root, self.settings.clone(), self.token_names.clone()),
         );
         if self.outgoing.send(request).is_err() {
             tracing::error!(server = %self.key.name, "connection closed before initialize was sent");
@@ -444,6 +444,13 @@ impl Session {
                         let _ = self
                             .outgoing
                             .send(Message::tell::<InitializedNotification>(InitializedParams {}));
+                        // Some servers read their settings from nowhere else.
+                        if let Some(settings) = self.settings.clone() {
+                            let params = DidChangeConfigurationParams { settings };
+                            let message =
+                                Message::tell::<DidChangeConfigurationNotification>(params);
+                            let _ = self.outgoing.send(message);
+                        }
                         self.handshaken = true;
                         self.handshake_by = None;
                         self.announce_documents();
@@ -561,6 +568,27 @@ impl Session {
                     Err(err) => {
                         let message = err.to_string();
                         tracing::warn!(server = %self.key.name, "unregistration refused: {message}");
+                        Message::err(
+                            id,
+                            ResponseError { code: INVALID_PARAMS, message, data: None },
+                        )
+                    }
+                }
+            }
+            LspRequestMethod::WorkspaceConfiguration => {
+                match params_of::<ConfigurationRequest>(params) {
+                    Ok(params) => {
+                        let settings = self.settings.as_ref().unwrap_or(&Value::Null);
+                        let answers = params
+                            .items
+                            .iter()
+                            .map(|item| config::section(settings, item.section.as_deref()))
+                            .collect();
+                        Message::answer::<ConfigurationRequest>(id, answers)
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        tracing::warn!(server = %self.key.name, "configuration refused: {message}");
                         Message::err(
                             id,
                             ResponseError { code: INVALID_PARAMS, message, data: None },
@@ -948,6 +976,7 @@ mod tests {
                 "{feature} is implemented but not declared: {text_document}"
             );
         }
+        assert_eq!(params["capabilities"]["workspace"]["configuration"], true);
         assert!(
             params["capabilities"]["workspace"]["symbol"].is_object(),
             "searching the project for a symbol is a workspace capability, not a document one"
@@ -978,6 +1007,69 @@ mod tests {
         };
 
         assert_eq!(params["initializationOptions"], options);
+    }
+
+    /// A handshaken session with `settings`, having sent what it sends after `initialized`.
+    async fn configured(name: &str, settings: Option<Value>) -> Harness {
+        let mut harness = harness_configured(name, "/configured", settings);
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        harness
+    }
+
+    #[tokio::test]
+    async fn settings_are_sent_again_once_the_server_is_initialized() {
+        let settings = json!({ "yaml": { "validate": true } });
+        let mut harness = configured("told-settings-test", Some(settings.clone())).await;
+
+        let Message::Notification { method, params } = next(&mut harness).await else {
+            panic!("a notification");
+        };
+        assert_eq!(method, "workspace/didChangeConfiguration");
+        assert_eq!(params, json!({ "settings": settings }));
+    }
+
+    #[tokio::test]
+    async fn a_server_asking_for_its_configuration_gets_each_section_it_names() {
+        let settings = json!({ "yaml": { "validate": true } });
+        let mut harness = configured("asked-settings-test", Some(settings.clone())).await;
+
+        let items = json!({ "items": [
+            { "section": "yaml.validate" },
+            { "section": "http", "scopeUri": "file:///configured/a.yaml" },
+            {},
+        ] });
+        let request = Message::request(50, "workspace/configuration", items);
+        harness.to_session.send(request).expect("session alive");
+
+        let answer = Message::ok(RequestId::Number(50), json!([true, null, settings]));
+        assert_eq!(answer_to(&mut harness, 50).await, answer);
+    }
+
+    #[tokio::test]
+    async fn a_server_with_no_settings_is_told_of_none_and_still_answered() {
+        let mut harness = configured("no-settings-test", None).await;
+
+        let items = json!({ "items": [{ "section": "gopls" }, {}] });
+        let request = Message::request(51, "workspace/configuration", items);
+        harness.to_session.send(request).expect("session alive");
+
+        let answer = Message::ok(RequestId::Number(51), json!([null, null]));
+        assert_eq!(next(&mut harness).await, answer, "nothing is sent before it");
+    }
+
+    #[tokio::test]
+    async fn a_configuration_request_that_cannot_be_read_is_refused() {
+        let mut harness = configured("unreadable-settings-test", None).await;
+
+        let request = Message::request(52, "workspace/configuration", json!({}));
+        harness.to_session.send(request).expect("session alive");
+
+        let Message::Response { result: Err(error), .. } = answer_to(&mut harness, 52).await else {
+            panic!("refused");
+        };
+        assert_eq!(error.code, INVALID_PARAMS);
     }
 
     #[tokio::test]

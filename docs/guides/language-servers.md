@@ -27,8 +27,11 @@ python.language_servers = vec!["pyright".into()];
 - **`roots`** lists project markers in priority order. For each marker Keydo searches
   upward from the file’s directory. For Rust, an ancestor’s `Cargo.lock` takes priority
   over a nearer `Cargo.toml`. If no marker matches, Keydo uses the fallback root.
-- **`settings`** is JSON handed to the server at startup as its `initializationOptions`. What
-  belongs in it is the server's own business; see its documentation.
+- **`settings`** is JSON handed to the server at startup as its `initializationOptions`, and again
+  in `workspace/didChangeConfiguration` once it has initialized. A server that asks for a section
+  of its configuration, such as `yaml.format`, gets what `settings` holds under those keys, or
+  `null`. What belongs in it, and under which section, is the server's own business; see its
+  documentation.
 
 Servers are told the language's name in `didOpen`. Set `language_id` on the language when the
 protocol calls it something else, such as `typescriptreact` for `tsx`.
