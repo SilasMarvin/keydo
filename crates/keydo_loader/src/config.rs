@@ -1,55 +1,6 @@
 use std::path::PathBuf;
 
 use directories::ProjectDirs;
-use snafu::Location;
-use snafu::ResultExt;
-use snafu::Snafu;
-use tracing::info;
-
-/// Default built-in languages.toml.
-pub fn default_lang_config() -> toml::Value {
-    toml::from_str(include_str!("../runtime/languages.toml"))
-        .expect("Could not parse built-in languages.toml to valid toml")
-}
-
-#[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
-pub enum ConfigError {
-    #[snafu(display("Failed to read {}", path.display()))]
-    ReadConfig {
-        path: PathBuf,
-        source: std::io::Error,
-        #[snafu(implicit)]
-        location: Location,
-    },
-
-    #[snafu(display("Failed to parse {}", path.display()))]
-    ParseConfig {
-        path: PathBuf,
-        #[snafu(source(from(toml::de::Error, Box::new)))]
-        source: Box<toml::de::Error>,
-        #[snafu(implicit)]
-        location: Location,
-    },
-}
-
-/// User configured languages.toml file, merged with the default config.
-pub fn user_lang_config() -> Result<toml::Value, ConfigError> {
-    let user_config = config_dir().join("languages.toml");
-    let config = if user_config.exists() {
-        info!("Using user supplied language configuration: {user_config:?}");
-        let contents = std::fs::read_to_string(&user_config)
-            .context(ReadConfigSnafu { path: user_config.clone() })?;
-        let user: toml::Value =
-            toml::from_str(&contents).context(ParseConfigSnafu { path: user_config.clone() })?;
-        crate::merge_toml_values(default_lang_config(), user, usize::MAX)
-    } else {
-        info!("Falling back to default language configuration");
-        default_lang_config()
-    };
-
-    Ok(config)
-}
 
 const QUALIFIER: &str = "com";
 const ORGANIZATION: &str = "keydo";
@@ -93,11 +44,6 @@ pub fn default_log_path() -> PathBuf {
 /// Returns the target directory for build artifacts.
 pub fn install_target_dir() -> PathBuf {
     cache_dir().join("install")
-}
-
-/// Returns the default theme search directories.
-pub fn default_theme_dirs() -> Vec<PathBuf> {
-    crate::runtime_dirs().iter().map(|dir| dir.join("themes")).collect()
 }
 
 /// Returns the user runtime directory.

@@ -1,6 +1,5 @@
 //! The servers: how one is defined, started, spoken to, and what it is doing.
 
-pub mod config;
 pub mod session;
 pub mod status;
 mod watched;
@@ -40,7 +39,7 @@ use snafu::Snafu;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use crate::servers::config::ServerConfig;
+use crate::config::ServerConfig;
 use crate::servers::session::Ended;
 use crate::servers::session::SHUTDOWN_ID;
 use crate::servers::session::Session;
@@ -480,7 +479,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::semantic::rules::TokenRules;
 
     /// A bus that goes nowhere.
     struct Silent;
@@ -634,13 +632,7 @@ mod tests {
     #[tokio::test]
     async fn a_missing_binary_reports_rather_than_panicking() {
         let mut servers = Servers::default();
-        let config = ServerConfig {
-            command: "keydo-no-such-language-server".into(),
-            args: Vec::new(),
-            config: None,
-            roots: Vec::new(),
-            semantic_tokens: TokenRules::default(),
-        };
+        let config = ServerConfig::new("test", "keydo-no-such-language-server");
         let key = ServerKey { name: "missing".into(), root: PathBuf::from(".") };
         let result = servers.ensure_started(&key, &config, &bus(), &watcher());
         assert!(matches!(result, Err(StartError::Spawn { .. })));
@@ -651,13 +643,7 @@ mod tests {
     async fn a_second_buffer_reuses_the_running_server() {
         // `cat` never answers initialize, which is fine: this is about the start bookkeeping.
         let mut servers = Servers::default();
-        let config = ServerConfig {
-            command: "cat".into(),
-            args: Vec::new(),
-            config: None,
-            roots: Vec::new(),
-            semantic_tokens: TokenRules::default(),
-        };
+        let config = ServerConfig::new("test", "cat");
         let key = ServerKey { name: "cat".into(), root: PathBuf::from(".") };
 
         let watcher = watcher();

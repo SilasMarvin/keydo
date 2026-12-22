@@ -10,14 +10,14 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 | Material in Keydo | Source | Notice |
 | --- | --- | --- |
 | Grapheme traversal in `keydo_core` | Nathan Vegdahl’s [Led](https://github.com/cessen/led/blob/c4fa72405f510b7fd16052f90a598c429b3104a6/src/graphemes.rs) | [MIT](crates/keydo_core/licenses/led.LICENSE) |
-| Python highlights | [tree-sitter-python](https://github.com/tree-sitter/tree-sitter-python/tree/26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64/queries) | [MIT](crates/keydo_loader/runtime/queries/python/LICENSE) |
-| Rust queries adapted via Helix | [tree-sitter-rust](https://github.com/tree-sitter/tree-sitter-rust/tree/261b20226c04ef601adbdf185a800512a5f66291/queries) | [MIT](crates/keydo_loader/runtime/queries/rust/LICENSE) |
-| Markdown inline highlights | [tree-sitter-markdown](https://github.com/tree-sitter-grammars/tree-sitter-markdown/tree/f969cd3ae3f9fbd4e43205431d0ae286014c05b5) | [MIT](crates/keydo_loader/runtime/queries/licenses/tree-sitter-markdown.license) |
-| Markdown injections and inline highlights adapted via [Helix](https://github.com/helix-editor/helix/commit/ea04220874a262c2a2d64f8eb9e9cb3124eb0886) | [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter/tree/002084b1bea4311fdac184f080206bf890937d80/queries) | [Apache 2.0](crates/keydo_loader/runtime/queries/licenses/nvim-treesitter.license) |
-| Lean queries | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_loader/runtime/queries/lean/LICENSE) |
-| Noctis Bordo and Noctis Lux | Liviu Schera’s [Noctis](https://github.com/liviuschera/noctis) | [MIT](crates/keydo_loader/runtime/themes/licenses/noctis.license) |
+| Python highlights | [tree-sitter-python](https://github.com/tree-sitter/tree-sitter-python/tree/26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64/queries) | [MIT](crates/keydo_core/queries/python/LICENSE) |
+| Rust queries adapted via Helix | [tree-sitter-rust](https://github.com/tree-sitter/tree-sitter-rust/tree/261b20226c04ef601adbdf185a800512a5f66291/queries) | [MIT](crates/keydo_core/queries/rust/LICENSE) |
+| Markdown inline highlights | [tree-sitter-markdown](https://github.com/tree-sitter-grammars/tree-sitter-markdown/tree/f969cd3ae3f9fbd4e43205431d0ae286014c05b5) | [MIT](crates/keydo_core/queries/licenses/tree-sitter-markdown.license) |
+| Markdown injections and inline highlights adapted via [Helix](https://github.com/helix-editor/helix/commit/ea04220874a262c2a2d64f8eb9e9cb3124eb0886) | [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter/tree/002084b1bea4311fdac184f080206bf890937d80/queries) | [Apache 2.0](crates/keydo_core/queries/licenses/nvim-treesitter.license) |
+| Lean queries | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_core/queries/lean/LICENSE) |
+| Noctis Bordo and Noctis Lux | Liviu Schera’s [Noctis](https://github.com/liviuschera/noctis) | [MIT](crates/keydo_core/licenses/noctis.LICENSE) |
 | Unicode input abbreviations | [vscode-lean4](plugins/keydo_unicode_input/data/README.md) | [Apache 2.0](plugins/keydo_unicode_input/data/LICENSE) |
 
-The [Base16](crates/keydo_loader/runtime/themes/base16.toml) and
-[Tokyo Night](crates/keydo_loader/runtime/themes/tokyonight.toml) themes adapt
+The [Base16](crates/keydo_core/src/theme/base16.rs) and
+[Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt
 NNB’s and Paul Graydon’s Helix themes respectively.

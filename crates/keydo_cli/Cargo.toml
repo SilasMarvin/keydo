@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 keydo_server_common.workspace = true
 keydo_core.workspace = true
-keydo_loader = { workspace = true, features = ["grammar-tools"] }
+keydo_loader.workspace = true
 keydo_core_actions.workspace = true
 
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
@@ -24,7 +24,6 @@ tokio-util.workspace = true
 tokio-serde.workspace = true
 snafu.workspace = true
 futures.workspace = true
-toml.workspace = true
 crossterm.workspace = true
 clap.workspace = true
 tempfile.workspace = true
@@ -33,3 +32,6 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 libc.workspace = true
 blake3.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

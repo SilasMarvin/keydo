@@ -1,3 +1,5 @@
+//! Fetches and builds the Tree-sitter grammars an editor's languages use.
+
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
@@ -7,8 +9,13 @@ use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::SystemTime;
 
-use serde::Deserialize;
-use serde::Serialize;
+use keydo_core::catalog::Catalog;
+use keydo_core::runtime::GlobalRuntime;
+use keydo_core::syntax::config::Grammar;
+use keydo_core::syntax::config::GrammarSource;
+use keydo_core::syntax::config::LanguageConfig;
+use keydo_loader::config::cache_runtime_dir;
+use keydo_loader::grammar::grammar_library_path;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -16,27 +23,10 @@ use snafu::ensure;
 use snafu::location;
 use tempfile::TempPath;
 
-use super::runtime::grammar_library_path;
-
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 pub enum GrammarToolsError {
-    #[snafu(display("Failed to load languages configuration"))]
-    Config {
-        #[snafu(source(from(crate::config::ConfigError, Box::new)))]
-        source: Box<crate::config::ConfigError>,
-        #[snafu(implicit)]
-        location: Location,
-    },
-
-    #[snafu(display("Failed to decode languages configuration"))]
-    ConfigDecode {
-        #[snafu(source(from(toml::de::Error, Box::new)))]
-        source: Box<toml::de::Error>,
-        #[snafu(implicit)]
-        location: Location,
-    },
-
     #[snafu(display("Git is not available"))]
     GitUnavailable {
         source: std::io::Error,
@@ -148,43 +138,6 @@ pub enum GrammarToolsError {
 
 type Result<T> = std::result::Result<T, GrammarToolsError>;
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Configuration {
-    #[serde(rename = "use-grammars")]
-    pub grammar_selection: Option<GrammarSelection>,
-    pub grammar: Vec<GrammarConfiguration>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", untagged)]
-pub enum GrammarSelection {
-    Only { only: HashSet<String> },
-    Except { except: HashSet<String> },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GrammarConfiguration {
-    #[serde(rename = "name")]
-    pub grammar_id: String,
-    pub source: GrammarSource,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", untagged)]
-pub enum GrammarSource {
-    Local {
-        path: String,
-    },
-    Git {
-        #[serde(rename = "git")]
-        remote: String,
-        #[serde(rename = "rev")]
-        revision: String,
-        subpath: Option<String>,
-    },
-}
-
 const BUILD_TARGET: &str = env!("BUILD_TARGET");
 const REMOTE_NAME: &str = "origin";
 
@@ -193,8 +146,7 @@ fn ensure_git_is_available() -> Result<()> {
     Ok(())
 }
 
-pub fn fetch_grammars() -> Result<()> {
-    let grammars = get_grammar_configs()?;
+pub(crate) fn fetch(grammars: Vec<Grammar>) -> Result<()> {
     let remote = grammars.iter().filter(|g| matches!(g.source, GrammarSource::Git { .. })).count();
     if remote > 0 {
         ensure_git_is_available()?;
@@ -253,8 +205,7 @@ pub fn fetch_grammars() -> Result<()> {
     Ok(())
 }
 
-pub fn build_grammars() -> Result<()> {
-    let grammars = get_grammar_configs()?;
+pub(crate) fn build(grammars: Vec<Grammar>) -> Result<()> {
     println!("Building {} grammars", grammars.len());
     let results = run_parallel(grammars, build_grammar);
 
@@ -296,35 +247,20 @@ pub fn build_grammars() -> Result<()> {
     Ok(())
 }
 
-/// Returns the configured grammar list, honoring any `use-grammars` filter
-/// declared in `languages.toml`. Each entry is the typed
-/// [`GrammarConfiguration`] with its source already deserialized.
-pub fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
-    let config: Configuration = crate::config::user_lang_config()
-        .context(ConfigSnafu)?
-        .try_into()
-        .context(ConfigDecodeSnafu)?;
-
-    let grammars = match config.grammar_selection {
-        Some(GrammarSelection::Only { only: selections }) => config
-            .grammar
-            .into_iter()
-            .filter(|grammar| selections.contains(&grammar.grammar_id))
-            .collect(),
-        Some(GrammarSelection::Except { except: rejections }) => config
-            .grammar
-            .into_iter()
-            .filter(|grammar| !rejections.contains(&grammar.grammar_id))
-            .collect(),
-        None => config.grammar,
-    };
-
-    Ok(grammars)
+/// Each grammar `runtime`'s languages use, once however many share it.
+pub(crate) fn of(runtime: &GlobalRuntime) -> Vec<Grammar> {
+    let languages = runtime.catalog::<LanguageConfig>().into_iter().flat_map(Catalog::iter);
+    let mut seen = HashSet::new();
+    languages
+        .filter_map(|language| language.grammar.as_ref())
+        .filter(|grammar| seen.insert(&grammar.name))
+        .cloned()
+        .collect()
 }
 
-fn run_parallel<F, Res>(grammars: Vec<GrammarConfiguration>, job: F) -> Vec<(String, Result<Res>)>
+fn run_parallel<F, Res>(grammars: Vec<Grammar>, job: F) -> Vec<(String, Result<Res>)>
 where
-    F: Fn(GrammarConfiguration) -> Result<Res> + Send + 'static + Clone,
+    F: Fn(Grammar) -> Result<Res> + Send + 'static + Clone,
     Res: Send + 'static,
 {
     let pool = threadpool::Builder::new().build();
@@ -337,7 +273,7 @@ where
         pool.execute(move || {
             // Ignore any SendErrors, if any job in another thread has encountered an
             // error the Receiver will be closed causing this send to fail.
-            let _ = tx.send((grammar.grammar_id.clone(), job(grammar)));
+            let _ = tx.send((grammar.name.clone(), job(grammar)));
         });
     }
 
@@ -348,7 +284,7 @@ where
 
 /// Resolved status of a configured grammar's source on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceStatus {
+pub(crate) enum SourceStatus {
     /// The grammar source directory does not exist on disk.
     Missing,
     /// The cached git source is on the configured remote and revision.
@@ -363,7 +299,7 @@ pub enum SourceStatus {
 }
 
 impl SourceStatus {
-    pub fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             SourceStatus::Missing => "MISSING",
             SourceStatus::Fetched { .. } => "FETCHED",
@@ -373,34 +309,39 @@ impl SourceStatus {
         }
     }
 
-    /// The sources need attention before rebuilding, even if a library is installed.
-    pub fn is_actionable(&self) -> bool {
-        matches!(
-            self,
-            SourceStatus::Missing | SourceStatus::Stale { .. } | SourceStatus::LocalMissing { .. }
-        )
+    /// What to do about it, if anything.
+    pub(crate) fn problem(&self) -> Option<String> {
+        match self {
+            SourceStatus::Missing => {
+                Some("its grammar is not fetched; run `kdc --grammar --fetch`".into())
+            }
+            SourceStatus::Stale { detail } => Some(format!("its grammar source is {detail}")),
+            SourceStatus::LocalMissing { path } => {
+                Some(format!("its grammar source {} does not exist", path.display()))
+            }
+            SourceStatus::Fetched { .. } | SourceStatus::Local { .. } => None,
+        }
     }
 }
 
 /// Resolves to where the source for `grammar` lives on disk.
-pub fn grammar_source_dir(grammar: &GrammarConfiguration) -> PathBuf {
+fn grammar_source_dir(grammar: &Grammar) -> PathBuf {
     match &grammar.source {
         GrammarSource::Local { path } => PathBuf::from(path),
-        GrammarSource::Git { .. } => crate::config::cache_runtime_dir()
-            .join("grammars")
-            .join("sources")
-            .join(&grammar.grammar_id),
+        GrammarSource::Git { .. } => {
+            cache_runtime_dir().join("grammars").join("sources").join(&grammar.name)
+        }
     }
 }
 
 /// Inspects the on-disk source for `grammar` without mutating it.
-pub fn inspect_source(grammar: &GrammarConfiguration) -> Result<SourceStatus> {
+pub(crate) fn inspect_source(grammar: &Grammar) -> Result<SourceStatus> {
     inspect_source_at(grammar, None)
 }
 
 /// Like [`inspect_source`] but inspects the git checkout at `dir` instead of
 /// the one resolved from the cache runtime layout.
-fn inspect_source_at(grammar: &GrammarConfiguration, dir: Option<&Path>) -> Result<SourceStatus> {
+fn inspect_source_at(grammar: &Grammar, dir: Option<&Path>) -> Result<SourceStatus> {
     match &grammar.source {
         GrammarSource::Local { path } => {
             let path = PathBuf::from(path);
@@ -455,7 +396,7 @@ enum FetchStatus {
     NonGit,
 }
 
-fn fetch_grammar(grammar: GrammarConfiguration) -> Result<FetchStatus> {
+fn fetch_grammar(grammar: Grammar) -> Result<FetchStatus> {
     let grammar_dir = grammar_source_dir(&grammar);
     if let GrammarSource::Git { remote, revision, .. } = &grammar.source {
         fs::create_dir_all(&grammar_dir)
@@ -552,7 +493,7 @@ enum BuildStatus {
     Built,
 }
 
-fn build_grammar(grammar: GrammarConfiguration) -> Result<BuildStatus> {
+fn build_grammar(grammar: Grammar) -> Result<BuildStatus> {
     let grammar_dir = grammar_source_dir(&grammar);
 
     let grammar_dir_entries =
@@ -570,10 +511,7 @@ fn build_grammar(grammar: GrammarConfiguration) -> Result<BuildStatus> {
     build_tree_sitter_library(&src, grammar)
 }
 
-fn build_tree_sitter_library(
-    src_path: &Path,
-    grammar: GrammarConfiguration,
-) -> Result<BuildStatus> {
+fn build_tree_sitter_library(src_path: &Path, grammar: Grammar) -> Result<BuildStatus> {
     let header_path = src_path;
     let parser_path = src_path.join("parser.c");
     let mut scanner_path = src_path.join("scanner.c");
@@ -584,9 +522,9 @@ fn build_tree_sitter_library(
         scanner_path.set_extension("cc");
         if scanner_path.exists() { Some(scanner_path) } else { None }
     };
-    let parent = crate::config::cache_runtime_dir().join("grammars");
+    let parent = cache_runtime_dir().join("grammars");
     fs::create_dir_all(&parent).context(CreateGrammarDirSnafu { path: parent })?;
-    let library_path = grammar_library_path(&grammar.grammar_id);
+    let library_path = grammar_library_path(&grammar.name);
 
     let recompile = needs_recompile(&library_path, &parser_path, scanner_path.as_ref())?;
 
@@ -620,7 +558,7 @@ fn build_tree_sitter_library(
                 }
                 cpp_command.args(compiler.args());
                 let object_file =
-                    library_path.with_file_name(format!("{}_scanner.obj", grammar.grammar_id));
+                    library_path.with_file_name(format!("{}_scanner.obj", grammar.name));
                 cpp_command
                     .args(["/nologo", "/LD", "/I"])
                     .arg(header_path)
@@ -673,7 +611,7 @@ fn build_tree_sitter_library(
                 }
                 cpp_command.args(compiler.args());
                 let object_file =
-                    library_path.with_file_name(format!("{}_scanner.o", grammar.grammar_id));
+                    library_path.with_file_name(format!("{}_scanner.o", grammar.name));
 
                 #[cfg(not(windows))]
                 cpp_command.arg("-fPIC");
@@ -790,14 +728,7 @@ mod tests {
 
     #[test]
     fn inspect_source_reports_missing_when_dir_absent() {
-        let grammar = GrammarConfiguration {
-            grammar_id: "x".into(),
-            source: GrammarSource::Git {
-                remote: "git@example.com:x.git".into(),
-                revision: "abc".into(),
-                subpath: None,
-            },
-        };
+        let grammar = Grammar::git("x", "git@example.com:x.git", "abc");
         assert_eq!(inspect_source(&grammar).unwrap(), SourceStatus::Missing);
     }
 
@@ -820,14 +751,7 @@ mod tests {
         .unwrap()
         .trim()
         .to_string();
-        let grammar = GrammarConfiguration {
-            grammar_id: "x".into(),
-            source: GrammarSource::Git {
-                remote: remote.into(),
-                revision: rev.clone(),
-                subpath: None,
-            },
-        };
+        let grammar = Grammar::git("x", remote, rev.clone());
 
         let resolved = inspect_source_at(&grammar, Some(dir.path())).unwrap();
         match resolved {
@@ -846,14 +770,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         init_repo_with_empty_commit(dir.path(), remote);
 
-        let grammar = GrammarConfiguration {
-            grammar_id: "x".into(),
-            source: GrammarSource::Git {
-                remote: remote.into(),
-                revision: "deadbeef0000000000000000000000000000aaaa".into(),
-                subpath: None,
-            },
-        };
+        let grammar = Grammar::git("x", remote, "deadbeef0000000000000000000000000000aaaa");
         let resolved = inspect_source_at(&grammar, Some(dir.path())).unwrap();
         assert!(matches!(resolved, SourceStatus::Stale { .. }), "got {resolved:?}");
     }
@@ -863,14 +780,7 @@ mod tests {
         let remote = "git@example.com:x.git";
         // Bare directory; not a git checkout, so `rev-parse HEAD` fails.
         let dir = TempDir::new().unwrap();
-        let grammar = GrammarConfiguration {
-            grammar_id: "x".into(),
-            source: GrammarSource::Git {
-                remote: remote.into(),
-                revision: "main".into(),
-                subpath: None,
-            },
-        };
+        let grammar = Grammar::git("x", remote, "main");
         let err = inspect_source_at(&grammar, Some(dir.path()))
             .expect_err("non-checkout dir should propagate the git failure");
         assert!(err.to_string().contains("rev-parse HEAD"), "got: {err}");
@@ -881,20 +791,14 @@ mod tests {
         // Path that does not exist; TempDir guarantees no parent pollution.
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("does_not_exist");
-        let grammar = GrammarConfiguration {
-            grammar_id: "x".into(),
-            source: GrammarSource::Local { path: path.to_string_lossy().into() },
-        };
+        let grammar = Grammar::local("x", path.to_string_lossy());
         assert!(matches!(inspect_source(&grammar).unwrap(), SourceStatus::LocalMissing { .. }));
     }
 
     #[test]
     fn inspect_source_reports_local_present() {
         let dir = TempDir::new().unwrap();
-        let grammar = GrammarConfiguration {
-            grammar_id: "x".into(),
-            source: GrammarSource::Local { path: dir.path().to_string_lossy().into() },
-        };
+        let grammar = Grammar::local("x", dir.path().to_string_lossy());
         assert!(matches!(inspect_source(&grammar).unwrap(), SourceStatus::Local { .. }));
     }
 }

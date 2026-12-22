@@ -8,8 +8,8 @@ use ropey::RopeSlice;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::semantic::rules::Legend;
-use crate::semantic::rules::Scope;
+use crate::config::tokens::Legend;
+use crate::config::tokens::Scope;
 use crate::servers::Answer;
 use crate::wire::position;
 
@@ -151,7 +151,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::semantic::rules::TokenRules;
+    use crate::config::tokens::TokenRules;
     use crate::servers::RequestFailed;
 
     pub(crate) fn legend(types: &[&str]) -> Legend {

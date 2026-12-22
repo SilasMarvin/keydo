@@ -42,7 +42,7 @@ use crate::selection::Selection;
 use crate::syntax::Language;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
-use crate::syntax::config::LanguageConfiguration;
+use crate::syntax::config::LanguageConfig;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 use crate::window::WindowId;
@@ -164,7 +164,7 @@ impl Extensible for Buffer {
 #[non_exhaustive]
 pub struct LanguageState {
     pub language: Language,
-    pub config: Arc<LanguageConfiguration>,
+    pub config: Arc<LanguageConfig>,
     pub syntax: Option<Syntax>,
 }
 

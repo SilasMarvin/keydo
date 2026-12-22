@@ -4,6 +4,7 @@
 mod apply;
 pub mod code_action;
 pub mod completion;
+pub mod config;
 mod diagnostic;
 pub mod extension;
 pub mod format;
@@ -74,6 +75,7 @@ use crate::completion::CompletionDocsResolved;
 use crate::completion::CompletionDocsWanted;
 use crate::completion::CompletionImportsResolved;
 use crate::completion::CompletionResolved;
+use crate::config::ServerConfig;
 use crate::diagnostic::Counts;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
@@ -102,8 +104,6 @@ use crate::servers::Notice;
 use crate::servers::OnAnswer;
 use crate::servers::RequestFailed;
 use crate::servers::Servers;
-use crate::servers::config::Config;
-use crate::servers::config::ServerConfig;
 use crate::servers::status;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
@@ -168,7 +168,6 @@ type OnResult = Box<dyn FnOnce(Value) + Send>;
 
 #[derive(Default)]
 pub struct LspPlugin {
-    config: Config,
     servers: Servers,
     tracked: HashMap<BufferId, TrackedBuffer>,
     diagnostics: diagnostic::Tracker,
@@ -377,18 +376,13 @@ impl LspPlugin {
             };
             (
                 path.clone(),
-                language.config.name.clone(),
+                language.config.name().to_owned(),
                 document_version(buffer.history().mutation_epoch()),
                 buffer.rope().clone(),
             )
         };
 
-        let configured: Vec<(String, ServerConfig)> = self
-            .config
-            .servers_for(&language_id)
-            .into_iter()
-            .map(|(name, server)| (name.to_string(), server.clone()))
-            .collect();
+        let configured = config::servers_for(ctx.runtime(), &language_id);
         if configured.is_empty() {
             return Ok(());
         }
@@ -404,7 +398,8 @@ impl LspPlugin {
         let editor_root = editor_root.canonicalize().unwrap_or(editor_root);
         let uri = uri::from_path(&path);
         let mut started = Vec::new();
-        for (name, server) in configured {
+        for server in configured {
+            let name = server.name().to_owned();
             let attached = ServerKey { name, root: server.root_for(&path, &editor_root) };
             match self.servers.ensure_started(&attached, &server, ctx.dispatch(), ctx.watcher()) {
                 Ok(true) => {
@@ -679,7 +674,8 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, Global>,
     ) -> anyhow::Result<()> {
         let attached = learned.server.clone();
-        self.learn_token_offer(&attached, learned.capabilities.semantic_tokens.as_ref());
+        let offer = learned.capabilities.semantic_tokens.as_ref();
+        self.learn_token_offer(&attached, offer, ctx.runtime());
         self.capabilities.insert(attached.clone(), learned.capabilities.clone());
         // The first moment this server can be asked anything.
         self.ask_again(&attached, ctx);
@@ -1025,7 +1021,8 @@ impl Plugin for LspPlugin {
     type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        self.config = Config::load()?;
+        // The servers are edited until the editor is built, so they are read as buffers open.
+        registrar.catalog_mut::<ServerConfig>();
 
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         registrar.on::<WindowClosed>().call(|lsp, window, _| lsp.on_window_closed(window));
@@ -1592,10 +1589,12 @@ mod sync_tests {
 
     use keydo_core::action::invocation::ActionInvocation;
     use keydo_core::buffer::core::Buffer;
+    use keydo_core::catalog::Catalogs;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::RuntimeEnv;
     use keydo_core::event::AnyEvent;
     use keydo_core::event::Event;
+    use keydo_core::syntax::config::LanguageConfig;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::Plugged;
     use keydo_core::test::runtime::Recorder;
@@ -1627,18 +1626,13 @@ mod sync_tests {
             let root = dir.path().canonicalize().expect("a canonical root");
             let path = root.join("main.rs");
             fs::write(&path, text).expect("write");
-            let env = runtime::env(EditorConfig::default());
+            let mut catalogs = Catalogs::new();
+            catalogs.catalog_mut().set(ServerConfig::new("fake", "keydo-fake-server"));
+            let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").expect("bundled");
+            rust.language_servers = vec!["fake".into()];
+            let env = runtime::env_with_catalogs(EditorConfig::default(), catalogs);
             let mut plugged = Plugged::new(LspPlugin::default(), &env);
-            let languages = r#"
-                [[language]]
-                name = "rust"
-                language-servers = ["fake"]
-
-                [language-server.fake]
-                command = "keydo-fake-server"
-            "#;
             let plugin = plugged.plugin();
-            plugin.config = Config::from_toml(&toml::from_str(languages).expect("toml"));
             let server = ServerKey { name: "fake".into(), root: root.clone() };
             let received = plugin.servers.connect(server.clone());
             let buffer = Self::buffer(&env, &path);

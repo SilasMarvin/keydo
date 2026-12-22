@@ -5,7 +5,14 @@ use snafu::Snafu;
 use snafu::location;
 use tree_house::tree_sitter::Grammar;
 
-use super::DYLIB_EXTENSION;
+#[cfg(unix)]
+const DYLIB_EXTENSION: &str = "so";
+
+#[cfg(windows)]
+const DYLIB_EXTENSION: &str = "dll";
+
+#[cfg(target_arch = "wasm32")]
+const DYLIB_EXTENSION: &str = "wasm";
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]

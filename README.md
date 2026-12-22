@@ -97,43 +97,26 @@ kdc --grammar --build
 kdc --health
 ```
 
-The [bundled configuration](/crates/keydo_loader/runtime/languages.toml) includes
-Rust, Python, Markdown and Lean. Language servers are separate programs. Install
-`rust-analyzer` for Rust or make `lake serve` available for Lean. See
+Keydo bundles [definitions](/crates/keydo_core/src/syntax/config/bundled.rs) for Rust, Python,
+Markdown and Lean. These commands ask your installed editor for its languages, so run
+`kdc --install` first, and again after changing them. Language servers are separate programs.
+Install `rust-analyzer` for Rust or make `lake serve` available for Lean. See
 [Configuring a language server](/docs/guides/language-servers.md).
 
-To fetch and build only the grammars you use, set a top-level filter in your
-[languages.toml](/docs/guides/language-servers.md#where-the-configuration-lives)
-before running the grammar commands. This example selects Rust and Python.
+## Change a theme or language
 
-```toml
-use-grammars = { only = ["rust", "python"] }
+Themes, languages and servers are Rust values. Edit them in `src/main.rs` after adding your
+plugins. This changes the default theme’s keywords and drops a language.
+
+```rust
+let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
+theme.set("keyword", Color::from_u32(0xf7ab72));
+
+builder.catalog_mut::<LanguageConfig>().remove("lean")?;
 ```
 
-## Override a theme or query
-
-The editor embeds the [themes](/crates/keydo_loader/runtime/themes) and
-[Tree-sitter queries](/crates/keydo_loader/runtime/queries). It loads them on
-demand. `kdc --install` leaves your runtime directories alone.
-
-Run `kdc --runtime` to find the directory marked `user overrides`. Keydo
-checks the listed directories in order and falls back to the embedded version.
-If an earlier install copied themes or queries there, move aside any unmodified
-copies to pick up bundled updates.
-
-To change one color in the default theme, create `themes/noctis_bordo.toml`
-in your overrides directory.
-
-```toml
-inherits = "noctis_bordo"
-"keyword" = "#f7ab72"
-```
-
-Query overrides replace one file at a time. A custom
-`queries/rust/highlights.scm` keeps the bundled Rust injections and
-locals. An empty file disables that query. Run `kdc --health` to see which
-languages use highlights from disk. Restart the workspace server to pick up
-query changes.
+[Changing languages and themes](/docs/guides/languages-and-themes.md) covers new themes and
+languages, palettes, queries, and shipping any of them in a plugin.
 
 ## Integrations and development
 

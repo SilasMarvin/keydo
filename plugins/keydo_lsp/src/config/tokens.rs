@@ -1,8 +1,7 @@
 //! Which scope each token a server sends is drawn as: the standard token types, with the rules a
-//! server's `semantic-tokens` table adds over them.
+//! server's definition adds over them.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::collections::HashSet;
 
 use gen_lsp_types::SemanticTokensLegend;
@@ -10,8 +9,6 @@ use keydo_core::syntax::scope::ScopeId;
 use keydo_core::tui::widget::document::decoration::ScopeMerge;
 use keydo_core::tui::widget::document::decoration::ScopeMerge::Refine;
 use keydo_core::tui::widget::document::decoration::ScopeMerge::Replace;
-use serde::Deserialize;
-use serde::Deserializer;
 
 use crate::wire::capabilities::TokenNames;
 
@@ -42,7 +39,7 @@ const STANDARD: &[(&str, Option<(&str, ScopeMerge)>)] = &[
 
 /// The scope a token is drawn as, and how it meets the grammar's highlight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Scope {
+pub(crate) struct Scope {
     pub id: ScopeId,
     pub merge: ScopeMerge,
 }
@@ -81,16 +78,23 @@ impl Selector {
 struct Rule {
     selector: Selector,
     draw: Option<Scope>,
-    /// From the server's table rather than the standard rules.
+    /// From the server's definition rather than the standard rules.
     from_server: bool,
 }
 
-/// How one server's tokens are drawn. Of the rules a token matches, the server's own win over
-/// the standard ones; then the one naming the most of its modifiers, then one naming its type
-/// over `*`, then the one whose key sorts last.
+/// How one server's semantic tokens are drawn: the standard token types, and the rules added here.
+///
+/// A rule is for a selector, a token type optionally followed by modifiers its tokens all carry,
+/// with `*` for any type: `keyword`, `keyword.controlFlow`, `*.injected`. The server is told the
+/// client reads every type and modifier a rule names, and only those.
+///
+/// Of the rules a token matches, the ones added here win over the standard ones; then the one
+/// naming the most of its modifiers, then one naming its type over `*`, then the last added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenRules {
     rules: Vec<Rule>,
+    /// The first selector that did not read, for validation to report.
+    unreadable: Option<String>,
 }
 
 impl Default for TokenRules {
@@ -103,29 +107,44 @@ impl Default for TokenRules {
                 from_server: false,
             })
             .collect();
-        Self { rules }
+        Self { rules, unreadable: None }
     }
 }
 
 impl TokenRules {
-    /// The standard rules with `table`'s over them, leaving out an entry that does not read.
-    fn with(table: BTreeMap<String, toml::Value>) -> Self {
-        let mut rules = Self::default();
-        for (key, value) in table {
-            let Some(selector) = Selector::parse(&key) else {
-                tracing::warn!("semantic-tokens: `{key}` is not `type.modifier`; ignoring it");
-                continue;
-            };
-            match read_draw(value) {
-                Ok(draw) => rules.rules.push(Rule { selector, draw, from_server: true }),
-                Err(reason) => tracing::warn!("semantic-tokens: `{key}` {reason}; ignoring it"),
-            }
-        }
-        rules
+    /// Draws `selector`'s tokens as `scope`, whatever the grammar says they are.
+    pub fn draw(&mut self, selector: &str, scope: &str) -> &mut Self {
+        self.rule(selector, Some(Scope { id: ScopeId::intern(scope), merge: Replace }))
+    }
+
+    /// Draws `selector`'s tokens as `scope`, unless the grammar's highlight is `scope` or one
+    /// beneath it.
+    pub fn refine(&mut self, selector: &str, scope: &str) -> &mut Self {
+        self.rule(selector, Some(Scope { id: ScopeId::intern(scope), merge: Refine }))
+    }
+
+    /// Leaves `selector`'s tokens as the grammar draws them.
+    pub fn leave(&mut self, selector: &str) -> &mut Self {
+        self.rule(selector, None)
+    }
+
+    fn rule(&mut self, text: &str, draw: Option<Scope>) -> &mut Self {
+        let Some(selector) = Selector::parse(text) else {
+            self.unreadable.get_or_insert_with(|| text.to_owned());
+            return self;
+        };
+        self.rules.retain(|rule| !rule.from_server || rule.selector != selector);
+        self.rules.push(Rule { selector, draw, from_server: true });
+        self
+    }
+
+    /// The first selector given that is not `type.modifier`.
+    pub(crate) fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
     }
 
     /// The token types and modifiers to tell the server this client reads.
-    pub fn names(&self) -> TokenNames {
+    pub(crate) fn names(&self) -> TokenNames {
         let mut seen = HashSet::new();
         let types = self
             .rules
@@ -146,39 +165,6 @@ impl TokenRules {
     }
 }
 
-/// A `{ scope, merge }` entry.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DrawTable {
-    scope: String,
-    #[serde(default = "replace")]
-    merge: ScopeMerge,
-}
-
-fn replace() -> ScopeMerge {
-    Replace
-}
-
-/// A scope name, `{ scope, merge }`, or `false` for the grammar's.
-fn read_draw(value: toml::Value) -> Result<Option<Scope>, String> {
-    let DrawTable { scope, merge } = match value {
-        toml::Value::Boolean(false) => return Ok(None),
-        toml::Value::String(scope) => DrawTable { scope, merge: Replace },
-        table @ toml::Value::Table(_) => table.try_into().map_err(|error| format!("{error}"))?,
-        _ => return Err("is not a scope, a `{ scope, merge }` table, or `false`".to_string()),
-    };
-    if scope.is_empty() {
-        return Err("names no scope".to_string());
-    }
-    Ok(Some(Scope { id: ScopeId::intern(&scope), merge }))
-}
-
-impl<'de> Deserialize<'de> for TokenRules {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::with(BTreeMap::deserialize(deserializer)?))
-    }
-}
-
 /// A rule as it applies to one token type of a server's legend.
 #[derive(Debug, PartialEq, Eq)]
 struct Candidate {
@@ -189,7 +175,7 @@ struct Candidate {
 
 /// A server's legend, read through its rules into what each type is drawn as.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Legend {
+pub(crate) struct Legend {
     /// For each token type, the rules that can apply to it, the winning first.
     by_type: Vec<Vec<Candidate>>,
 }
@@ -247,8 +233,10 @@ impl Legend {
 mod tests {
     use super::*;
 
-    fn rules(table: &str) -> TokenRules {
-        toml::from_str(table).expect("valid toml")
+    fn rules(add: impl FnOnce(&mut TokenRules) -> &mut TokenRules) -> TokenRules {
+        let mut rules = TokenRules::default();
+        add(&mut rules);
+        rules
     }
 
     fn legend(rules: &TokenRules, types: &[&str], modifiers: &[&str]) -> Legend {
@@ -283,12 +271,8 @@ mod tests {
 
     #[test]
     fn a_server_draws_its_own_types_as_its_table_says() {
-        let rules = rules(
-            r#"
-            builtinType = "type.builtin"
-            lifetime = { scope = "label", merge = "refine" }
-            "#,
-        );
+        let rules =
+            rules(|rules| rules.draw("builtinType", "type.builtin").refine("lifetime", "label"));
         let legend = legend(&rules, &["builtinType", "lifetime"], &[]);
 
         assert_eq!(drawn(&legend, 0, 0), Some("type.builtin"));
@@ -298,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_server_overrides_a_standard_type() {
-        let rules = rules(r#"variable = false"#);
+        let rules = rules(|rules| rules.leave("variable"));
         let legend = legend(&rules, &["variable", "function"], &[]);
 
         assert_eq!(drawn(&legend, 0, 0), None);
@@ -307,12 +291,9 @@ mod tests {
 
     #[test]
     fn the_rule_naming_the_most_modifiers_wins() {
-        let rules = rules(
-            r#"
-            "keyword.controlFlow" = { scope = "keyword.control", merge = "refine" }
-            "*.injected" = false
-            "#,
-        );
+        let rules = rules(|rules| {
+            rules.refine("keyword.controlFlow", "keyword.control").leave("*.injected")
+        });
         let legend = legend(&rules, &["keyword", "function"], &["controlFlow", "injected"]);
 
         assert_eq!(drawn(&legend, 0, 0b00), Some("keyword"));
@@ -323,12 +304,9 @@ mod tests {
 
     #[test]
     fn of_rules_naming_as_many_modifiers_one_naming_the_type_wins() {
-        let rules = rules(
-            r#"
-            "*.static" = "constant"
-            "variable.static" = "variable.builtin"
-            "#,
-        );
+        let rules = rules(|rules| {
+            rules.draw("*.static", "constant").draw("variable.static", "variable.builtin")
+        });
         let legend = legend(&rules, &["variable", "property"], &["static"]);
 
         assert_eq!(drawn(&legend, 0, 0b1), Some("variable.builtin"));
@@ -345,12 +323,7 @@ mod tests {
 
     #[test]
     fn a_server_rule_wins_over_a_standard_one_naming_more_modifiers() {
-        let rules = rules(
-            r#"
-            variable = "variable.other"
-            "*.injected" = false
-            "#,
-        );
+        let rules = rules(|rules| rules.draw("variable", "variable.other").leave("*.injected"));
         let legend = legend(&rules, &["variable", "keyword"], &["readonly", "injected"]);
 
         assert_eq!(drawn(&legend, 0, 0b01), Some("variable.other"));
@@ -360,20 +333,17 @@ mod tests {
 
     #[test]
     fn a_modifier_named_twice_counts_once() {
-        let rules = rules(
-            r#"
-            "keyword.a.a" = "keyword.control"
-            "keyword.b" = "keyword.operator"
-            "#,
-        );
+        let rules = rules(|rules| {
+            rules.draw("keyword.a.a", "keyword.control").draw("keyword.b", "keyword.operator")
+        });
         let legend = legend(&rules, &["keyword"], &["a", "b"]);
 
-        assert_eq!(drawn(&legend, 0, 0b11), Some("keyword.operator"), "the key sorting last");
+        assert_eq!(drawn(&legend, 0, 0b11), Some("keyword.operator"), "the last added");
     }
 
     #[test]
     fn a_modifier_past_the_first_thirty_two_is_never_matched() {
-        let rules = rules(r#""function.last" = "function.builtin""#);
+        let rules = rules(|rules| rules.draw("function.last", "function.builtin"));
         let mut modifiers: Vec<String> = (0..32).map(|bit| format!("m{bit}")).collect();
         modifiers.push("last".to_string());
         let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
@@ -384,35 +354,32 @@ mod tests {
 
     #[test]
     fn a_rule_on_a_modifier_the_server_never_sends_does_not_apply() {
-        let rules = rules(r#""function.unsafe" = "keyword""#);
+        let rules = rules(|rules| rules.draw("function.unsafe", "keyword"));
         let legend = legend(&rules, &["function"], &[]);
 
         assert_eq!(drawn(&legend, 0, 0), Some("function"));
     }
 
     #[test]
-    fn an_entry_that_does_not_read_is_left_out() {
-        let rules = rules(
-            r#"
-            "builtinType." = "type"
-            lifetime = true
-            union = { merge = "refine" }
-            static = { scope = "constant", merge = "sometimes" }
-            const = "constant"
-            "#,
-        );
+    fn a_later_rule_for_a_selector_replaces_the_earlier() {
+        let rules = rules(|rules| rules.draw("keyword.a.b", "keyword").leave("keyword.b.a.b"));
+        let legend = legend(&rules, &["keyword"], &["a", "b"]);
+        assert_eq!(drawn(&legend, 0, 0b11), None);
 
-        let legend = legend(&rules, &["const", "builtinType", "lifetime", "union", "static"], &[]);
+        let mut again = TokenRules::default();
+        again.leave("variable").draw("variable", "variable.other");
+        assert_eq!(again, *TokenRules::default().draw("variable", "variable.other"));
+    }
 
-        assert_eq!(drawn(&legend, 0, 0), Some("constant"));
-        for token_type in 1..5 {
-            assert_eq!(drawn(&legend, token_type, 0), None);
-        }
+    #[test]
+    fn the_first_selector_that_does_not_read_is_kept_to_report() {
+        let rules = rules(|rules| rules.draw("a.b", "type").leave("builtinType.").leave(".x"));
+        assert_eq!(rules.unreadable(), Some("builtinType."));
     }
 
     #[test]
     fn the_client_says_it_understands_every_type_and_modifier_a_rule_names() {
-        let names = rules(r#""keyword.controlFlow" = "keyword.control""#).names();
+        let names = rules(|rules| rules.draw("keyword.controlFlow", "keyword.control")).names();
 
         assert!(names.types.contains(&"enumMember".to_string()));
         assert_eq!(names.types.iter().filter(|name| *name == "keyword").count(), 1);

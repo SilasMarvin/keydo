@@ -950,14 +950,12 @@ mod test {
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::buffer::shared::SharedBuffer;
+    use crate::catalog::Catalogs;
     use crate::config::EditorConfig;
-    use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
     use crate::indent::IndentStyle;
-    use crate::keymap::default_leader_sequence;
     use crate::position::Position;
     use crate::test::runtime;
-    use crate::test::runtime::RecordingMultiplexer;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
 
@@ -1581,15 +1579,7 @@ mod test {
         use std::sync::OnceLock;
         static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
         RUNTIME.get_or_init(|| {
-            let multiplexer = Arc::new(RecordingMultiplexer::default());
-            let config = GlobalConfig {
-                editor_movement: Arc::new(NoopEditorMovementFactory),
-                editor: EditorConfig::default(),
-                leader: default_leader_sequence(),
-                multiplexer,
-                theme: ThemeConfig::default(),
-            };
-            GlobalRuntime::new(&config).expect("test runtime")
+            GlobalRuntime::new(&ThemeConfig::default(), Catalogs::new()).expect("test runtime")
         })
     }
 

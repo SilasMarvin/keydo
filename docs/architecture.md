@@ -58,6 +58,18 @@ The [builder](../crates/keydo/src/builder.rs) assembles an editor in stages.
    `Plugin::Requires` at compile time. Calling `unchecked()` moves that requirement
    to runtime so a configuration can add plugins conditionally.
 
+Themes, languages and other named definitions live in a
+[`Catalog`](../crates/keydo_core/src/catalog.rs) per type, which starts with what Keydo
+bundles. Plugins edit catalogs in `setup` and the editor's `main` edits them on the
+builder, both through `catalog_mut`, in program order. `build` validates every catalog
+and freezes them into the `GlobalRuntime`, so a plugin reads them from the runtime
+rather than in `setup`. `keydo_core` defines the themes and languages; `keydo_lsp`
+defines the servers, and a language refers to them by name. Core never reads those names.
+
+Only the editor knows its languages, so `kdc --grammar` and `kdc --health` run
+`keydo_user_instance` with `--fetch-grammars`, `--build-grammars` or `--health`. It does
+the job and exits without serving a workspace.
+
 An action targets plugin state, a widget, or an attachment. Use
 `register_action!(A, handler)` for plugin and attachment actions. Widget actions use
 `register_action!(A, in Mode, handler)` or `register_action!(A, in *, handler)`.
@@ -171,7 +183,7 @@ The config and the runtime built for it live in a `keydo_core::live_config::Live
   applied to a copy; config and runtime are stored together and `revision` goes up. A handler
   does not see its own change; the action sent after it and the input queued behind it do.
 - A toggle reads the config it is applied to, so two queued toggles cancel out.
-- Only a theme can fail, to load; `GlobalRuntime::with_theme` loads it before anything moves, and
+- Only a theme can fail, by not existing; `GlobalRuntime::with_theme` looks it up first, and
   on a failure the config stays as it was and the user gets a `UserNotification`.
 - The theme switches on the same languages and changes nothing in them. Each grammar capture
   is an interned `ScopeId` (`keydo_core::syntax::scope`) fixed when its queries compile, and each

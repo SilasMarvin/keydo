@@ -33,7 +33,8 @@ use crate::wire::uri;
 /// One question for a server, about one buffer: [`AskServer`]'s params.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
-    /// The server's name in `languages.toml`; only one attached to the buffer is asked.
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig); only one attached
+    /// to the buffer is asked.
     pub server: String,
     pub buffer_id: BufferId,
     pub method: String,
@@ -121,7 +122,7 @@ impl Event for ServerNotified {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Notified {
-    /// The server's name in `languages.toml`.
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig).
     pub server: String,
     pub method: String,
     /// The file its `textDocument.uri` names, when it names one.
@@ -149,7 +150,7 @@ impl Event for ServerStopped {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stopped {
-    /// The server's name in `languages.toml`.
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig).
     pub server: String,
     /// The buffers it was attached to.
     pub buffer_ids: Vec<BufferId>,
@@ -172,7 +173,7 @@ impl Event for ServerStarted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Started {
-    /// The server's name in `languages.toml`.
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig).
     pub server: String,
     /// The buffers it is attached to.
     pub buffer_ids: Vec<BufferId>,
@@ -187,7 +188,8 @@ impl Started {
 /// Buffers whose files one server forgets and is told of afresh, as Lean's "Restart File" does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reopen {
-    /// The server's name in `languages.toml`; buffers it is not attached to are left alone.
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig); buffers it is not
+    /// attached to are left alone.
     pub server: String,
     pub buffer_ids: Vec<BufferId>,
 }

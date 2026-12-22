@@ -7,12 +7,12 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
-use keydo_loader::grammar::tools;
-use keydo_loader::grammar::tools::GrammarToolsError;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 
+use crate::editor;
+use crate::editor::EditorError;
 use crate::install;
 use crate::install::InstallError;
 use crate::utils::expand_home;
@@ -50,7 +50,7 @@ pub enum SetupError {
     Install { source: InstallError },
 
     #[snafu(transparent)]
-    Grammar { source: GrammarToolsError },
+    Grammar { source: EditorError },
 }
 
 /// Runs `kdc --setup` against the terminal.
@@ -68,9 +68,9 @@ pub fn setup(config: Option<&Path>, yes: bool) -> Result<(), SetupError> {
     run(&path, &mut prompt, &Steps { install: install::install, grammars: build_grammars })
 }
 
-fn build_grammars() -> Result<(), GrammarToolsError> {
-    tools::fetch_grammars()?;
-    tools::build_grammars()
+fn build_grammars() -> Result<(), EditorError> {
+    editor::fetch_grammars()?;
+    editor::build_grammars()
 }
 
 /// `$XDG_CONFIG_HOME/keydo`, else `~/.config/keydo`, on every platform.
@@ -84,7 +84,7 @@ fn default_dir(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Opt
 
 struct Steps {
     install: fn(&Path) -> Result<(), InstallError>,
-    grammars: fn() -> Result<(), GrammarToolsError>,
+    grammars: fn() -> Result<(), EditorError>,
 }
 
 fn run<R: BufRead, W: Write>(
@@ -124,14 +124,18 @@ fn run<R: BufRead, W: Write>(
         failure = Some(SetupError::from(err));
     }
 
-    prompt.say("")?;
     let grammars = "`kdc --grammar --fetch` and `kdc --grammar --build`";
-    let mut built =
-        prompt.confirm(&format!("Fetch and build tree-sitter grammars? Runs {grammars}."))?;
-    if built && let Err(err) = (steps.grammars)() {
-        prompt.say(&format!("Grammars failed: {err}"))?;
-        built = false;
-        failure.get_or_insert(SetupError::from(err));
+    let mut built = false;
+    // The editor builds its own grammars, and one from before a failed install may want others.
+    if failure.is_none() {
+        prompt.say("")?;
+        built =
+            prompt.confirm(&format!("Fetch and build tree-sitter grammars? Runs {grammars}."))?;
+        if built && let Err(err) = (steps.grammars)() {
+            prompt.say(&format!("Grammars failed: {err}"))?;
+            built = false;
+            failure = Some(SetupError::from(err));
+        }
     }
 
     prompt.say("")?;

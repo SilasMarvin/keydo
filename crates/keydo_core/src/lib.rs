@@ -1,6 +1,7 @@
 pub mod action;
 pub mod attachment;
 pub mod buffer;
+pub mod catalog;
 pub mod chars;
 pub mod command;
 pub mod config;

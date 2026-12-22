@@ -12,6 +12,7 @@ readme = "../../README.md"
 keydo_core = { workspace = true, features = ["runner"] }
 keydo_loader.workspace = true
 keydo_server_common.workspace = true
+keydo_stdx.workspace = true
 
 snafu = { workspace = true, features = ["backtrace"] }
 ropey.workspace = true
@@ -28,7 +29,9 @@ futures.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 anyhow.workspace = true
+cc = "1"
+threadpool = "1.0"
+tempfile.workspace = true
 
 [dev-dependencies]
 keydo_core = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true

@@ -1,0 +1,124 @@
+# Changing Languages and Themes
+
+Languages, themes and language servers are Rust values in your editor. It starts with the ones
+Keydo bundles. Add to them or edit them in `src/main.rs`, on the builder:
+
+```rust
+let mut builder = Keydo::builder(config, LoggingConfig::from_env())
+    .add_plugin(CoreActionsPlugin::new())?
+    /* ... */;
+
+let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
+theme.set("keyword", Color::from_u32(0xf7ab72));
+```
+
+`catalog_mut::<T>()` gives the catalog of one kind of definition:
+
+| Kind | From |
+| --- | --- |
+| `Theme` | `keydo_core::theme` |
+| `LanguageConfig` | `keydo_core::syntax::config` |
+| `ServerConfig` | `keydo_lsp::config`, see [Configuring a language server](language-servers.md) |
+
+Each catalog has the same methods. `get_mut(name)` edits an entry in place, `add(entry)` adds
+one under a new name, `set(entry)` replaces any of the same name, and `remove(name)` drops one.
+A name that is missing, or already taken for `add`, is an error that lists the names there are.
+
+Edits apply in the order they are written, so make them after adding your plugins. `build()`
+checks the result. The starter's test calls it, so `cargo test` reports a mistake before you
+install. Afterwards run `kdc --install --config .` and restart the workspace server.
+
+## Themes
+
+Set `config.theme = ThemeConfig::new("name")` to start in a theme.
+
+To change one color wherever a bundled theme uses it, change it in the theme's palette and
+replace the theme. `Noctis` (`bordo()` and `lux()`) and `TokyoNight` have palettes. Base16 has
+none, since its colors are the terminal's.
+
+```rust
+let mut colors = Noctis::bordo();
+colors.keyword = Color::from_u32(0xf7ab72);
+builder.catalog_mut().set(colors.theme(NOCTIS_BORDO));
+```
+
+This starts again from the bundled theme, so make edits to single scopes after it.
+
+To make a theme from another, clone it:
+
+```rust
+let themes = builder.catalog_mut::<Theme>();
+let mut dusk = themes.get(NOCTIS_BORDO)?.clone().renamed("dusk");
+dusk.set("ui.background", Style::new().bg(Color::from_u32(0x1b1720)));
+themes.add(dusk)?;
+```
+
+`Theme::new("name").with([...])` starts from nothing. `Color` and `Style` come from
+`keydo_core::plugin::deps::ratatui::style`.
+
+## Languages
+
+```rust
+let mut zig = LanguageConfig::new("zig");
+zig.file_types = vec!["zig".into(), "zon".into()];
+zig.grammar = Some(Grammar::git(
+    "zig",
+    "https://github.com/tree-sitter-grammars/tree-sitter-zig",
+    "<commit>",
+));
+zig.queries.highlights = include_str!("../queries/zig/highlights.scm").into();
+builder.catalog_mut().add(zig)?;
+```
+
+Install the editor, then build the grammar with `kdc --grammar --fetch` and
+`kdc --grammar --build`. Both run in the installed editor, which is what knows its languages.
+`kdc --health` shows which grammars are built and whether each language's queries compile.
+
+If two languages claim one extension or shebang, the one added or set last gets it.
+
+To leave out a language, remove it. To keep its settings without a grammar, and so without
+highlighting, set `grammar` to `None`.
+
+```rust
+builder.catalog_mut::<LanguageConfig>().remove("lean")?;
+```
+
+## Queries
+
+`append` adds patterns to a query. A later highlight pattern wins over an earlier one for the
+same text, so that is also how to change what a bundled pattern does. Assign to replace a query.
+
+```rust
+let rust = builder.catalog_mut::<LanguageConfig>().get_mut("rust")?;
+rust.queries.highlights.append("(macro_invocation) @function.macro");
+rust.queries.injections = include_str!("../queries/rust/injections.scm").into();
+```
+
+While working on a query, read it when the editor starts instead of building it in. Then a
+restart of the workspace server is enough to see a change.
+
+```rust
+rust.queries.highlights = std::fs::read_to_string("/path/to/highlights.scm").unwrap().into();
+```
+
+## Shipping definitions in a plugin
+
+A plugin edits the same catalogs in `setup`:
+
+```rust
+impl Plugin for ZigPlugin {
+    type Requires = ();
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+        registrar.catalog_mut().set(zig());
+        registrar.catalog_mut().set(zls());
+        Ok(())
+    }
+}
+```
+
+Use `set` for what the plugin ships, so it keeps working if Keydo later bundles the language.
+Later plugins and the user can still edit it, so read the outcome from
+`ctx.runtime().catalog::<T>()` once running, not in `setup`.
+
+A plugin can define a kind of its own by implementing `keydo_core::catalog::Entry`.

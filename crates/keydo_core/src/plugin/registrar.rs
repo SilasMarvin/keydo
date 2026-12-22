@@ -14,6 +14,9 @@ use snafu::location;
 use crate::action::Action;
 use crate::action::ActionId;
 use crate::action::registry::ActionRegistryBuilder;
+use crate::catalog::Catalog;
+use crate::catalog::Catalogs;
+use crate::catalog::Entry;
 use crate::config::GlobalConfig;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
@@ -56,6 +59,7 @@ pub struct PluginRegistrar<'a, P> {
     config: &'a GlobalConfig,
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
+    catalogs: &'a mut Catalogs,
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
     layouts: Arc<GlobalLayoutRegistry>,
@@ -122,6 +126,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
+        catalogs: &'a mut Catalogs,
         gutters: Arc<GlobalGutterRegistry>,
         decorations: Arc<GlobalDecorationRegistry>,
         layouts: Arc<GlobalLayoutRegistry>,
@@ -130,6 +135,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             config,
             actions,
             keymaps,
+            catalogs,
             gutters,
             decorations,
             layouts,
@@ -144,6 +150,15 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         self.keymaps
+    }
+
+    /// The themes, languages or other definitions of type `T`, to add to or edit.
+    ///
+    /// Later plugins and the user edit them too, so read the outcome from
+    /// [`GlobalRuntime::catalog`](crate::runtime::GlobalRuntime::catalog) once running. A plugin
+    /// that owns a kind calls this in `setup` so that the kind is there to read.
+    pub fn catalog_mut<E: Entry>(&mut self) -> &mut Catalog<E> {
+        self.catalogs.catalog_mut()
     }
 
     pub fn register_gutter<R>(&mut self, renderer: R)
