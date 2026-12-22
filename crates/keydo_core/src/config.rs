@@ -47,7 +47,8 @@ pub struct EditorConfig {
     pub indentation: Indentation,
     /// How a new line's indentation is computed.
     pub indent_heuristic: IndentHeuristic,
-    /// Enter and opening a line below or above a line comment start the new line with its token.
+    /// Enter and opening a line below or above a line comment start the new line with its token,
+    /// and in a block quote with its markers.
     pub continue_comments: bool,
     /// Indent guides
     pub indent_guides: IndentGuidesConfig,

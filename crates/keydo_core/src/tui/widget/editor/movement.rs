@@ -17,10 +17,9 @@ use crate::transaction::Transaction;
 pub struct PreparedEdit {
     pub(crate) transaction: Transaction,
     pub(crate) base_epoch: u64,
-    /// Marks this edit as eligible to merge into the previous history entry's
-    /// undo step when the typing-style coalescing conditions are met (intent
-    /// opts in, no deletes, cursor at the prior post-state, within window).
-    /// Set via [`PreparedEdit::allow_history_coalescing`].
+    /// The edit is typing, which joins the undo step of the typing before it as
+    /// [`Join::Typing`](crate::history::Join::Typing) allows. Set via
+    /// [`PreparedEdit::allow_history_coalescing`].
     pub(crate) history_coalescing: bool,
     /// The mode the user typed this text in, for text they typed. Set by [`EditorView::prepare`].
     pub(crate) typed_in: Option<ModeId>,

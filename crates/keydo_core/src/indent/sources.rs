@@ -87,6 +87,8 @@ pub(crate) struct IndentSources {
     /// Set by the user for this buffer; outlives reloads.
     pub(crate) manual: Option<IndentStyle>,
     editorconfig: IndentSettings,
+    /// `.editorconfig` makes a level of spaces as wide as the resolved tab width.
+    editorconfig_size_is_tab_width: bool,
     /// What the text used when it was last opened or reloaded.
     detected: Option<IndentStyle>,
 }
@@ -100,23 +102,31 @@ impl IndentSources {
 
     /// Takes in what `.editorconfig` and `text` say now, keeping the manual style.
     pub(crate) fn detect(&mut self, text: &Rope, editorconfig: &EditorConfigProperties) {
-        self.editorconfig = editorconfig.indent;
+        self.take_editorconfig(editorconfig);
         self.detected = auto_detect_indent_style(text);
     }
 
     /// Takes in what `.editorconfig` says now, for a file that moved, keeping the rest.
     pub(crate) fn take_editorconfig(&mut self, editorconfig: &EditorConfigProperties) {
         self.editorconfig = editorconfig.indent;
+        self.editorconfig_size_is_tab_width = editorconfig.indent_size_is_tab_width;
     }
 
     /// Each part from the first source that gives it: manual, `.editorconfig`, detected,
     /// `language`, `editor`.
     pub(crate) fn resolve(&self, language: IndentSettings, editor: Indentation) -> Indentation {
-        IndentSettings::from(self.manual)
-            .or(self.editorconfig)
-            .or(self.detected.into())
-            .or(language)
-            .over(editor)
+        let manual = IndentSettings::from(self.manual);
+        let resolved =
+            manual.or(self.editorconfig).or(self.detected.into()).or(language).over(editor);
+        match resolved.style() {
+            IndentStyle::Spaces(_)
+                if self.editorconfig_size_is_tab_width && manual.indent_width.is_none() =>
+            {
+                let width = resolved.tab_width().to_indent_width();
+                Indentation::new(IndentStyle::Spaces(width), resolved.tab_width())
+            }
+            _ => resolved,
+        }
     }
 }
 

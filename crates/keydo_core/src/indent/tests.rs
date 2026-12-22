@@ -269,6 +269,26 @@ mod with_grammars {
     }
 
     #[test]
+    fn a_block_quote_continues_with_its_markers() {
+        let text = "> quoted\n> > nested\n>no space\nplain > not\n\n```sh\n> prompt\n```\n";
+        let Some(buffer) = buffer("markdown", text) else { return };
+        let context = context(&buffer, IndentHeuristic::default());
+        assert_eq!(context.continued_prefix(0, usize::MAX).as_deref(), Some("> "));
+        assert_eq!(context.continued_prefix(1, usize::MAX).as_deref(), Some("> > "));
+        assert_eq!(context.continued_prefix(2, usize::MAX).as_deref(), Some("> "));
+        assert_eq!(context.continued_prefix(3, usize::MAX), None);
+        assert_eq!(context.continued_prefix(6, usize::MAX), None, "a `>` in code is not a quote");
+    }
+
+    #[test]
+    fn a_code_block_in_a_block_quote_continues_the_quote() {
+        let text = "> ```sh\n> echo\n> ```\n";
+        let Some(buffer) = buffer("markdown", text) else { return };
+        let context = context(&buffer, IndentHeuristic::default());
+        assert_eq!(context.continued_prefix(1, usize::MAX).as_deref(), Some("> "));
+    }
+
+    #[test]
     fn a_shebang_is_not_a_comment_to_continue() {
         let text = "#!/usr/bin/env python\n# a comment\n";
         let Some(buffer) = buffer("python", text) else { return };

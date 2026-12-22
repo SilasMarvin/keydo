@@ -1338,10 +1338,19 @@ impl Window {
         let editor_mode = snapshot.config.editor_movement.default_mode();
         let layouts = Arc::clone(&env.layouts);
         let active_root = env.roots.root_of(&buffer.read(), &env.cwd);
-        let editor = match selection {
+        let mut editor = match selection {
             Some(sel) => Editor::with_selection(buffer, movement, sel, layouts, self.id),
             None => Editor::new(buffer, movement, layouts, self.id),
         };
+        // A jump within the buffer replaces its editor, which hands over what it still owes.
+        let replaced = self
+            .main_widget
+            .1
+            .as_mut()
+            .and_then(|entry| entry.as_any_mut().downcast_mut::<Editor>());
+        if let Some(replaced) = replaced.filter(|_| same_buffer) {
+            editor.take_over(replaced);
+        }
         let entry = FocusEntry::in_mode(editor, editor_mode);
         let focus_id = FocusId::new(widget_id);
         self.set_main_widget(focus_id, entry);

@@ -81,6 +81,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            quote_tokens: strings(&[">"]),
             language_servers: strings(&["marksman", "markdown-oxide", "rumdl"]),
             ..blank()
         },
