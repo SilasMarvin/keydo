@@ -43,7 +43,7 @@ fn playback_owns_one_timer_until_the_splash_closes() {
 #[test]
 fn small_windows_drop_the_timer_and_resume_when_the_logo_fits() {
     let (mut stage, _) = splash();
-    for (width, height) in [(77, 24), (80, 13), (12, 4), (1, 1)] {
+    for (width, height) in [(25, 24), (80, 5), (12, 4), (1, 1)] {
         stage.resize(width, height);
         assert!(!has_braille(&mut stage));
         assert_eq!(stage.fire_timers(), 0);
@@ -51,6 +51,17 @@ fn small_windows_drop_the_timer_and_resume_when_the_logo_fits() {
     stage.resize(78, 22);
     assert!(has_braille(&mut stage));
     assert_eq!(stage.fire_timers(), 1);
+}
+
+#[test]
+fn the_logo_shrinks_to_fit_the_window() {
+    let (mut stage, _) = splash();
+    for (width, height) in [(77, 24), (80, 13), (40, 24), (26, 6), (50, 20)] {
+        stage.resize(width, height);
+        assert!(has_braille(&mut stage), "{width}x{height}");
+        assert_eq!(stage.fire_timers(), 1);
+    }
+    assert!(stage.draw().iter().any(|line| line.trim() == POSITIVE_TEXT));
 }
 
 #[test]

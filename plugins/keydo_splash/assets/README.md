@@ -3,6 +3,8 @@
 The splash embeds `tilt.zlib`. It contains 240 row-major frames of 78 × 12 terminal cells.
 Each cell stores a Braille dot mask followed by one byte of light intensity. A zero mask
 leaves the cell untouched. The widget inflates the animation once and plays it at 24 fps.
+It scales each frame down when the window is too small for the full size, and shows plain
+text when the logo would be narrower than 26 cells.
 
 The active theme supplies the foregrounds of `ui.splash.shadow`, `ui.splash.header` and
 `ui.splash.highlight`. Missing shadow and highlight colors use the
