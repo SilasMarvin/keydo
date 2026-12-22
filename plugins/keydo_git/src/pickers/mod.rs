@@ -68,7 +68,7 @@ pub(crate) fn mount_picker<M, Item>(
     NucleoMatcher<Item>: PickerMatcher<Item>,
 {
     let dispatch = ctx.dispatch().clone();
-    let root = ctx.active_root().to_path_buf();
+    let root = ctx.origin_root().to_path_buf();
 
     let (widget, injector): (PickerWidget<NucleoMatcher<Item>, Item>, _) =
         PickerWidget::new(config, None, None, dispatch);

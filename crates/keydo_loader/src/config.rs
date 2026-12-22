@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::str::from_utf8;
 
 use directories::ProjectDirs;
 use snafu::Location;
@@ -9,8 +8,7 @@ use tracing::info;
 
 /// Default built-in languages.toml.
 pub fn default_lang_config() -> toml::Value {
-    let default_config = include_bytes!("../../../runtime/languages.toml");
-    toml::from_str(from_utf8(default_config).unwrap())
+    toml::from_str(include_str!("../runtime/languages.toml"))
         .expect("Could not parse built-in languages.toml to valid toml")
 }
 
@@ -99,7 +97,7 @@ pub fn install_target_dir() -> PathBuf {
 
 /// Returns the default theme search directories.
 pub fn default_theme_dirs() -> Vec<PathBuf> {
-    vec![config_dir().join("runtime/themes")]
+    crate::runtime_dirs().iter().map(|dir| dir.join("themes")).collect()
 }
 
 /// Returns the user runtime directory.

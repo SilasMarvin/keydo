@@ -42,7 +42,7 @@ pub type GlobalRuntimeResult<T> = std::result::Result<T, GlobalRuntimeError>;
 
 pub struct GlobalRuntime {
     theme_manager: ThemeManager,
-    /// Shared by every runtime [`Self::reconfigured`] makes, so grammars and queries load once.
+    /// Shared by every runtime [`Self::with_theme`] makes, so grammars and queries load once.
     languages: Arc<syntax::LanguageRegistry>,
 }
 

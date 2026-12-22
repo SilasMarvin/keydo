@@ -318,7 +318,10 @@ fn blame_commit_info(repo: &Repository, id: ObjectId) -> BlameLineInfo {
     };
     let summary = commit.message().map(|m| m.summary().to_string()).unwrap_or_default();
     let (author, date) = match commit.author() {
-        Ok(sig) => (sig.name.to_string(), relative_date(sig.time.seconds)),
+        Ok(sig) => {
+            let date = sig.time().map(|time| relative_date(time.seconds)).unwrap_or_default();
+            (sig.name.to_string(), date)
+        }
         Err(_) => (String::new(), String::new()),
     };
     BlameLineInfo { author, date, summary }
@@ -330,7 +333,7 @@ fn relative_date(unix_secs: i64) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|dur| dur.as_secs() as i64)
         .unwrap_or(0);
-    let elapsed = (now - unix_secs).max(0);
+    let elapsed = now.saturating_sub(unix_secs);
     const DAY: i64 = 86_400;
     match elapsed {
         _ if elapsed < 60 => "now".to_string(),
@@ -377,6 +380,29 @@ mod enumerate_tests {
             .output()
             .map(|out| out.status.success())
             .unwrap_or(false)
+    }
+
+    #[test]
+    fn blame_reads_the_author_date_and_groups_contiguous_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        if !git(dir, &["init", "-q"]) {
+            return;
+        }
+        assert!(git(dir, &["config", "user.email", "t@example.com"]));
+        assert!(git(dir, &["config", "user.name", "Test"]));
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "first\nsecond\n").unwrap();
+        assert!(git(dir, &["add", "a.txt"]));
+        assert!(git(dir, &["commit", "-qm", "initial", "--date=2000-01-01T00:00:00Z"]));
+
+        let lines = blame_for_path(&path).unwrap();
+        assert_eq!(lines.len(), 2);
+        let first = lines[0].as_ref().unwrap();
+        assert_eq!(first.author, "Test");
+        assert_eq!(first.summary, "initial");
+        assert!(first.date.ends_with('y'));
+        assert!(lines[1].is_none());
     }
 
     #[test]

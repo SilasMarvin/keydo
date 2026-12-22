@@ -9,7 +9,7 @@ run-local <config> [--server <id>] [-- <args...>]
 run-local <config> [--profile] [--server <id>] [-- <args...>]
 
 Behavior:
-  1) cargo install --path crates/keydo_cli
+  1) cargo install --locked --path crates/keydo_cli
   2) kdc --install --config <config>
   3) kdc [--server <id>] <args...>
      If --server is provided, start keydo_user_instance --server <id> when needed
@@ -55,7 +55,7 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       if ! [[ "$2" =~ ^[0-9]+$ ]]; then
-        echo "error: --server id must be a u32, got: $2" >&2
+        echo "error: --server id must be a u64, got: $2" >&2
         exit 1
       fi
       SERVER_ID="$2"
@@ -99,56 +99,43 @@ set -x
 cargo install --path crates/keydo_cli --locked
 kdc --install --config "${CONFIG}"
 
-if [[ -n "${SERVER_ID}" ]]; then
-  SOCKET_DIR="${TMPDIR:-/tmp}"
-  SOCKET_PATH="${SOCKET_DIR%/}/keydo-${SERVER_ID}.sock"
+if [[ "$PROFILE" != true ]]; then
+  if [[ -n "$SERVER_ID" ]]; then
+    exec kdc --server "$SERVER_ID" ${ARGS[@]+"${ARGS[@]}"}
+  fi
+  exec kdc ${ARGS[@]+"${ARGS[@]}"}
+fi
 
-  if [[ -S "${SOCKET_PATH}" ]]; then
-    if ! python3 - "${SOCKET_PATH}" >/dev/null 2>&1 <<'PY'
+socket_dir="${TMPDIR:-/tmp}"
+socket_path="${socket_dir%/}/keydo-$(id -u)-$SERVER_ID.sock"
+if [[ -S "$socket_path" ]]; then
+  python3 - "$socket_path" <<'PYTHON'
+import os
 import socket
 import sys
 
 path = sys.argv[1]
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(0.1)
-s.connect(path)
-PY
-    then
-      rm -f "${SOCKET_PATH}"
-    fi
-  fi
-
-  if [[ "${PROFILE}" == "true" && -S "${SOCKET_PATH}" ]]; then
-    echo "error: profile server socket already active at ${SOCKET_PATH}" >&2
-    exit 1
-  fi
-
-  if [[ ! -S "${SOCKET_PATH}" ]]; then
-    if [[ "${PROFILE}" == "true" ]]; then
-      samply record --save-only -o "${REPO_ROOT}/keydo.json" -- \
-        keydo_user_instance --server "${SERVER_ID}" >/dev/null 2>&1 &
-    else
-      keydo_user_instance --server "${SERVER_ID}" >/dev/null 2>&1 &
-    fi
-    for ((i=1; i<=40; i++)); do
-      if [[ -S "${SOCKET_PATH}" ]]; then
-        break
-      fi
-      sleep 0.05
-    done
-  fi
-
-  if [[ "${PROFILE}" == "true" ]]; then
-    samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc --server "${SERVER_ID}" ${ARGS[@]+"${ARGS[@]}"}
-  else
-    kdc --server "${SERVER_ID}" ${ARGS[@]+"${ARGS[@]}"}
-  fi
-else
-  if [[ "${PROFILE}" == "true" ]]; then
-    samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc ${ARGS[@]+"${ARGS[@]}"}
-  else
-    kdc ${ARGS[@]+"${ARGS[@]}"}
-  fi
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(0.1)
+    try:
+        client.connect(path)
+    except ConnectionRefusedError:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    else:
+        sys.exit(f"Profile server already active at {path}")
+PYTHON
 fi
+
+samply record --save-only -o "$REPO_ROOT/keydo.json" -- \
+  keydo_user_instance --server "$SERVER_ID" &
+for ((i=1; i<=40; i++)); do
+  if [[ -S "$socket_path" ]]; then
+    exec samply record --save-only -o "$REPO_ROOT/kdc.json" -- \
+      kdc --server "$SERVER_ID" ${ARGS[@]+"${ARGS[@]}"}
+  fi
+  sleep 0.05
+done
+echo "Profile server did not bind $socket_path" >&2
+exit 1

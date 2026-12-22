@@ -2,7 +2,7 @@
 
 [Yazi](https://github.com/sxyazi/yazi) is a terminal file manager. With one binding in your config and two in Yazi, it becomes a file picker for your editor.
 
-This guide assumes you are running your editor inside zellij and a recent Yazi (tested with 26.5). tmux will be very similar, see [Using tmux](#using-tmux).
+This guide assumes you are running your editor inside Zellij with Yazi 26.5. For tmux, see [Using tmux](#using-tmux).
 
 ## 1. Configure your multiplexer
 
@@ -10,7 +10,9 @@ Your editor launches Yazi through your multiplexer, so your config needs a `Mult
 
 ## 2. Bind a key in your config
 
-Create a keybinding that opens Yazi in a floating pane:
+The [example editor](../../example_config/src/main.rs) already binds `e` on its splash screen.
+For the starter, use its existing keymap layer, omit the `Splash` import and bind
+`EditorNormal` with `.keys("Leader e")` instead. The starter has no splash screen.
 
 ```rust
 use std::process::Command;
@@ -49,47 +51,41 @@ Override `<Enter>` and `<C-v>` in your Yazi keymap:
 
 # Open in the window that launched Yazi (Enter)
 [[mgr.prepend_keymap]]
-on  = "<Enter>"
-run = [
-  # Only act as a picker when your editor launched Yazi.
-  '''shell --orphan -- bash -lc '
-if [ "$KEYDO_YAZI_CONTEXT" = "picker" ]; then
-  kdc --action "keydo_core_actions.open_file %h" \
-    --server "$KEYDO_SERVER_ID" \
-    --window "$KEYDO_WINDOW_ID"
-  ya emit quit
-else
-  ya emit open
+on = "<Enter>"
+run = '''shell --orphan -- bash -c '
+if [[ $KEYDO_YAZI_CONTEXT != picker ]]; then
+  exec ya emit open
 fi
-' '''
-]
-desc = "Keydo picker: open in current window + exit; otherwise default Enter"
+[[ -n $1 ]] || exit 0
+path=${1//\\/\\\\}
+path=${path//\"/\\\"}
+kdc --server "$KEYDO_SERVER_ID" --window "$KEYDO_WINDOW_ID" \
+  --action "keydo_core_actions.open_file \"$path\"" && ya emit quit
+' _ %h'''
+desc = "Open in the originating Keydo window"
 
 # Open in a new pane (Ctrl+v)
 [[mgr.prepend_keymap]]
-on   = "<C-v>"
-run  = [
-  # Only act as a picker when your editor launched Yazi.
-  '''shell --orphan -- bash -lc '
-if [ "$KEYDO_YAZI_CONTEXT" = "picker" ]; then
-  ya emit quit
-  zellij run -- kdc --server "$KEYDO_SERVER_ID" %h
-else
-  ya emit open
+on = "<C-v>"
+run = '''shell --orphan -- bash -c '
+if [[ $KEYDO_YAZI_CONTEXT != picker ]]; then
+  exec ya emit open
 fi
-' '''
-]
-desc = "Keydo picker: open in new pane + exit; otherwise default open"
+[[ -n $1 ]] || exit 0
+zellij run -- kdc --server "$KEYDO_SERVER_ID" -- "$1" && ya emit quit
+' _ %h'''
+desc = "Open in a new Keydo pane"
 ```
 
-`bash -lc` runs a login shell so `kdc` is on your `PATH`.
+Yazi expands [`%h`](https://yazi-rs.github.io/docs/configuration/keymap/#shell)
+as a shell argument. The `_` fills Bash’s `$0`, leaving the hovered path in
+`$1`. Keep the path outside the shell script. The first binding also escapes
+backslashes and double quotes because Keydo parses the action’s arguments.
 
-## How it works
-
-Both bindings check `KEYDO_YAZI_CONTEXT` first. When you run Yazi on its own the variable is unset, and the keys keep their default behavior. When your editor launched Yazi (`%h` is Yazi's placeholder for the hovered file):
-- `<Enter>` runs `kdc --action`, which starts no client. It sends a single `open_file` action to the window that launched Yazi, and exits.
-- `<C-v>` opens a new zellij pane running `kdc --server "$KEYDO_SERVER_ID"`. That starts a second `kdc` client connected to the same server, sharing its LSP and other processes.
+When Keydo launches Yazi, `Enter` sends the action to the original window.
+`Ctrl+v` opens a second client on the same server. Each binding quits Yazi
+once the command succeeds. Outside Keydo both keys call Yazi’s `open` command.
 
 ## Using tmux
 
-The `<C-v>` binding calls zellij directly. On tmux, replace `zellij run --` with `tmux split-window`.
+In the `Ctrl+v` binding, replace `zellij run --` with `tmux split-window`.

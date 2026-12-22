@@ -1,6 +1,6 @@
 /// Enum representing indentation style.
 ///
-/// Only values 1-8 are valid for the `Spaces` variant.
+/// A space indent is between 1 and [`MAX_INDENT`] columns.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum IndentStyle {
     Tabs,
@@ -18,7 +18,6 @@ impl IndentStyle {
     #[allow(clippy::should_implement_trait)]
     #[inline]
     pub fn from_str(indent: &str) -> Self {
-        // XXX: do we care about validating the input more than this?  Probably not...?
         debug_assert!(!indent.is_empty() && indent.len() <= MAX_INDENT as usize);
 
         if indent.starts_with(' ') {

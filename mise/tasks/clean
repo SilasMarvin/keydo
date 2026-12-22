@@ -1,28 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Clean workspace, example_config, starter_config, and all plugins"
+#MISE description="Clean the shared Cargo target directory"
 
 set -euo pipefail
-
-REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-cd "${REPO_ROOT}"
-
-echo "==> cargo clean (workspace)" >&2
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cargo clean
-
-if [[ -f "example_config/Cargo.toml" ]]; then
-  echo "==> cargo clean (example_config)" >&2
-  cargo clean --manifest-path example_config/Cargo.toml
-fi
-
-echo "==> cargo clean (starter_config)" >&2
-(cd starter_config && cargo clean)
-
-if [[ -d "plugins" ]]; then
-  find plugins -maxdepth 2 -name Cargo.toml -print0 | while IFS= read -r -d '' manifest; do
-    crate_dir=$(dirname "${manifest}")
-    echo "==> cargo clean (${crate_dir})" >&2
-    cargo clean --manifest-path "${manifest}"
-  done
-fi
-
-echo "==> all cleans done" >&2

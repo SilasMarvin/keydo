@@ -1,0 +1,187 @@
+# Architecture
+
+Keydo runs a Rust program assembled by the editor author. The [starter](../crates/keydo_cli/starter/src/main.rs)
+and [full example](../example_config/src/main.rs) each choose a movement factory, a
+multiplexer, plugins and keymaps. Cargo links those dependencies into the server binary.
+
+## Clients and workspaces
+
+`kdc` selects a workspace from the first file or the current directory and derives a
+numeric server ID from its canonical path. An explicit `--server` overrides that choice.
+The client connects over a Unix socket, starting `keydo_user_instance` from `PATH` if
+necessary. Each client has its own window and callback socket. The server owns the
+buffer store, plugin instances and file watcher. The last disconnection shuts it down
+even if a buffer has unsaved changes.
+
+The two directions of the RPC protocol are defined in
+[`keydo_server_common`](../crates/keydo_server_common/src/lib.rs). The server sends
+a full terminal buffer or a diff, cursor information and terminal writes. The client
+forwards terminal events. A tool using `--action` with both `--server` and `--window`
+connects to an existing server for a single request.
+
+The workspace lockfile keeps the CLI and example on the same dependencies. An
+independently built editor resolves its own dependencies. The wire format includes
+serialized Ratatui cells and Crossterm events, so incompatible representations can
+fail during a session. Check both directions with a separately built editor when
+changing these types. Rebuild both binaries and restart the workspace server together.
+
+## Saving files
+
+[`save_buffer`](../crates/keydo_core/src/tui/widget/document/save.rs) snapshots the
+text and revision when a save is requested. Writes to a buffer are serialized.
+If a newer snapshot reaches disk first, the older request is discarded. Edits made
+after the snapshot stay unsaved.
+
+The writer encodes the snapshot in a temporary file beside the destination and
+checks for external changes before replacing it. Replacement preserves Unix mode
+bits. The new file inherits its owner and group from creation and does not copy
+ACLs or extended attributes from the original. For hard links, the writer keeps
+a backup and writes in place so all names still refer to the same file. If
+rollback fails, the error includes the path to the backup.
+
+The writer sends `BufferSaved` on success and `UserNotification` on failure.
+Closing a window neither requests a save nor waits for pending writes. A client
+that exits before a write finishes can miss its notification.
+
+## Registration
+
+The [builder](../crates/keydo/src/builder.rs) assembles an editor in stages.
+
+1. `Keydo::builder` sets the leader key and registers linked widget and attachment
+   actions. The [registration macros](../crates/keydo_core/src/action/macros.rs)
+   submit handlers to `inventory` at link time.
+2. `add_plugin` rejects duplicate plugin types. It registers that plugin’s actions
+   before calling `Plugin::setup` with a registrar. Setup can install keymaps,
+   listeners and rendering providers.
+3. `build` checks mode IDs, action ownership and keymaps and constructs the action
+   search index. The typed builder also requires every plugin named in
+   `Plugin::Requires` at compile time. Calling `unchecked()` moves that requirement
+   to runtime so a configuration can add plugins conditionally.
+
+An action targets plugin state, a widget, or an attachment. Use
+`register_action!(A, handler)` for plugin and attachment actions. Widget actions use
+`register_action!(A, in Mode, handler)` or `register_action!(A, in *, handler)`.
+These forms implement `WidgetActionIn` for the supported modes. The compiler can
+then reject a typed binding for an incompatible widget or mode. String sequences
+are parsed when the configuration runs. An invalid string passed to `.keys()`
+panics during construction, so editor projects should test their builder.
+
+## Input and widgets
+
+A window tracks focusable widgets on a focus stack. Each has a nonempty mode stack
+and each mode names its widget type. Render-only widgets can draw and listen for
+events. See [Rendering](rendering.md) for scoped contexts and the layout contract.
+
+Keymaps match the focused widget and its attached floats. A partial sequence waits
+for another key. For example, the full configuration binds `j k` in insert mode,
+so a single `j` waits for the next key. See the
+[pending key state machine](../crates/keydo_core/src/window/pending_keys.rs).
+
+A matched binding can run an inline function or invoke a registered action.
+`WidgetDispatch` can target the focused widget, the main widget, the most recent
+matching focus entry, or a specific widget or attachment. Dispatch checks that
+the target still exists and can handle the action in its current mode.
+
+## Dispatch ordering
+
+Everything reaches the server's main loop as a message on one channel: keys and other terminal
+input, `kdc --action` requests, what the file watcher finds, and what code sends with
+`DispatchBus`. Code that handles one message often sends more: picking a completion sends the
+edit, `j k` sends leaving insert mode and then a save, an edit sends `BufferEdited`.
+
+What the bus sends is one of two kinds, and the kind decides the order. An **event** reports what
+has happened (`BufferEdited`, `BufferSaved`; a redraw is ordered as one). An **action** asks for
+something to be done: an action for a window, a server action, a setting change.
+
+**Guarantees** (enforced in `ServerRunner::run_batch` and `RunnerDispatchSink`), for what code on
+the loop sends — a handler, a settle, a widget's `Drop`, the runner announcing edits:
+
+- Events are handled in the order sent. Edits reach `BufferEdited` handlers in the order they
+  were made.
+- Every event is handled before the next action starts, so no action runs while a handler has
+  yet to hear what the last one did. A handler that edits and sends an action has the edit
+  announced before that action runs.
+- An action is handled with everything it leads to — the events it causes, and the actions sent
+  while it and they are handled — before the action sent after it. A handler that sends A then B
+  gets A, all A leads to, then B: `j k` saves what leaving insert mode left behind, as typing the
+  two keys would.
+- All of it is handled before the next queued message. A key's consequences are all in place
+  before the next key is read, so typing ahead never runs against a state the earlier key had
+  not finished making.
+- What is sent from anywhere else (a spawned task, an LSP reader, a worker thread) is queued
+  behind everything already sent, as input is. Such a result was asked for against an earlier
+  state and checks it is still current (an epoch, a generation) before it acts.
+- Nothing chooses between the two: where the sending code runs decides. The runner's task holds a
+  `tokio` task-local naming its loop for its whole life; the sink checks it is its own. A
+  `DispatchBus` carries no ordering of its own: a bus stored in a struct and used both on the loop
+  and from a worker gets both, and moving a send into `tokio::spawn`, `spawn_blocking` or a thread
+  queues it behind input.
+- Windows are painted once the batch and everything it led to is handled, and every
+  `PAINT_EVERY` sent messages in between, so a burst of reactions still draws.
+
+**Failure behaviour:** a chain of sends `MAX_DEPTH` deep from one queued message (a handler that
+sends what it handles) logs an error and gives way: the next waiting action, when it is events
+that keep coming, and the next queued message are handled before the chain goes on, and again
+every `MAX_DEPTH` sends after that. Nothing is dropped and events keep their order, so input is
+slowed but never stops; what is let through runs before the chain has finished, so the other
+guarantees do not hold for it. Many messages sent by one handler are not a chain and never give
+way.
+
+**Constraints:**
+
+- A handler cannot see the outcome of what it sends; it runs after the handler returns. Work
+  that must wait for an asynchronous result (format, then save) chains the next step in the
+  handler for the result, not in the queue.
+- An event that asks for something is still ordered as an event: ahead of every waiting action.
+  A request that must take its turn among actions is sent as an action.
+- An action carrying the epoch it was made against is dropped as stale when a handler for an
+  event edits the buffer first; the two changes were made against the same text.
+
+## Settings (changing the config while keydo runs)
+
+The config is compiled into the user's binary, so a change made while keydo runs lasts for the
+session only. Each part of `GlobalConfig` that can change has an action in
+`keydo_core_actions::settings`: `SetTheme` takes a theme name, `SetSoftWrap` a `Switch` (`on`,
+`off` or `toggle`), `SetScrolloff` a `u16`, and so on. A binding names the action and its typed
+params:
+
+```rust
+layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle).keys("Leader w");
+```
+
+From the palette or `kdc --action` the same action reads its params as typed:
+`keydo_core_actions.set_soft_wrap toggle`.
+
+Each is an ordinary plugin action that is also a `keydo_core::settings::SettingAction`, whose
+`apply(params, &mut GlobalConfig) -> bool` makes its change. Running it sends a `SettingChange`
+with `DispatchBus::configure`, which is the one way to change the config; code outside a handler
+(the theme picker previewing a theme) sends `SettingChange::new::<SetTheme>(name)` the same way.
+
+The config and the runtime built for it live in a `keydo_core::live_config::LiveConfig`, an
+`ArcSwap` of a `ConfigSnapshot { config, runtime, revision }`.
+
+**Guarantees** (enforced in `ServerRunner::configure` and `LiveConfig`):
+
+- Nothing stores a config or a runtime. A handler context and a frame each load one
+  `ConfigSnapshot` when they start, and `ctx.config()` / `ctx.runtime()` read it, so each sees
+  one consistent config throughout. Anything that reads later (a preview worker) clones
+  `ctx.live_config()` and loads it each time it needs one.
+- Only the runner changes the config: `LiveConfig::new` hands it the one `LiveConfigWriter`. A
+  `SettingChange` is dispatched as an action (see [Dispatch ordering](#dispatch-ordering)) and
+  applied to a copy; config and runtime are stored together and `revision` goes up. A handler
+  does not see its own change; the action sent after it and the input queued behind it do.
+- A toggle reads the config it is applied to, so two queued toggles cancel out.
+- Only a theme can fail, to load; `GlobalRuntime::with_theme` loads it before anything moves, and
+  on a failure the config stays as it was and the user gets a `UserNotification`.
+- The theme switches on the same languages and changes nothing in them. Each grammar capture
+  is an interned `ScopeId` (`keydo_core::syntax::scope`) fixed when its queries compile, and each
+  `Theme` resolves an id to the style of the nearest scope it defines as it draws, so a highlight
+  from any snapshot draws in the current theme's colours.
+- Every window is settled after a change. State derived from an earlier snapshot (a diff
+  highlighted on a worker) records the `revision` it was derived at and is derived again when it
+  is behind.
+
+**Constraints:** a part of the config gets a setting action only if every reader takes it from
+the snapshot when it needs it. Anything read once at startup (the leader key, the keymaps built
+from it, the editor movement factory) has none; only review enforces this today. Plugins take
+their options in their constructors and have no settings.

@@ -11,17 +11,17 @@ use crossterm::event::PopKeyboardEnhancementFlags;
 use crossterm::event::PushKeyboardEnhancementFlags;
 use crossterm::execute;
 use crossterm::style::Print;
+use keydo_loader::grammar::tools;
+use keydo_loader::grammar::tools::GrammarToolsError;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 
-mod grammar;
 mod health;
 mod install;
 mod run;
-mod runtime;
 mod setup;
 mod utils;
 
@@ -34,13 +34,10 @@ enum Error {
     Install { source: install::InstallError },
 
     #[snafu(transparent)]
-    Grammar { source: grammar::GrammarError },
+    Grammar { source: GrammarToolsError },
 
     #[snafu(transparent)]
     Health { source: health::HealthError },
-
-    #[snafu(transparent)]
-    Runtime { source: runtime::RuntimeError },
 
     #[snafu(transparent)]
     Run { source: run::RunError },
@@ -132,7 +129,7 @@ struct Args {
 
 impl Args {
     fn examples() -> &'static str {
-        "Examples:\n  kdc file.txt\n  kdc --setup\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build\n  kdc --runtime\n  kdc --health\n  kdc --action \"open_file\" --server 1 --window 2\n"
+        "Examples:\n  kdc file.txt\n  kdc --setup\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build\n  kdc --runtime\n  kdc --health\n  kdc --action \"keydo_core_actions.open_file Cargo.toml\" --server 1 --window 2\n"
     }
 }
 
@@ -162,18 +159,27 @@ async fn main() -> Result<(), Error> {
         }
         CommandMode::Grammar => {
             if args.fetch {
-                Ok(grammar::fetch()?)
+                Ok(tools::fetch_grammars()?)
             } else {
-                Ok(grammar::build()?)
+                Ok(tools::build_grammars()?)
             }
         }
-        CommandMode::Runtime => Ok(runtime::dirs()?),
+        CommandMode::Runtime => {
+            let user_dir = keydo_loader::config::user_runtime_dir();
+            println!("Runtime directories in search order:");
+            for (index, dir) in keydo_loader::runtime_dirs().iter().enumerate() {
+                let state = if dir.exists() { "exists" } else { "missing" };
+                let label = if *dir == user_dir { " (user overrides)" } else { "" };
+                println!("{:>2}. {} ({state}){label}", index + 1, dir.display());
+            }
+            println!("Bundled themes and queries are used when no override exists.");
+            Ok(())
+        }
         CommandMode::Health => Ok(health::check()?),
         CommandMode::ActionDispatch => {
             let server = args.server.expect("validated server when using --action");
             let window = args.window.expect("validated window when using --action");
             let command = args.action.clone().expect("validated action when using --action");
-            // TODO: Add a dispatch override flag when we decide how to expose it.
             Ok(run::dispatch_action_command_line(server, window, command).await?)
         }
         CommandMode::Run => run_command(&args).await,
@@ -198,7 +204,7 @@ async fn run_command(args: &Args) -> Result<(), Error> {
         Some(parsed?)
     };
 
-    let _tui_guard = enable_tui();
+    let _tui_guard = enable_tui()?;
     let terminal = ratatui::init();
     let res = run::run(args.server, files, args.action.clone(), args.origin_window, terminal).await;
 
@@ -261,12 +267,12 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
             args.window.is_none() && args.config.is_none(),
             ParseSnafu { message: "--window/--config require a command mode flag.".to_string() }
         );
-        ensure!(
-            !args.fetch && !args.build,
-            ParseSnafu { message: "--fetch/--build require --grammar.".to_string() }
-        );
     }
 
+    ensure!(
+        mode == CommandMode::Grammar || (!args.fetch && !args.build),
+        ParseSnafu { message: "--fetch/--build require --grammar.".to_string() }
+    );
     ensure!(
         !args.yes || mode == CommandMode::Setup,
         ParseSnafu { message: "--yes is only valid with --setup.".to_string() }
@@ -278,9 +284,7 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
                 args.server.is_none()
                     && args.origin_window.is_none()
                     && args.action.is_none()
-                    && args.window.is_none()
-                    && !args.fetch
-                    && !args.build,
+                    && args.window.is_none(),
                 ParseSnafu {
                     message: "Only --config and --yes are valid with --setup.".to_string(),
                 }
@@ -330,10 +334,6 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         }
         CommandMode::Runtime => {
             ensure!(
-                !args.fetch && !args.build,
-                ParseSnafu { message: "--runtime does not accept --fetch/--build.".to_string() }
-            );
-            ensure!(
                 args.server.is_none() && args.origin_window.is_none() && args.action.is_none(),
                 ParseSnafu {
                     message:
@@ -358,11 +358,7 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
                 }
             );
             ensure!(
-                args.action.is_none()
-                    && args.window.is_none()
-                    && args.config.is_none()
-                    && !args.fetch
-                    && !args.build,
+                args.action.is_none() && args.window.is_none() && args.config.is_none(),
                 ParseSnafu {
                     message: "No other command flags are valid with --health.".to_string(),
                 }
@@ -390,10 +386,8 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
                 }
             );
             ensure!(
-                args.config.is_none() && !args.fetch && !args.build,
-                ParseSnafu {
-                    message: "--config/--fetch/--build are not valid with --action.".to_string(),
-                }
+                args.config.is_none(),
+                ParseSnafu { message: "--config is not valid with --action.".to_string() }
             );
         }
         CommandMode::Run => {}

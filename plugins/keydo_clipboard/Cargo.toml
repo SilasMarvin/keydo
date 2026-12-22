@@ -1,15 +1,18 @@
 [package]
 name = "keydo_clipboard"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Registers and system clipboard support for Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_stdx = { path = "../../crates/keydo_stdx" }
-ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
-tracing = "0.1"
+anyhow.workspace = true
+keydo_core.workspace = true
+keydo_stdx.workspace = true
+ropey.workspace = true
+tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.186"
+libc.workspace = true

@@ -446,7 +446,6 @@ impl ActionEntry {
     }
 }
 
-// TODO: Update this to use the keydo_picker
 impl Renderable for CommandPaletteWidget {
     type Mount = Focus;
 

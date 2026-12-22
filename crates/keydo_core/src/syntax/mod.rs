@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use Operation::*;
+use keydo_loader::assets::QueryLoader;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use snafu::Location;
@@ -171,6 +172,7 @@ impl LanguageData {
     /// Loads the grammar and compiles the highlights, injections and locals for the language.
     fn compile_syntax_config(
         config: &LanguageConfiguration,
+        queries: &QueryLoader<'_>,
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.name;
         let parser_name = config.grammar.as_deref().unwrap_or(name);
@@ -182,17 +184,14 @@ impl LanguageData {
             );
             return Ok(None);
         };
-        let highlight_query_text = read_query(name, "highlights.scm");
+        let highlight_query_text = read_query(queries, name, "highlights.scm");
         if highlight_query_text.trim().is_empty() {
             tracing::warn!(
-                "no highlight queries for '{name}': the grammar loaded but \
-                 queries/{name}/highlights.scm was not found (or is empty) in any runtime dir \
-                 {:?} — syntax highlighting will be disabled for this language",
-                keydo_loader::runtime_dirs(),
+                "no highlights for '{name}': queries/{name}/highlights.scm is missing or empty",
             );
         }
-        let injection_query_text = read_query(name, "injections.scm");
-        let local_query_text = read_query(name, "locals.scm");
+        let injection_query_text = read_query(queries, name, "injections.scm");
+        let local_query_text = read_query(queries, name, "locals.scm");
         let config = SyntaxConfig::new(
             grammar,
             &highlight_query_text,
@@ -209,10 +208,10 @@ impl LanguageData {
         Ok(Some(config))
     }
 
-    fn syntax_config(&self) -> Option<&SyntaxConfig> {
+    fn syntax_config(&self, queries: &QueryLoader<'_>) -> Option<&SyntaxConfig> {
         self.syntax
             .get_or_init(|| {
-                Self::compile_syntax_config(&self.config)
+                Self::compile_syntax_config(&self.config, queries)
                     .map_err(|err| {
                         tracing::error!("Failed to compile syntax config: {err:?}");
                     })
@@ -226,6 +225,7 @@ impl LanguageData {
 /// The configured languages, as tree-house loads them.
 #[derive(Debug, Default)]
 pub(crate) struct Languages {
+    queries: QueryLoader<'static>,
     languages: Vec<LanguageData>,
     languages_by_extension: HashMap<String, Language>,
     languages_by_shebang: HashMap<String, Language>,
@@ -335,6 +335,7 @@ impl Languages {
         }
 
         Ok(Self {
+            queries: QueryLoader::default(),
             languages,
             languages_by_extension,
             languages_by_shebang,
@@ -423,7 +424,7 @@ impl LanguageLoader for Languages {
     }
 
     fn get_config(&self, lang: tree_house::Language) -> Option<&SyntaxConfig> {
-        self.languages[lang.idx()].syntax_config()
+        self.languages[lang.idx()].syntax_config(&self.queries)
     }
 }
 
@@ -493,15 +494,13 @@ pub(crate) fn generate_input_edits(old_text: RopeSlice, changeset: &ChangeSet) -
     edits
 }
 
-pub fn read_query(lang: &str, query_filename: &str) -> String {
-    match keydo_loader::grammar::runtime::load_runtime_file(lang, query_filename) {
-        Ok(text) => text,
-        // A missing file is normal for optional queries (injections/locals) and is
-        // surfaced for highlights by the caller; only louder IO failures are worth a log here.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+/// Reads a query on first use of a language. Injections and locals are optional.
+fn read_query(queries: &QueryLoader<'_>, lang: &str, query_filename: &str) -> Cow<'static, str> {
+    match queries.read(lang, query_filename) {
+        Ok(text) => text.unwrap_or_default(),
         Err(err) => {
             tracing::warn!("failed to read queries/{lang}/{query_filename}: {err}");
-            String::new()
+            Cow::Borrowed("")
         }
     }
 }

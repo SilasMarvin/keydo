@@ -1,9 +1,11 @@
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 
 use tempfile::TempDir;
 
@@ -22,7 +24,7 @@ fn failing_install(_path: &Path) -> Result<(), InstallError> {
     install::install(Path::new("/nonexistent/kdc-setup-test"))
 }
 
-fn record_grammars() -> Result<(), GrammarError> {
+fn record_grammars() -> Result<(), GrammarToolsError> {
     CALLS.with(|calls| calls.borrow_mut().push("grammars".to_string()));
     Ok(())
 }
@@ -58,6 +60,21 @@ fn yes_writes_the_starter_and_runs_every_step() {
         outcome.output.contains("  Cargo.toml\n  README.md\n  src/main.rs\n\nBuild and install")
     );
     assert_eq!(outcome.calls, vec![format!("install {}", dir.display()), "grammars".to_string()]);
+}
+
+#[test]
+fn starter_is_independent_of_a_surrounding_workspace() {
+    let scratch = TempDir::new().unwrap();
+    fs::write(scratch.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+    let dir = scratch.path().join("my editor");
+    run_with(&dir, "", true, &RECORDING).result.unwrap();
+
+    let output = Command::new(env!("CARGO"))
+        .current_dir(dir)
+        .args(["metadata", "--offline", "--no-deps", "--format-version", "1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]
@@ -202,42 +219,5 @@ fn starter_depends_on_this_keydo_version() {
     assert!(!keydo.is_empty());
     for (name, requirement) in keydo {
         assert_eq!(requirement.as_str(), Some(env!("CARGO_PKG_VERSION")), "{name}");
-    }
-}
-
-/// Each keydo crate the starter names is patched to this repo and released at kdc's version.
-#[test]
-fn starter_crates_are_patched_to_crates_at_this_version() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read_toml = |path: &Path| -> toml::Table {
-        fs::read_to_string(path).unwrap().parse().unwrap_or_else(|err| panic!("{path:?}: {err}"))
-    };
-    let starter: toml::Table = STARTER_CARGO_TOML.parse().unwrap();
-    let cargo_config = read_toml(&repo.join("starter_config/.cargo/config.toml"));
-    let patches = cargo_config["patch"]["crates-io"].as_table().unwrap();
-
-    let named: Vec<_> = starter["dependencies"]
-        .as_table()
-        .unwrap()
-        .keys()
-        .filter(|name| name.starts_with("keydo"))
-        .collect();
-    let patched: Vec<_> = patches.keys().collect();
-    assert_eq!(named, patched);
-
-    let workspace_version = read_toml(&repo.join("Cargo.toml"))["workspace"]["package"]["version"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    for (name, patch) in patches {
-        let dir = repo.join("starter_config").join(patch["path"].as_str().unwrap());
-        let manifest = read_toml(&dir.join("Cargo.toml"));
-        let package = manifest["package"].as_table().unwrap();
-        assert_eq!(package["name"].as_str(), Some(name.as_str()));
-        let version = match &package["version"] {
-            toml::Value::String(version) => version.clone(),
-            _ => workspace_version.clone(),
-        };
-        assert_eq!(version, env!("CARGO_PKG_VERSION"), "{name}");
     }
 }

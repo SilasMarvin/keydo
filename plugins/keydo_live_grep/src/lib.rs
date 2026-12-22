@@ -335,7 +335,7 @@ impl LiveGrepPlugin {
     }
 
     fn show(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
-        let root = ctx.active_root().to_path_buf();
+        let root = ctx.origin_root().to_path_buf();
         let dispatch = ctx.dispatch().clone();
 
         let preview = FilePreviewWidget::new(

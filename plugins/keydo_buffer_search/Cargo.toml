@@ -1,21 +1,24 @@
 [package]
 name = "keydo_buffer_search"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "In-buffer search for Keydo’s Helix movement modes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_stdx = { path = "../../crates/keydo_stdx" }
-keydo_helix_movement = { path = "../keydo_helix_movement" }
-keydo_jump_list = { path = "../keydo_jump_list" }
+anyhow.workspace = true
+keydo_core.workspace = true
+keydo_stdx.workspace = true
+keydo_helix_movement.workspace = true
+keydo_jump_list.workspace = true
 
-ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
-regex = "1.12.2"
+ropey.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
-keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
-keydo = { path = "../../crates/keydo" }
-keydo_core_actions = { path = "../keydo_core_actions" }
-keydo_lsp = { path = "../keydo_lsp" }
+keydo_core = { workspace = true, features = ["test-support"] }
+keydo.workspace = true
+keydo_core_actions.workspace = true
+keydo_lsp.workspace = true

@@ -1,27 +1,30 @@
 [package]
 name = "keydo_git"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Git diffs, blame and change navigation for Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_core_actions = { path = "../keydo_core_actions" }
-keydo_helix_movement = { path = "../keydo_helix_movement" }
-keydo_jump_list = { path = "../keydo_jump_list" }
-keydo_picker = { path = "../keydo_picker" }
-keydo_status_line = { path = "../keydo_status_line" }
+anyhow.workspace = true
+keydo_core.workspace = true
+keydo_core_actions.workspace = true
+keydo_helix_movement.workspace = true
+keydo_jump_list.workspace = true
+keydo_picker.workspace = true
+keydo_status_line.workspace = true
 # `revision` pulls in `index` + merge-base + rev-parse (every diff base); `status` adds
 # the porcelain status + dirwalk (changed-files picker). Object decompression works
 # without an explicit zlib backend, so we stay off the C zlib-ng toolchain.
-gix = { version = "0.71", default-features = false, features = ["blob-diff", "revision", "status", "blame"] }
-clap = { version = "4.5.53", features = ["derive"] }
-parking_lot = "0.12"
-ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
-serde = { version = "1.0.228", features = ["derive"] }
-tracing = "0.1"
+gix = { version = "0.77", default-features = false, features = ["blob-diff", "revision", "status", "blame"] }
+clap.workspace = true
+parking_lot.workspace = true
+ropey.workspace = true
+serde = { workspace = true, features = ["derive"] }
+tracing.workspace = true
 
 [dev-dependencies]
-keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
-tempfile = "3"
+keydo_core = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

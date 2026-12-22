@@ -1,15 +1,18 @@
 [package]
 name = "keydo_flash"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Jump to labeled targets in Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_jump_list = { path = "../keydo_jump_list" }
+anyhow.workspace = true
+keydo_core.workspace = true
+keydo_jump_list.workspace = true
 
-ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+ropey.workspace = true
 
 [dev-dependencies]
-keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
+keydo_core = { workspace = true, features = ["test-support"] }

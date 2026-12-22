@@ -1,13 +1,41 @@
 /// Registers an action's handler at link time.
 ///
-/// ```ignore
-/// register_action!(OpenFile, FilesPlugin::open_file);   // a plugin or attachment action
-/// register_action!(MoveDown, in EditorNormal, move_down); // a widget action, in one mode
-/// register_action!(MoveDown, in *, move_down);            // a widget action, in every mode
+/// Plugin and attachment actions take the form `register_action!(OpenFile,
+/// FilesPlugin::open_file)`. A widget action specifies the modes in which it runs. For example,
+/// this action works in every editor mode.
+///
+/// ```
+/// use keydo_core::action::{Action, WidgetActionOutcome, WidgetTarget};
+/// use keydo_core::context::{CtxMut, Of};
+/// use keydo_core::register_action;
+/// use keydo_core::tui::widget::editor::Editor;
+///
+/// struct Undo;
+///
+/// impl Action for Undo {
+///     const ID: &'static str = "example.undo";
+///     const TITLE: &'static str = "Undo";
+///     const DESCRIPTION: &'static str = "Undo the last edit.";
+///     const CATEGORY: &'static str = "Editing";
+///     type Params = ();
+///     type Target = WidgetTarget<Editor>;
+/// }
+///
+/// register_action!(Undo, in *, undo);
+///
+/// fn undo(
+///     editor: &mut Editor,
+///     _: &(),
+///     ctx: &mut CtxMut<'_, Of<Editor>>,
+/// ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+///     editor.undo(ctx.runtime());
+///     Ok(WidgetActionOutcome::done())
+/// }
 /// ```
 ///
-/// The widget forms implement [`WidgetActionIn`](crate::action::WidgetActionIn) for the action, so
-/// they must be written in the action's crate, and one action cannot take both.
+/// To restrict it to one mode, use `register_action!(Undo, in EditorNormal, undo)`.
+/// Both forms implement [`WidgetActionIn`](crate::action::WidgetActionIn), so choose one
+/// and register it in the crate that defines the action.
 #[macro_export]
 macro_rules! register_action {
     ($action:ty, in *, $handler:path) => {

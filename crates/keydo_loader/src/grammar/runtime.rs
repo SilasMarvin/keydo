@@ -10,7 +10,7 @@ use super::DYLIB_EXTENSION;
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
 pub enum GrammarRuntimeError {
-    #[snafu(display("Failed to load grammar '{name}'"))]
+    #[snafu(display("Failed to load grammar '{name}': {error}"))]
     LoadGrammar {
         name: String,
         error: String,
@@ -23,7 +23,7 @@ type Result<T> = std::result::Result<T, GrammarRuntimeError>;
 
 #[cfg(target_arch = "wasm32")]
 pub fn get_language(_name: &str) -> Result<Option<Grammar>> {
-    unimplemented!()
+    Ok(None)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,11 +47,4 @@ pub fn grammar_library_path(name: &str) -> PathBuf {
     let mut path = crate::config::cache_runtime_dir().join("grammars").join(name);
     path.set_extension(DYLIB_EXTENSION);
     path
-}
-
-/// Gives the contents of a file from a language's `runtime/queries/<lang>`
-/// directory
-pub fn load_runtime_file(language: &str, filename: &str) -> std::io::Result<String> {
-    let path = crate::runtime_file(PathBuf::new().join("queries").join(language).join(filename));
-    std::fs::read_to_string(path)
 }

@@ -80,7 +80,6 @@ use snafu::location;
 use tarpc::client;
 use tarpc::context;
 use tarpc::serde_transport;
-use tarpc::tokio_util;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -285,6 +284,8 @@ enum RunnerError {
 }
 
 pub enum ServerMsg {
+    /// Stop after handling the inputs queued before the last disconnect.
+    Shutdown,
     /// Initialize a new window and bootstrap the server-side state.
     Init {
         request: InitRequest,
@@ -375,6 +376,7 @@ pub struct ServerRunner {
     plugins: PluginRegistry,
     windows: Windows,
     dispatch_sink: Arc<RunnerDispatchSink>,
+    shutting_down: bool,
     splash_factory: Option<crate::SplashFactory>,
     /// Windows a handler wrote into, to settle and repaint.
     written_to: HashSet<WindowId>,
@@ -418,6 +420,7 @@ impl ServerRunner {
             unannounced: Vec::new(),
             buffer_watcher,
             dispatch_sink,
+            shutting_down: false,
             splash_factory,
         })
     }
@@ -453,7 +456,7 @@ impl ServerRunner {
 
             self.run_batch(batch).await;
 
-            if disconnected {
+            if disconnected || self.shutting_down {
                 break;
             }
         }
@@ -537,6 +540,7 @@ impl ServerRunner {
         render_windows: &mut HashSet<WindowId>,
     ) {
         match msg {
+            ServerMsg::Shutdown => self.shutting_down = true,
             ServerMsg::Init { request, reply } => {
                 let span = tracing::info_span!(
                     "server_init",
@@ -1769,7 +1773,7 @@ impl DispatchSink for RunnerDispatchSink {
         if ON_LOOP.try_with(|loop_id| *loop_id == self.loop_id).unwrap_or(false) {
             self.unhandled.lock().send(message);
         } else if self.tx.send(ServerMsg::Dispatch { message }).is_err() {
-            tracing::error!("Failed to dispatch message; the run loop is gone");
+            tracing::debug!("Discarded a background message after the runner stopped");
         }
     }
 }

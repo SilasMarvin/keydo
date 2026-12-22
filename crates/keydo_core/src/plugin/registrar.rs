@@ -172,11 +172,17 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         crate::action::registration::register_plugin(self.actions, &mut self.action_handlers)
     }
 
-    /// Listens for an event, with the context of its scope: no window for a global event, its
-    /// window for one in a window.
+    /// Listens for an event in its own scope. Only window events give the handler a window.
     ///
-    /// ```ignore
-    /// registrar.on::<BufferOpened>().call(Self::on_buffer_opened);
+    /// ```
+    /// use keydo_core::buffer::events::BufferOpened;
+    /// # use keydo_core::plugin::{Plugin, registrar::PluginRegistrar};
+    /// # fn listen<P: Plugin>(registrar: &mut PluginRegistrar<'_, P>) {
+    /// registrar.on::<BufferOpened>().call(|_plugin, id, _ctx| {
+    ///     tracing::debug!(?id, "Buffer opened");
+    ///     Ok(())
+    /// });
+    /// # }
     /// ```
     pub fn on<'r, E: Event>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }

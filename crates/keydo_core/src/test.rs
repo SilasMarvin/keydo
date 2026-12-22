@@ -287,7 +287,7 @@ pub mod runtime {
         env_and_writer(editor).0
     }
 
-    /// [`env`], opening panes through `multiplexer`.
+    /// [`env()`], opening panes through `multiplexer`.
     pub fn env_with_multiplexer(
         editor: EditorConfig,
         multiplexer: Arc<dyn Multiplexer>,
@@ -322,7 +322,7 @@ pub mod runtime {
         viewing(editor, |ctx| read(ctx.without_window()))
     }
 
-    /// [`env`], and the writer that changes its config, as the runner holds it.
+    /// [`env()`], and the writer that changes its config, as the runner holds it.
     pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
         env_parts(config(editor, Arc::new(RecordingMultiplexer::default())))
     }

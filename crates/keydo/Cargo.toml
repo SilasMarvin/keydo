@@ -1,17 +1,19 @@
 [package]
 name = "keydo"
+description = "Build a modal terminal editor from Rust plugins"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
 
 [dependencies]
-keydo_core = { path = "../keydo_core", features = ["runner"] }
-keydo_loader = { path = "../keydo_loader" }
-keydo_server_common = { path = "../keydo_server_common" }
+keydo_core = { workspace = true, features = ["runner"] }
+keydo_loader.workspace = true
+keydo_server_common.workspace = true
 
 snafu = { workspace = true, features = ["backtrace"] }
-url.workspace = true
 ropey.workspace = true
 ahash.workspace = true
 parking_lot.workspace = true
@@ -21,14 +23,12 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "s
 clap.workspace = true
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio-serde.workspace = true
+tokio-util.workspace = true
 futures.workspace = true
-rand.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 anyhow.workspace = true
 
-reqwest = "0.12.24"
-
 [dev-dependencies]
-keydo_core = { path = "../keydo_core", features = ["test-support"] }
-tempfile = "3"
+keydo_core = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

@@ -182,7 +182,7 @@ impl ChangeSet {
         let mut head_a = changes_a.next();
         let mut head_b = changes_b.next();
 
-        let mut changes = Self::with_capacity(len); // TODO: max(a, b), shrink_to_fit() afterwards
+        let mut changes = Self::with_capacity(len);
 
         loop {
             use std::cmp::Ordering;
@@ -235,7 +235,6 @@ impl ChangeSet {
                             head_b = changes_b.next();
                         }
                         Ordering::Greater => {
-                            // TODO: cover this with a test
                             // figure out the byte index of the truncated string end
                             let (pos, _) = s.char_indices().nth(j).unwrap();
                             s.replace_range(0..pos, "");
@@ -293,21 +292,6 @@ impl ChangeSet {
         debug_assert!(changes.len == self.len);
 
         changes
-    }
-
-    /// Given another change set starting in the same document, maps this
-    /// change set over the other, producing a new change set that can be
-    /// applied to the document produced by applying `other`. When
-    /// `before` is `true`, order changes as if `this` comes before
-    /// `other`, otherwise (the default) treat `other` as coming first.
-    ///
-    /// Given two changes `A` and `B`, `A.compose(B.map(A))` and
-    /// `B.compose(A.map(B, true))` will produce the same document. This
-    /// provides a basic form of [operational
-    /// transformation](https://en.wikipedia.org/wiki/Operational_transformation),
-    /// and can be used for collaborative editing.
-    pub fn map(self, _other: Self) -> Self {
-        unimplemented!()
     }
 
     /// Returns a new changeset that reverts this one. Useful for `undo` implementation.
@@ -757,11 +741,23 @@ mod test {
 
         let mut text = Rope::from("hello xz");
 
-        // should probably return cloned text
         let composed = a.compose(b);
         assert_eq!(composed.len, 8);
         assert!(composed.apply(&mut text));
         assert_eq!(text, "世orld! abc");
+    }
+
+    #[test]
+    fn composing_a_partial_deletion_splits_inserted_text_at_a_char_boundary() {
+        let mut insert = ChangeSet::with_capacity(2);
+        insert.insert("界🙂a".into());
+        let mut delete = ChangeSet::with_capacity(2);
+        delete.delete(1);
+        delete.retain(2);
+
+        let mut text = Rope::new();
+        assert!(insert.compose(delete).apply(&mut text));
+        assert_eq!(text, "🙂a");
     }
 
     #[test]
@@ -815,8 +811,6 @@ mod test {
         assert_eq!(cs.map_pos(4, Assoc::Before), 4); // before a delete
         assert_eq!(cs.map_pos(5, Assoc::Before), 4); // inside a delete
         assert_eq!(cs.map_pos(5, Assoc::After), 4); // inside a delete
-
-        // TODO: delete tracking
 
         // stays inbetween replacements
         let cs = ChangeSet {

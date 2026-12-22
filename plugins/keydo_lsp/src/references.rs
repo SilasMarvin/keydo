@@ -114,7 +114,7 @@ register_mode!(ReferencesMode);
 
 /// Builds the picker and mounts it as this window's main focus.
 pub(crate) fn mount(ctx: &mut CtxMut<'_, InWindow>, title: &str, targets: Vec<Target>) {
-    let root = ctx.active_root();
+    let root = ctx.origin_root();
     let references: Vec<Reference> = ordered(targets)
         .into_iter()
         .map(|target| Reference {

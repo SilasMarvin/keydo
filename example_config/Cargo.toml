@@ -1,35 +1,36 @@
 [package]
 name = "keydo_user_instance"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo = { path = "../crates/keydo" }
-keydo_core = { path = "../crates/keydo_core" }
+anyhow.workspace = true
+keydo.workspace = true
+keydo_core.workspace = true
 
-keydo_core_actions = { path = "../plugins/keydo_core_actions" }
-keydo_command_palette = { path = "../plugins/keydo_command_palette" }
-keydo_file_search = { path = "../plugins/keydo_file_search" }
-keydo_buffer_list = { path = "../plugins/keydo_buffer_list" }
-keydo_git = { path = "../plugins/keydo_git" }
-keydo_live_grep = { path = "../plugins/keydo_live_grep" }
-keydo_lsp = { path = "../plugins/keydo_lsp" }
-keydo_lean = { path = "../plugins/keydo_lean" }
-keydo_line_numbers = { path = "../plugins/keydo_line_numbers" }
-keydo_helix_movement = { path = "../plugins/keydo_helix_movement" }
-keydo_jump_list = { path = "../plugins/keydo_jump_list" }
-keydo_multiplexer = { path = "../plugins/keydo_multiplexer" }
-keydo_flash = { path = "../plugins/keydo_flash" }
-keydo_buffer_search = { path = "../plugins/keydo_buffer_search" }
-keydo_notification_toast = { path = "../plugins/keydo_notification_toast" }
-keydo_status_line = { path = "../plugins/keydo_status_line" }
-keydo_splash = { path = "../plugins/keydo_splash" }
-keydo_clipboard = { path = "../plugins/keydo_clipboard" }
-keydo_theme_picker = { path = "../plugins/keydo_theme_picker" }
-keydo_unicode_input = { path = "../plugins/keydo_unicode_input" }
+keydo_core_actions.workspace = true
+keydo_command_palette.workspace = true
+keydo_file_search.workspace = true
+keydo_buffer_list.workspace = true
+keydo_git.workspace = true
+keydo_live_grep.workspace = true
+keydo_lsp.workspace = true
+keydo_lean.workspace = true
+keydo_line_numbers.workspace = true
+keydo_helix_movement.workspace = true
+keydo_jump_list.workspace = true
+keydo_multiplexer.workspace = true
+keydo_flash.workspace = true
+keydo_buffer_search.workspace = true
+keydo_notification_toast.workspace = true
+keydo_status_line.workspace = true
+keydo_splash.workspace = true
+keydo_clipboard.workspace = true
+keydo_theme_picker.workspace = true
+keydo_unicode_input.workspace = true
 
-# TODO: We should probably re-export from keydo?
-tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros"] }
-tracing = "0.1.43"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

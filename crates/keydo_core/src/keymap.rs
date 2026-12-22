@@ -207,8 +207,6 @@ pub enum ParseKeySequenceError {
 // Some control-key chords are collapsed by terminals into non-modified key codes, which makes
 // them effectively unbindable (or indistinguishable from another key). Keep this list small and
 // warn early so users are not surprised when a binding never fires.
-//
-// TODO: TBH this is from perplexity, need to review this more
 pub fn dangerous_chord_reason(chord: &KeyChord) -> Option<&'static str> {
     if !chord.modifiers.contains(KeyModifiers::CONTROL) {
         return None;

@@ -1,12 +1,15 @@
 [package]
 name = "keydo_command_palette"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Search and run Keydo actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo_core = { path = "../../crates/keydo_core" }
-tracing = "0.1"
-unicode-segmentation = "1.11.0"
-unicode-width = "0.1.14"
+anyhow.workspace = true
+keydo_core.workspace = true
+tracing.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true

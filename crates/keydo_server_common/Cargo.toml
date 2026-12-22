@@ -1,17 +1,20 @@
 [package]
 name = "keydo_server_common"
+description = "Shared RPC protocol for the Keydo client and server"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
-keydo_core = { path = "../keydo_core" }
+keydo_core.workspace = true
 
 tarpc = { workspace = true, features = ["tokio1"] }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
-anyhow = { workspace = true }
 ratatui = { workspace = true, features = ["serde"] }
 crossterm = { workspace = true, features = ["serde"] }
-libc = "0.2.177"
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
