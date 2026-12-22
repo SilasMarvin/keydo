@@ -14,6 +14,7 @@ use ropey::Rope;
 use crate::attachment::Lifetime;
 use crate::buffer::core::Buffer;
 use crate::buffer::core::BufferSource;
+use crate::catalog::Catalogs;
 use crate::config::EditorConfig;
 use crate::config::GlobalConfig;
 use crate::config::SoftWrapConfig;
@@ -34,6 +35,8 @@ use crate::test::runtime;
 use crate::test::runtime::NoopDispatchSink;
 use crate::test::runtime::Stage;
 use crate::theme::StyleKey;
+use crate::theme::TERMINAL;
+use crate::theme::Theme;
 use crate::theme::ui;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingEntry;
@@ -213,13 +216,17 @@ struct Frame {
 }
 
 impl Screen {
-    fn new(text: &str, config: EditorConfig, (width, height): (u16, u16)) -> Self {
+    fn new(text: &str, config: EditorConfig, size: (u16, u16)) -> Self {
+        Self::on(runtime::env(config), text, size)
+    }
+
+    fn on(env: RuntimeEnv, text: &str, (width, height): (u16, u16)) -> Self {
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "screen".into() },
             Rope::from_str(text),
             None,
         );
-        let mut stage = Stage::new(runtime::env(config), buffer, Arc::new(NoopDispatchSink));
+        let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
         stage.resize(width, height);
         Self { stage }
     }
@@ -1604,4 +1611,115 @@ fn providers_are_told_the_window_the_document_is_drawn_in() {
     let seen = seen.0.lock();
     assert!(!seen.is_empty());
     assert!(seen.iter().all(|it| *it == window), "{seen:?} drawn in {window}");
+}
+
+const LINE: Color = Color::Rgb(3, 0, 0);
+const BRACKET: Color = Color::Rgb(4, 0, 0);
+const FILL: Color = Color::Rgb(5, 0, 0);
+const CURRENT: Color = Color::Rgb(6, 0, 0);
+
+/// [`Screen::new`] in a theme that gives each mark of the cursor's place a background of its own.
+fn cursor_marked(text: &str, config: EditorConfig, size: (u16, u16)) -> Screen {
+    let theme = Theme::new(TERMINAL).with([
+        (ui::CURSORLINE, Style::new().bg(LINE)),
+        (ui::CURSOR_MATCH, Style::new().bg(BRACKET)),
+        (ui::GUTTER, Style::new().bg(FILL)),
+        (ui::GUTTER_SELECTED, Style::new().bg(CURRENT)),
+    ]);
+    let mut catalogs = Catalogs::new();
+    catalogs.catalog_mut().set(theme);
+    Screen::on(runtime::env_with_catalogs(config, catalogs), text, size)
+}
+
+/// A gutter two columns wide that draws one mark, on no background, beside each line.
+struct Marks;
+
+impl GutterRenderer for Marks {
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
+        2
+    }
+
+    fn on_line(
+        &self,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &GutterLines,
+        _: &GutterLine,
+        items: &mut Vec<GutterItem>,
+    ) {
+        items.push(GutterItem { order: 0, span: Span::raw("+") });
+    }
+}
+
+#[test]
+fn every_row_of_the_cursors_line_is_tinted_and_no_other() {
+    let soft_wrap = SoftWrapConfig { enable: true, ..SoftWrapConfig::default() };
+    let config = EditorConfig { soft_wrap, ..EditorConfig::default() };
+    let mut screen = cursor_marked("one\ntwo two two two two\nthree\n", config, (12, 6));
+    screen.act(|editor, _, _, _| editor.set_selection(Selection::point(4)));
+
+    let frame = screen.draw();
+
+    let tinted: Vec<bool> = frame.backgrounds.iter().map(|bg| *bg == LINE).collect();
+    let on_line: Vec<bool> = frame.rows.iter().map(|row| row.contains("two")).collect();
+    assert!(on_line.iter().filter(|on| **on).count() > 1, "the line wraps: {:?}", frame.rows);
+    assert_eq!(tinted, on_line, "{:?}", frame.rows);
+}
+
+#[test]
+fn the_cursors_line_is_plain_with_the_setting_off_and_beneath_a_highlight() {
+    let config = EditorConfig { cursorline: false, ..EditorConfig::default() };
+    let mut off = cursor_marked("one\n", config, (12, 2));
+    off.env().gutters().register(Box::new(Marks));
+    let frame = off.draw();
+    assert_ne!(frame.backgrounds[0], LINE);
+    assert_eq!(frame.buf[(0, 0)].bg, FILL, "nor is the gutter marked");
+
+    let mut highlighted = cursor_marked("one\n", EditorConfig::default(), (12, 2));
+    highlighted.env().decorations().register(Box::new(PaintVisible));
+    assert_eq!(highlighted.draw().backgrounds[0], PAINTED);
+}
+
+#[test]
+fn the_gutter_is_filled_to_the_bottom_and_marked_beside_the_cursors_line() {
+    let mut screen = cursor_marked("one\ntwo\n", EditorConfig::default(), (12, 5));
+    screen.env().gutters().register(Box::new(Marks));
+    screen.act(|editor, _, _, _| editor.set_selection(Selection::point(4)));
+
+    let buf = screen.draw().buf;
+
+    for x in 0..2 {
+        let column: Vec<Color> = (0..5).map(|y| buf[(x, y)].bg).collect();
+        assert_eq!(column, [FILL, CURRENT, FILL, FILL, FILL], "column {x}");
+    }
+    assert_eq!(buf[(0, 1)].symbol(), "+");
+    assert_ne!(buf[(2, 0)].bg, FILL, "the text is clear of it");
+}
+
+#[test]
+fn the_bracket_matching_the_one_under_the_cursor_is_marked() {
+    let mut screen = cursor_marked("f(a)\n", EditorConfig::default(), (12, 2));
+    let marked = |screen: &mut Screen| {
+        let buf = screen.draw().buf;
+        (0..12).filter(|&x| buf[(x, 0)].bg == BRACKET).collect::<Vec<u16>>()
+    };
+
+    screen.act(|editor, _, _, _| editor.set_selection(Selection::point(1)));
+    assert_eq!(marked(&mut screen), [3]);
+    screen.act(|editor, _, _, _| editor.set_selection(Selection::point(2)));
+    assert_eq!(marked(&mut screen), [] as [u16; 0]);
+}
+
+#[test]
+fn a_document_that_takes_no_keys_shows_no_cursor_line_or_match() {
+    let mut screen = cursor_marked("(a)\n", EditorConfig::default(), (12, 2));
+    let area = screen.area();
+
+    let buf = screen.act(|editor, _, _, ctx| {
+        let mut buf = TuiBuffer::empty(area);
+        editor.document.laid(area, None, ctx).paint(&mut buf, None);
+        buf
+    });
+
+    assert!(buf.content.iter().all(|cell| ![LINE, BRACKET].contains(&cell.bg)));
 }

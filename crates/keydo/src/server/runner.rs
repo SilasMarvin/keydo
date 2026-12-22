@@ -894,6 +894,11 @@ impl ServerRunner {
         if let CrosstermEvent::FocusGained = term_event {
             self.buffer_watcher.sweep();
         }
+        if let CrosstermEvent::FocusGained | CrosstermEvent::FocusLost = term_event
+            && let Some(state) = self.windows.get_mut(&window_id)
+        {
+            state.window.set_active(matches!(term_event, CrosstermEvent::FocusGained));
+        }
         if let CrosstermEvent::Resize(width, height) = term_event {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
@@ -3367,6 +3372,22 @@ mod tests {
         let (buffer_id, check) = next_disk_change(&mut dispatched).await;
         assert_eq!(buffer_id, handle.id());
         assert!(matches!(check.change, DiskChange::Changed(_)));
+    }
+
+    #[tokio::test]
+    async fn a_window_is_inactive_while_its_terminal_lacks_focus() {
+        let (mut runner, _dispatched) = test_runner();
+        let [here, there] = [open_window(&mut runner), open_window(&mut runner)];
+        let active = |runner: &ServerRunner| {
+            [here, there].map(|id| runner.windows.get(&id).expect("open").window.is_active())
+        };
+        assert_eq!(active(&runner), [true, true], "until a terminal says otherwise");
+
+        runner.handle_term(here, CrosstermEvent::FocusLost).expect("routed");
+        assert_eq!(active(&runner), [false, true]);
+
+        runner.handle_term(here, CrosstermEvent::FocusGained).expect("routed");
+        assert_eq!(active(&runner), [true, true]);
     }
 
     /// What a look at `handle`'s file finds now, taken off the runtime as the watcher takes it.

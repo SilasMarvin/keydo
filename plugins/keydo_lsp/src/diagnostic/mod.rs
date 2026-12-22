@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use gen_lsp_types::Code;
 use gen_lsp_types::DiagnosticSeverity;
+use gen_lsp_types::DiagnosticTag;
 use gen_lsp_types::DocumentDiagnosticParams;
 use gen_lsp_types::DocumentDiagnosticRequest;
 use gen_lsp_types::FullDocumentDiagnosticReport;
@@ -130,6 +131,9 @@ pub struct Diagnostic {
     pub reporter: Reporter,
     /// `source` and `code` joined for display, e.g. `rustc(E0308)`.
     pub origin: Option<String>,
+    /// The code does nothing, and could be removed.
+    pub unnecessary: bool,
+    pub deprecated: bool,
 }
 
 impl Diagnostic {
@@ -144,12 +148,29 @@ impl Diagnostic {
             (None, Some(code)) => Some(code),
             (None, None) => None,
         };
+        let tagged = |tag| wire.tags.as_ref().is_some_and(|tags| tags.contains(&tag));
         Self {
             severity: Severity::of(wire.severity),
             message: message_text(&wire.message).to_string(),
             reporter: reporter.clone(),
             origin,
+            unnecessary: tagged(DiagnosticTag::Unnecessary),
+            deprecated: tagged(DiagnosticTag::Deprecated),
         }
+    }
+
+    /// The styles marking the text this is about. A hint or information that only says the code is
+    /// unnecessary or deprecated is not underlined too.
+    pub fn marks(&self) -> impl Iterator<Item = StyleKey> + use<> {
+        let tagged = self.unnecessary || self.deprecated;
+        let underlined = !tagged || self.severity <= Severity::Warning;
+        [
+            underlined.then(|| self.severity.underline_key()),
+            self.unnecessary.then_some(ui::DIAGNOSTIC_UNNECESSARY),
+            self.deprecated.then_some(ui::DIAGNOSTIC_DEPRECATED),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// The first line of the message with the origin appended.
@@ -737,6 +758,26 @@ mod tests {
             let shown = Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("x")));
             assert_eq!(shown.severity, severity, "{number}");
         }
+    }
+
+    #[test]
+    fn a_hint_that_only_tags_the_code_is_drawn_as_the_tag_alone() {
+        let marks = |severity: u8, tags: &[u8]| {
+            let diagnostic = wire(serde_json::json!({
+                "range": { "start": { "line": 0, "character": 0 },
+                           "end": { "line": 0, "character": 1 } },
+                "severity": severity,
+                "tags": tags,
+                "message": "unused",
+            }));
+            let shown = Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("x")));
+            shown.marks().collect::<Vec<_>>()
+        };
+
+        assert_eq!(marks(4, &[]), [ui::DIAGNOSTIC_HINT]);
+        assert_eq!(marks(4, &[1]), [ui::DIAGNOSTIC_UNNECESSARY]);
+        assert_eq!(marks(3, &[1, 2]), [ui::DIAGNOSTIC_UNNECESSARY, ui::DIAGNOSTIC_DEPRECATED]);
+        assert_eq!(marks(2, &[2]), [ui::DIAGNOSTIC_WARNING, ui::DIAGNOSTIC_DEPRECATED]);
     }
 
     #[test]

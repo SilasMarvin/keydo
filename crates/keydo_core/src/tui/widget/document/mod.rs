@@ -15,6 +15,7 @@ use crate::context::InWindow;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::mode::ModeId;
+use crate::movement::bracket::matching_bracket;
 use crate::movement::last_nonblank_line;
 use crate::position::Position;
 use crate::position::char_idx_at_visual_offset;
@@ -31,6 +32,7 @@ use crate::theme::ui;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::tui::widget::cursor::CursorStyle;
+use crate::tui::widget::document::decoration::DecorationSink;
 use crate::tui::widget::document::decoration::LoweredDecorations;
 use crate::tui::widget::document::decoration::Visible;
 use crate::tui::widget::document::formatter::GraphemeSource;
@@ -218,15 +220,14 @@ impl Laid<'_> {
         let annotations = self.layout.annotations();
         let decorations = self.decorations(render_ctx);
 
-        let syntax_highlighter =
-            self.buffer.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|syntax| {
-                let row = doc.char_to_line(view.anchor.min(doc.len_chars()));
-                let range = viewport_byte_range(doc, row, text_area.height);
-                let range = range.start as u32..range.end as u32;
-                syntax.highlighter(doc, loader, range)
-            });
+        let syntax_highlighter = self.buffer.syntax().map(|syntax| {
+            let row = doc.char_to_line(view.anchor.min(doc.len_chars()));
+            let range = viewport_byte_range(doc, row, text_area.height);
+            let range = range.start as u32..range.end as u32;
+            syntax.highlighter(doc, loader, range)
+        });
 
-        let text_renderer = TextRenderer::new(
+        let mut text_renderer = TextRenderer::new(
             buf,
             theme,
             &self.ctx.config().editor,
@@ -234,6 +235,7 @@ impl Laid<'_> {
             crate::position::Position::new(view.vertical_offset, view.horizontal_offset),
             text_area,
         );
+        let gutter_style = theme.get(ui::GUTTER);
         let gutter = GutterPaint {
             ctx: self.ctx.without_window(),
             doc: self.view_of(),
@@ -242,7 +244,9 @@ impl Laid<'_> {
             active: &self.active_gutters,
             area: self.gutter_area,
             top_row: view.vertical_offset,
+            cursorline: self.shows_cursorline().then(|| theme.get(ui::GUTTER_SELECTED)),
         };
+        text_renderer.set_style_abs(self.gutter_area, gutter_style);
         self.document.render_text(
             text_renderer,
             doc,
@@ -265,7 +269,30 @@ impl Laid<'_> {
             render_ctx.without_window(),
             self.view_of(),
             &visible,
+            self.cursor_marks(render_ctx.runtime().theme()),
         )
+    }
+
+    /// A document that takes no keys, such as a preview, has no cursor to show the line of.
+    fn shows_cursorline(&self) -> bool {
+        self.mode.is_some() && self.ctx.config().editor.cursorline
+    }
+
+    /// What the host itself marks: the cursor's line, beneath every provider's highlights, and the
+    /// bracket matching the one the cursor is on, above them.
+    fn cursor_marks(&self, theme: &Theme) -> DecorationSink {
+        let mut sink = DecorationSink::default();
+        if self.shows_cursorline() {
+            let line = self.text().char_to_line(self.cursor.min(self.text().len_chars()));
+            let style = Style { bg: theme.get(ui::CURSORLINE).bg, ..Style::new() };
+            sink.line_highlight(line, style, i32::MIN);
+        }
+        if self.mode.is_some()
+            && let Some(at) = matching_bracket(self.text(), self.buffer.syntax(), self.cursor)
+        {
+            sink.range_highlight(at..at + 1, theme.get(ui::CURSOR_MATCH), i32::MAX);
+        }
+        sink
     }
 }
 
@@ -279,6 +306,8 @@ struct GutterPaint<'a> {
     area: Rect,
     /// The first row in view, counted as the text's rows are.
     top_row: usize,
+    /// What marks the rows of the cursor's line, when it is marked.
+    cursorline: Option<Style>,
 }
 
 /// The document lines the viewport can show: a superset, since soft wrap and virtual lines fit
@@ -674,6 +703,10 @@ fn render_gutter_line(
     }
     if row_in_view >= gutter_area.height as usize {
         return;
+    }
+    if let Some(style) = gutter.cursorline.filter(|_| !is_virtual && doc_line == cursor_doc_line) {
+        let row = Rect { y: gutter_area.y + row_in_view as u16, height: 1, ..gutter_area };
+        text_renderer.set_style_abs(row, style);
     }
     let is_selected = selection_cursor.is_selected(doc_line);
     let is_soft_wrapped = !is_virtual && !is_first_visual_line;

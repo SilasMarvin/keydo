@@ -240,6 +240,7 @@ pub struct Window {
     pub(crate) origin: OriginContext,
     pub(crate) width: u16,
     pub(crate) height: u16,
+    active: bool,
     active_buffer_handle: Option<BufferHandle>,
     /// The workspace root of the file shown, or `cwd` when none is.
     pub(crate) active_root: PathBuf,
@@ -324,6 +325,17 @@ impl Window {
         self.height = height;
     }
 
+    /// Whether the terminal this window is drawn in has focus, as far as it has said: a terminal
+    /// that does not report focus leaves it `true`.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    #[doc(hidden)]
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
     /// The buffer the main editor shows, if one does.
     pub fn active_buffer_id(&self) -> Option<BufferId> {
         self.active_buffer_handle.as_ref().map(BufferHandle::id)
@@ -347,6 +359,7 @@ impl Window {
             origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
             width,
             height,
+            active: true,
             active_buffer_handle: None,
             active_root: env.cwd.clone(),
             cwd: env.cwd.clone(),
@@ -394,6 +407,7 @@ impl Window {
             origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
             width,
             height,
+            active: true,
             active_buffer_handle: Some(buffer_handle),
             active_root,
             cwd: env.cwd.clone(),

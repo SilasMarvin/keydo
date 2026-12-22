@@ -2561,7 +2561,7 @@ pub mod panel {
                 return;
             }
             let theme = ctx.runtime().theme();
-            let block = PopupFrame::block(theme);
+            let block = PopupFrame::block(theme).style(theme.surface(ui::MENU));
             let inner = block.inner(list);
             block.render(list, buf);
             let chosen = theme.get(ui::MENU_SELECTED);

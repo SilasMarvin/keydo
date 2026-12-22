@@ -450,6 +450,11 @@ impl Buffer {
         self.language.as_ref()
     }
 
+    /// The text's syntax tree, when its language has a grammar.
+    pub fn syntax(&self) -> Option<&Syntax> {
+        self.language.as_ref()?.syntax.as_ref()
+    }
+
     /// How the buffer is indented: its manual override, then its `.editorconfig`, then what its
     /// text uses, then its language's `indent`, then `editor`'s.
     pub fn indentation(&self, editor: &EditorConfig) -> Indentation {

@@ -115,15 +115,15 @@ impl PopupFrame {
     pub const CHROME: Size =
         Size { width: 2 * (Self::BORDER + Self::PADDING), height: 2 * Self::BORDER };
 
-    /// The border, in `ui.border`, over the editor's own background: a fill of its own
-    /// would show half a cell outside the border's line.
+    /// The border, in `ui.border`, filled with `ui.popup`. A list to choose from is filled with
+    /// `ui.menu` instead, by [`Block::style`] of its [`Theme::surface`].
     pub fn block(theme: &Theme) -> Block<'static> {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(theme.get(ui::BORDER))
             .title_style(theme.get(ui::HEADING))
-            .style(theme.base())
+            .style(theme.surface(ui::POPUP))
     }
 
     /// Where a popup framed in `area` writes: inside its border and padding.
@@ -205,7 +205,7 @@ impl PanelFrame {
         }
     }
 
-    /// Draws the frame over `area`, over the editor's own background.
+    /// Draws the frame over `area`: a popup on its own fill, a docked panel on the editor's.
     pub fn render(self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         match self {
             Self::Popup => PopupFrame::block(theme).render(area, buf),

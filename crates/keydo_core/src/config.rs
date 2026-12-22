@@ -52,6 +52,9 @@ pub struct EditorConfig {
     pub continue_comments: bool,
     /// Indent guides
     pub indent_guides: IndentGuidesConfig,
+    /// Whether to tint the line the cursor is on, and the gutter beside it, in the colors the
+    /// theme has for them.
+    pub cursorline: bool,
     /// Whether to show the types and parameter names language servers put inside lines.
     pub inlay_hints: bool,
     /// What a save does to the text before writing it, where `.editorconfig` and the language
@@ -70,6 +73,7 @@ impl Default for EditorConfig {
             indent_heuristic: IndentHeuristic::default(),
             continue_comments: true,
             indent_guides: IndentGuidesConfig::default(),
+            cursorline: true,
             inlay_hints: true,
             format: FormatConfig::default(),
         }

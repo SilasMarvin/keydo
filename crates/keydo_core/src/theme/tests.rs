@@ -66,6 +66,17 @@ fn a_selection_a_theme_leaves_out_does_not_look_like_a_cursor() {
 }
 
 #[test]
+fn a_surface_covers_what_is_beneath_whatever_its_key_leaves_out() {
+    let mut theme = Theme::default();
+    theme.set(ui::TEXT, fg(Color::White));
+    theme.set(ui::BACKGROUND, Style::new().bg(Color::Black));
+    assert_eq!(theme.surface(ui::MENU), theme.base());
+
+    theme.set(ui::POPUP, Style::new().bg(Color::Blue));
+    assert_eq!(theme.surface(ui::MENU), fg(Color::White).bg(Color::Blue), "as other popups");
+}
+
+#[test]
 fn a_mode_is_styled_by_its_title_in_any_case() {
     let mut theme = Theme::default();
     theme.set(ui::STATUSLINE_MODE, fg(Color::Blue));
@@ -125,6 +136,7 @@ fn a_capture_named_for_a_key_is_drawn_in_it_unless_the_scope_is_styled() {
 /// What a bundled theme must choose for itself, since a fallback only makes it readable.
 const REQUIRED: &[StyleKey] = &[
     ui::BACKGROUND,
+    ui::POPUP,
     ui::TEXT,
     ui::TEXT_MUTED,
     ui::HEADING,
@@ -135,12 +147,15 @@ const REQUIRED: &[StyleKey] = &[
     ui::SIGNATURE_ACTIVE,
     ui::LINENR,
     ui::LINENR_SELECTED,
+    ui::CURSORLINE,
+    ui::CURSOR_MATCH,
     ui::SELECTION,
     ui::SELECTION_PRIMARY,
     ui::CURSOR_SECONDARY,
     ui::VIRTUAL_WHITESPACE,
     ui::VIRTUAL_INLAY_HINT,
     ui::STATUSLINE,
+    ui::STATUSLINE_INACTIVE,
     ui::STATUSLINE_MODE,
     ui::SPLASH_HEADER,
     ui::SPLASH_SHADOW,
@@ -159,8 +174,15 @@ const REQUIRED: &[StyleKey] = &[
 ];
 
 /// The terminal's own background is unknown, so nothing can be tinted to suit it.
-const UNKNOWN_IN_TERMINAL: &[StyleKey] =
-    &[ui::BACKGROUND, ui::TEXT, ui::DIFF_PLUS_LINE, ui::DIFF_MINUS_LINE, ui::DIFF_DELTA_LINE];
+const UNKNOWN_IN_TERMINAL: &[StyleKey] = &[
+    ui::BACKGROUND,
+    ui::POPUP,
+    ui::TEXT,
+    ui::CURSORLINE,
+    ui::DIFF_PLUS_LINE,
+    ui::DIFF_MINUS_LINE,
+    ui::DIFF_DELTA_LINE,
+];
 
 #[test]
 fn every_bundled_theme_styles_what_it_must() {
@@ -194,6 +216,11 @@ fn every_bundled_theme_tells_apart_what_is_drawn_side_by_side() {
         assert_ne!(theme.syntax("comment").and_then(|style| style.fg), text, "{name} comments");
         let [bar, mode] = [ui::STATUSLINE, ui::STATUSLINE_MODE].map(|key| theme.get(key).bg);
         assert!(mode.is_some() && mode != bar, "{name} mode block");
+        assert_ne!(theme.get(ui::STATUSLINE_INACTIVE), theme.get(ui::STATUSLINE), "{name}");
+        let chosen = theme.get(ui::MENU_SELECTED);
+        for surface in [ui::POPUP, ui::MENU].map(|key| theme.surface(key)) {
+            assert_ne!(surface.patch(chosen), surface, "{name} chosen row");
+        }
     }
 }
 

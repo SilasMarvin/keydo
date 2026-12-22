@@ -13,10 +13,8 @@ use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::SavedFile;
 use keydo_core::command::CommandExt;
 use keydo_core::config::GlobalConfig;
-use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
-use keydo_core::context::InWindow;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::ModeId;
@@ -59,8 +57,11 @@ use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
+use keydo_status_line::accent_style;
+use keydo_status_line::bar_style;
 use keydo_status_line::cursor_readout;
 use keydo_status_line::file_name_text;
+use keydo_status_line::mode_style;
 use keydo_status_line::mode_text;
 use keydo_status_line::modified_flag;
 use keydo_status_line::pending_keys_text;
@@ -243,11 +244,6 @@ const HINT_ICON: &str = "";
 /// Short values get ≈2–3 spaces of left padding.
 const POSITION_WIDTH: usize = 6;
 
-/// The mode block's style, resolved from the theme
-fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
-    ctx.runtime().theme().mode(mode_text(ctx))
-}
-
 /// A powerline separator glyph that carries `block`'s background as its
 /// foreground over `behind`'s background — the trick that makes the wedge read
 /// as a continuation of the block it borders.
@@ -255,22 +251,10 @@ fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> 
     Span::styled(glyph, Style { fg: block.bg, bg: behind.bg, ..Style::default() })
 }
 
-/// The solid background painted across the whole bar: the theme's own status
-/// line style, so the bar follows the theme like every other block.
-fn bar_background(ctx: Ctx<'_, InWindow>) -> Style {
-    Style { bg: ctx.runtime().theme().get(ui::STATUSLINE).bg, ..Style::default() }
-}
-
-/// The accent used by the cursor blocks (as their background) and the branch
-/// (as its text color): the background of [`ui::STATUSLINE_MODE`].
-fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
-    ctx.runtime().theme().get(ui::STATUSLINE_MODE)
-}
-
 fn fancy_status_line() -> StatusLinePlugin {
     let mode_block = Segment::new(|ctx| {
         let mode = mode_style(ctx);
-        let section = ctx.runtime().theme().get(ui::STATUSLINE);
+        let section = bar_style(ctx);
         let label = mode_text(ctx).to_uppercase();
         Some(Line::from(vec![
             Span::styled(format!(" {label} "), mode),
@@ -280,7 +264,7 @@ fn fancy_status_line() -> StatusLinePlugin {
 
     let file_block = Segment::new(|ctx| {
         let name = file_name_text(ctx)?;
-        let section = ctx.runtime().theme().get(ui::STATUSLINE);
+        let section = bar_style(ctx);
         let mark = if modified_flag(ctx) { " [+]" } else { "" };
         Some(Line::from(vec![
             Span::styled(format!(" {name}{mark} "), section),
@@ -293,9 +277,10 @@ fn fancy_status_line() -> StatusLinePlugin {
     let git_block = Segment::new(|ctx| {
         let branch = keydo_git::branch_text(ctx)?;
         // Same trick as `separator`: carry the accent's background as foreground.
-        // If the theme sets none, `fg` stays unset and the text inherits the bar
-        // rather than being forced to a reset color.
-        let style = Style { fg: accent_style(ctx).bg, ..Style::default() };
+        // If the theme sets none, or the window is inactive and the accent is the
+        // bar itself, `fg` stays unset and the text inherits the bar.
+        let accent = ctx.is_window_active().then(|| accent_style(ctx).bg).flatten();
+        let style = Style { fg: accent, ..Style::default() };
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
@@ -337,7 +322,7 @@ fn fancy_status_line() -> StatusLinePlugin {
         let position = format!("{}:{}", cursor.row, cursor.col);
         let position = format!(" {position:>POSITION_WIDTH$} ");
         Some(Line::from(vec![
-            separator(SEP_LEFT, accent, bar_background(ctx)),
+            separator(SEP_LEFT, accent, bar_style(ctx)),
             Span::styled(position, accent),
         ]))
     });
@@ -352,7 +337,7 @@ fn fancy_status_line() -> StatusLinePlugin {
     });
 
     StatusLinePlugin::new()
-        .background(bar_background)
+        .background(bar_style)
         .left(mode_block)
         .left(file_block)
         .center(keys)

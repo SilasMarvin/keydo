@@ -14,6 +14,7 @@ use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
@@ -127,6 +128,29 @@ pub fn modified_flag(ctx: Ctx<'_, InWindow>) -> bool {
 /// The keys typed so far in a multi-key sequence, empty when idle
 pub fn pending_keys_text(ctx: Ctx<'_, InWindow>) -> String {
     ctx.pending_keys().to_string()
+}
+
+/// The theme's style for the bar: [`ui::STATUSLINE`], or [`ui::STATUSLINE_INACTIVE`] while the
+/// window's terminal does not have focus.
+pub fn bar_style(ctx: Ctx<'_, InWindow>) -> Style {
+    let key = if ctx.is_window_active() { ui::STATUSLINE } else { ui::STATUSLINE_INACTIVE };
+    ctx.runtime().theme().get(key)
+}
+
+/// The theme's style for a block naming the focused widget's mode. No block stands out in an
+/// inactive window, where this is [`bar_style`].
+pub fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
+    if ctx.is_window_active() { ctx.runtime().theme().mode(mode_text(ctx)) } else { bar_style(ctx) }
+}
+
+/// The theme's style for a block that stands out in every mode, [`ui::STATUSLINE_MODE`]; in an
+/// inactive window, [`bar_style`].
+pub fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
+    if ctx.is_window_active() {
+        ctx.runtime().theme().get(ui::STATUSLINE_MODE)
+    } else {
+        bar_style(ctx)
+    }
 }
 
 /// The builtin mode indicator (e.g. `Normal`), unstyled.

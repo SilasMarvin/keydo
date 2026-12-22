@@ -70,6 +70,9 @@ modes and highlight queries name scopes. A mode without a style takes `ui::STATU
 `Theme::new("name").with([...]).with_modes([...]).with_syntax([...])` starts from nothing. `Color`
 and `Style` come from `keydo_core::plugin::deps::ratatui::style`.
 
+The cursor's line and the gutter beside it are tinted in the themes that color them. To turn that
+off in every theme, set `config.editor.cursorline = false`.
+
 ### Styles in a plugin
 
 Draw in the styles in `ui` where one fits, so the plugin follows every theme. For anything else,
@@ -82,6 +85,8 @@ pub const BREAKPOINT: StyleKey = StyleKey::like("my_debugger.breakpoint", &ui::E
 
 Draw it with `theme.get(BREAKPOINT)`. A user changes it with `theme.set(my_debugger::BREAKPOINT, ..)`.
 Begin the name with the plugin's, since two keys with one name share a style.
+
+A popup that does not use `PopupFrame` fills itself with `theme.surface(ui::POPUP)`.
 
 ## Languages
 

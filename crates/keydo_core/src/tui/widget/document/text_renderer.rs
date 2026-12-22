@@ -293,6 +293,11 @@ impl<'a> TextRenderer<'a> {
         }
     }
 
+    /// Patches `style` onto `area` of the frame, wherever the text is.
+    pub fn set_style_abs(&mut self, area: Rect, style: Style) {
+        self.surface.set_style(area, style);
+    }
+
     pub fn draw_span_abs(&mut self, x: u16, y: u16, span: &Span<'_>, max_width: u16) -> (u16, u16) {
         self.surface.set_span(x, y, span, max_width)
     }

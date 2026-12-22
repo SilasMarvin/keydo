@@ -231,14 +231,14 @@ pub struct LoweredDecorations {
 }
 
 impl LoweredDecorations {
-    /// Run providers into a sink and lower the result.
+    /// Runs providers into `sink`, after what the host put there, and lowers the result.
     pub fn collect(
         registry: &GlobalDecorationRegistry,
         ctx: Ctx<'_, Global>,
         doc: DocumentView<'_>,
         visible: &Visible,
+        mut sink: DecorationSink,
     ) -> Self {
-        let mut sink = DecorationSink::default();
         registry.collect(ctx, doc, visible, &mut sink);
         Self::lower(sink)
     }

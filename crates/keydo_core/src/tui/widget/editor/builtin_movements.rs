@@ -246,9 +246,16 @@ impl Editor {
 
     /// Move every cursor to the bracket matching the one under it.
     pub fn goto_matching_bracket(&mut self, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::goto_matching_bracket(doc, range, behaviour)
-        });
+        let buffer = self.document.buffer.read();
+        let doc = buffer.rope.slice(..);
+        let syntax = buffer.syntax();
+        let selection = self
+            .document
+            .selection()
+            .clone()
+            .transform(|range| movement::goto_matching_bracket(doc, syntax, range, behaviour));
+        drop(buffer);
+        self.set_selection(selection);
     }
 
     /// Move every cursor to the `count`th next occurrence of `ch`, landing on it.

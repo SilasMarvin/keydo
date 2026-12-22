@@ -10,8 +10,6 @@ use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_command_palette::OpenCommandPalette;
 use keydo_core::config::GlobalConfig;
-use keydo_core::context::Ctx;
-use keydo_core::context::InWindow;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::deps::ratatui::style::Style;
@@ -41,8 +39,11 @@ use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
+use keydo_status_line::accent_style;
+use keydo_status_line::bar_style;
 use keydo_status_line::cursor_readout;
 use keydo_status_line::file_name_text;
+use keydo_status_line::mode_style;
 use keydo_status_line::mode_text;
 use keydo_status_line::modified_flag;
 use keydo_status_line::pending_keys_text;
@@ -124,19 +125,6 @@ fn status_line() -> StatusLinePlugin {
         .right(percent())
 }
 
-fn bar_style(ctx: Ctx<'_, InWindow>) -> Style {
-    Style { bg: ctx.runtime().theme().get(ui::STATUSLINE).bg, ..Style::default() }
-}
-
-/// Colors the cursor blocks and, through its background, the branch text.
-fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
-    ctx.runtime().theme().get(ui::STATUSLINE_MODE)
-}
-
-fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
-    ctx.runtime().theme().mode(mode_text(ctx))
-}
-
 /// A wedge that extends `block`'s background over `behind`'s.
 fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> {
     Span::styled(glyph, Style { fg: block.bg, bg: behind.bg, ..Style::default() })
@@ -158,8 +146,7 @@ fn file() -> Segment {
     Segment::new(|ctx| {
         let name = file_name_text(ctx)?;
         let mark = if modified_flag(ctx) { " [+]" } else { "" };
-        let style = ctx.runtime().theme().get(ui::STATUSLINE);
-        Some(Line::from(Span::styled(format!(" {name}{mark} "), style)))
+        Some(Line::from(format!(" {name}{mark} ")))
     })
 }
 
@@ -198,7 +185,9 @@ fn diagnostics() -> Segment {
 fn git_branch() -> Segment {
     Segment::new(|ctx| {
         let branch = keydo_git::branch_text(ctx)?;
-        let style = Style { fg: accent_style(ctx).bg, ..Style::default() };
+        // The accent's background is the bar's own in an inactive window.
+        let accent = ctx.is_window_active().then(|| accent_style(ctx).bg).flatten();
+        let style = Style { fg: accent, ..Style::default() };
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     })
 }

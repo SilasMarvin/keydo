@@ -57,13 +57,15 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             if !mark.is_valid() {
                 continue;
             }
-            sink.range_highlight(
-                displayed_span(doc.text, mark.range),
-                ctx.runtime().theme().get(diagnostic.severity.underline_key()),
-                // Worse severities sit on top, so an error's squiggle survives a hint drawn
-                // inside it. Equal severities fall back to emission order.
-                DIAGNOSTIC_PRIORITY - i32::from(u8::from(diagnostic.severity)),
-            );
+            for key in diagnostic.marks() {
+                sink.range_highlight(
+                    displayed_span(doc.text, mark.range),
+                    ctx.runtime().theme().get(key),
+                    // Worse severities sit on top, so an error's squiggle survives a hint drawn
+                    // inside it. Equal severities fall back to emission order.
+                    DIAGNOSTIC_PRIORITY - i32::from(u8::from(diagnostic.severity)),
+                );
+            }
         }
     }
 }
@@ -367,6 +369,8 @@ mod tests {
                     root: std::path::PathBuf::from("/project"),
                 }),
                 origin: None,
+                unnecessary: false,
+                deprecated: false,
             },
         );
         let extensions = Extensions::default();
@@ -402,6 +406,8 @@ mod layout_tests {
                 root: std::path::PathBuf::from("/project"),
             }),
             origin: None,
+            unnecessary: false,
+            deprecated: false,
         }
     }
 
