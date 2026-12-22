@@ -341,66 +341,22 @@ impl<'a> BufferBuilder<'a, FileSource> {
         }?;
         let OnDisk { exists, rope, encoding, has_bom, stamp: saved_stamp, editorconfig } = on_disk;
 
-        let line_ending = detect_line_ending(&rope, &editorconfig);
-        let indent = IndentSources::new(&rope, &editorconfig);
-
         let language = self.loader.and_then(|loader| resolve_language(loader, &rope, Some(&path)));
 
         let source = BufferSource::File { path, load: file_load };
 
-        Ok(Buffer {
+        let mut buffer = Buffer {
             id,
             source,
             source_generation: 0,
             rope,
-            line_ending,
+            line_ending: NATIVE_LINE_ENDING,
             exists,
             saved_stamp,
             encoding,
             has_bom,
             language,
-            indent,
-            editorconfig_whitespace: editorconfig.whitespace,
-            tags: self.tags,
-            history: History::default(),
-            extensions: Extensions::new(),
-            marks: MarkStore::new(),
-            pending_edits: Vec::new(),
-            lifetime: self.lifetime,
-            saving: Arc::default(),
-            queued_save: None,
-            announced_modified: false,
-        })
-    }
-}
-
-impl<'a> BufferBuilder<'a, MemorySource> {
-    pub fn build(self) -> Result<Buffer, BufferBuilderError> {
-        let id: BufferId = rand::random();
-        let name = self.source.name;
-        let rope = self.source.rope;
-        let line_ending = detect_line_ending(&rope, &EditorConfigProperties::default());
-        let indent = IndentSources::new(&rope, &EditorConfigProperties::default());
-
-        let language = self.loader.and_then(|loader| match self.source.language {
-            Some(language) => language_state(loader, &rope, language),
-            None => resolve_language(loader, &rope, None),
-        });
-
-        let source = BufferSource::Memory { name };
-
-        Ok(Buffer {
-            id,
-            source,
-            source_generation: 0,
-            rope,
-            line_ending,
-            exists: false,
-            saved_stamp: None,
-            encoding: encoding::UTF_8,
-            has_bom: false,
-            language,
-            indent,
+            indent: IndentSources::default(),
             editorconfig_whitespace: WhitespaceProperties::default(),
             tags: self.tags,
             history: History::default(),
@@ -411,7 +367,49 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             saving: Arc::default(),
             queued_save: None,
             announced_modified: false,
-        })
+        };
+        buffer.detect_settings(&editorconfig);
+        Ok(buffer)
+    }
+}
+
+impl<'a> BufferBuilder<'a, MemorySource> {
+    pub fn build(self) -> Result<Buffer, BufferBuilderError> {
+        let id: BufferId = rand::random();
+        let name = self.source.name;
+        let rope = self.source.rope;
+        let language = self.loader.and_then(|loader| match self.source.language {
+            Some(language) => language_state(loader, &rope, language),
+            None => resolve_language(loader, &rope, None),
+        });
+
+        let source = BufferSource::Memory { name };
+
+        let mut buffer = Buffer {
+            id,
+            source,
+            source_generation: 0,
+            rope,
+            line_ending: NATIVE_LINE_ENDING,
+            exists: false,
+            saved_stamp: None,
+            encoding: encoding::UTF_8,
+            has_bom: false,
+            language,
+            indent: IndentSources::default(),
+            editorconfig_whitespace: WhitespaceProperties::default(),
+            tags: self.tags,
+            history: History::default(),
+            extensions: Extensions::new(),
+            marks: MarkStore::new(),
+            pending_edits: Vec::new(),
+            lifetime: self.lifetime,
+            saving: Arc::default(),
+            queued_save: None,
+            announced_modified: false,
+        };
+        buffer.detect_settings(&EditorConfigProperties::default());
+        Ok(buffer)
     }
 }
 
@@ -530,6 +528,20 @@ impl Buffer {
             self.source_generation += 1;
         }
         self.source = BufferSource::File { path, load };
+        self.take_editorconfig(editorconfig);
+    }
+
+    /// Reads the line ending and indentation from the text again, then takes in what
+    /// `.editorconfig` says over them.
+    fn detect_settings(&mut self, editorconfig: &EditorConfigProperties) {
+        self.line_ending = auto_detect_line_ending(&self.rope).unwrap_or(NATIVE_LINE_ENDING);
+        self.indent.detect(&self.rope);
+        self.take_editorconfig(editorconfig);
+    }
+
+    /// Takes in what `.editorconfig` says about the buffer's file, keeping what it leaves unsaid
+    /// about the line ending.
+    fn take_editorconfig(&mut self, editorconfig: &EditorConfigProperties) {
         self.indent.take_editorconfig(editorconfig);
         self.editorconfig_whitespace = editorconfig.whitespace;
         if let Some(line_ending) = editorconfig.line_ending {
@@ -555,8 +567,6 @@ impl Buffer {
         rope: Rope,
         loader: Option<&LanguageRegistry>,
     ) -> Self {
-        let line_ending = detect_line_ending(&rope, &EditorConfigProperties::default());
-        let indent = IndentSources::new(&rope, &EditorConfigProperties::default());
         let exists = matches!(source, BufferSource::File { .. });
         let language = loader.and_then(|loader| {
             let path = match &source {
@@ -566,18 +576,18 @@ impl Buffer {
             resolve_language(loader, &rope, path)
         });
 
-        Buffer {
+        let mut buffer = Buffer {
             id: rand::random(),
             source,
             source_generation: 0,
             rope,
-            line_ending,
+            line_ending: NATIVE_LINE_ENDING,
             exists,
             saved_stamp: None,
             encoding: encoding::UTF_8,
             has_bom: false,
             language,
-            indent,
+            indent: IndentSources::default(),
             editorconfig_whitespace: WhitespaceProperties::default(),
             tags: HashSet::new(),
             history: History::default(),
@@ -588,7 +598,9 @@ impl Buffer {
             saving: Arc::default(),
             queued_save: None,
             announced_modified: false,
-        }
+        };
+        buffer.detect_settings(&EditorConfigProperties::default());
+        buffer
     }
 
     /// Applies `changes`, measured at `base_epoch`, as its own undo step that no window made.
@@ -795,9 +807,7 @@ impl Buffer {
         if let BufferSource::File { load, .. } = &mut self.source {
             *load = FileLoad::Complete;
         }
-        self.line_ending = detect_line_ending(&self.rope, &editorconfig);
-        self.indent.detect(&self.rope, &editorconfig);
-        self.editorconfig_whitespace = editorconfig.whitespace;
+        self.detect_settings(&editorconfig);
         self.exists = exists;
         self.saved_stamp = stamp;
         self.encoding = encoding;
@@ -815,11 +825,6 @@ impl Buffer {
 }
 
 const BUF_SIZE: usize = 8192;
-
-/// The line ending `.editorconfig` names, else the one `rope` uses, else the platform's.
-fn detect_line_ending(rope: &Rope, editorconfig: &EditorConfigProperties) -> LineEnding {
-    editorconfig.line_ending.or_else(|| auto_detect_line_ending(rope)).unwrap_or(NATIVE_LINE_ENDING)
-}
 
 /// Resolve the language for a buffer being loaded or refreshed.
 fn resolve_language(

@@ -114,7 +114,7 @@ impl AfterSave {
 pub fn request_save<S: CtxScope>(
     buffer: &SharedBuffer,
     then: Option<AfterSave>,
-    ctx: &CtxMut<'_, S>,
+    ctx: &mut CtxMut<'_, S>,
 ) {
     let languages = ctx.runtime().languages();
     queue_save(buffer, then, &ctx.config().editor, languages, ctx.dispatch().clone());
@@ -612,6 +612,41 @@ mod tests {
         assert!(steps(&events).is_empty());
         assert!(events.take().is_empty());
         assert!(buffer.read().is_modified());
+    }
+
+    #[test]
+    fn a_failed_newer_save_drops_the_continuations_it_took_over() {
+        let (buffer, path, _dir) = load(b"a");
+        let buffer = SharedBuffer::new(buffer);
+        let events = Arc::new(Recorder::default());
+        let dispatch = DispatchBus::new(events.clone());
+        with_worker_held(|| {
+            insert(&buffer, "b");
+            save_with(&buffer, then(1), dispatch.clone());
+            insert(&buffer, "c");
+            save_with(&buffer, then(2), dispatch.clone());
+            fs::write(&path, b"external").unwrap();
+        });
+        assert_eq!(events.take_events::<UserNotification>().len(), 1);
+        assert!(events.take_events::<BufferSaved>().is_empty());
+        assert!(steps(&events).is_empty());
+        assert_eq!(fs::read(path).unwrap(), b"external");
+    }
+
+    #[test]
+    fn a_reload_drops_a_queued_save_and_its_continuation_silently() {
+        let (buffer, path, _dir) = load(b"a");
+        let buffer = SharedBuffer::new(buffer);
+        let events = Arc::new(Recorder::default());
+        with_worker_held(|| {
+            insert(&buffer, "b");
+            save_with(&buffer, then(1), DispatchBus::new(events.clone()));
+            fs::write(&path, b"external").unwrap();
+            buffer.write().refresh_from_disk(&LanguageRegistry::default()).unwrap();
+        });
+        assert!(events.take().is_empty(), "neither saved nor reported");
+        assert!(steps(&events).is_empty());
+        assert_eq!(fs::read(path).unwrap(), b"external");
     }
 
     #[test]

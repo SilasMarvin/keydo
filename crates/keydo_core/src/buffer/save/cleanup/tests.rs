@@ -40,6 +40,14 @@ fn trimming_stops_at_each_line_ending() {
 }
 
 #[test]
+fn trimming_never_joins_a_bare_cr_and_the_next_lf() {
+    let trim = format(true, false);
+    assert_eq!(cleaned("a\r \nb", trim.clone(), LineEnding::CR), None);
+    assert_eq!(cleaned("a\r \r\nb ", trim.clone(), LineEnding::CR).as_deref(), Some("a\r\r\nb"));
+    assert_eq!(cleaned("a\n \nb", trim, LineEnding::LF).as_deref(), Some("a\n\nb"));
+}
+
+#[test]
 fn a_final_line_break_takes_the_buffer_line_ending() {
     let newline = format(false, true);
     assert_eq!(cleaned("a", newline.clone(), LineEnding::Crlf).as_deref(), Some("a\r\n"));

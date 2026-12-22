@@ -41,27 +41,49 @@ pub(crate) fn clean_up(
     line_ending: LineEnding,
     languages: &LanguageRegistry,
 ) {
-    let Some(changes) = changes(&buffer.rope, format, line_ending) else { return };
-    let epoch = buffer.history.mutation_epoch();
-    if let Err(err) = buffer.apply(&changes, epoch, languages) {
+    if let Some(changes) = changes(&buffer.rope, format, line_ending) {
+        let epoch = buffer.history.mutation_epoch();
+        commit(buffer, &changes, epoch, languages);
+    }
+}
+
+/// Applies `changes`, measured at `epoch`, as one undo step that no window made.
+pub(crate) fn commit(
+    buffer: &mut Buffer,
+    changes: &ChangeSet,
+    epoch: u64,
+    languages: &LanguageRegistry,
+) {
+    if let Err(err) = buffer.apply(changes, epoch, languages) {
         tracing::error!("Could not clean up whitespace before saving: {err}");
     }
 }
 
 /// The changes that clean up `text` as `format` asks, or `None` when there are none.
-fn changes(text: &Rope, format: &FormatConfig, line_ending: LineEnding) -> Option<ChangeSet> {
+pub(crate) fn changes(
+    text: &Rope,
+    format: &FormatConfig,
+    line_ending: LineEnding,
+) -> Option<ChangeSet> {
     let mut changes: Vec<Change> = Vec::new();
     let mut start = 0;
     let mut last_line_kept = 0;
+    let mut previous_ending = None;
     for line in text.lines() {
-        let content =
-            line.len_chars() - get_line_ending(&line).map_or(0, |ending| ending.len_chars());
-        let kept = if format.trim_trailing_whitespace { kept_len(line, content) } else { content };
+        let ending = get_line_ending(&line);
+        let content = line.len_chars() - ending.map_or(0, |ending| ending.len_chars());
+        let mut kept =
+            if format.trim_trailing_whitespace { kept_len(line, content) } else { content };
+        // Emptying the line would join the bare CR before it and its LF into one CRLF.
+        if kept == 0 && previous_ending == Some(LineEnding::CR) && ending == Some(LineEnding::LF) {
+            kept = content;
+        }
         if kept < content {
             changes.push((start + kept, start + content, None));
         }
         start += line.len_chars();
         last_line_kept = kept;
+        previous_ending = ending;
     }
     // The last line is the text after the final line break, empty when the text ends with one.
     if format.insert_final_newline && last_line_kept > 0 {

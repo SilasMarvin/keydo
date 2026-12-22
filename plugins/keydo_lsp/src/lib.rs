@@ -1959,6 +1959,24 @@ mod sync_tests {
     }
 
     #[tokio::test]
+    async fn a_save_as_cleanup_reaches_the_servers_once() {
+        let mut serving = Serving::new("a \nb");
+        let root = serving.path.parent().expect("a root").to_path_buf();
+        fs::write(
+            root.join(".editorconfig"),
+            "root = true\n[*]\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n",
+        )
+        .expect("write");
+        serving.deliver::<BufferOpened>(serving.buffer_id());
+
+        serving.save_as("other.rs");
+
+        assert_eq!(serving.text(), "a\nb\n");
+        let held = Rope::from(serving.text());
+        assert!(serving.plugged.plugin().servers_hold(&serving.path, &held));
+    }
+
+    #[tokio::test]
     async fn saving_as_plain_text_clears_missing_servers_for_the_previous_language() {
         let mut serving = serving_with(&["absent"]);
         let id = serving.buffer_id();

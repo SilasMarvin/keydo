@@ -27,7 +27,8 @@ changing these types. Rebuild both binaries and restart the workspace server tog
 
 ## Saving files
 
-Every save goes through [`request_save`](../crates/keydo_core/src/buffer/save.rs), which
+Every save to a buffer's current path goes through
+[`request_save`](../crates/keydo_core/src/buffer/save.rs), which
 takes the buffer and an optional `then`: an `AfterSave`, naming an action and the window to run
 it in. Save, Save All, the buffer list and Save As to the current path call it. It applies the
 whitespace cleanups, takes a snapshot of the resulting revision and queues it on a worker. Once
@@ -36,24 +37,34 @@ the file is written, the worker dispatches `BufferSaved` and then `then`. A fail
 input already waiting.
 
 Save-then-quit chains the quit as the continuation, so the window closes only once its text is
-on disk. Bind `.action_with::<SaveBuffer>(SaveBufferArgs::then(request))` with an
-`ActionRequest` for `CloseWindow`, or run
-`keydo_core_actions.save_buffer --then keydo_core_actions.close_window` in the command palette.
+on disk. Bind it with a typed request, which fails if its params cannot be encoded:
+
+```rust
+let close = ActionRequest::typed::<CloseWindow>(CloseWindowArgs::default())?;
+layer.bind::<EditorNormal>().action_with::<SaveBuffer>(SaveBufferArgs::then(close)).keys("Ctrl+q");
+```
+
+Or run `keydo_core_actions.save_buffer --then keydo_core_actions.close_window` in the command
+palette.
 The action is resolved when the save is requested, so a mistyped one fails before anything is
 written. A scratch buffer prompts for a filename first, and its `then` runs once Save As writes.
 The `kdc --action` client returns as soon as the server queues a request.
 
-Before taking the snapshot, a save trims trailing spaces and tabs from each line and ends the
-text with the buffer's line ending, as `Buffer::format_config` says. Each setting comes from
-`.editorconfig` (`trim_trailing_whitespace`, `insert_final_newline`), then the language's
-`editor.format`, then `EditorConfig::format`; both are off by default, and the bundled Markdown
-language never trims, since trailing spaces are hard line breaks. The config is read when the
-save is requested. The cleanup is one revision no window made, so one undo takes it back and
-leaves what was typed. Text that needs no cleanup adds no revision.
+Before taking the snapshot, a save trims trailing whitespace from each line and ends the text
+with the buffer's line ending, as `Buffer::format_config` says. Trimming never removes a line
+break or joins a bare CR to the next line's LF. Each setting comes from `.editorconfig`
+(`trim_trailing_whitespace`, `insert_final_newline`), then the language's `editor.format`, then
+`EditorConfig::format`; both are off by default. The bundled Markdown language turns trimming
+off, since trailing spaces are hard line breaks, but as with every language setting a project
+`.editorconfig` that says `[*] trim_trailing_whitespace = true` overrides it. The buffer reads
+its `.editorconfig` when the file is opened, reloaded or saved to a new path; the editor and
+language config are read when the save is requested. The cleanup is one revision no window
+made, so one undo takes it back and leaves what was typed. Text that needs no cleanup adds no
+revision.
 
 Writes to a buffer are serialized. A newer save to the same file replaces a
 queued snapshot, even if the newer write fails, and inherits its `then`, which
-runs after the newer write. Reloading the file discards any queued snapshot and
+runs after the newer write. Reloading the file silently discards any queued snapshot and
 its `then`. Save As finishes a queued save to the original path before writing
 the new file. Edits made after a snapshot stay unsaved.
 
@@ -71,11 +82,13 @@ rollback fails, the error includes the path to the backup.
 [`SaveAs`](../plugins/keydo_core_actions/src/save.rs) prompts for a path or accepts
 one as an argument. Relative paths start in the file's directory, or the working
 directory for a scratch buffer. Saving to the current path is a plain save. Once
-confirmed, Save As to a new path runs synchronously on the editor loop, applying
-the cleanups the destination's `.editorconfig`, language and the editor ask for.
+confirmed, Save As to a new path runs synchronously on the editor loop. It writes
+the text cleaned up as the destination's `.editorconfig`, language and the editor
+ask for, and applies that cleanup to the buffer only once the write succeeds.
+`BufferSaved` follows the cleanup's `BufferEdited` and the `BufferRetargeted`.
 A slow write blocks input in every connected window. On failure the buffer keeps
-its original path. The prompt shows the error and stays open so the user can
-retry.
+its original path and text. The prompt shows the error and stays open so the
+user can retry.
 
 Save As uses the destination's `.editorconfig` charset when specified. A byte
 order mark takes precedence, as it does when opening a file. When saving UTF-16

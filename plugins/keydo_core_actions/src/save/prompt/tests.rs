@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
 
@@ -248,6 +249,38 @@ fn an_unrepresentable_destination_leaves_the_original_encoding_and_path_intact()
     assert!(f.buffer().read().is_modified());
     joined(|| f.save_as(Some("original"))).unwrap();
     assert_eq!(fs::read_to_string(f.root.join("original")).unwrap(), "界original");
+}
+
+#[test]
+fn an_unrepresentable_destination_leaves_its_cleanup_out_of_the_buffer() {
+    let mut f = Fixture::new(Some("original"));
+    fs::write(
+        f.root.join(".editorconfig"),
+        "root = true\n[*.txt]\ncharset = latin1\ninsert_final_newline = true\n",
+    )
+    .unwrap();
+    f.stage.type_text("界 ");
+    assert!(f.save_as(Some("other.txt")).is_err());
+    assert_eq!(f.buffer().read().rope().to_string(), "界 original");
+    f.stage.act::<Editor, _>(|editor, ctx| assert!(editor.undo(ctx.runtime())));
+    assert_eq!(f.buffer().read().rope().to_string(), "original", "one step: the typing");
+}
+
+#[test]
+fn an_unwritable_directory_leaves_the_cleanup_out_of_the_buffer() {
+    let mut f = Fixture::new(Some("original"));
+    fs::write(f.root.join(".editorconfig"), "root = true\n[*]\ninsert_final_newline = true\n")
+        .unwrap();
+    let locked = f.root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    f.stage.type_text("edit");
+    let result = f.save_as(Some("locked/copy"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.is_err());
+    assert_eq!(f.buffer().read().rope().to_string(), "editoriginal");
+    assert_eq!(f.buffer().read().source().path(), Some(f.root.join("original").as_path()));
+    assert!(f.sink.take_events::<BufferSaved>().is_empty());
 }
 
 struct Bookmarks;
