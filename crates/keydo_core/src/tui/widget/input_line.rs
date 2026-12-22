@@ -53,7 +53,7 @@ impl InputLine {
         Self::default()
     }
 
-    /// Applies `input` to the line; true if the text or cursor changed.
+    /// Applies `input` and reports whether it edited the text. Cursor movement returns `false`.
     pub fn edit(&mut self, input: &TerminalInput, editor: &EditorConfig) -> bool {
         if let TerminalInput::Key(key) = input
             && key.modifiers.is_empty()
@@ -69,7 +69,7 @@ impl InputLine {
             };
             if let Some(to) = to {
                 self.text.selection = Selection::point(to);
-                return cursor != to;
+                return false;
             }
         }
         self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, editor.into()))
@@ -186,9 +186,9 @@ mod tests {
     use crate::keymap::KeyChord;
     use crate::term::KeyModifiers;
 
-    fn press(line: &mut InputLine, code: KeyCode) {
+    fn press(line: &mut InputLine, code: KeyCode) -> bool {
         let key = KeyChord { code, modifiers: KeyModifiers::empty() };
-        line.edit(&TerminalInput::Key(key), &EditorConfig::default());
+        line.edit(&TerminalInput::Key(key), &EditorConfig::default())
     }
 
     #[test]
@@ -221,14 +221,14 @@ mod tests {
         assert_eq!(cells[(4, 0)].symbol(), "x");
         assert_eq!(line.cursor(area).unwrap().primary.x, 5);
 
-        press(&mut line, KeyCode::Home);
+        assert!(!press(&mut line, KeyCode::Home));
         assert_eq!(line.cursor(area).unwrap().primary.x, 2);
-        press(&mut line, KeyCode::Right);
-        press(&mut line, KeyCode::Char('a'));
+        assert!(!press(&mut line, KeyCode::Right));
+        assert!(press(&mut line, KeyCode::Char('a')));
         assert_eq!(line.text(), "/adir/界x");
-        press(&mut line, KeyCode::End);
-        press(&mut line, KeyCode::Left);
-        press(&mut line, KeyCode::Backspace);
+        assert!(!press(&mut line, KeyCode::End));
+        assert!(!press(&mut line, KeyCode::Left));
+        assert!(press(&mut line, KeyCode::Backspace));
         assert_eq!(line.text(), "/adir/x");
     }
 }
