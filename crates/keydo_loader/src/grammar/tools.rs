@@ -16,7 +16,7 @@ use snafu::ensure;
 use snafu::location;
 use tempfile::TempPath;
 
-use super::DYLIB_EXTENSION;
+use super::runtime::grammar_library_path;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
@@ -194,13 +194,13 @@ fn ensure_git_is_available() -> Result<()> {
 }
 
 pub fn fetch_grammars() -> Result<()> {
-    ensure_git_is_available()?;
+    let grammars = get_grammar_configs()?;
+    let remote = grammars.iter().filter(|g| matches!(g.source, GrammarSource::Git { .. })).count();
+    if remote > 0 {
+        ensure_git_is_available()?;
+    }
 
-    // We do not need to fetch local grammars.
-    let mut grammars = get_grammar_configs()?;
-    grammars.retain(|grammar| !matches!(grammar.source, GrammarSource::Local { .. }));
-
-    println!("Fetching {} grammars", grammars.len());
+    println!("Fetching {remote} grammars");
     let results = run_parallel(grammars, fetch_grammar);
 
     let mut errors = Vec::new();
@@ -225,7 +225,7 @@ pub fn fetch_grammars() -> Result<()> {
     }
 
     if !non_git.is_empty() {
-        println!("{} non git grammars", non_git.len());
+        println!("Skipped {} local grammars", non_git.len());
         println!("\t{:?}", non_git);
     }
 
@@ -254,8 +254,6 @@ pub fn fetch_grammars() -> Result<()> {
 }
 
 pub fn build_grammars() -> Result<()> {
-    ensure_git_is_available()?;
-
     let grammars = get_grammar_configs()?;
     println!("Building {} grammars", grammars.len());
     let results = run_parallel(grammars, build_grammar);
@@ -324,28 +322,6 @@ pub fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
     Ok(grammars)
 }
 
-pub fn get_grammar_names() -> Result<Option<HashSet<String>>> {
-    let config: Configuration = crate::config::user_lang_config()
-        .context(ConfigSnafu)?
-        .try_into()
-        .context(ConfigDecodeSnafu)?;
-
-    let grammars = match config.grammar_selection {
-        Some(GrammarSelection::Only { only: selections }) => Some(selections),
-        Some(GrammarSelection::Except { except: rejections }) => Some(
-            config
-                .grammar
-                .into_iter()
-                .map(|grammar| grammar.grammar_id)
-                .filter(|id| !rejections.contains(id))
-                .collect(),
-        ),
-        None => None,
-    };
-
-    Ok(grammars)
-}
-
 fn run_parallel<F, Res>(grammars: Vec<GrammarConfiguration>, job: F) -> Vec<(String, Result<Res>)>
 where
     F: Fn(GrammarConfiguration) -> Result<Res> + Send + 'static + Clone,
@@ -373,8 +349,6 @@ where
 /// Resolved status of a configured grammar's source on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceStatus {
-    /// No `[[grammar]]` is configured for this name.
-    NotConfigured,
     /// The grammar source directory does not exist on disk.
     Missing,
     /// The cached git source is on the configured remote and revision.
@@ -391,7 +365,6 @@ pub enum SourceStatus {
 impl SourceStatus {
     pub fn label(&self) -> &'static str {
         match self {
-            SourceStatus::NotConfigured => "NONE",
             SourceStatus::Missing => "MISSING",
             SourceStatus::Fetched { .. } => "FETCHED",
             SourceStatus::Stale { .. } => "STALE",
@@ -400,8 +373,7 @@ impl SourceStatus {
         }
     }
 
-    /// True when the parser cannot be loaded yet because the source is
-    /// missing or out of sync with the configuration.
+    /// The sources need attention before rebuilding, even if a library is installed.
     pub fn is_actionable(&self) -> bool {
         matches!(
             self,
@@ -594,7 +566,8 @@ fn build_grammar(grammar: GrammarConfiguration) -> Result<BuildStatus> {
     }
     .join("src");
 
-    build_tree_sitter_library(&path, grammar)
+    let src = std::path::absolute(&path).context(ReadGrammarDirSnafu { path })?;
+    build_tree_sitter_library(&src, grammar)
 }
 
 fn build_tree_sitter_library(
@@ -611,21 +584,9 @@ fn build_tree_sitter_library(
         scanner_path.set_extension("cc");
         if scanner_path.exists() { Some(scanner_path) } else { None }
     };
-    let parser_lib_path = crate::config::cache_runtime_dir().join("grammars");
-    let mut library_path = parser_lib_path.join(&grammar.grammar_id);
-    library_path.set_extension(DYLIB_EXTENSION);
-
-    // if we are running inside a buildscript emit cargo metadata
-    // to detect if we are running from a buildscript check some env variables
-    // that cargo only sets for build scripts
-    if std::env::var("OUT_DIR").is_ok() && std::env::var("CARGO").is_ok() {
-        if let Some(scanner_path) = scanner_path.as_ref().and_then(|path| path.to_str()) {
-            println!("cargo:rerun-if-changed={scanner_path}");
-        }
-        if let Some(parser_path) = parser_path.to_str() {
-            println!("cargo:rerun-if-changed={parser_path}");
-        }
-    }
+    let parent = crate::config::cache_runtime_dir().join("grammars");
+    fs::create_dir_all(&parent).context(CreateGrammarDirSnafu { path: parent })?;
+    let library_path = grammar_library_path(&grammar.grammar_id);
 
     let recompile = needs_recompile(&library_path, &parser_path, scanner_path.as_ref())?;
 

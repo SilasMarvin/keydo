@@ -1,17 +1,20 @@
 [package]
 name = "keydo_buffer_list"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Open buffer picker for Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_core_actions = { path = "../keydo_core_actions" }
-keydo_picker = { path = "../keydo_picker" }
-clap = { version = "4.5.53", features = ["derive"] }
-serde = { version = "1.0.228", features = ["derive"] }
+anyhow.workspace = true
+keydo_core.workspace = true
+keydo_core_actions.workspace = true
+keydo_picker.workspace = true
+clap.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
-keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
-ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+keydo_core = { workspace = true, features = ["test-support"] }
+ropey.workspace = true

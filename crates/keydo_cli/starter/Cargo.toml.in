@@ -1,0 +1,21 @@
+[package]
+name = "keydo_user_instance"
+version = "0.1.0"
+rust-version = "1.95"
+publish = false
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+keydo = "0.0.1"
+keydo_core = "0.0.1"
+keydo_core_actions = "0.0.1"
+keydo_file_search = "0.0.1"
+keydo_helix_movement = "0.0.1"
+keydo_jump_list = "0.0.1"
+keydo_live_grep = "0.0.1"
+keydo_lsp = "0.0.1"
+keydo_multiplexer = "0.0.1"
+keydo_notification_toast = "0.0.1"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros"] }

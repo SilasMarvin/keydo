@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::path::PathBuf;
-use std::str;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
+use keydo_loader::assets;
 use keydo_loader::config::default_theme_dirs;
 use keydo_loader::merge_toml_values;
 use parking_lot::RwLock;
@@ -24,26 +25,15 @@ use crate::config::ThemeConfig;
 use crate::syntax::Highlight;
 use crate::syntax::scope::ScopeId;
 
-pub(crate) static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
-    let bytes = include_bytes!("../../../runtime/themes/base16.toml");
-    toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse base 16 default theme")
-});
-
-/// The theme a fresh config uses. Embedded so it loads before runtime assets are installed.
+/// The theme a fresh config uses.
 pub const NOCTIS_BORDO: &str = "noctis_bordo";
 
-/// The theme built into the binary alongside [`NOCTIS_BORDO`].
+/// The unmodified base16 theme, also available as a parent for user themes.
 pub const BASE16_DEFAULT: &str = "base16_default";
 
-/// The name [`ThemeLoader::load`] gives the built-in [`BASE16_DEFAULT`] theme.
-const BASE16: &str = "base16";
-
-/// The themes [`ThemeLoader::load`] finds with no theme directory.
-const BUILT_IN: [&str; 2] = [BASE16, NOCTIS_BORDO];
-
-pub(crate) static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
-    let bytes = include_bytes!("../../../runtime/themes/noctis_bordo.toml");
-    toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse noctis_bordo theme")
+static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
+    let text = assets::theme("base16").expect("base16 is bundled with Keydo");
+    toml::from_str(text).expect("valid bundled base16 theme")
 });
 
 pub(crate) static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
@@ -98,13 +88,20 @@ pub struct ThemeLoader {
     /// Theme directories to search from highest to lowest priority
     theme_dirs: Vec<PathBuf>,
 }
+
+#[derive(PartialEq, Eq, Hash)]
+enum ThemeSource {
+    File(PathBuf),
+    Bundled(String),
+}
+
 impl ThemeLoader {
     /// Creates a new loader that can load themes from multiple directories.
     pub fn new(dirs: &[PathBuf]) -> Self {
         Self { theme_dirs: dirs.to_vec() }
     }
 
-    /// Loads a theme searching directories in priority order.
+    /// Searches directories in priority order before using the bundled theme.
     pub fn load(&self, name: &str) -> ThemeResult<Theme> {
         let (theme, warnings) = self.load_with_warnings(name)?;
 
@@ -117,63 +114,71 @@ impl ThemeLoader {
 
     /// Loads a theme searching directories in priority order, returning any warnings
     pub fn load_with_warnings(&self, name: &str) -> ThemeResult<(Theme, Vec<String>)> {
-        if name == BASE16 {
-            return Ok((self.base16_default(), Vec::new()));
-        }
-
-        let mut visited_paths = HashSet::new();
-        let (theme, warnings) = self.load_theme(name, &mut visited_paths).map(Theme::from_toml)?;
-
-        let theme = Theme { name: name.into(), ..theme };
-        Ok((theme, warnings))
+        let value = self.load_theme(name, &mut HashSet::new())?;
+        let (theme, warnings) = Theme::from_toml(value);
+        Ok((Theme { name: name.into(), ..theme }, warnings))
     }
 
-    /// Recursively load a theme, merging with any inherited parent themes.
-    ///
-    /// The paths that have been visited in the inheritance hierarchy are tracked
-    /// to detect and avoid cycling.
-    ///
-    /// It is possible for one file to inherit from another file with the same name
-    /// so long as the second file is in a themes directory with lower priority.
-    /// However, it is not recommended that users do this as it will make tracing
-    /// errors more difficult.
-    fn load_theme(&self, name: &str, visited_paths: &mut HashSet<PathBuf>) -> ThemeResult<Value> {
-        // A theme file on disk overrides the embedded copy of the shipped default.
-        let theme_toml = match self.path(name, visited_paths) {
-            Ok(path) => self.load_toml(path)?,
-            Err(ThemeError::ThemeNotFound { .. }) if name == NOCTIS_BORDO => {
-                NOCTIS_BORDO_THEME_DATA.clone()
+    fn load_theme(&self, name: &str, visited: &mut HashSet<ThemeSource>) -> ThemeResult<Value> {
+        let theme = self.read_theme(name, visited)?;
+        let Some(parent) = theme.get("inherits") else {
+            return Ok(theme);
+        };
+        let parent = parent.as_str().ok_or_else(|| ThemeError::InvalidTheme {
+            message: format!("Expected 'inherits' to be a string: {parent}"),
+        })?;
+        let parent = match parent {
+            BASE16_DEFAULT => BASE16_DEFAULT_THEME_DATA.clone(),
+            _ => self.load_theme(parent, visited)?,
+        };
+        Ok(self.merge_themes(parent, theme))
+    }
+
+    // Tracking sources lets an override inherit the bundled theme of the same name.
+    fn read_theme(&self, name: &str, visited: &mut HashSet<ThemeSource>) -> ThemeResult<Value> {
+        let filename = format!("{name}.toml");
+        let mut cycle = false;
+        for dir in &self.theme_dirs {
+            let path = dir.join(&filename);
+            let source = ThemeSource::File(path.clone());
+            if visited.contains(&source) {
+                cycle = true;
+                continue;
             }
-            Err(err) => return Err(err),
-        };
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    visited.insert(source);
+                    return toml::from_str(&text).context(TomlSnafu { path });
+                }
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    continue;
+                }
+                Err(source) => return Err(ThemeError::Io { source, path }),
+            }
+        }
 
-        let inherits = theme_toml.get("inherits");
-
-        let theme_toml = if let Some(parent_theme_name) = inherits {
-            let parent_theme_name =
-                parent_theme_name.as_str().ok_or_else(|| ThemeError::InvalidTheme {
-                    message: format!("Expected 'inherits' to be a string: {}", parent_theme_name),
-                })?;
-
-            let parent_theme_toml = match parent_theme_name {
-                // load default themes's toml from const.
-                BASE16_DEFAULT => BASE16_DEFAULT_THEME_DATA.clone(),
-                _ => self.load_theme(parent_theme_name, visited_paths)?,
-            };
-
-            self.merge_themes(parent_theme_toml, theme_toml)
+        if let Some(text) = assets::theme(name) {
+            if visited.insert(ThemeSource::Bundled(name.to_owned())) {
+                return toml::from_str(text).map_err(|err| ThemeError::InvalidTheme {
+                    message: format!("Invalid bundled theme '{name}': {err}"),
+                });
+            }
+            cycle = true;
+        }
+        if cycle {
+            Err(ThemeError::InheritanceCycle { name: name.to_owned() })
         } else {
-            theme_toml
-        };
-
-        Ok(theme_toml)
+            Err(ThemeError::ThemeNotFound { name: name.to_owned() })
+        }
     }
 
     /// The name of every theme [`Self::load`] can find, sorted.
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> =
             self.theme_dirs.iter().flat_map(|dir| Self::read_names(dir)).collect();
-        names.extend(BUILT_IN.map(String::from));
+        names.extend(assets::theme_names().map(String::from));
         names.sort();
         names.dedup();
         names
@@ -218,45 +223,6 @@ impl ThemeLoader {
         let theme = merge_toml_values(parent_theme_toml, theme_toml, 1);
         // merge the before specially handled palette into the theme
         merge_toml_values(theme, palette.into(), 1)
-    }
-
-    // Loads the theme data as `toml::Value`
-    fn load_toml(&self, path: PathBuf) -> ThemeResult<Value> {
-        let data = std::fs::read_to_string(&path).context(IoSnafu { path: path.clone() })?;
-        let value = toml::from_str(&data).context(TomlSnafu { path })?;
-
-        Ok(value)
-    }
-
-    /// Returns the path to the theme with the given name
-    ///
-    /// Ignores paths already visited and follows directory priority order.
-    fn path(&self, name: &str, visited_paths: &mut HashSet<PathBuf>) -> ThemeResult<PathBuf> {
-        let filename = format!("{}.toml", name);
-
-        let mut cycle_found = false; // track if there was a path, but it was in a cycle
-        self.theme_dirs
-            .iter()
-            .find_map(|dir| {
-                let path = dir.join(&filename);
-                if !path.exists() {
-                    None
-                } else if visited_paths.contains(&path) {
-                    // Avoiding cycle, continuing to look in lower priority directories
-                    cycle_found = true;
-                    None
-                } else {
-                    visited_paths.insert(path.clone());
-                    Some(path)
-                }
-            })
-            .ok_or_else(|| {
-                if cycle_found {
-                    ThemeError::InheritanceCycle { name: name.to_string() }
-                } else {
-                    ThemeError::ThemeNotFound { name: name.to_string() }
-                }
-            })
     }
 
     /// Returns the alternative 16-color default theme
@@ -330,7 +296,8 @@ impl ThemeManager {
         let name = config.name.clone();
         let (theme, warnings) = loader.load_with_warnings(&name).context(LoadThemeSnafu {
             name: name.clone(),
-            search_dirs: default_theme_dirs()
+            search_dirs: loader
+                .theme_dirs
                 .iter()
                 .map(|dir| dir.display().to_string())
                 .collect::<Vec<_>>()
@@ -373,7 +340,6 @@ fn build_theme_values(mut values: Map<String, Value>) -> (HashMap<String, Style>
 
     let mut warnings = Vec::new();
 
-    // TODO: alert user of parsing failures in editor
     let palette = values
         .remove("palette")
         .map(|value| {
@@ -775,38 +741,70 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_themes_are_named_without_theme_dirs() {
-        assert_eq!(ThemeLoader::new(&[]).names(), ["base16", NOCTIS_BORDO]);
+    fn a_file_in_the_theme_directory_list_does_not_hide_bundled_themes() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let loader = ThemeLoader::new(&[file.path().to_owned()]);
+        assert_eq!(loader.load(NOCTIS_BORDO).unwrap().name(), NOCTIS_BORDO);
     }
 
     #[test]
-    fn a_theme_on_disk_and_built_in_is_named_once() {
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
-        assert_eq!(
-            ThemeLoader::new(&[dir]).names(),
-            ["base16", NOCTIS_BORDO, "noctis_lux", "tokyonight"]
-        );
-    }
-
-    #[test]
-    fn shipped_noctis_themes_parse_cleanly() {
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
-        let loader = ThemeLoader::new(&[dir]);
-        for name in [NOCTIS_BORDO, "noctis_lux"] {
-            let (_, warnings) = loader.load_with_warnings(name).unwrap();
-            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+    fn bundled_themes_load_without_a_runtime_directory() {
+        let loader = ThemeLoader::new(&[]);
+        let names = loader.names();
+        for name in ["base16", NOCTIS_BORDO, "noctis_lux", "tokyonight"] {
+            assert!(names.iter().any(|item| item == name));
         }
-    }
-
-    /// Inlay hints are drawn among the text, so a theme that leaves them unstyled draws them as
-    /// if they were in the file.
-    #[test]
-    fn every_shipped_theme_sets_inlay_hints_apart() {
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
-        let loader = ThemeLoader::new(&[dir]);
-        for name in [NOCTIS_BORDO, "noctis_lux", "base16", "tokyonight"] {
-            let (theme, _) = loader.load_with_warnings(name).unwrap();
+        for name in names {
+            let (theme, warnings) = loader.load_with_warnings(&name).unwrap();
+            assert_eq!(theme.name(), name);
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
             assert_ne!(theme.get("ui.virtual.inlay-hint"), Style::default(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_theme_override_can_inherit_its_bundled_parent_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let loader = ThemeLoader::new(&[dir.path().to_owned()]);
+        let path = dir.path().join("noctis_bordo.toml");
+        std::fs::write(
+            path,
+            r#"inherits = "noctis_bordo"
+            "keyword" = "red""#,
+        )
+        .unwrap();
+
+        assert_eq!(loader.names().iter().filter(|name| *name == NOCTIS_BORDO).count(), 1);
+        let theme = loader.load(NOCTIS_BORDO).unwrap();
+        assert_eq!(theme.get("keyword").fg, Some(Color::Red));
+        assert_eq!(theme.get("ui.text").fg, Some(Color::Rgb(0xcb, 0xbe, 0xc2)));
+    }
+
+    #[test]
+    fn base16_can_be_replaced_without_changing_the_pristine_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let loader = ThemeLoader::new(&[dir.path().to_owned()]);
+        let default = loader.base16_default();
+        std::fs::write(dir.path().join("base16.toml"), r##""keyword" = "#abcdef""##).unwrap();
+        let theme = loader.load("base16").unwrap();
+        assert_eq!(theme.get("keyword").fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
+        assert_ne!(theme.get("keyword"), default.get("keyword"));
+    }
+
+    #[test]
+    fn malformed_overrides_are_reported_instead_of_using_the_bundled_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tokyonight.toml"), "broken = [").unwrap();
+        let loader = ThemeLoader::new(&[dir.path().to_owned()]);
+        assert!(matches!(loader.load("tokyonight"), Err(ThemeError::Toml { .. })));
+    }
+
+    #[test]
+    fn inheritance_cycles_without_another_source_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("first.toml"), r#"inherits = "second""#).unwrap();
+        std::fs::write(dir.path().join("second.toml"), r#"inherits = "first""#).unwrap();
+        let loader = ThemeLoader::new(&[dir.path().to_owned()]);
+        assert!(matches!(loader.load("first"), Err(ThemeError::InheritanceCycle { .. })));
     }
 }

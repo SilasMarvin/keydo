@@ -1,35 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Run cargo clippy quietly for workspace, example_config, starter_config, and all plugins"
+#MISE description="Lint the workspace and starter editor"
 
 set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 
-REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-cd "${REPO_ROOT}"
-
-run_clippy() {
-  if [[ -n "${1:-}" ]]; then
-    cargo clippy -q --manifest-path "$1" "${@:2}"
-  else
-    cargo clippy -q "${@:2}"
-  fi
-}
-
-echo "==> cargo clippy (workspace)" >&2
-run_clippy "" --all --all-targets
-
-echo "==> cargo clippy (example_config)" >&2
-run_clippy "example_config/Cargo.toml" --all-targets
-
-echo "==> cargo clippy (starter_config)" >&2
-(cd starter_config && cargo clippy -q --all-targets)
-
-PLUGIN_DIR="plugins"
-if [[ -d "${PLUGIN_DIR}" ]]; then
-  find "${PLUGIN_DIR}" -maxdepth 2 -name Cargo.toml -print0 | while IFS= read -r -d '' manifest; do
-    crate_dir=$(dirname "${manifest}")
-    echo "==> cargo clippy (${crate_dir})" >&2
-    run_clippy "${manifest}" --all-targets
-  done
-fi
-
-echo "==> all clippy checks passed" >&2
+cargo clippy --locked --workspace --all-targets --all-features
+bash mise/starter clippy --all-targets

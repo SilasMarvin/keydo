@@ -1,32 +1,35 @@
 [package]
 name = "keydo_lsp"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Language Server Protocol support for Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-clap = { version = "4.5.53", features = ["derive"] }
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_core_actions = { path = "../keydo_core_actions" }
-keydo_loader = { path = "../../crates/keydo_loader" }
-keydo_picker = { path = "../keydo_picker" }
-keydo_snippet = { path = "../keydo_snippet" }
-keydo_stdx = { path = "../../crates/keydo_stdx" }
+anyhow.workspace = true
+clap.workspace = true
+keydo_core.workspace = true
+keydo_core_actions.workspace = true
+keydo_loader.workspace = true
+keydo_picker.workspace = true
+keydo_snippet.workspace = true
+keydo_stdx.workspace = true
 
 gen-lsp-types = "=0.11.0"
-globset = "0.4.16"
-nucleo = "0.5.0"
-ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
-snafu = "0.8.9"
-unicode-segmentation = "1.12.0"
-tokio = { version = "1.48", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
-toml = "0.9.8"
-tracing = "0.1"
+globset.workspace = true
+nucleo.workspace = true
+ropey.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+snafu.workspace = true
+unicode-segmentation.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
-keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
-tempfile = "3"
-tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "io-util", "time", "test-util"] }
+keydo_core = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "time", "test-util"] }

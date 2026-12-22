@@ -1,17 +1,19 @@
 [package]
 name = "keydo_live_grep"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Interactive project text search for Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_core_actions = { path = "../keydo_core_actions" }
-keydo_picker = { path = "../keydo_picker" }
-anyhow = "1"
+keydo_core.workspace = true
+keydo_core_actions.workspace = true
+keydo_picker.workspace = true
+anyhow.workspace = true
 grep = "0.4"
 grep-searcher = "0.1"
-ignore = "0.4"
-parking_lot = "0.12.5"
-tracing = "0.1"
-url = "2"
+ignore.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true

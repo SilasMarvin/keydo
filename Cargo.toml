@@ -1,27 +1,55 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
-exclude = ["example_config", "starter_config", "plugins/keydo_clipboard", "plugins/keydo_command_palette", "plugins/keydo_file_search", "plugins/keydo_core_actions", "plugins/keydo_file_explorer", "plugins/keydo_git", "plugins/keydo_live_grep", "plugins/keydo_picker", "plugins/keydo_simple_movement", "plugins/keydo_helix_movement", "plugins/keydo_status_line", "plugins/keydo_notification_toast", "plugins/keydo_line_numbers", "plugins/keydo_buffer_search", "plugins/keydo_buffer_list", "plugins/keydo_splash", "plugins/keydo_lsp", "plugins/keydo_snippet", "plugins/keydo_jump_list", "plugins/keydo_theme_picker", "plugins/keydo_flash", "plugins/keydo_multiplexer", "plugins/keydo_unicode_input", "plugins/keydo_lean"]
+members = ["crates/*", "plugins/*", "example_config"]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MPL-2.0"
+repository = "https://github.com/SilasMarvin/keydo"
 
 [workspace.dependencies]
+keydo = { path = "crates/keydo", version = "0.0.1" }
+keydo_buffer_list = { path = "plugins/keydo_buffer_list", version = "0.0.1" }
+keydo_buffer_search = { path = "plugins/keydo_buffer_search", version = "0.0.1" }
+keydo_clipboard = { path = "plugins/keydo_clipboard", version = "0.0.1" }
+keydo_command_palette = { path = "plugins/keydo_command_palette", version = "0.0.1" }
+keydo_core = { path = "crates/keydo_core", version = "0.0.1" }
+keydo_core_actions = { path = "plugins/keydo_core_actions", version = "0.0.1" }
+keydo_file_search = { path = "plugins/keydo_file_search", version = "0.0.1" }
+keydo_flash = { path = "plugins/keydo_flash", version = "0.0.1" }
+keydo_git = { path = "plugins/keydo_git", version = "0.0.1" }
+keydo_helix_movement = { path = "plugins/keydo_helix_movement", version = "0.0.1" }
+keydo_jump_list = { path = "plugins/keydo_jump_list", version = "0.0.1" }
+keydo_lean = { path = "plugins/keydo_lean", version = "0.0.1" }
+keydo_line_numbers = { path = "plugins/keydo_line_numbers", version = "0.0.1" }
+keydo_live_grep = { path = "plugins/keydo_live_grep", version = "0.0.1" }
+keydo_loader = { path = "crates/keydo_loader", version = "0.0.1" }
+keydo_lsp = { path = "plugins/keydo_lsp", version = "0.0.1" }
+keydo_multiplexer = { path = "plugins/keydo_multiplexer", version = "0.0.1" }
+keydo_notification_toast = { path = "plugins/keydo_notification_toast", version = "0.0.1" }
+keydo_picker = { path = "plugins/keydo_picker", version = "0.0.1" }
+keydo_server_common = { path = "crates/keydo_server_common", version = "0.0.1" }
+keydo_snippet = { path = "plugins/keydo_snippet", version = "0.0.1" }
+keydo_splash = { path = "plugins/keydo_splash", version = "0.0.1" }
+keydo_status_line = { path = "plugins/keydo_status_line", version = "0.0.1" }
+keydo_stdx = { path = "crates/keydo_stdx", version = "0.0.1" }
+keydo_theme_picker = { path = "plugins/keydo_theme_picker", version = "0.0.1" }
+keydo_unicode_input = { path = "plugins/keydo_unicode_input", version = "0.0.1" }
 
-inventory = "0.3.15"
+# 0.3.26 and 0.3.27 emit an unknown QNX cfg in every plugin registration on Rust 1.95.
+inventory = "=0.3.25"
 libc = "0.2.186"
 snafu = "0.8.9"
-url = "2.5.7"
+url = "2.5.9"
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 smartstring = "1.0.1"
 smallvec = "1.15.1"
 unicode-segmentation = "1.12.0"
 unicode-width = "0.2.0"
 ahash = "0.8.12"
-tokio = "1.48.0"
+tokio = "1.53.3"
 parking_lot = "0.12.5"
 tracing = "0.1.43"
 crossterm = "0.29.0"
@@ -31,17 +59,16 @@ tokio-util = { version = "0.7.17", features = ["codec"] }
 tokio-serde = { version = "0.9.0", features = ["messagepack"] }
 futures = "0.3.31"
 serde = "1.0.228"
-serde_json = "1.0.145"
-rand = "0.9.2"
+serde_json = "1.0.157"
+rand = "0.9.3"
 ratatui = "0.30.2"
 # Pinned: 0.3.1 made `Block` neither Send nor Sync, which `Renderable` widgets must be.
 ratatui-widgets = "=0.3.2"
 pulldown-cmark = { version = "0.13.3", default-features = false }
 tracing-subscriber = "0.3.22"
-async-trait = "0.1.89"
-anyhow = "1.0.100"
+anyhow = "1.0.103"
 directories = "5.0.1"
-toml = { version = "0.9.8" }
+toml = "0.9.8"
 regex = "1.12.2"
 regex-cursor = "0.1.5"
 nonempty = "0.11.0"
@@ -49,3 +76,8 @@ blake3 = "1.8.2"
 dunce = "1.0.5"
 encoding_rs = "0.8.35"
 chardetng = "0.1.17"
+globset = "0.4.16"
+ignore = "0.4.23"
+nucleo = "0.5.0"
+tempfile = "3.27"
+tree-house = { version = "0.3.0", default-features = false }

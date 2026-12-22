@@ -1,84 +1,18 @@
+pub mod assets;
 pub mod config;
 pub mod grammar;
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use keydo_stdx::env::current_working_dir;
 use keydo_stdx::path;
-use snafu::Snafu;
 
-pub const VERSION_AND_GIT_HASH: &str = match option_env!("KEYDO_VERSION_AND_GIT_HASH") {
-    Some(value) => value,
-    None => "dev",
-};
+static RUNTIME_DIRS: LazyLock<Vec<PathBuf>> = LazyLock::new(prioritize_runtime_dirs);
 
-/// Absolute path to the `runtime/` directory in the keydo source tree this binary
-/// was built from, baked in at build time (see `build.rs`). `None` when the build
-/// could not locate it (e.g. a vendored source tree without `runtime/`).
-pub const SOURCE_RUNTIME_DIR: Option<&str> = option_env!("KEYDO_SOURCE_RUNTIME");
-
-#[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
-pub enum KeydoLoaderError {
-    #[snafu(transparent)]
-    Config { source: config::ConfigError },
-
-    #[snafu(transparent)]
-    GrammarRuntime { source: grammar::runtime::GrammarRuntimeError },
-
-    #[cfg(feature = "grammar-tools")]
-    #[snafu(transparent)]
-    GrammarTools { source: grammar::tools::GrammarToolsError },
-}
-
-static RUNTIME_DIRS: once_cell::sync::Lazy<Vec<PathBuf>> =
-    once_cell::sync::Lazy::new(prioritize_runtime_dirs);
-
-static CONFIG_FILE: once_cell::sync::OnceCell<PathBuf> = once_cell::sync::OnceCell::new();
-
-static LOG_FILE: once_cell::sync::OnceCell<PathBuf> = once_cell::sync::OnceCell::new();
-
-pub fn initialize_config_file(specified_file: Option<PathBuf>) {
-    let config_file = specified_file.unwrap_or_else(default_config_file);
-    ensure_parent_dir(&config_file);
-    CONFIG_FILE.set(config_file).ok();
-}
-
-pub fn initialize_log_file(specified_file: Option<PathBuf>) {
-    let log_file = specified_file.unwrap_or_else(default_log_file);
-    ensure_parent_dir(&log_file);
-    LOG_FILE.set(log_file).ok();
-}
-
-/// A list of runtime directories from highest to lowest priority
-///
-/// The priority is:
-///
-/// 1. sibling directory to `CARGO_MANIFEST_DIR` (if environment variable is set)
-/// 2. subdirectory of user config directory (always included)
-/// 3. `KEYDO_RUNTIME` (if environment variable is set)
-/// 4. `KEYDO_DEFAULT_RUNTIME` (if environment variable is set *at build time*)
-/// 5. subdirectory of path to keydo executable (always included)
-///
-/// Postcondition: returns at least two paths (they might not exist).
 fn prioritize_runtime_dirs() -> Vec<PathBuf> {
-    const RT_DIR: &str = "runtime";
-    // Adding higher priority first
-    let mut rt_dirs = Vec::new();
-    if let Ok(dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        // this is the directory of the crate being run by cargo, we need the workspace path so we
-        // take the parent
-        let path = PathBuf::from(dir).parent().unwrap().join(RT_DIR);
-        log::debug!("runtime dir: {}", path.to_string_lossy());
-        rt_dirs.push(path);
-    }
-
-    let cache_rt_dir = config::cache_runtime_dir();
-    rt_dirs.push(cache_rt_dir);
-
-    let conf_rt_dir = config::user_runtime_dir();
-    rt_dirs.push(conf_rt_dir);
+    let mut rt_dirs = vec![config::cache_runtime_dir(), config::user_runtime_dir()];
 
     if let Ok(dir) = std::env::var("KEYDO_RUNTIME") {
         let dir = path::expand_tilde(Path::new(&dir));
@@ -95,71 +29,26 @@ fn prioritize_runtime_dirs() -> Vec<PathBuf> {
 
     // fallback to location of the executable being run
     // canonicalize the path in case the executable is symlinked
-    let exe_rt_dir = std::env::current_exe()
+    if let Some(exe_rt_dir) = std::env::current_exe()
         .ok()
         .and_then(|path| dunce::canonicalize(path).ok())
-        .and_then(|path| path.parent().map(|path| path.to_path_buf().join(RT_DIR)))
-        .unwrap();
-    rt_dirs.push(exe_rt_dir);
+        .and_then(|path| path.parent().map(|path| path.to_path_buf().join("runtime")))
+    {
+        rt_dirs.push(exe_rt_dir);
+    }
     rt_dirs
 }
 
-/// Runtime directories ordered from highest to lowest priority
-///
-/// All directories should be checked when looking for files.
-///
-/// Postcondition: returns at least one path (it might not exist).
+/// Filesystem search order for grammar libraries and overrides of bundled text.
 pub fn runtime_dirs() -> &'static [PathBuf] {
     &RUNTIME_DIRS
 }
 
-/// Find file with path relative to runtime directory
-///
-/// `rel_path` should be the relative path from within the `runtime/` directory.
-/// The valid runtime directories are searched in priority order and the first
-/// file found to exist is returned, otherwise None.
 fn find_runtime_file(rel_path: &Path) -> Option<PathBuf> {
     RUNTIME_DIRS.iter().find_map(|rt_dir| {
         let path = rt_dir.join(rel_path);
         if path.exists() { Some(path) } else { None }
     })
-}
-
-/// Resolve a runtime-relative path to the first existing file across the
-/// runtime directories, or `None` if it exists in none of them.
-///
-/// Unlike [`runtime_file`], this never invents a fallback path, so it is the
-/// honest way to ask "is this runtime asset actually reachable?" (e.g. health
-/// checks).
-pub fn find_existing_runtime_file(rel_path: impl AsRef<Path>) -> Option<PathBuf> {
-    find_runtime_file(rel_path.as_ref())
-}
-
-/// Find file with path relative to runtime directory
-///
-/// `rel_path` should be the relative path from within the `runtime/` directory.
-/// The valid runtime directories are searched in priority order and the first
-/// file found to exist is returned, otherwise the path to the final attempt
-/// that failed.
-pub fn runtime_file(rel_path: impl AsRef<Path>) -> PathBuf {
-    find_runtime_file(rel_path.as_ref())
-        .unwrap_or_else(|| RUNTIME_DIRS.last().map(|dir| dir.join(rel_path)).unwrap_or_default())
-}
-
-pub fn config_file() -> PathBuf {
-    CONFIG_FILE.get().map(|path| path.to_path_buf()).unwrap()
-}
-
-pub fn log_file() -> PathBuf {
-    LOG_FILE.get().map(|path| path.to_path_buf()).unwrap()
-}
-
-pub fn workspace_config_file() -> PathBuf {
-    find_workspace().0.join(".keydo").join("config.toml")
-}
-
-pub fn lang_config_file() -> PathBuf {
-    config::config_dir().join("languages.toml")
 }
 
 /// Merges `right` over `left`.
@@ -218,19 +107,13 @@ pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usi
     }
 }
 
-/// Finds the current workspace folder.
-/// Used as a ceiling dir for LSP root resolution, the filepicker and potentially as a future
-/// filewatching root
-///
-/// This function starts searching the FS upward from the CWD
-/// and returns the first directory that contains either `.git`, `.svn`, `.jj` or `.keydo`.
-/// If no workspace was found returns (CWD, true).
-/// Otherwise (workspace, false) is returned
+/// Searches for a workspace from the current directory.
 pub fn find_workspace() -> (PathBuf, bool) {
     let current_dir = current_working_dir();
     find_workspace_in(current_dir)
 }
 
+/// Returns the nearest workspace root and whether the search fell back to `dir`.
 pub fn find_workspace_in(dir: impl AsRef<Path>) -> (PathBuf, bool) {
     let dir = dir.as_ref();
     for ancestor in dir.ancestors() {
@@ -248,22 +131,6 @@ pub fn find_workspace_in(dir: impl AsRef<Path>) -> (PathBuf, bool) {
 
 fn canonicalize_workspace_root(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn default_config_file() -> PathBuf {
-    config::config_dir().join("config.toml")
-}
-
-fn default_log_file() -> PathBuf {
-    config::default_log_path()
-}
-
-fn ensure_parent_dir(path: &Path) {
-    if let Some(parent) = path.parent()
-        && !parent.exists()
-    {
-        std::fs::create_dir_all(parent).ok();
-    }
 }
 
 #[cfg(test)]

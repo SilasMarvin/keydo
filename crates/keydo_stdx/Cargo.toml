@@ -1,17 +1,17 @@
 [package]
 name = "keydo_stdx"
+description = "Shared text and system utilities for Keydo"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
-snafu.workspace = true
 ropey.workspace = true
-tokio = { workspace = true, features = ["fs"] }
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 ratatui.workspace = true
 directories.workspace = true
 
-regex-cursor = "0.1.5"
+regex-cursor.workspace = true
