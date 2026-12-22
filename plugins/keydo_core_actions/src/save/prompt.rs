@@ -94,6 +94,7 @@ pub(super) fn open(
 
 impl Prompt {
     fn submit(&mut self, ctx: &mut CtxMut<'_, Global>) -> anyhow::Result<bool> {
+        let overwrite = self.overwrite.take();
         let buffer = ctx.buffers().get(self.buffer).context("The buffer was closed")?;
         ensure!(
             buffer.read().source_generation() == self.source_generation,
@@ -109,7 +110,7 @@ impl Prompt {
             save::save_buffer_sync(&buffer, ctx.dispatch())?;
             return Ok(true);
         }
-        let target = match self.overwrite.take() {
+        let target = match overwrite {
             Some(confirmed) => confirmed,
             None => {
                 let target = SaveTarget::prepare(ctx.buffers(), self.buffer, path)?;

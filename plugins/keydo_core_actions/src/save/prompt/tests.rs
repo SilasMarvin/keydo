@@ -175,6 +175,40 @@ fn save_as_uses_the_destination_editorconfig_for_this_write_and_later_edits() {
 }
 
 #[test]
+fn a_copy_of_configured_utf16_reopens_without_the_original_editorconfig() {
+    for (encoding, bom) in [("utf-16le", [0xff, 0xfe]), ("utf-16be", [0xfe, 0xff])] {
+        let mut f = Fixture::new(None);
+        fs::write(
+            f.root.join(".editorconfig"),
+            format!("root = true\n[*.wide]\ncharset = {encoding}\n"),
+        )
+        .unwrap();
+        f.stage.type_text("hello");
+        f.save_as(Some("first.wide")).unwrap();
+        f.save_as(Some("copy.txt")).unwrap();
+        let copy = f.root.join("copy.txt");
+        assert!(fs::read(&copy).unwrap().starts_with(&bom));
+        let reopened = Buffer::builder().from_file(copy.clone()).build().unwrap();
+        assert_eq!(reopened.rope().to_string(), "hello");
+        f.stage.type_text("!");
+        f.save_as(Some("copy.txt")).unwrap();
+        let reopened = Buffer::builder().from_file(copy).build().unwrap();
+        assert_eq!(reopened.rope().to_string(), "hello!");
+    }
+}
+
+#[test]
+fn saving_in_a_parent_directory_skips_the_source_editorconfig() {
+    let mut f = Fixture::new(Some("src/first.txt"));
+    fs::write(f.root.join("src/.editorconfig"), "root = true\n[*.txt]\ncharset = utf-16le\n")
+        .unwrap();
+    f.save_as(Some("../copy.txt")).unwrap();
+    let copy = f.root.join("copy.txt");
+    assert_eq!(fs::read(&copy).unwrap(), b"original");
+    f.saved_as(Some(f.root.join("src/first.txt")), copy);
+}
+
+#[test]
 fn an_unrepresentable_destination_leaves_the_original_encoding_and_path_intact() {
     let mut f = Fixture::new(Some("original"));
     fs::write(f.root.join(".editorconfig"), "root = true\n[*.txt]\ncharset = latin1\n").unwrap();
@@ -261,6 +295,21 @@ fn a_supplied_destination_also_requires_confirmation_and_typing_revokes_it() {
     f.confirm();
     f.saved_as(Some(f.root.join("taken2")), path.clone());
     assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+}
+
+#[test]
+fn a_move_away_and_back_revokes_an_overwrite_prompt() {
+    let mut f = Fixture::new(Some("original"));
+    let other = f.root.join("other");
+    fs::write(&other, "keep").unwrap();
+    f.save_as(Some("other")).unwrap();
+    let id = f.stage.buffer().id();
+    let store = f.stage.env().buffers();
+    store.retarget(&[(id, f.root.join("away"))]);
+    store.retarget(&[(id, f.root.join("original"))]);
+    f.confirm();
+    f.assert_error("changed paths");
+    assert_eq!(fs::read_to_string(other).unwrap(), "keep");
 }
 
 #[test]

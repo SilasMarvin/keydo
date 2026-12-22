@@ -52,7 +52,7 @@ all clients in a workspace to use the new binary there.
 Run `kdc path/to/file` to open a file or create it on first save. With no path,
 the starter shows its shortcuts. Press `n` for a scratch buffer or `q` to quit.
 The status line shows the mode, file name and current Git branch when available.
-A `[+]` marks unsaved changes.
+A `[+]` marks unsaved changes. Use a Nerd Font for the status line icons.
 
 | Mode | Keys | Action |
 | --- | --- | --- |

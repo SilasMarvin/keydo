@@ -65,6 +65,13 @@ the editor loop, including when saving to the current path. A slow write blocks
 input in every connected window. On failure the buffer keeps its original path.
 The prompt shows the error and stays open so the user can retry.
 
+Save As uses the destination's `.editorconfig` charset when specified. A byte
+order mark takes precedence, as it does when opening a file. When saving UTF-16
+without a charset declaration, Keydo adds a byte order mark so the copy can be
+reopened. If the text cannot be encoded, the destination and the buffer's
+settings stay unchanged. After a successful write, indentation and new line
+breaks follow the new path's settings. Existing line breaks stay intact.
+
 [`SaveTarget`](../crates/keydo_core/src/tui/widget/document/save/target.rs)
 refuses a different destination held by an open buffer or shared by multiple
 hard links. Overwrite confirmation applies only to the file inspected when the

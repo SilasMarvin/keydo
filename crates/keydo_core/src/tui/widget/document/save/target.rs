@@ -1,8 +1,11 @@
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
+use encoding_rs::UTF_16BE;
+use encoding_rs::UTF_16LE;
 use snafu::OptionExt;
 use snafu::ResultExt;
 
@@ -71,7 +74,7 @@ impl SaveTarget {
     /// Save synchronously after any [required confirmation](Self::needs_confirmation).
     /// Changes the buffer's path and dispatches [`BufferSaved`] only after the write succeeds.
     pub fn save(self, ctx: &mut CtxMut<'_, Global>) -> Result<(), SaveBufferError> {
-        let Self { handle, source_generation, path, resolved, original } = self;
+        let Self { handle, source_generation, path: requested, resolved, original } = self;
         // Another pane may have opened the destination while the prompt was waiting.
         check_available(ctx.buffers(), &resolved)?;
         let buffer = ctx.buffers().get_from_handle(&handle);
@@ -85,6 +88,7 @@ impl SaveTarget {
             (guard.source.path().map(Path::to_owned), Snapshot::take(&mut guard))
         };
         super::write_queued(&buffer);
+        let path = file_path(&requested)?;
         let config = EditorConfigProperties::find(&path);
         // Match the decoder's precedence when the new file is opened again.
         let encoding = if snapshot.has_bom {
@@ -92,15 +96,18 @@ impl SaveTarget {
         } else {
             config.encoding.unwrap_or(snapshot.encoding)
         };
-        let file =
-            super::stage(&resolved, original.as_ref(), &snapshot.text, encoding, snapshot.has_bom)?;
-        if resolve(&path)? != resolved {
+        // Without a declared charset, UTF-16 needs a BOM to be recognized on reopen.
+        let has_bom = snapshot.has_bom
+            || (config.encoding.is_none() && (encoding == UTF_16LE || encoding == UTF_16BE));
+        let file = super::stage(&resolved, original.as_ref(), &snapshot.text, encoding, has_bom)?;
+        if resolve(&requested)? != resolved {
             return ModifiedExternallySnafu { path }.fail();
         }
         let stamp = super::publish(&resolved, original, file)?;
         let mut guard = buffer.write();
         guard.adopt_file(path.clone(), ctx.runtime().languages(), &config);
         guard.encoding = encoding;
+        guard.has_bom = has_bom;
         snapshot.mark_saved(&mut guard, stamp);
         let saved = SavedFile::of(&guard).context(SourceChangedSnafu)?;
         drop(guard);
@@ -109,6 +116,17 @@ impl SaveTarget {
         ctx.dispatch().dispatch_event::<BufferSaved>(saved);
         Ok(())
     }
+}
+
+// An ancestor walk over `src/../file` would read src's .editorconfig. Resolve the directory
+// through the filesystem, preserving the final name even when it is a symlink.
+fn file_path(path: &Path) -> Result<PathBuf, SaveBufferError> {
+    if !path.components().any(|part| part == Component::ParentDir) {
+        return Ok(path.to_owned());
+    }
+    let parent = path.parent().context(IrregularFileSnafu { path })?;
+    let name = path.file_name().context(IrregularFileSnafu { path })?;
+    Ok(parent.canonicalize().context(WriteFileSnafu { path })?.join(name))
 }
 
 fn resolve(path: &Path) -> Result<PathBuf, SaveBufferError> {

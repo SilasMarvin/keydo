@@ -371,6 +371,7 @@ impl LspPlugin {
         buffer_id: &BufferId,
         ctx: &mut CtxMut<'_, Global>,
     ) -> anyhow::Result<()> {
+        self.not_installed.remove(buffer_id);
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -1955,6 +1956,16 @@ mod sync_tests {
 
         serving.deliver::<BufferClosed>(buffer_id);
         assert!(serving.plugged.plugin().not_installed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saving_as_plain_text_clears_missing_servers_for_the_previous_language() {
+        let mut serving = serving_with(&["absent"]);
+        let id = serving.buffer_id();
+        serving.deliver::<BufferOpened>(id);
+        assert!(serving.plugged.plugin().not_installed.contains_key(&id));
+        serving.save_as("notes.txt");
+        assert!(!serving.plugged.plugin().not_installed.contains_key(&id));
     }
 
     #[tokio::test]
