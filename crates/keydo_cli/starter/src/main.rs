@@ -64,7 +64,9 @@ fn build_editor() -> Result<Keydo, Error> {
             show_on_virtual: false,
             show_on_wrapped: false,
         }))?
-        .add_plugin(StatusLinePlugin::default().center(keydo_git::branch()))?
+        .add_plugin(
+            StatusLinePlugin::default().center(" ").center(keydo_git::branch()).center(" "),
+        )?
         .set_splash_factory(build_splash_factory);
 
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
