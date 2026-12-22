@@ -2,8 +2,6 @@ use std::any::TypeId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
@@ -25,11 +23,11 @@ use keydo_core::watch::FileWatcher;
 use keydo_loader::config;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
+use keydo_server_common::remove_socket;
 use tarpc::serde_transport;
 use tarpc::server::Channel;
-use tarpc::tokio_util;
 use tokio::net::UnixListener;
-use tokio::sync::Notify;
+use tokio::task::JoinSet;
 use tokio_serde::formats::MessagePack;
 
 pub mod builder;
@@ -47,6 +45,7 @@ use tracing_subscriber::filter::Directive;
 
 use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerHandle;
+use crate::server::runner::ServerMsg;
 use crate::server::runner::ServerRunner;
 
 /// Each requirement as a sentence, for the error that lists them.
@@ -84,6 +83,12 @@ pub enum Error {
         location: snafu::Location,
         source: std::io::Error,
     },
+
+    #[snafu(display("Server socket error at {}", path.display()))]
+    ServerSocket { path: PathBuf, source: std::io::Error },
+
+    #[snafu(display("The server runner stopped unexpectedly"))]
+    RunnerTask { source: tokio::task::JoinError },
 
     #[snafu(display("Could not start watching files"))]
     StartingWatcher {
@@ -222,28 +227,6 @@ struct Args {
     server: u64,
 }
 
-struct ConnectionGuardState {
-    count: AtomicUsize,
-    shutdown_notify: Notify,
-}
-
-struct ConnectionGuard {
-    state: Arc<ConnectionGuardState>,
-}
-
-impl Drop for ConnectionGuard {
-    fn drop(&mut self) {
-        // Decrement the counter
-        let previous_count = self.state.count.fetch_sub(1, Ordering::SeqCst);
-
-        // If the count was 1, it is now 0. It's time to shut down.
-        if previous_count == 1 {
-            tracing::debug!("Last client disconnected. Shutting down.");
-            self.state.shutdown_notify.notify_waiters();
-        }
-    }
-}
-
 pub struct Keydo {
     plugins: PluginRegistry,
     config: Arc<GlobalConfig>,
@@ -292,62 +275,54 @@ impl Keydo {
             self.splash_factory,
         )
         .context(StartingRunnerSnafu)?;
-        tokio::spawn(runner.run(runner_rx));
-
-        let connection_guard_state = Arc::new(ConnectionGuardState {
-            shutdown_notify: Notify::new(),
-            count: AtomicUsize::new(0),
-        });
-
         let socket_path = get_socket_path(args.server);
-        let listener = UnixListener::bind(&socket_path).unwrap();
-
-        loop {
+        let listener =
+            UnixListener::bind(&socket_path).context(ServerSocketSnafu { path: &socket_path })?;
+        let bound = std::fs::symlink_metadata(&socket_path)
+            .context(ServerSocketSnafu { path: &socket_path })?;
+        let runner = tokio::spawn(runner.run(runner_rx));
+        let mut connections = JoinSet::new();
+        let result = loop {
             tokio::select! {
-                accept_result = listener.accept() => {
-                    let (stream, _address) = accept_result.unwrap();
-
-                    // Increment here, decrement is handled automatically by the drop
-                    // implementation of ConnectionGuard
-                    connection_guard_state.count.fetch_add(1, Ordering::SeqCst);
-                    let state_clone = connection_guard_state.clone();
-
-
-                    let window_id = Arc::new(OnceLock::new());
-                    let local_keydo_server = KeydoServerHandle::new(runner_tx.clone(), Arc::clone(&window_id));
-                    let local_runner_tx = runner_tx.clone();
-
-                    tokio::spawn(async move {
-                        let _guard = ConnectionGuard { state: state_clone };
-
-                        let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
-                        let server_transport = serde_transport::new(
-                            codec_builder.new_framed(stream),
+                accepted = listener.accept() => {
+                    let (stream, _) = match accepted {
+                        Ok(connection) => connection,
+                        Err(err) => break Err(err),
+                    };
+                    let tx = runner_tx.clone();
+                    connections.spawn(async move {
+                        let window_id = Arc::new(OnceLock::new());
+                        let handle = KeydoServerHandle::new(tx.clone(), Arc::clone(&window_id));
+                        let codec = tokio_util::codec::LengthDelimitedCodec::builder();
+                        let transport = serde_transport::new(
+                            codec.new_framed(stream),
                             MessagePack::default(),
                         );
-
-                        let server = tarpc::server::BaseChannel::with_defaults(server_transport);
-
-                        server
-                            .execute(local_keydo_server.serve())
-                            .for_each(|response| async move {
-                                tokio::spawn(response);
-                            })
+                        tarpc::server::BaseChannel::with_defaults(transport)
+                            .execute(handle.serve())
+                            .for_each_concurrent(None, std::convert::identity)
                             .await;
-
-
-                        if let Some(window_id) = window_id.get() {
-                            let _ = local_runner_tx.send(server::runner::ServerMsg::CloseWindow { window_id: *window_id });
+                        if let Some(&window_id) = window_id.get() {
+                            let _ = tx.send(ServerMsg::CloseWindow { window_id });
                         }
                     });
                 }
-
-                _ = connection_guard_state.shutdown_notify.notified() => {
-                    break;
+                finished = connections.join_next(), if !connections.is_empty() => {
+                    if let Some(Err(err)) = finished {
+                        tracing::error!("Client task failed: {err}");
+                    }
+                    if connections.is_empty() {
+                        break Ok(());
+                    }
                 }
             }
+        };
+        if let Err(err) = remove_socket(&socket_path, &bound) {
+            tracing::warn!("Could not clean up {}: {err}", socket_path.display());
         }
-
-        Ok(())
+        drop(listener);
+        let _ = runner_tx.send(ServerMsg::Shutdown);
+        runner.await.context(RunnerTaskSnafu)?;
+        result.context(ServerSocketSnafu { path: socket_path })
     }
 }

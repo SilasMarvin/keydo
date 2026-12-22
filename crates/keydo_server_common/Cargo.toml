@@ -15,3 +15,6 @@ anyhow = { workspace = true }
 ratatui = { workspace = true, features = ["serde"] }
 crossterm = { workspace = true, features = ["serde"] }
 libc = "0.2.177"
+
+[dev-dependencies]
+tempfile = "3"

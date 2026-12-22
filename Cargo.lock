@@ -1543,6 +1543,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-serde",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -1562,7 +1563,6 @@ dependencies = [
  "keydo_loader",
  "keydo_server_common",
  "libc",
- "rand 0.9.2",
  "ratatui",
  "snafu",
  "tarpc",
@@ -1693,6 +1693,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tarpc",
+ "tempfile",
 ]
 
 [[package]]
@@ -3788,6 +3789,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "slab",
  "tokio",
