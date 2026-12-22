@@ -40,16 +40,14 @@ fn grammar_and_health_jobs_go_to_the_installed_editor() {
 #[test]
 fn a_job_the_editor_fails_fails_kdc() {
     let bin = tempfile::tempdir().unwrap();
-    for (code, reason) in [(1, "--health failed with"), (2, "does not know --health")] {
-        install_editor(bin.path(), &format!("echo broken >&2; exit {code}"));
+    install_editor(bin.path(), "echo broken >&2; exit 1");
 
-        let output = kdc(bin.path(), &["--health"]);
+    let output = kdc(bin.path(), &["--health"]);
 
-        assert!(!output.status.success());
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.starts_with("broken\n"), "{stderr}");
-        assert!(stderr.contains(reason), "{stderr}");
-    }
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("broken\n"), "{stderr}");
+    assert!(stderr.contains("--health failed with"), "{stderr}");
 }
 
 #[test]

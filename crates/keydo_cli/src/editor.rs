@@ -12,9 +12,6 @@ use snafu::ensure;
 /// The editor `kdc --install` puts on `PATH`.
 pub const EDITOR: &str = "keydo_user_instance";
 
-/// What an editor exits with when it does not take the arguments it was given.
-const USAGE_ERROR: i32 = 2;
-
 #[derive(Debug, Snafu)]
 pub enum EditorError {
     #[snafu(display(
@@ -28,12 +25,6 @@ pub enum EditorError {
 
     #[snafu(display("{EDITOR} {job} failed with {status}"))]
     Failed { job: &'static str, status: ExitStatus },
-
-    #[snafu(display(
-        "Your editor does not know {job}. Update its Keydo dependencies and reinstall it with \
-         `kdc --install --config <PATH>`"
-    ))]
-    TooOld { job: &'static str },
 }
 
 pub fn fetch_grammars() -> Result<(), EditorError> {
@@ -53,7 +44,6 @@ fn run(editor: &OsStr, job: &'static str) -> Result<(), EditorError> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return NotInstalledSnafu.fail(),
         status => status.context(SpawnSnafu)?,
     };
-    ensure!(status.code() != Some(USAGE_ERROR), TooOldSnafu { job });
     ensure!(status.success(), FailedSnafu { job, status });
     Ok(())
 }
