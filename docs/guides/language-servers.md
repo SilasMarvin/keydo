@@ -5,14 +5,14 @@ search. Which server runs for which language is read from `languages.toml`.
 
 ## Where the configuration lives
 
-The editor ships a built-in `languages.toml` and merges your own over it. Yours goes in the
-editor's config directory, next to your other configuration:
+The LSP plugin reads the [bundled languages](../../crates/keydo_loader/runtime/languages.toml)
+and merges overrides from your platform’s configuration directory.
 
-- macOS: `~/Library/Application Support/com.keydo.keydo/languages.toml`
-- Linux: `~/.config/keydo/languages.toml`
+- On macOS, use `~/Library/Application Support/com.keydo.keydo/languages.toml`.
+- On Linux, use `$XDG_CONFIG_HOME/keydo/languages.toml`, normally `~/.config/keydo/languages.toml`.
 
-That is `keydo_loader::config::config_dir()`, the same directory `kdc --install --config` writes
-to.
+`--config` selects the Rust project to create or install. It does not move this file.
+Restart the workspace server to pick up changes.
 
 ## Attaching a server to a language
 
@@ -32,9 +32,9 @@ roots = ["pyproject.toml", "setup.py", ".git"]
 - **`command`** is the binary, found on your `PATH`. It has to be installed separately; the editor
   never downloads one.
 - **`args`** are passed as given. Most servers need a flag to speak over stdin and stdout.
-- **`roots`** are the files that mark a project. The editor searches upward from the file being
-  opened and starts the server in the first directory holding one of them, falling back to the
-  workspace root.
+- **`roots`** lists project markers in priority order. For each marker Keydo searches
+  upward from the file’s directory. For Rust, an ancestor’s `Cargo.lock` takes priority
+  over a nearer `Cargo.toml`. If no marker matches, Keydo uses the fallback root.
 - **`config`** is a table handed to the server at startup as its `initializationOptions`. What
   belongs in it is the server's own business; see its documentation.
 
@@ -45,16 +45,13 @@ check = { command = "clippy" }
 
 ## When more than one server is listed
 
-A language may list several, and each gets the file: two servers both publish diagnostics, and you
-see both sets. For everything else — goto definition, hover, references, rename, symbols, code
-actions — only one server answers: the first in the list that offers the feature. List the one you
-want answering first.
+Each configured server receives the document. Keydo combines diagnostics, definitions,
+references, symbols, code actions, completion candidates and inlay hints from servers
+that support each feature. For hover it asks every capable server and shows the first
+nonempty answer in configuration order.
 
-Rename and formatting are one-server operations by nature. The rest are not, and answering from one
-server is a current limitation rather than a design: a linter listed after a type checker still
-publishes its diagnostics, but its code actions — the quickfixes it was installed for — are never
-offered, and nothing reports it. Until that changes, a server whose code actions you want has to
-come first in the list.
+Order also matters for rename, formatting, signature help and semantic highlighting.
+Keydo chooses one capable server for each of those features. Put the preferred server first.
 
 ## Merging with the built-in configuration
 
@@ -82,7 +79,7 @@ One server colours a file: the first in the language's list that offers semantic
 tokens are asked for when typing pauses and move with the text in between; a word typed onto the
 end of a name keeps its colour until the server answers again.
 
-The standard token types are drawn for every server. A server's own types, and its modifiers, are
+Standard token types use shared rules. A server's own types, and its modifiers, are
 drawn as its `semantic-tokens` table says. The server is told the client reads every type and
 modifier a key names, even one set to `false`, and only those. Each key is a token type,
 optionally followed by modifiers (`*` for any type); each value is a scope, a `{ scope, merge }`
@@ -106,12 +103,15 @@ editor.
 
 A server that answers only for ranges of a document is asked for the whole document as one range.
 
-## When something is wrong
+## Troubleshooting
 
-- **The binary is not installed.** The editor says so once, per server, with the error the spawn
-  failed with.
-- **The server is still starting.** Asking for a definition before then says that, rather than
-  claiming the feature is unavailable. rust-analyzer on a large project can take a minute.
-- **The server never answers the handshake.** It is given 30 seconds, then dropped.
-- **The log** is `keydo.log` in the editor's state directory (`~/Library/Application Support/com.keydo.keydo`
-  on macOS, `~/.local/state/keydo` on Linux). Whatever a server writes to stderr goes there too.
+The LSP plugin sends notifications when a server fails to start or a request arrives
+before initialization finishes. The starter and the example display them through
+`NotificationToastPlugin`.
+Keydo gives the server 30 seconds to answer `initialize`. Indexing may continue
+after initialization.
+
+The default log is `~/Library/Application Support/com.keydo.keydo/keydo.log`
+on macOS and `$XDG_STATE_HOME/keydo/keydo.log` on Linux (normally
+`~/.local/state/keydo/keydo.log`). Set `KEYDO_LOG_PATH` before starting the
+workspace server to use a different file.

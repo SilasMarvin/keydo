@@ -72,7 +72,7 @@ now. A windowed handler sends an action or a window event to its own window with
 | `settle`, `handle_input`, widget action, key claim, widget listener, attachment action and settle | `&mut CtxMut<'_, Of<W>>` |
 | Plugin action, inline key binding, `Attachment::detached` | `&mut CtxMut<'_, InWindow>` |
 | Plugin event handler | `&mut CtxMut<'_, E::Scope>`: `Global` or `InWindow` |
-| Part draw (`Document::laid`, a picker preview), gutter, status-line segment, action params | `Ctx<'_, InWindow>` |
+| Part draw (`Document::laid`, a picker preview), status-line segment, action params | `Ctx<'_, InWindow>` |
 
 Effects come in three classes:
 
@@ -252,7 +252,7 @@ tree, and nothing above `Window::layout` changes. A new scope is one sealed impl
 
 **Entry points**
 - `Editor::render` lays its document out in its area and paints it:
-  `self.document.laid(area, current.mode(), ctx).paint(buf, cursor_style)`.
+  `self.document.laid(area, Some(mode), ctx.in_window()).paint(buf, Some(cursor_style))`.
   - `crates/keydo_core/src/tui/widget/editor/editor.rs`
 - `Document::laid` and `Laid::paint` are the editor's layout and paint.
   - `crates/keydo_core/src/tui/widget/document/mod.rs`
@@ -340,7 +340,8 @@ settled, after the action.
 ## 3) Formatted graphemes (document -> render stream)
 
 `DocumentFormatter` is the bridge between document text and on-screen positions.
-It yields a stream of `FormattedGrapheme`:
+It starts at the beginning of a document line. A long, soft-wrapped line may require
+walking many offscreen graphemes before the first visible row.
 
 `crates/keydo_core/src/tui/widget/document/formatter.rs`
 
@@ -438,18 +439,17 @@ host lays the text out with, and pushes into a `LayoutSink`:
 
 - `inline_text(char_idx, text, style)` — text drawn before a character, pushing the rest of the
   line along.
-- `virtual_lines(anchor_doc_line, lines)` — rows drawn after a document line.
+- `virtual_lines(anchor_doc_line, lines, priority)` — rows drawn after a document line.
 
 Important details:
-- **No theme, mode or viewport.** A layout changes only when stored state or the cursor does, so
-  the same layout serves render and every movement. A line that follows the cursor therefore moves
-  under its new line on the next frame, as in Helix.
+- Layout must give the same answer for the same document, format and configuration.
+  The host supplies the available width through `TextFormat`. It supplies no mode
+  or visible line range to the layout provider.
 - **Positions are buffer coordinates** (doc line / char index), never visual ones. Plugins never
   see `TextAnnotations` or `LineAnnotation`; outside `document/`, `TextAnnotations` cannot even be
   built, so nothing can lay text out without the providers.
-- **Providers only add, and they stack.** Blocks anchored at one line follow each other in the
-  order the providers ran, which is the order plugins registered. Inline text at one character is
-  ordered by where it was anchored, then by emission.
+- Blocks at one anchor stack by ascending priority, then by emission order.
+  Inline text at a shared character position follows emission order.
 - **Lowering is the host's half.** `ViewLayout::lower` drops what cannot be drawn (positions past
   the end), moves inline text back to a grapheme boundary, replaces line endings inside it with
   spaces, and merges blocks that share an anchor. The last line has no line ending, so its block is
@@ -497,7 +497,7 @@ a `DecorationSink`:
   The highest priority at a grapheme wins, then the one emitted last.
 
 Important details:
-- **Positions are buffer coordinates** (doc line), never visual ones.
+- Positions use document lines or character indices.
 - **Providers only add.** None reads another's output. Line highlights *patch* low→high, so a diff
   background composes under syntax foreground instead of erasing it.
 - **Decorations are collected for the view being painted** (`Laid::decorations`, which reads the
@@ -534,7 +534,7 @@ Key points:
 
 ## 7) Styling and highlights
 
-### 6.1 Syntax highlighting
+### 7.1 Syntax highlighting
 
 `Document::render_text` wraps a `tree_house` highlighter in `SyntaxHighlighter`.
 The highlighter produces a stream of `HighlightEvent` and highlight spans.
@@ -545,7 +545,7 @@ Key flow:
 - The current style is computed by patching `Theme::highlight` values on top of
   `ui.text` (the base text style).
 
-### 6.2 Virtual text style
+### 7.2 Virtual text style
 
 Virtual graphemes (`GraphemeSource::VirtualText`) are not part of the document,
 so they cannot be highlighted by the syntax highlighter.
@@ -556,12 +556,12 @@ Instead:
 - When a grapheme is virtual, `Document::render_text` resolves that style against the theme and
   patches it on top of `ui.text`. A run of graphemes in one style is resolved once.
 
-### 6.3 Selection and decoration styles
+### 7.3 Selection and decoration styles
 
 A grapheme of the text is painted in layers, each patched over the one before, in this order:
 
 1. `ui.text`.
-2. The syntax highlight.
+2. The syntax highlight, with any applicable scope highlight from a decoration provider.
 3. Decoration range highlights.
 4. A decoration overlay (section 5.1), which replaces layers 2 and 3: the glyph and the style of
    the text it stands in for are not drawn.
@@ -618,7 +618,7 @@ Virtual lines are accounted for explicitly:
 - A line can open with rows of inline text alone. Those rows belong to the walk of the line before
   them, which is where the nearest text above them is.
 
-## 9) Grapheme model
+### 9.1 Grapheme model
 
 Graphemes are defined in `crates/keydo_core/src/graphemes.rs` and are used by
 `DocumentFormatter` and `TextRenderer`.
@@ -670,8 +670,7 @@ positions computed from `DocumentFormatter`.
 - Inline annotations are inserted before the document grapheme at the same `char_idx`.
 - Virtual text lines are layout-only; their content is drawn by `ViewLayout::draw_virtual_lines`.
 - The cursor has to stay on screen, on a row with text. A block of virtual lines taller than the
-  view less both scrolloff margins therefore has rows that cannot be brought into view; `TODO.md`
-  14 records it.
+  view less both scrolloff margins can have rows that cannot be brought into view.
 
 ## 12) Where to look next
 

@@ -7,10 +7,10 @@ Your editor relies on your multiplexer to create panes. When it opens something 
 `keydo_multiplexer` supports zellij, tmux and Rex. `detect` picks the one your editor runs in:
 
 ```rust
-let config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
+let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
 ```
 
-Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it. Outside all three, opening a pane fails with an error. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
+Detection checks `ZELLIJ`, `TMUX` and `REX_BLOCK` in that order. Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it. Outside all three, opening a pane fails with an error. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
 
 ## Using another multiplexer
 
@@ -43,3 +43,8 @@ impl Multiplexer for Wezterm {
 ```
 
 `pane.mode` says whether the pane floats. This example opens every pane as a split.
+Select the adapter when building your editor.
+
+```rust
+let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), Arc::new(Wezterm));
+```
