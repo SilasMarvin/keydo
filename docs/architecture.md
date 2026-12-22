@@ -62,10 +62,33 @@ language config are read when the save is requested. The cleanup is one revision
 made, so one undo takes it back and leaves what was typed. Text that needs no cleanup adds no
 revision.
 
+With `format.on_save` on (off by default, overridden by the language's `editor.format`, and toggled
+with `keydo_core_actions.set_format_on_save`), a save first asks the language's formatter for
+the text as it stands and writes nothing until it answers. The formatted text and the cleanups
+are one revision no window made, and that revision is what the worker writes, so one undo takes
+back both and leaves what was typed. A save that cannot be formatted is still written:
+
+- A formatter that fails, times out (`format.timeout`, 2 seconds) or drops its reply unsent
+  gets the cleanups only and a warning; `then` still runs once the write succeeds.
+- A formatter that answers `Unavailable` hands over to the next one the language lists; only
+  when none is left is the save written with the cleanups, without a warning.
+- Text edited while the formatter ran is written as it was when the save was asked for, with
+  no cleanup, and the user is told. The edit stays unsaved.
+- A buffer that moved to another file meanwhile drops the format; the save fails as any save
+  to a moved buffer does.
+- A newer save cancels the pending request and runs both `then`s, in order, after its write.
+- Shutting down writes every pending save's text as it was asked for, unformatted.
+
+A failed write never runs `then`. `keydo_core_actions.format_buffer` formats the focused
+editor's buffer the same way without saving or cleaning up; the revision records the window's
+selection, so undo restores it. Save All sends one notification for the whole set instead of
+one per file, and no formatter has more than four requests in flight at once; the rest wait
+their turn.
+
 Writes to a buffer are serialized. A newer save to the same file replaces a
 queued snapshot, even if the newer write fails, and inherits its `then`, which
-runs after the newer write. Reloading the file silently discards any queued snapshot and
-its `then`. Save As finishes a queued save to the original path before writing
+runs after the newer write. Reloading the file silently discards any queued snapshot or
+pending format and its `then`. Save As finishes a queued save to the original path before writing
 the new file. Edits made after a snapshot stay unsaved.
 
 Each successful write dispatches `BufferSaved`. Its `SavedFile` payload names
@@ -84,7 +107,11 @@ one as an argument. Relative paths start in the file's directory, or the working
 directory for a scratch buffer. Saving to the current path is a plain save. Once
 confirmed, Save As to a new path runs synchronously on the editor loop. It writes
 the text cleaned up as the destination's `.editorconfig`, language and the editor
-ask for, and applies that cleanup to the buffer only once the write succeeds.
+ask for, and applies that cleanup to the buffer only once the write succeeds. When
+the destination's language has a formatter and formats on save, the prompt closes
+and the write waits for the formatter's answer; the buffer takes the new path, the
+format and the cleanup only once that write succeeds, and a failure is a
+notification.
 `BufferSaved` follows the cleanup's `BufferEdited` and the `BufferRetargeted`.
 A slow write blocks input in every connected window. On failure the buffer keeps
 its original path and text. The prompt shows the error and stays open so the
@@ -132,6 +159,14 @@ builder, both through `catalog_mut`, in program order. `build` validates every c
 and freezes them into the `GlobalRuntime`, so a plugin reads them from the runtime
 rather than in `setup`. `keydo_core` defines the themes and languages; `keydo_lsp`
 defines the servers, and a language refers to them by name. Core never reads those names.
+
+A plugin registers a formatter by name with `registrar.register_formatter(name, handler)`,
+and may make it a default with `.default_for(|language| ..)`. A language's `formatters`
+names the ones to try, in order: `None` takes the defaults, in registration order, and
+`Some(vec![])` turns formatting off. `build` fails on a name no plugin registers and on a
+name registered twice. The handler receives a `FormatRequest` and answers through its
+`FormatReply`, from any task; the request is a hidden global event the runner sends once the
+batch's edits are announced, so the formatter has seen every edit to the text it gets.
 
 Only the editor knows its languages, so `kdc --grammar` and `kdc --health` run
 `keydo_user_instance` with `--fetch-grammars`, `--build-grammars` or `--health`. It does
