@@ -7,6 +7,7 @@ mod undo;
 mod windows;
 
 pub use buffers::FilePosition;
+pub use buffers::NewScratchBuffer;
 pub use buffers::OpenFile;
 pub use buffers::OpenFileArgs;
 pub use buffers::ShowBuffer;
