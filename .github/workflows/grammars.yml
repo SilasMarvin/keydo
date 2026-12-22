@@ -1,0 +1,32 @@
+name: Grammars
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/grammars.yml
+      - Cargo.lock
+      - crates/keydo/src/grammars.rs
+      - crates/keydo/src/health.rs
+      - crates/keydo_core/queries/**
+      - crates/keydo_core/src/syntax/**
+      - crates/keydo_loader/**
+      - mise/tasks/grammars
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # What `mise run grammars check` runs.
+      - run: python3 mise/tasks/grammars check

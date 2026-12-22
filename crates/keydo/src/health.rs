@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use keydo_core::catalog::Catalog;
+use keydo_core::catalog::CatalogError;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::config::LanguageConfig;
 
@@ -65,13 +66,19 @@ fn inspect(runtime: &GlobalRuntime, language: &LanguageConfig) -> Row {
     Row { source, grammar, queries, problems }
 }
 
-pub(crate) fn report(runtime: &GlobalRuntime) -> String {
+/// The report on the languages `names`, or on every language when `names` is empty.
+pub(crate) fn report(runtime: &GlobalRuntime, names: &[String]) -> Result<String, CatalogError> {
+    let catalog = runtime.catalog::<LanguageConfig>();
+    let languages: Vec<_> = if names.is_empty() {
+        catalog.into_iter().flat_map(Catalog::iter).collect()
+    } else {
+        let named = names.iter().filter_map(|name| Some(catalog?.get(name)));
+        named.collect::<Result<_, _>>()?
+    };
     let mut table = format!("{:<22} {:<10} {:<10} queries\n", "language", "source", "grammar");
     let _ = writeln!(table, "{:-<22} {:-<10} {:-<10} {:-<10}", "", "", "", "");
     let mut problems = String::new();
     let mut unbuilt = 0;
-    let languages: Vec<_> =
-        runtime.catalog::<LanguageConfig>().into_iter().flat_map(Catalog::iter).collect();
     for (language, row) in languages.iter().zip(inspect_all(runtime, &languages)) {
         let name = language.name();
         let _ =
@@ -89,7 +96,7 @@ pub(crate) fn report(runtime: &GlobalRuntime) -> String {
         );
     }
     if problems.is_empty() {
-        return table;
+        return Ok(table);
     }
 
     let _ = write!(table, "\nProblems:\n{problems}\nGrammars are looked for in:\n");
@@ -98,7 +105,7 @@ pub(crate) fn report(runtime: &GlobalRuntime) -> String {
         let dir = dir.join("grammars");
         let _ = writeln!(table, "  {:>2}. {} ({state})", index + 1, dir.display());
     }
-    table
+    Ok(table)
 }
 
 /// A row for each of `languages`, in order. Compiling the queries of hundreds takes a while, so

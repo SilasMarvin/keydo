@@ -244,9 +244,9 @@ struct Args {
     #[arg(long, group = "mode", value_name = "LANGUAGE", num_args = 0..)]
     build_grammars: Option<Vec<String>>,
 
-    /// Report on this editor's grammars and queries
-    #[arg(long, group = "mode")]
-    health: bool,
+    /// Report on the grammars and queries of these languages, or of every language
+    #[arg(long, group = "mode", value_name = "LANGUAGE", num_args = 0..)]
+    health: Option<Vec<String>>,
 }
 
 pub struct Keydo {
@@ -282,8 +282,9 @@ impl Keydo {
         } else if let Some(languages) = args.build_grammars {
             grammars::of(&self.runtime, &languages).and_then(grammars::build)
         } else {
-            print!("{}", health::report(&self.runtime));
-            Ok(())
+            let languages = args.health.unwrap_or_default();
+            let report = health::report(&self.runtime, &languages).map_err(Into::into);
+            report.map(|report| print!("{report}"))
         };
         if let Err(err) = done {
             eprintln!("Error: {}", snafu::Report::from_error(err));

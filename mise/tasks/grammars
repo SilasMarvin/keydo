@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+#MISE description="Check the bundled Tree-sitter grammars, or upgrade their pins to the latest commits"
+#USAGE cmd "check" help="Fetch and build grammars at their pins and compile the queries that use them" {
+#USAGE   arg "[language]..." help="Languages to check; every one if none"
+#USAGE }
+#USAGE cmd "upgrade" help="Pin grammars to the latest upstream commits that pass the check" {
+#USAGE   arg "[language]..." help="Languages to upgrade; every one if none"
+#USAGE }
+"""Pins are read from and written to the Rust definitions, the only place they are kept."""
+
+import argparse
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BUNDLED = ROOT / "crates/keydo_core/src/syntax/config"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).absolute()
+# Apart from the user's own grammars, and kept so that a second run is quick.
+HOME = TARGET / "grammars"
+
+QUERY_SECONDS = 120
+
+PIN = re.compile(r'Grammar::git\(\s*"([^"]+)",\s*"([^"]+)",\s*"([0-9a-f]{40})"')
+SHARED = re.compile(r"fn (\w+_grammar)\(.*?^}", re.S | re.M)
+LANGUAGE = re.compile(r'name: "([^"]+)"\.into\(\),(.*?)\.\.blank\(\)', re.S)
+
+
+@dataclass(frozen=True)
+class Pin:
+    grammar: str
+    remote: str
+    commit: str
+    file: Path
+
+
+@dataclass(frozen=True)
+class Upgrade:
+    pin: Pin
+    commit: str
+    commits: int
+    date: str
+
+
+def read_definitions():
+    """Every pin by grammar, and the grammar of every language that has one."""
+    files = [BUNDLED / "bundled.rs", *sorted((BUNDLED / "bundled").glob("*.rs"))]
+    texts = {file: file.read_text() for file in files}
+    pins, languages = {}, {}
+    for file, text in texts.items():
+        for grammar, remote, commit in PIN.findall(text):
+            if grammar in pins:
+                sys.exit(f"{grammar} is pinned twice")
+            pins[grammar] = Pin(grammar, remote, commit, file)
+    shared = {}
+    for function in SHARED.finditer(texts[files[0]]):
+        if pin := PIN.search(function[0]):
+            shared[function[1]] = pin[1]
+    for text in texts.values():
+        for name, body in LANGUAGE.findall(text):
+            if pin := PIN.search(body):
+                languages[name] = pin[1]
+            elif call := re.search(r"grammar: Some\((\w+_grammar)\(\)\)", body):
+                languages[name] = shared[call[1]]
+    if unused := pins.keys() - languages.values():
+        sys.exit(f"No language was found for these pins: {', '.join(sorted(unused))}")
+    return pins, languages
+
+
+def write_commit(pin, commit):
+    text = pin.file.read_text()
+    old = next(found for found in PIN.finditer(text) if found[1] == pin.grammar)
+    pin.file.write_text(text[: old.start(3)] + commit + text[old.end(3) :])
+
+
+def git(*args):
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    done = subprocess.run(["git", *args], capture_output=True, text=True, env=env)
+    if done.returncode:
+        raise RuntimeError((done.stderr.strip() or "git failed").splitlines()[-1])
+    return done.stdout.strip()
+
+
+def find_upgrade(pin):
+    """The latest commit on the default branch, None if it is the pin, or why it can't be used."""
+    try:
+        latest = git("ls-remote", pin.remote, "HEAD").split()[0]
+        if latest == pin.commit:
+            return None
+        history = HOME / "history" / pin.grammar
+        shutil.rmtree(history, ignore_errors=True)
+        # Commits alone, without the files, are enough to tell what follows what.
+        git("clone", "-q", "--bare", "--single-branch", "--filter=tree:0", pin.remote, history)
+        latest = git("-C", history, "rev-parse", "HEAD")
+        if pin.commit not in git("-C", history, "rev-list", "HEAD").split():
+            return "its pin is not on the default branch, so the latest commit may be older"
+        commits = git("-C", history, "rev-list", "--count", f"{pin.commit}..HEAD")
+        date = git("-C", history, "log", "-1", "--format=%cs")
+        return Upgrade(pin, latest, int(commits), date)
+    except (RuntimeError, IndexError) as error:
+        return f"upstream could not be read: {error}"
+
+
+def run_editor(*args, timeout=None):
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("XDG_", "KEYDO_"))}
+    done = subprocess.run(
+        [TARGET / "debug/keydo_user_instance", *args],
+        capture_output=True,
+        text=True,
+        env={**env, "HOME": HOME},
+        timeout=timeout,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def query_problem(language):
+    """Why the queries of `language` do not work with its grammar, if they don't."""
+    try:
+        code, output = run_editor("--health", language, timeout=QUERY_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"its queries did not compile within {QUERY_SECONDS} seconds"
+    row = next((line.split() for line in output.splitlines() if line.startswith(f"{language} ")), [])
+    if code or len(row) != 4:
+        return f"the health report could not be read: {output.strip()}"
+    if row[1:] == ["FETCHED", "LOADED", "ok"]:
+        return None
+    problems = output.partition("\nProblems:\n")[2].partition("\nGrammars are looked for in:")[0]
+    return problems.strip().removeprefix(f"{language}: ") or " ".join(row[1:])
+
+
+def failures(names, languages):
+    """Why each grammar that `names` need does not work, by grammar. No names is every one."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    build = ["cargo", "build", "--locked", "--quiet", "-p", "keydo_user_instance"]
+    subprocess.run(build, cwd=ROOT, check=True)
+    failed = {}
+    for job in ["--fetch-grammars", "--build-grammars"]:
+        code, output = run_editor(job, *names)
+        found = re.findall(r"^Failure \d+/\d+: (\S+) (.*)$", output, re.M)
+        if code and not found:
+            sys.exit(output)
+        for grammar, reason in found:
+            failed.setdefault(grammar, reason)
+
+    # A process each: Tree-sitter can take forever over a query, and can't be interrupted.
+    wanted = sorted(names or languages)
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        for language, problem in zip(wanted, pool.map(query_problem, wanted)):
+            if problem:
+                failed.setdefault(languages[language], f"{language}: {problem}")
+    return failed
+
+
+def report(title, reasons):
+    if reasons:
+        print(f"\n{title}:")
+        for grammar, reason in sorted(reasons.items()):
+            print(f"  {grammar}: {reason}")
+
+
+def changes(upgrade):
+    pin = upgrade.pin
+    remote = pin.remote.removesuffix(".git")
+    compare = "/-/compare/" if "gitlab" in remote else "/compare/"
+    return f"{remote}{compare}{pin.commit[:12]}...{upgrade.commit[:12]}"
+
+
+def check(names):
+    _, languages = read_definitions()
+    require_known(names, languages)
+    failed = failures(names, languages)
+    report("Failed", failed)
+    if failed:
+        sys.exit(1)
+    print("The grammars build and their queries compile.")
+
+
+def upgrade(names):
+    pins, languages = read_definitions()
+    require_known(names, languages)
+    wanted = [pins[grammar] for grammar in sorted({languages[name] for name in names or languages})]
+    print(f"Looking for commits newer than {len(wanted)} pins")
+    with ThreadPoolExecutor(16) as pool:
+        found = dict(zip([pin.grammar for pin in wanted], pool.map(find_upgrade, wanted)))
+    skipped = {grammar: why for grammar, why in found.items() if isinstance(why, str)}
+    trying = {grammar: new for grammar, new in found.items() if isinstance(new, Upgrade)}
+
+    failed, verified = {}, False
+    print(f"Trying {len(trying)} upgrades")
+    try:
+        for new in trying.values():
+            write_commit(new.pin, new.commit)
+        while trying:
+            affected = [name for name, grammar in languages.items() if grammar in found]
+            broken = failures(affected if names else [], languages)
+            if not broken:
+                break
+            if not broken.keys() & trying.keys():
+                report("These fail at the pins they already had", broken)
+                sys.exit(1)
+            for grammar in broken.keys() & trying.keys():
+                failed[grammar] = broken[grammar]
+                write_commit(trying.pop(grammar).pin, pins[grammar].commit)
+        verified = True
+    finally:
+        if not verified:
+            for new in trying.values():
+                write_commit(new.pin, new.pin.commit)
+
+    report("Skipped", skipped)
+    report("Kept at the old pin, because the new one fails", failed)
+    if trying:
+        print("\nUpgraded:")
+    for grammar, new in sorted(trying.items()):
+        print(f"  {grammar}: {new.commits} commits, to {new.date}  {changes(new)}")
+    current = len(wanted) - len(skipped) - len(failed) - len(trying)
+    print(
+        f"\n{len(trying)} upgraded, {current} already the latest, {len(failed)} failed, "
+        f"{len(skipped)} skipped"
+    )
+
+
+def require_known(names, languages):
+    if unknown := [name for name in names if name not in languages]:
+        sys.exit(f"No bundled language with a grammar is named {', '.join(unknown)}")
+
+
+def main():
+    # A full run takes minutes, so say what it is doing even into a pipe.
+    sys.stdout.reconfigure(line_buffering=True)
+    # Exit rather than die, so an upgrade that is stopped puts the pins back.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    parser = argparse.ArgumentParser(prog="mise run grammars")
+    parser.add_argument("command", choices=["check", "upgrade"])
+    parser.add_argument("language", nargs="*")
+    args = parser.parse_args()
+    {"check": check, "upgrade": upgrade}[args.command](args.language)
+
+
+if __name__ == "__main__":
+    main()
