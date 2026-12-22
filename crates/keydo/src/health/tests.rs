@@ -32,10 +32,19 @@ fn a_local_grammar_that_is_not_there_is_a_problem() {
 
 #[test]
 fn the_report_lists_every_language() {
-    let report = report(&GlobalRuntime::built_in().unwrap());
+    let report = report(&GlobalRuntime::built_in().unwrap(), &[]).unwrap();
     for name in ["rust", "python", "markdown", "markdown.inline", "lean"] {
         assert!(report.lines().any(|line| line.split(' ').next() == Some(name)), "{report}");
     }
+}
+
+#[test]
+fn the_report_can_be_limited_to_some_languages() {
+    let runtime = GlobalRuntime::built_in().unwrap();
+    let only_rust = report(&runtime, &["rust".into()]).unwrap();
+    assert!(only_rust.contains("\nrust "), "{only_rust}");
+    assert!(!only_rust.contains("\npython "), "{only_rust}");
+    assert!(report(&runtime, &["no_such_language".into()]).is_err());
 }
 
 #[test]

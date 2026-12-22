@@ -25,7 +25,8 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 
 The other languages, their [queries](crates/keydo_core/queries/) and the language server
 definitions come from [Helix](https://github.com/helix-editor/helix/tree/ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4), under the MPL. Every indent query except Lean's, and the Rust and Python indent test corpora,
-also come from Helix.
+also come from Helix. The [rope diff](crates/keydo_core/src/diff.rs) adapts Helix's
+`compare_ropes`.
 
 The [Terminal](crates/keydo_core/src/theme/terminal.rs) and
 [Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt

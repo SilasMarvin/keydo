@@ -393,7 +393,10 @@ impl ChangeSet {
                         let Some((pos, assoc)) = positions.peek_mut() else {
                             return;
                         };
-                        if **pos < old_pos {
+                        // A pure insert just before claims a position at its own start.
+                        let claimed_before =
+                            **pos == old_pos && $i > 0 && matches!(self.changes[$i - 1], Insert(_));
+                        if **pos < old_pos || claimed_before {
                             // Positions are not sorted, revert to the last Operation that
                             // contains this position and continue iterating from there.
                             // We can unwrap here since `pos` can not be negative
@@ -716,6 +719,46 @@ impl Iterator for ChangeIterator<'_> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn update_positions_maps_unsorted_positions_as_map_pos_does() {
+        use rand::Rng;
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+
+        let assocs = [
+            Assoc::Before,
+            Assoc::After,
+            Assoc::BeforeSticky,
+            Assoc::AfterSticky,
+            Assoc::BeforeWord,
+            Assoc::AfterWord,
+        ];
+        let mut rng = StdRng::seed_from_u64(7);
+        for round in 0..5_000 {
+            let len = rng.random_range(0..12);
+            let text: String = (0..len).map(|_| ['a', ' ', 'b'][rng.random_range(0..3)]).collect();
+            let rope = Rope::from(text.as_str());
+            let mut cuts: Vec<usize> =
+                (0..rng.random_range(0..5)).map(|_| rng.random_range(0..=len)).collect();
+            cuts.sort_unstable();
+            let edits = cuts.chunks(2).map(|cut| {
+                let to = *cut.last().unwrap();
+                let insert = rng.random_bool(0.6).then(|| Tendril::from("xy"));
+                (cut[0], to, insert)
+            });
+            let edits: Vec<_> = edits.collect();
+            let changes = Transaction::change(&rope, edits.iter().cloned()).changes().clone();
+            let mut positions: Vec<(usize, Assoc)> = (0..rng.random_range(1..6))
+                .map(|_| (rng.random_range(0..=len), assocs[rng.random_range(0..assocs.len())]))
+                .collect();
+            let expected: Vec<_> =
+                positions.iter().map(|&(pos, a)| changes.map_pos(pos, a)).collect();
+            changes.update_positions(positions.iter_mut().map(|(pos, assoc)| (pos, *assoc)));
+            let mapped: Vec<_> = positions.iter().map(|&(pos, _)| pos).collect();
+            assert_eq!(mapped, expected, "round {round}: {text:?} through {edits:?}");
+        }
+    }
 
     #[test]
     fn composition() {

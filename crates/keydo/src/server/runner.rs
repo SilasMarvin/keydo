@@ -1493,11 +1493,9 @@ impl ServerRunner {
     fn follow_edits(&mut self) {
         for buffer in self.env.buffers().values() {
             let edits = buffer.write().take_pending_edits();
-            for edit in &edits {
-                for (window_id, state) in self.windows.iter_mut() {
-                    if state.window.follow_edit(edit) {
-                        self.written_to.insert(window_id);
-                    }
+            for (window_id, state) in self.windows.iter_mut() {
+                if state.window.follow_edits(&edits) {
+                    self.written_to.insert(window_id);
                 }
             }
             self.unannounced.extend(edits);

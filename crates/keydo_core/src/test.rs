@@ -886,9 +886,7 @@ pub mod runtime {
         fn follow_edits(&mut self) {
             for buffer in self.env.buffers.values() {
                 let edits = buffer.write().take_pending_edits();
-                for edit in &edits {
-                    self.window.follow_edit(edit);
-                }
+                self.window.follow_edits(&edits);
                 self.unannounced.extend(edits);
             }
         }

@@ -1,12 +1,15 @@
 # Bundled queries
 
-These are Helix's `runtime/queries`, unchanged so that a newer version can be compared with
-`diff -r`. `lean/` is Keydo's own. Only the kinds Keydo
-reads are here. The languages named by the injections of `llvm-mir-yaml/` and `xwiki/` are corrected.
+These started as Helix's `runtime/queries` at `ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4`, except
+`lean/`, which is Keydo's own. They are ours to edit. Only the kinds Keydo reads are here.
+
+A query is written against its grammar's node names, so change it together with the commit
+[the language's definition](../src/syntax/config/bundled.rs) pins. `mise run grammars check NAME`
+compiles it against that commit.
 
 `; inherits:` lines do nothing in Keydo. Which files make up a language's query, and in what order,
-is written in [the language's definition](../src/syntax/config/bundled.rs). Directories starting
-with `_`, and `ecma`, are parts for other languages rather than languages themselves.
+is written in the definition. Directories starting with `_`, and `ecma`, are parts for other
+languages rather than languages themselves.
 
 A language's indent query is the queries its `indents.scm` inherits, each assembled the same way,
 then the file itself; a test checks every definition against that. Its `comment_tokens` are

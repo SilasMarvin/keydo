@@ -1167,13 +1167,12 @@ impl Window {
         all_ops
     }
 
-    /// Moves this window's editor through an edit another window or no window made.
-    /// Returns whether it moved.
+    /// Moves this window's editor through the edits other windows or no window made, `edits`
+    /// being every edit its buffer queued since the last drain. Returns whether it moved.
     #[doc(hidden)]
-    pub fn follow_edit(&mut self, edit: &BufferEdit) -> bool {
-        if self.active_buffer_id() != Some(edit.buffer_id) || edit.window == Some(self.id) {
-            return false;
-        }
+    pub fn follow_edits(&mut self, edits: &[BufferEdit]) -> bool {
+        let buffer = self.active_buffer_id();
+        let id = self.id;
         let Some(editor) = self
             .main_widget
             .1
@@ -1182,7 +1181,15 @@ impl Window {
         else {
             return false;
         };
-        editor.follow(&edit.changes);
+        let mut theirs = edits
+            .iter()
+            .filter(|edit| buffer == Some(edit.buffer_id) && edit.window != Some(id))
+            .map(|edit| &edit.changes)
+            .peekable();
+        if theirs.peek().is_none() {
+            return false;
+        }
+        editor.follow(theirs);
         true
     }
 
@@ -3581,10 +3588,8 @@ mod tests {
 
         let edits = edit(editor_mut(&mut a), 0, 8, None);
         assert_eq!(editor_mut(&mut a).document.selection().primary(), Range::point(0));
-        for edit in &edits {
-            assert!(!a.follow_edit(edit), "the author's editor moved itself");
-            assert!(b.follow_edit(edit));
-        }
+        assert!(!a.follow_edits(&edits), "the author's editor moved itself");
+        assert!(b.follow_edits(&edits));
 
         assert_eq!(editor_mut(&mut a).document.selection().primary(), Range::point(0));
         let b = editor_mut(&mut b);
@@ -3598,6 +3603,24 @@ mod tests {
     }
 
     #[test]
+    fn a_sibling_cursor_never_lands_inside_a_grapheme() {
+        use crate::graphemes::ensure_grapheme_boundary_prev;
+        use crate::selection::Selection;
+
+        let (mut a, mut b) = two_windows_on("abc");
+        editor_mut(&mut b).set_selection(Selection::point(1));
+
+        // Two chars for two chars: mapping keeps the cursor's offset, between `e` and its accent.
+        assert!(b.follow_edits(&edit(editor_mut(&mut a), 0, 2, Some("e\u{301}"))));
+
+        let b = editor_mut(&mut b);
+        let rope = b.document.buffer.read().rope.clone();
+        let head = b.document.selection().primary().head;
+        let boundary = ensure_grapheme_boundary_prev(rope.slice(..), head);
+        assert_eq!(head, boundary, "the cursor splits `e\u{301}`");
+    }
+
+    #[test]
     fn a_sibling_view_anchor_follows_an_edit_above_it() {
         use crate::tui::widget::document::ViewPosition;
 
@@ -3605,9 +3628,7 @@ mod tests {
         let view = ViewPosition { anchor: 8, ..ViewPosition::default() };
         editor_mut(&mut b).document.set_view(view);
 
-        for edit in edit(editor_mut(&mut a), 0, 0, Some("zero\n")) {
-            assert!(b.follow_edit(&edit));
-        }
+        assert!(b.follow_edits(&edit(editor_mut(&mut a), 0, 0, Some("zero\n"))));
 
         assert_eq!(
             editor_mut(&mut b).document.saved_view().anchor,
