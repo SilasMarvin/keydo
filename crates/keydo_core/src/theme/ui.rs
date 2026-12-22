@@ -18,6 +18,11 @@ fn heading(style: Style) -> Style {
     fg(style.fg.unwrap_or(Color::Reset)).bold()
 }
 
+// Underlined too, since code can be the same color.
+fn jump_label(style: Style) -> Style {
+    Style { fg: style.fg, ..Style::new() }.bold().underlined()
+}
+
 fn background_as_text(style: Style) -> Style {
     Style { fg: style.bg, ..Style::new() }
 }
@@ -63,7 +68,7 @@ pub const VIRTUAL_INDENT_GUIDE: StyleKey =
 pub const VIRTUAL_INLAY_HINT: StyleKey = StyleKey::like("ui.virtual.inlay-hint", &TEXT_MUTED);
 /// The labels to jump by.
 pub const VIRTUAL_JUMP_LABEL: StyleKey =
-    StyleKey::new("ui.virtual.jump-label", Style::new().bold().reversed());
+    StyleKey::derived("ui.virtual.jump-label", &WARNING, jump_label);
 
 /// The status line.
 pub const STATUSLINE: StyleKey = StyleKey::new("ui.statusline", Style::new());

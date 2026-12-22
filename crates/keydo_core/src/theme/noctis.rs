@@ -175,7 +175,7 @@ impl Noctis {
                 (ui::DIFF_MINUS, Style::new().fg(self.git_delete)),
                 (ui::DIFF_PLUS_LINE, Style::new().bg(self.diff_add_bg)),
                 (ui::DIFF_DELTA_LINE, Style::new().bg(self.diff_change_bg)),
-                (ui::DIFF_MINUS_LINE, Style::new().fg(self.git_delete).bg(self.diff_delete_bg)),
+                (ui::DIFF_MINUS_LINE, Style::new().bg(self.diff_delete_bg)),
             ])
             .with_modes([
                 ("insert", Style::new().fg(self.bg).bg(self.string).bold()),

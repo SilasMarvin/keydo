@@ -96,7 +96,7 @@ impl TokyoNight {
                 (ui::DIFF_MINUS, Style::new().fg(self.delete)),
                 (ui::DIFF_PLUS, Style::new().fg(self.add)),
                 (ui::DIFF_DELTA_LINE, Style::new().bg(self.bg_change)),
-                (ui::DIFF_MINUS_LINE, Style::new().fg(self.delete).bg(self.bg_delete)),
+                (ui::DIFF_MINUS_LINE, Style::new().bg(self.bg_delete)),
                 (ui::DIFF_PLUS_LINE, Style::new().bg(self.bg_add)),
                 (ui::ERROR, Style::new().fg(self.error)),
                 (ui::WARNING, Style::new().fg(self.yellow)),

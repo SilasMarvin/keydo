@@ -49,6 +49,14 @@ fn a_heading_never_takes_the_color_of_the_border_it_is_drawn_over() {
 }
 
 #[test]
+fn jump_labels_a_theme_leaves_out_are_drawn_in_its_warning_color() {
+    let mut theme = Theme::default();
+    theme.set(ui::WARNING, fg(Color::Magenta).bg(Color::Black));
+
+    assert_eq!(theme.get(ui::VIRTUAL_JUMP_LABEL), fg(Color::Magenta).bold().underlined());
+}
+
+#[test]
 fn a_selection_a_theme_leaves_out_does_not_look_like_a_cursor() {
     let theme = Theme::default();
     for key in [ui::SELECTION, ui::SELECTION_PRIMARY] {
