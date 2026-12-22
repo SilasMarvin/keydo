@@ -578,9 +578,7 @@ impl Buffer {
     ) -> Result<u64, EditRejected> {
         self.check(txn, base_epoch)?;
         if join == Join::Amend {
-            let own = selections
-                .as_ref()
-                .is_some_and(|own| self.history.can_amend(own.window, &own.before));
+            let own = selections.as_ref().is_some_and(|own| self.history.can_amend(own.window));
             ensure!(own, NotAmendableSnafu);
         }
         let pre_edit_rope = self.rope.clone();

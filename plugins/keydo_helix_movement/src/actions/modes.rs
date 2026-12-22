@@ -165,10 +165,9 @@ editor_action!(
     ExitInsertMode,
     "keydo_helix_movement.exit_insert_mode",
     "Exit Insert Mode",
-    "Return to normal mode, emptying an untouched auto-indented line.",
+    "Return to normal mode.",
     "Modes",
     |editor, ctx| {
-        editor.clear_untouched_indent(ctx.runtime());
         // Like helix, leaving insert mode moves the cursor one grapheme left,
         // without crossing the start of the line.
         let selection = {

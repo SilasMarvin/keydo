@@ -151,8 +151,7 @@ impl History {
             Join::New => false,
             Join::Typing => self.can_coalesce(transaction, selections.as_ref(), timestamp),
             Join::Amend => {
-                let foldable =
-                    selections.as_ref().is_some_and(|own| self.can_amend(own.window, &own.before));
+                let foldable = selections.as_ref().is_some_and(|own| self.can_amend(own.window));
                 debug_assert!(foldable, "an amendment needs a revision it may fold into");
                 foldable
             }
@@ -247,30 +246,20 @@ impl History {
     ) -> bool {
         let last = &self.revisions[self.current];
         let Some(window) = selections.map(|own| own.window) else { return false };
-        self.owned_by(window)
+        self.can_amend(window)
             && timestamp.saturating_duration_since(last.timestamp) <= TYPING_PAUSE
             && last.transaction.changes().has_no_deletes()
             && transaction.changes().has_no_deletes()
     }
 
-    /// Whether the current revision is `window`'s to fold into: made there, nothing made after
-    /// it, and no save took it.
-    fn owned_by(&self, window: WindowId) -> bool {
+    /// Whether [`Join::Amend`] may fold an edit by `window` into the current revision: `window`
+    /// made it, nothing was made after it, and no save took it.
+    pub(crate) fn can_amend(&self, window: WindowId) -> bool {
         let current = &self.revisions[self.current];
         !self.at_root()
             && current.selections.as_ref().is_some_and(|own| own.window == window)
             && current.last_child.is_none()
             && !current.sealed
-    }
-
-    /// Whether [`Join::Amend`] may fold an edit by `window`, whose selection is `selection`, into
-    /// the current revision: `window` owns it and left its selection there.
-    pub(crate) fn can_amend(&self, window: WindowId, selection: &Selection) -> bool {
-        self.owned_by(window)
-            && self.revisions[self.current]
-                .selections
-                .as_ref()
-                .is_some_and(|own| own.after == *selection)
     }
 
     #[inline]
@@ -910,7 +899,7 @@ mod test {
         let later = t0 + std::time::Duration::from_millis(100);
         let typed = type_into(&mut history, &mut doc, 0, "a", Join::Typing, t0);
 
-        assert!(history.can_amend(TYPIST, &Selection::point(1)));
+        assert!(history.can_amend(TYPIST));
         assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Amend, later), typed);
         assert_eq!(history.revisions[typed.0].timestamp, t0, "an amendment keeps the time");
         assert_eq!(type_into(&mut history, &mut doc, 2, "c", Join::Typing, later), typed);
@@ -926,7 +915,7 @@ mod test {
         let typed = type_into(&mut history, &mut doc, 0, "a", Join::Typing, t0);
         history.seal_current();
 
-        assert!(!history.can_amend(TYPIST, &Selection::point(1)));
+        assert!(!history.can_amend(TYPIST));
         assert_ne!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, t0), typed);
     }
 

@@ -9,6 +9,7 @@ use crate::indent::IndentContext;
 use crate::indent::LineEdge;
 use crate::indent::Open;
 use crate::line_ending::line_end_char_index;
+use crate::mode::ModeId;
 use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::object;
@@ -196,55 +197,65 @@ impl Editor {
         edit.is_some_and(|edit| self.apply_indent_edit(edit, false, runtime))
     }
 
-    /// Deletes the leading whitespace auto-indent put in on each cursor's line while the line
-    /// holds only that and nothing but dedenting has touched it, as part of this editor's last
-    /// edit. For leaving insert mode, so an unused auto-indented line is left empty. `false`, with
-    /// nothing changed, when there is none, or the last edit is not this editor's to amend.
-    pub fn clear_untouched_indent(&mut self, runtime: &GlobalRuntime) -> bool {
-        let record = std::mem::take(&mut self.auto_indent);
-        let edit = {
-            let buffer = self.document.buffer.read();
-            let text = buffer.rope.slice(..);
-            let epoch = buffer.history.mutation_epoch();
-            if record.epoch != epoch {
-                return false;
-            }
-            let cursors = cursors(self.document.selection(), text);
-            let mut spans: Vec<(usize, usize)> = record
-                .spans
-                .into_iter()
-                .filter(|&(start, end)| {
-                    is_whole_line(text, start, end)
-                        && cursors.contains(&end)
-                        && is_blank(text.slice(start..end))
-                })
-                .collect();
-            spans.sort_unstable();
-            spans.dedup();
-            (!spans.is_empty())
-                .then(|| (Transaction::delete(&buffer.rope, spans.into_iter()), epoch))
-        };
-        edit.is_some_and(|(txn, base_epoch)| self.amend_last_edit(&txn, base_epoch, false, runtime))
+    /// Takes the auto-indentation whose insert session has ended, settling in `mode`: no cursor
+    /// is left on its line, or `mode` is not the one the editor first settled in after the
+    /// whitespace went in. Returns its deletion and the epoch it is measured at, for
+    /// [`Self::amend_last_edit`], so it joins the revision that inserted it or, when that is no
+    /// longer this editor's to amend, leaves the whitespace.
+    pub(crate) fn take_ended_auto_indent(&mut self, mode: ModeId) -> Option<(Transaction, u64)> {
+        let buffer = self.document.buffer.read();
+        let epoch = buffer.history.mutation_epoch();
+        let record = &mut self.auto_indent;
+        if record.epoch != epoch {
+            record.spans.clear();
+        }
+        if record.spans.is_empty() {
+            return None;
+        }
+        let session = *record.mode.get_or_insert(mode);
+        let text = buffer.rope.slice(..);
+        let lines: SmallVec<[usize; 1]> = cursors(self.document.selection(), text)
+            .into_iter()
+            .map(|cursor| text.char_to_line(cursor))
+            .collect();
+        let (ended, open): (SmallVec<[(usize, usize); 1]>, _) = record
+            .spans
+            .drain(..)
+            .partition(|&(start, _)| session != mode || !lines.contains(&text.char_to_line(start)));
+        record.spans = open;
+        let mut ended: Vec<(usize, usize)> = ended
+            .into_iter()
+            .filter(|&(start, end)| {
+                is_whole_line(text, start, end) && is_blank(text.slice(start..end))
+            })
+            .collect();
+        ended.sort_unstable();
+        ended.dedup();
+        if ended.is_empty() {
+            return None;
+        }
+        Some((Transaction::delete(&buffer.rope, ended.into_iter()), epoch))
     }
 }
 
 /// The leading whitespace auto-indent put in at an editor's cursors, on lines only dedenting has
-/// touched since: what leaving insert mode clears.
+/// touched since: what ending the insert session clears.
 #[derive(Debug, Default)]
 pub(crate) struct AutoIndent {
     /// The buffer epoch the spans are measured at; the record is void at any other.
     epoch: u64,
-    /// Each a line's whole text, `line_start..line_end`, all spaces and tabs, with a cursor on it.
+    /// Each a line's whole text, `line_start..line_end`, all spaces and tabs.
     spans: SmallVec<[(usize, usize); 1]>,
+    /// The mode the editor settled in after the newest span went in; leaving it ends the session.
+    mode: Option<ModeId>,
 }
 
 impl AutoIndent {
     /// Carries the record through this editor's edit of `changes`, measured at `base_epoch`,
     /// which left `text` at `epoch` and `selection` on it. A record measured at another epoch is
     /// dropped first. A span shrinks with deletions inside it, and is dropped when any
-    /// other change reaches inside it, when it no longer spans its whole line, or when no cursor
-    /// is left on its line. With `auto_indents`, adds each cursor's line holding only whitespace
-    /// the edit put in.
+    /// other change reaches inside it or when it no longer spans its whole line. With
+    /// `auto_indents`, adds each cursor's line holding only whitespace the edit put in.
     pub(crate) fn carry(
         &mut self,
         changes: &ChangeSet,
@@ -261,9 +272,6 @@ impl AutoIndent {
         if self.spans.is_empty() && !auto_indents {
             return;
         }
-        let cursors = cursors(selection, text);
-        let lines: SmallVec<[usize; 1]> =
-            cursors.iter().map(|&cursor| text.char_to_line(cursor)).collect();
         self.spans.retain(|&mut (start, end)| {
             let reached = changes.changes_iter().any(|(from, to, inserted)| {
                 let inserts = inserted.as_ref().is_some_and(|inserted| !inserted.is_empty());
@@ -277,11 +285,9 @@ impl AutoIndent {
         for span in &mut self.spans {
             *span = (changes.map_pos(span.0, Assoc::After), changes.map_pos(span.1, Assoc::Before));
         }
-        self.spans.retain(|&mut (start, end)| {
-            is_whole_line(text, start, end) && lines.contains(&text.char_to_line(start))
-        });
+        self.spans.retain(|&mut (start, end)| is_whole_line(text, start, end));
         if auto_indents {
-            for &end in &cursors {
+            for end in cursors(selection, text) {
                 let start = text.line_to_char(text.char_to_line(end));
                 if is_whole_line(text, start, end)
                     && is_blank(text.slice(start..end))
@@ -289,6 +295,7 @@ impl AutoIndent {
                     && !self.spans.contains(&(start, end))
                 {
                     self.spans.push((start, end));
+                    self.mode = None;
                 }
             }
         }

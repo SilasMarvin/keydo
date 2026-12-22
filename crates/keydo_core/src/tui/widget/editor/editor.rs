@@ -69,8 +69,8 @@ pub struct Editor {
     replacing: Option<Selection>,
     /// Where the selection was when it last settled, against which buffer.
     settled: Option<(BufferId, Selection)>,
-    /// Leading whitespace auto-indent put in at this editor's cursors, for leaving insert mode to
-    /// clear while it is untouched.
+    /// Leading whitespace auto-indent put in at this editor's cursors, emptied as the editor
+    /// settles once the line's insert session ends.
     pub(crate) auto_indent: AutoIndent,
 }
 
@@ -219,9 +219,9 @@ impl Editor {
     }
 
     /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
-    /// takes back both. `auto_indents` says it is an auto-indenting edit. `false`, with nothing
-    /// changed, when the last revision is not this editor's to amend (see [`Join::Amend`]), or the
-    /// buffer refuses it.
+    /// takes back both. The cursor moves only where `txn` says. `auto_indents` says it is an
+    /// auto-indenting edit. `false`, with nothing changed, when the last revision is not this
+    /// editor's to amend (see [`Join::Amend`]), or the buffer refuses it.
     pub(crate) fn amend_last_edit(
         &mut self,
         txn: &Transaction,
@@ -251,17 +251,28 @@ impl Editor {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
         // Mapping the selection through changes that do not fit would panic.
         buffer.check(txn, base_epoch).ok()?;
-        let after =
-            txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
+        // An amendment carries on from where the revision left the selection, wherever the
+        // cursor has gone since.
+        let before = match join {
+            Join::Amend => {
+                let current = buffer.history.current_revision();
+                let own = buffer.history.selections(current)?;
+                (own.window == self.window).then(|| own.after.clone())?
+            }
+            Join::New | Join::Typing => selection.clone(),
+        };
+        let landed = |from: &Selection| {
+            txn.selection().cloned().unwrap_or_else(|| from.clone().map(txn.changes()))
+        };
         let selections = RevisionSelections {
             window: self.window,
-            before: selection.clone(),
-            after: after.clone(),
+            before: before.clone(),
+            after: landed(&before),
         };
         let epoch = buffer
             .commit(txn, base_epoch, Some(selections), typed_in, join, runtime.languages())
             .ok()?;
-        *selection = after;
+        *selection = landed(selection);
         self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
         let text = buffer.rope.slice(..);
         self.auto_indent.carry(txn.changes(), base_epoch, text, epoch, selection, auto_indents);
@@ -333,6 +344,16 @@ impl Renderable for Editor {
         self.document.clamp_selection();
         let mode = ctx.mode();
         self.normalize_selection(&mode);
+        if let Some((txn, epoch)) = self.take_ended_auto_indent(mode) {
+            // An edit is announced before the move that made it, so the deletion applies as an
+            // op and the next pass announces both, in order.
+            let runtime = Arc::clone(ctx.read_only().runtime());
+            let handle = ctx.read_only().handle();
+            ctx.reach(handle, move |editor: &mut Editor| {
+                editor.amend_last_edit(&txn, epoch, false, &runtime);
+            });
+            return;
+        }
         // The view follows the cursor once nothing else moves it.
         if let Some(area) = ctx.area() {
             self.document.settle_view(area, Some(mode), ctx.in_window());
@@ -422,6 +443,46 @@ mod tests {
             .filter_map(|event| event.payload.downcast_ref::<SelectionChange>())
             .map(|change| (change.selection.clone(), change.version))
             .collect()
+    }
+
+    #[test]
+    fn moving_off_an_auto_indented_line_empties_it_before_the_move_is_announced() {
+        let env = runtime::env(EditorConfig::default());
+        let configured = env.live_config.load();
+        let languages = configured.runtime.languages();
+        let rust = languages.language_for_name("rust").expect("a built-in language");
+        let text = Buffer::builder()
+            .from_rope("moves", Rope::from_str("fn a() {}\n"))
+            .with_language(rust)
+            .with_languages(languages)
+            .build()
+            .expect("a memory buffer builds");
+        drop(configured);
+        if text.language().and_then(|state| state.syntax.as_ref()).is_none() {
+            crate::indent::skip_without_grammar("rust");
+            return;
+        }
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = Stage::new(env, text, recorder.clone());
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(8)));
+        stage.input(TextIntent::Enter);
+        let rope = |stage: &mut Stage| {
+            stage.act(|editor: &mut Editor, _| editor.document.buffer.read().rope.to_string())
+        };
+        assert_eq!(rope(&mut stage), "fn a() {\n    \n}\n");
+        recorder.take();
+
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(0)));
+
+        assert_eq!(rope(&mut stage), "fn a() {\n\n}\n");
+        let events = recorder.take();
+        let edited =
+            events.iter().position(|event| event.event_type == TypeId::of::<BufferEdited>());
+        let moved = events.iter().position(|event| event.payload.is::<SelectionChange>());
+        assert!(edited < moved, "the emptying is announced first: {edited:?} {moved:?}");
+        let epoch = stage
+            .act(|editor: &mut Editor, _| editor.document.buffer.read().history.mutation_epoch());
+        assert_eq!(moves(events), [(Selection::point(0), epoch)], "against the emptied text");
     }
 
     #[test]

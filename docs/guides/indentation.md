@@ -109,5 +109,6 @@ These live in `keydo_core_actions`:
 | Normal, Select | `Alt+e`     | Move to the end of the parent node       |
 | Normal, Select | `Alt+b`     | Move to the start of the parent node     |
 
-Leaving insert mode empties a line that holds only the indentation Enter, `o`, `O`, `A`, `I` or
-`c` put in, while your cursor is at its end and you have only deleted from it since.
+A line that holds only the indentation Enter, `o`, `O`, `A`, `I` or `c` put in, which you have
+only deleted from since, is emptied when you move off it or leave the mode you were typing in. The
+emptying is part of the undo step that indented it.

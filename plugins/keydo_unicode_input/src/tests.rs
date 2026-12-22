@@ -381,7 +381,7 @@ fn showing_another_buffer_drops_only_what_that_window_typed_in_the_one_it_left()
 }
 
 #[test]
-fn an_abbreviation_put_in_after_enter_leaves_the_new_line_clearable() {
+fn an_abbreviation_put_in_after_enter_leaves_the_new_line_to_empty() {
     let mut fixture = fixture("  ");
     fixture.select(Selection::point(2));
     fixture.type_keys("\\alp");
@@ -389,9 +389,7 @@ fn an_abbreviation_put_in_after_enter_leaves_the_new_line_clearable() {
     fixture.pump();
     assert_eq!(fixture.text(), "  α\n  ");
 
-    let cleared =
-        fixture.stage.act(|editor: &mut Editor, ctx| editor.clear_untouched_indent(ctx.runtime()));
+    fixture.enter::<TestNormal>();
 
-    assert!(cleared);
     assert_eq!(fixture.text(), "  α\n");
 }
