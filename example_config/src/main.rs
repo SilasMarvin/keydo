@@ -53,6 +53,7 @@ use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_lsp::LspPlugin;
+use keydo_lsp::settings::SetInlayHints;
 use keydo_notification_toast::NotificationToastPlugin;
 use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
@@ -191,6 +192,9 @@ fn build_editor() -> Result<Keydo, Error> {
         .bind::<EditorNormal>()
         .action_with::<OpenHunks>(BaseArgs { base: "branch:main".to_string() })
         .keys("Leader g m h");
+
+    // Keymaps: LSP
+    layer.bind::<EditorNormal>().action_with::<SetInlayHints>(Switch::Toggle).keys("Leader l i");
 
     // Keymaps: Lean
     layer.bind::<EditorNormal>().action::<keydo_lean::goal::ToggleGoals>().keys("Leader l g");

@@ -46,6 +46,8 @@ pub struct EditorConfig {
     pub indent_width: u16,
     /// Indent guides
     pub indent_guides: IndentGuidesConfig,
+    /// Whether to show the types and parameter names language servers put inside lines.
+    pub inlay_hints: bool,
 }
 
 impl Default for EditorConfig {
@@ -58,6 +60,7 @@ impl Default for EditorConfig {
             indent_style: IndentStyle::Spaces(4),
             indent_width: 4,
             indent_guides: IndentGuidesConfig::default(),
+            inlay_hints: true,
         }
     }
 }

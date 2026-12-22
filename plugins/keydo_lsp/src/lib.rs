@@ -15,6 +15,7 @@ pub mod references;
 pub mod rename;
 mod semantic;
 mod servers;
+pub mod settings;
 mod settle;
 pub mod signature;
 pub mod symbol;
