@@ -32,9 +32,6 @@ use keydo_core::tui::widget::editor::Editor;
 
 use crate::labels::Target;
 
-/// The theme key a label is drawn in.
-pub const LABEL_STYLE: &str = scope::UI_VIRTUAL_JUMP_LABEL;
-
 /// Above any other plugin's overlay on the same grapheme.
 const LABEL_PRIORITY: i32 = 1000;
 
@@ -112,10 +109,10 @@ impl DecorationProvider for LabelProvider {
     }
 }
 
-/// [`LABEL_STYLE`], or bold reversed text in a theme that does not name it.
+/// [`scope::UI_VIRTUAL_JUMP_LABEL`], or bold reversed text in a theme that does not name it.
 fn label_style(theme: &Theme) -> Style {
     theme
-        .try_get_exact(LABEL_STYLE)
+        .try_get_exact(scope::UI_VIRTUAL_JUMP_LABEL)
         .unwrap_or_else(|| Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED))
 }
 
