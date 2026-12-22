@@ -1181,18 +1181,16 @@ impl Window {
         else {
             return false;
         };
-        let mut moved = false;
-        for edit in edits {
-            if buffer == Some(edit.buffer_id) && edit.window != Some(id) {
-                editor.follow(&edit.changes);
-                moved = true;
-            }
+        let mut theirs = edits
+            .iter()
+            .filter(|edit| buffer == Some(edit.buffer_id) && edit.window != Some(id))
+            .map(|edit| &edit.changes)
+            .peekable();
+        if theirs.peek().is_none() {
+            return false;
         }
-        // Mapping keeps an offset whose span was replaced, so it can land inside a grapheme.
-        if moved {
-            editor.document.clamp_selection();
-        }
-        moved
+        editor.follow(theirs);
+        true
     }
 
     pub fn main_focus_id(&self) -> FocusId {

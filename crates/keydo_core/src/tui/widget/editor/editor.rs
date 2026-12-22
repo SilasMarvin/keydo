@@ -159,10 +159,21 @@ impl Editor {
         self.apply_prepared_edit(edit, runtime)
     }
 
-    /// Moves the selection, and the selection armed to replace, through an edit made elsewhere.
-    pub(crate) fn follow(&mut self, changes: &ChangeSet) {
-        self.replacing = self.replacing.take().map(|armed| armed.map(changes));
-        self.document.follow(changes);
+    /// Moves the selection, and the selection armed to replace, through edits made elsewhere:
+    /// every edit since the buffer last reached this editor, so both end aligned to its text.
+    pub(crate) fn follow<'a>(&mut self, edits: impl IntoIterator<Item = &'a ChangeSet>) {
+        for changes in edits {
+            self.replacing = self.replacing.take().map(|armed| armed.map(changes));
+            self.document.follow(changes);
+        }
+        // Mapping keeps an offset whose span was replaced, so it can land inside a grapheme.
+        self.document.clamp_selection();
+        let buffer = self.document.buffer.read();
+        let text = buffer.rope.slice(..);
+        self.replacing = self
+            .replacing
+            .take()
+            .map(|armed| armed.clamp_to(text.len_chars()).ensure_invariants(text));
     }
 
     /// Re-establish `mode`'s selection invariants, delegating the rule to the
@@ -1313,17 +1324,32 @@ mod tests {
 
     /// Inserts `text` at `at` as an edit no window made, and moves `editor` through it.
     fn buffer_insert(editor: &mut Editor, at: usize, text: &str) {
+        buffer_change(editor, at, at, text);
+    }
+
+    /// Replaces `from..to` with `text` as an edit no window made, and moves `editor` through it.
+    fn buffer_change(editor: &mut Editor, from: usize, to: usize, text: &str) {
         let edits = {
             let mut buffer = editor.document.buffer.write();
             let epoch = buffer.history.mutation_epoch();
             let changes =
-                Transaction::change(&buffer.rope, [(at, at, Some(text.into()))].into_iter());
+                Transaction::change(&buffer.rope, [(from, to, Some(text.into()))].into_iter());
             buffer.apply(changes.changes(), epoch, &LanguageRegistry::default()).expect("applies");
             buffer.take_pending_edits()
         };
-        for edit in edits {
-            editor.document.follow(&edit.changes);
-        }
+        editor.follow(edits.iter().map(|edit| &edit.changes));
+    }
+
+    #[test]
+    fn a_selection_armed_to_replace_stays_armed_when_an_edit_realigns_it() {
+        let mut editor = editor_with("abc d");
+        editor.select_to_replace(Selection::single(1, 3));
+
+        // Two chars for two chars: mapping keeps the range's start between `e` and its accent.
+        buffer_change(&mut editor, 0, 2, "e\u{301}");
+
+        assert_eq!(editor.document.selection().primary().from(), 0, "realigned to the cluster");
+        assert!(editor.replaces_selection(), "typing still replaces what is selected");
     }
 
     #[test]

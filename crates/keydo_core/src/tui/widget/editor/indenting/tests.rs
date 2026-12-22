@@ -503,7 +503,7 @@ fn indentation_kept_through_an_edit_from_elsewhere_stays() {
         buffer.apply(change.changes(), epoch, runtime().languages()).expect("applies");
         change
     };
-    editor.follow(change.changes());
+    editor.follow([change.changes()]);
     let own = {
         let buffer = editor.document.buffer.read();
         Transaction::change(&buffer.rope, [(0, 0, Some("z".into()))].into_iter())
