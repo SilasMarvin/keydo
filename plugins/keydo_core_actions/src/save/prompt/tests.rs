@@ -155,7 +155,7 @@ async fn saving_scratch_names_the_same_buffer_and_later_saves_use_the_file() {
     f.saved_as(None, path.clone()).await;
     assert!(f.stage.env().buffers().generation() > generation);
     assert!(!buffer.read().is_modified());
-    assert_eq!(buffer.read().language().unwrap().config.name, "rust");
+    assert_eq!(buffer.read().language().unwrap().config.name(), "rust");
     assert_eq!(fs::read_to_string(&path).unwrap(), "fn main() {}");
     f.stage.type_text("!");
     f.save();
