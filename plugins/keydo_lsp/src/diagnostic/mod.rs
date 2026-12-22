@@ -550,8 +550,11 @@ impl LspPlugin {
             // The file closed while the server worked.
             return None;
         }
-        let drawable =
-            buffer.is_some_and(|buffer| !is_stale(buffer, Some(reported.asked_at_epoch)));
+        let drawable = self
+            .tracked
+            .get(&reported.buffer_id)
+            .is_some_and(|tracked| tracked.path == reported.path)
+            && buffer.is_some_and(|buffer| !is_stale(buffer, Some(reported.asked_at_epoch)));
         if drawable {
             // A report with no id of its own supersedes the stored one.
             self.diagnostics.compared_against(

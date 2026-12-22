@@ -9,8 +9,8 @@ use keydo::LoggingConfig;
 use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferSaved;
+use keydo_core::buffer::events::SavedFile;
 use keydo_core::command::CommandExt;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::Ctx;
@@ -32,6 +32,7 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::theme::scope;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
+use keydo_core_actions::SaveBufferArgs;
 use keydo_core_actions::settings::SetSoftWrap;
 use keydo_core_actions::settings::Switch;
 use keydo_file_search::FileSearchPlugin;
@@ -53,6 +54,7 @@ use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_lsp::LspPlugin;
+use keydo_lsp::settings::SetInlayHints;
 use keydo_notification_toast::NotificationToastPlugin;
 use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
@@ -139,7 +141,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .bind::<EditorInsert>()
         .func(|ctx| {
             ctx.dispatch_action_here::<ExitInsertMode>(());
-            ctx.dispatch_action_here::<SaveBuffer>(());
+            ctx.dispatch_action_here::<SaveBuffer>(SaveBufferArgs::default());
             Ok(())
         })
         .keys("j k");
@@ -192,6 +194,9 @@ fn build_editor() -> Result<Keydo, Error> {
         .action_with::<OpenHunks>(BaseArgs { base: "branch:main".to_string() })
         .keys("Leader g m h");
 
+    // Keymaps: LSP
+    layer.bind::<EditorNormal>().action_with::<SetInlayHints>(Switch::Toggle).keys("Leader l i");
+
     // Keymaps: Lean
     layer.bind::<EditorNormal>().action::<keydo_lean::goal::ToggleGoals>().keys("Leader l g");
 
@@ -215,14 +220,8 @@ impl Plugin for SavedToastPlugin {
 }
 
 impl SavedToastPlugin {
-    fn on_saved(
-        &mut self,
-        buffer_id: &BufferId,
-        ctx: &mut CtxMut<'_, Global>,
-    ) -> anyhow::Result<()> {
-        let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
-        let buffer = buffer.read();
-        let Some(path) = buffer.source().path() else { return Ok(()) };
+    fn on_saved(&mut self, saved: &SavedFile, ctx: &mut CtxMut<'_, Global>) -> anyhow::Result<()> {
+        let path = &saved.path;
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let notice = Notification::info(format!("Saved {name}"));
         ctx.dispatch().dispatch_event::<UserNotification>(notice);
@@ -286,8 +285,8 @@ fn fancy_status_line() -> StatusLinePlugin {
     });
 
     let file_block = Segment::new(|ctx| {
+        let name = file_name_text(ctx)?;
         let section = ctx.runtime().theme().get(scope::UI_STATUSLINE);
-        let name = file_name_text(ctx).unwrap_or_else(|| "[no name]".to_string());
         let mark = if modified_flag(ctx) { " [+]" } else { "" };
         Some(Line::from(vec![
             Span::styled(format!(" {name}{mark} "), section),

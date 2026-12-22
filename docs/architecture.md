@@ -27,10 +27,29 @@ changing these types. Rebuild both binaries and restart the workspace server tog
 
 ## Saving files
 
-[`save_buffer`](../crates/keydo_core/src/tui/widget/document/save.rs) snapshots the
-text and revision when a save is requested. Writes to a buffer are serialized.
-If a newer snapshot reaches disk first, the older request is discarded. Edits made
-after the snapshot stay unsaved.
+[`save_buffer`](../crates/keydo_core/src/tui/widget/document/save.rs) queues a
+snapshot of the current revision on a worker. Save and Save All use this by
+default. The worker reports failures through `UserNotification`.
+
+For a named buffer, `document.save_buffer_sync(ctx.dispatch())?` waits for any
+active write or disk check, then writes the current revision on the calling
+thread. It returns errors directly. Plugins holding a `SharedBuffer` can use
+`save::save_buffer_sync(&buffer, ctx.dispatch())?`.
+
+Bind `.action_with::<SaveBuffer>(SaveBufferArgs { sync: true })` or run
+`keydo_core_actions.save_buffer --sync` in the command palette to finish the
+write before the editor handles its next action. A scratch buffer still needs a
+filename. The `kdc --action` client returns as soon as the server queues a request,
+even when the action itself runs synchronously.
+
+Writes to a buffer are serialized. A newer save to the same file replaces a
+queued snapshot, even if the newer write fails. Reloading the file discards any
+queued snapshot. Save As finishes a queued save to the original path before
+writing the new file. Edits made after a snapshot stay unsaved.
+
+Each successful write dispatches `BufferSaved`. Its `SavedFile` payload names
+the path written. A worker can report a save after the buffer has changed
+paths. Use `saved.is_current(&buffer)` before acting on the live buffer.
 
 The writer encodes the snapshot in a temporary file beside the destination and
 checks for external changes before replacing it. Replacement preserves Unix mode
@@ -39,9 +58,32 @@ ACLs or extended attributes from the original. For hard links, the writer keeps
 a backup and writes in place so all names still refer to the same file. If
 rollback fails, the error includes the path to the backup.
 
-The writer sends `BufferSaved` on success and `UserNotification` on failure.
-Closing a window neither requests a save nor waits for pending writes. A client
-that exits before a write finishes can miss its notification.
+[`SaveAs`](../plugins/keydo_core_actions/src/save.rs) prompts for a path or accepts
+one as an argument. Relative paths start in the file's directory, or the working
+directory for a scratch buffer. Once confirmed, Save As runs synchronously on
+the editor loop, including when saving to the current path. A slow write blocks
+input in every connected window. On failure the buffer keeps its original path.
+The prompt shows the error and stays open so the user can retry.
+
+Save As uses the destination's `.editorconfig` charset when specified. A byte
+order mark takes precedence, as it does when opening a file. When saving UTF-16
+without a charset declaration, Keydo adds a byte order mark so the copy can be
+reopened. If the text cannot be encoded, the destination and the buffer's
+settings stay unchanged. After a successful write, indentation and new line
+breaks follow the new path's settings. Existing line breaks stay intact.
+
+[`SaveTarget`](../crates/keydo_core/src/tui/widget/document/save/target.rs)
+refuses a different destination held by an open buffer or shared by multiple
+hard links. Overwrite confirmation applies only to the file inspected when the
+prompt appeared. The destination must still be available when the user confirms.
+After writing the file, Keydo updates the shared buffer's path and keeps its ID
+and undo history. `BufferRetargeted` reports the previous path as `None` on a
+scratch buffer's first save. Each path change advances `Buffer::source_generation()`
+even when the text is unchanged. Plugins that apply edits asynchronously can
+check it alongside the buffer ID and text revision before applying a result.
+
+Closing a window neither requests a save nor waits for background writes. A
+client that exits before a write finishes can miss its notification.
 
 ## Registration
 

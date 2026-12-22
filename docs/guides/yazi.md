@@ -11,8 +11,7 @@ Your editor launches Yazi through your multiplexer, so your config needs a `Mult
 ## 2. Bind a key in your config
 
 The [example editor](../../example_config/src/main.rs) already binds `e` on its splash screen.
-For the starter, use its existing keymap layer, omit the `Splash` import and bind
-`EditorNormal` with `.keys("Leader e")` instead. The starter has no splash screen.
+In the starter, add the binding to its existing keymap layer.
 
 ```rust
 use std::process::Command;

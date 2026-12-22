@@ -205,18 +205,27 @@ impl LeanPlugin {
     ) -> anyhow::Result<()> {
         self.hidden = !self.hidden;
         self.windows.insert(ctx.window_id());
+        self.refresh_goals(None, &mut ctx.global_mut())
+    }
+
+    /// Rebuilds the panels for one buffer after a path change, or every panel after a toggle.
+    pub(crate) fn refresh_goals(
+        &mut self,
+        buffer_id: Option<BufferId>,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
         let windows: Vec<WindowId> = self.windows.iter().copied().collect();
         for window_id in windows {
             let Some(mut window) = ctx.window_by_id_mut(window_id) else { continue };
-            if self.hidden {
-                self.put_away(&mut window);
+            if buffer_id.is_some() && window.active_buffer_id() != buffer_id {
                 continue;
             }
-            match cursor_of(window.read_only()) {
-                Some(at) if self.is_lean(at.0, window.read_only()) => {
-                    self.ask_goals(at, &mut window)?;
-                }
-                _ => {}
+            self.put_away(&mut window);
+            if !self.hidden
+                && let Some(at) = cursor_of(window.read_only())
+                && self.is_lean(at.0, window.read_only())
+            {
+                self.ask_goals(at, &mut window)?;
             }
         }
         Ok(())

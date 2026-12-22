@@ -327,8 +327,7 @@ impl Default for StatusLinePlugin {
     fn default() -> Self {
         Self::new()
             .left(mode())
-            .left(" | ")
-            .left(file_name())
+            .left(Segment::new(|ctx| file_name_text(ctx).map(|name| format!(" | {name}").into())))
             .left(modified())
             .right(pending_keys())
     }

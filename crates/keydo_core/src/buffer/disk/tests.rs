@@ -1,3 +1,4 @@
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -41,6 +42,37 @@ fn type_into(buffer: &SharedBuffer, text: &str) {
 
 fn text(buffer: &SharedBuffer) -> String {
     buffer.read().rope.to_string()
+}
+
+#[test]
+fn a_dangling_chain_resolves_each_link_from_its_own_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    symlink("nested/next", root.join("first")).unwrap();
+    symlink("../last", nested.join("next")).unwrap();
+    symlink(nested.join("new.txt"), root.join("last")).unwrap();
+
+    let expected = nested.canonicalize().unwrap().join("new.txt");
+    assert_eq!(destination(&root.join("first")).unwrap(), expected);
+    assert!(!expected.exists());
+    fs::write(&expected, "saved").unwrap();
+    assert_eq!(destination(&root.join("first")).unwrap(), expected);
+}
+
+#[test]
+fn a_link_cycle_and_a_missing_directory_are_not_new_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let next = dir.path().join("next");
+    symlink("next", &first).unwrap();
+    symlink("first", &next).unwrap();
+    assert!(destination(&first).is_err());
+
+    fs::remove_file(&next).unwrap();
+    symlink("missing/.", &next).unwrap();
+    assert!(destination(&first).is_err());
 }
 
 #[test]

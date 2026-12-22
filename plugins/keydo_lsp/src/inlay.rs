@@ -270,8 +270,9 @@ impl LspPlugin {
 pub struct InlayLayout;
 
 impl LayoutProvider for InlayLayout {
-    fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
-        doc.marks.get::<Hints>().is_some_and(|tree| !tree.is_empty())
+    fn enabled(&self, ctx: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
+        ctx.config().editor.inlay_hints
+            && doc.marks.get::<Hints>().is_some_and(|tree| !tree.is_empty())
     }
 
     fn layout(
@@ -297,16 +298,21 @@ mod tests {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
+    use keydo_core::config::GlobalConfig;
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
+    use keydo_core::settings::SettingChange;
+    use keydo_core::test::runtime;
     use keydo_core::test::runtime::providing;
     use keydo_core::tui::widget::document::formatter::TextFormat;
+    use keydo_core_actions::settings::Switch;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
     use crate::Held;
     use crate::servers::Outbound;
+    use crate::settings::SetInlayHints;
     use crate::tests::key;
     use crate::tests::sent;
     use crate::tests::silent;
@@ -330,6 +336,28 @@ mod tests {
             InlayLayout.layout(ctx, doc, &TextFormat::default(), &mut sink);
         });
         sink.emitted_inline_text().map(|(at, text)| (at, text.to_string())).collect()
+    }
+
+    #[test]
+    fn hints_are_laid_out_only_while_switched_on() {
+        let rope = Rope::from_str("let total = 1;\n");
+        let mut marks = MarkStore::new();
+        let anchored = Anchored { text: ": i32".into(), server: key("rust-analyzer") };
+        marks.get_mut::<Hints>().insert(Range { start: 9, end: 9 }, anchored);
+        let extensions = Extensions::default();
+        let enabled = |config: &GlobalConfig| {
+            let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
+            providing(config.editor.clone(), |ctx| InlayLayout.enabled(ctx, doc))
+        };
+        let env = runtime::env(EditorConfig::default());
+        let mut config = GlobalConfig::clone(&env.live_config().load().config);
+        let toggle = SettingChange::new::<SetInlayHints>(Switch::Toggle);
+
+        assert!(enabled(&config), "on by default");
+        assert!(toggle.apply(&mut config));
+        assert!(!enabled(&config));
+        assert!(toggle.apply(&mut config));
+        assert!(enabled(&config));
     }
 
     #[test]

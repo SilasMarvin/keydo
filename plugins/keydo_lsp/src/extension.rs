@@ -23,6 +23,7 @@ use serde_json::Value;
 use serde_json::json;
 use snafu::Snafu;
 
+use crate::DocumentRequest;
 use crate::LspPlugin;
 use crate::servers::Notice;
 use crate::servers::RequestFailed;
@@ -271,7 +272,7 @@ impl LspPlugin {
         }
         let asking = (server.clone(), answered.window_id, ask.channel.clone());
         if let Some(previous) = self.in_flight_asks.remove(&asking) {
-            self.servers.cancel(&server, previous);
+            self.servers.cancel(&server, previous.id);
         }
         let mut params = ask.params.clone();
         params.insert("textDocument".into(), json!(tracked.document()));
@@ -293,7 +294,7 @@ impl LspPlugin {
                 dispatch.dispatch_event::<AskResolved>(ResolvedAsk { server: key, id, answered });
             }),
         );
-        self.in_flight_asks.insert(asking, id);
+        self.in_flight_asks.insert(asking, DocumentRequest { buffer_id: ask.buffer_id, id });
         Ok(())
     }
 
@@ -333,12 +334,12 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Withdraws every question a closing window asked.
-    pub(crate) fn withdraw_asks(&mut self, window_id: WindowId) {
-        let asked: Vec<_> =
-            self.in_flight_asks.extract_if(|(_, asked_by, _), _| *asked_by == window_id).collect();
-        for ((server, _, _), id) in asked {
-            self.servers.cancel(&server, id);
+    pub(crate) fn withdraw_asks(&mut self, asked: impl Fn(WindowId, BufferId) -> bool) {
+        let withdrawn = self
+            .in_flight_asks
+            .extract_if(|(_, window, _), request| asked(*window, request.buffer_id));
+        for ((server, _, _), request) in withdrawn {
+            self.servers.cancel(&server, request.id);
         }
     }
 
@@ -350,7 +351,7 @@ impl LspPlugin {
     ) -> anyhow::Result<()> {
         let answered = &resolved.answered;
         let asking = (resolved.server.clone(), answered.window_id, answered.channel.clone());
-        if self.in_flight_asks.get(&asking) != Some(&resolved.id) {
+        if self.in_flight_asks.get(&asking).map(|request| request.id) != Some(resolved.id) {
             return Ok(());
         }
         self.in_flight_asks.remove(&asking);
@@ -469,6 +470,23 @@ mod tests {
         assert_eq!(answer.result, Ok(json!("new")));
         assert_eq!(answer.at, Some(1));
         assert_eq!(answer.channel, "goal");
+    }
+
+    #[tokio::test]
+    async fn saving_as_withdraws_questions_about_the_previous_document() {
+        let mut serving = serving("x\n");
+        let ask = goal_at(&serving, 0);
+        put(&mut serving, &ask);
+        let Some(Outbound::Request { id, reply, .. }) = sent(&mut serving.received).pop() else {
+            panic!("one request");
+        };
+
+        serving.save_as("other.rs");
+        assert!(sent(&mut serving.received).iter().any(|message| {
+            matches!(message, Outbound::Cancel { id: cancelled } if *cancelled == id)
+        }));
+        reply(Ok(json!("old")));
+        assert!(answered(&mut serving).is_empty());
     }
 
     #[tokio::test]

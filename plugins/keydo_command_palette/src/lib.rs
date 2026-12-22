@@ -375,10 +375,13 @@ impl CommandPaletteWidget {
         if self.action_index.contains_key(first) { first.to_string() } else { trimmed.to_string() }
     }
 
-    fn build_input_line(&self, ctx: Ctx<'_, Of<Self>>) -> Line<'static> {
-        let theme = ctx.runtime().theme();
-        let base = theme.get(scope::UI_TEXT);
-        Line::from(vec![Span::styled(self.input.text(), base)])
+    fn layout(area: Rect) -> [Rect; 3] {
+        let [left, details] =
+            Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+                .areas(area);
+        let [input, list] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(left);
+        [input, list, details]
     }
 }
 
@@ -450,27 +453,17 @@ impl Renderable for CommandPaletteWidget {
     type Mount = Focus;
 
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
-        let outer = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-            .split(area);
-        let left = outer[0];
-        let right = outer[1];
-
-        let left_layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(1)])
-            .split(left);
-        let line = self.build_input_line(ctx);
-        self.input.render_with(left_layout[0], buf, |_| line);
+        let [input, list, right] = Self::layout(area);
+        let input_style = ctx.runtime().theme().get(scope::UI_TEXT);
+        self.input.render_with(input, buf, |line| Line::styled(line.text, input_style));
 
         let border = ctx.runtime().theme().get(scope::UI_BORDER);
         let list_block = Block::default()
             .borders(Borders::ALL)
             .border_style(border)
             .title(Span::styled("Commands", ctx.runtime().theme().heading()));
-        let list_area = list_block.inner(left_layout[1]);
-        list_block.render(left_layout[1], buf);
+        let list_area = list_block.inner(list);
+        list_block.render(list, buf);
 
         let total_width = list_area.width;
         let column_spacing = 1u16;
@@ -655,11 +648,8 @@ impl Renderable for CommandPaletteWidget {
 
 impl Focusable for CommandPaletteWidget {
     fn cursor(&self, area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
-        let layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(1)])
-            .split(area);
-        self.input.cursor(layout[0])
+        let [input, ..] = Self::layout(area);
+        self.input.cursor(input)
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {

@@ -35,7 +35,6 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
-use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -262,6 +261,12 @@ impl SearchPrompt {
         }
     }
 
+    fn layout(&self, area: Rect) -> (Rect, Option<String>) {
+        let status = self.status_text();
+        let width = status.as_deref().map_or(0, |s| s.len() as u16 + 1);
+        (Rect { width: area.width.saturating_sub(width), ..area }, status)
+    }
+
     fn commit(
         &mut self,
         _payload: &(),
@@ -311,25 +316,19 @@ impl Renderable for SearchPrompt {
         let theme = ctx.runtime().theme();
         let text_style = theme.get(scope::UI_TEXT);
 
-        let status = self.status_text();
-        let status_width = status.as_deref().map(|s| s.chars().count() as u16 + 1).unwrap_or(0);
-        let input_area = Rect { width: area.width.saturating_sub(status_width), ..area };
-
-        let text = self.input.text();
-        let line = Line::from(Span::styled(text, text_style));
-        self.input.render_with(input_area, buf, |_| line);
+        let (input_area, status) = self.layout(area);
+        self.input.render_with(input_area, buf, |line| Line::styled(line.text, text_style));
 
         if let Some(status) = status {
             let muted = theme.get(scope::UI_TEXT_MUTED);
-            let x = area.right().saturating_sub(status_width);
-            buf.set_string(x, area.y, &status, muted);
+            buf.set_string(input_area.right(), area.y, &status, muted);
         }
     }
 }
 
 impl Focusable for SearchPrompt {
     fn cursor(&self, area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
-        self.input.cursor(area)
+        self.input.cursor(self.layout(area).0)
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {

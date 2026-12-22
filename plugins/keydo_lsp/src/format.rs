@@ -106,7 +106,7 @@ impl LspPlugin {
         let (options, origin) = {
             let buffer = buffer_arc.read();
             let options = options_of(buffer.indentation(&ctx.config().editor));
-            (options, Origin { buffer_id, epoch: buffer.history().mutation_epoch() })
+            (options, Origin::of(&buffer))
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             self.say_unwatched(buffer_id, ctx.dispatch());
@@ -150,8 +150,7 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         ctx.dispatch_action_here::<ApplyEdits>(ApplyEditsArgs {
-            buffer_id: resolved.origin.buffer_id,
-            base_epoch: resolved.origin.epoch,
+            origin: resolved.origin,
             edits: serde_json::to_string(&resolved.edits)?,
             snippet: false,
             as_is: false,
@@ -206,7 +205,7 @@ mod tests {
     fn delivered(result: Value) -> Arc<Delivered> {
         let sink = Arc::new(Delivered::default());
         let dispatch = DispatchBus::new(Arc::clone(&sink) as Arc<dyn DispatchSink>);
-        deliver(&dispatch, 1, Origin { buffer_id: 1, epoch: 0 }, result);
+        deliver(&dispatch, 1, Origin { buffer_id: 1, source_generation: 0, epoch: 0 }, result);
         sink
     }
 

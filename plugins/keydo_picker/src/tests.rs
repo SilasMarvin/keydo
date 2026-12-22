@@ -13,13 +13,18 @@ use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
+use keydo_core::keymap::KeyChord;
 use keydo_core::mode::Mode;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer as Cells;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::register_mode;
+use keydo_core::term::KeyCode;
+use keydo_core::term::KeyModifiers;
+use keydo_core::term::TerminalInput;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Stage;
 use keydo_core::test::runtime::Timers;
+use keydo_core::tui::widget::Focusable;
 use keydo_core::window::WindowId;
 use ropey::Rope;
 
@@ -453,6 +458,25 @@ fn a_query_is_not_handed_over_before_it_has_stood_for_the_debounce() {
     stage.tell::<PickerRefresh>(());
 
     assert!(handed_over(&queries).is_empty());
+}
+
+#[test]
+fn moving_the_cursor_keeps_the_selected_result_without_repeating_the_query() {
+    let mut stage = stage();
+    let queries = ask_in(&mut stage);
+    type_query(&mut stage, "a");
+    assert_eq!(stage.fire_timers(), 1);
+
+    stage.act(|picker: &mut Asking, ctx| {
+        picker.replace_items(items(&[(1, "aa"), (2, "ab")]), |item| item.id);
+        picker.select(|item| item.id == 2);
+        let left = KeyChord { code: KeyCode::Left, modifiers: KeyModifiers::NONE };
+        picker.handle_input(&TerminalInput::Key(left), ctx);
+        assert_eq!(picker.selected_item().map(|item| item.id), Some(2));
+    });
+
+    assert_eq!(stage.fire_timers(), 0);
+    assert_eq!(handed_over(&queries), ["a"]);
 }
 
 #[test]
