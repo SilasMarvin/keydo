@@ -2,6 +2,7 @@
 //! buffer's indentation and syntax tree.
 
 use ropey::RopeSlice;
+use smallvec::SmallVec;
 
 use crate::config::EditorConfig;
 use crate::indent::IndentContext;
@@ -14,32 +15,45 @@ use crate::object;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Range;
 use crate::selection::Selection;
+use crate::transaction::Assoc;
+use crate::transaction::ChangeSet;
 use crate::transaction::Operation;
 use crate::transaction::Transaction;
 use crate::tui::widget::editor::Editor;
+use crate::tui::widget::editor::movement::PreparedEdit;
 
 impl Editor {
-    /// The transaction `edit` computes from this editor's buffer and selection.
+    /// The transaction `edit` computes from this editor's buffer and selection, and the epoch it
+    /// is measured at.
     fn indent_edit(
         &self,
         config: &EditorConfig,
         runtime: &GlobalRuntime,
         edit: impl FnOnce(&IndentContext, &Selection) -> Option<Transaction>,
-    ) -> Option<Transaction> {
+    ) -> Option<(Transaction, u64)> {
         let buffer = self.document.buffer.read();
         let context = IndentContext::new(&buffer, runtime.languages(), config);
-        edit(&context, self.document.selection())
+        Some((edit(&context, self.document.selection())?, buffer.history.mutation_epoch()))
     }
 
-    /// Applies `txn`, or only moves to its selection when it changes no text.
-    fn apply_or_select(&mut self, txn: Transaction, runtime: &GlobalRuntime) -> bool {
-        if !txn.changes().is_empty() {
-            return self.apply_change(txn, runtime);
+    /// Applies `txn`, measured at `base_epoch`, as an undo step of its own, or only moves to its
+    /// selection when it changes no text. `auto_indents` says it auto-indents the lines it leaves
+    /// cursors on.
+    fn apply_indent_edit(
+        &mut self,
+        (txn, base_epoch): (Transaction, u64),
+        auto_indents: bool,
+        runtime: &GlobalRuntime,
+    ) -> bool {
+        if txn.changes().is_empty() {
+            if let Some(selection) = txn.selection() {
+                self.set_selection(selection.clone());
+            }
+            return false;
         }
-        if let Some(selection) = txn.selection() {
-            self.set_selection(selection.clone());
-        }
-        false
+        let mut edit = PreparedEdit::new(txn, base_epoch);
+        edit.auto_indents = auto_indents;
+        self.apply_prepared_edit(&edit, runtime)
     }
 
     /// `count` new lines below each selected line, indented, or continuing its line comment,
@@ -61,11 +75,11 @@ impl Editor {
         config: &EditorConfig,
         runtime: &GlobalRuntime,
     ) {
-        let txn = self.indent_edit(config, runtime, |context, selection| {
+        let edit = self.indent_edit(config, runtime, |context, selection| {
             Some(context.open_lines(selection, open, usize::from(count), true))
         });
-        if let Some(txn) = txn {
-            let _ = self.apply_change(txn, runtime);
+        if let Some(edit) = edit {
+            let _ = self.apply_indent_edit(edit, true, runtime);
         }
     }
 
@@ -80,11 +94,11 @@ impl Editor {
         if !linewise {
             return;
         }
-        let txn = self.indent_edit(config, runtime, |context, selection| {
+        let edit = self.indent_edit(config, runtime, |context, selection| {
             Some(context.open_lines(selection, Open::Above, 1, false))
         });
-        if let Some(txn) = txn {
-            let _ = self.amend_last_edit(txn, runtime);
+        if let Some((txn, base_epoch)) = edit {
+            let _ = self.amend_last_edit(&txn, base_epoch, true, runtime);
         }
     }
 
@@ -96,24 +110,22 @@ impl Editor {
         config: &EditorConfig,
         runtime: &GlobalRuntime,
     ) {
-        let txn = self.indent_edit(config, runtime, |context, selection| {
+        let edit = self.indent_edit(config, runtime, |context, selection| {
             Some(context.insert_with_indent(selection, edge))
         });
-        if let Some(txn) = txn
-            && self.apply_or_select(txn, runtime)
-        {
-            self.indented_empty_lines = self.own_last_edit();
+        if let Some(edit) = edit {
+            let _ = self.apply_indent_edit(edit, true, runtime);
         }
     }
 
     /// One of the buffer's indentation levels at each cursor, `count` times, the first only
     /// reaching the next multiple of the level width.
     pub fn insert_tab(&mut self, count: u16, config: &EditorConfig, runtime: &GlobalRuntime) {
-        let txn = self.indent_edit(config, runtime, |context, selection| {
+        let edit = self.indent_edit(config, runtime, |context, selection| {
             Some(context.insert_tab(selection, usize::from(count)))
         });
-        if let Some(txn) = txn {
-            let _ = self.apply_change(txn, runtime);
+        if let Some(edit) = edit {
+            let _ = self.apply_indent_edit(edit, false, runtime);
         }
     }
 
@@ -154,7 +166,7 @@ impl Editor {
     /// Gives every non-blank line the selection touches the indentation its language's indent
     /// query computes. `false` when no line changes, or the language has no indent query.
     pub fn reindent_selection(&mut self, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
-        let txn = self.indent_edit(config, runtime, |context, selection| {
+        let edit = self.indent_edit(config, runtime, |context, selection| {
             let mut lines: Vec<usize> = Vec::new();
             for range in selection.iter() {
                 let (start, end) = range.line_range(context.text());
@@ -165,7 +177,7 @@ impl Editor {
             let changes = lines.into_iter().flat_map(|line| context.reindent(line..line + 1));
             Some(Transaction::change(context.rope(), changes))
         });
-        txn.is_some_and(|txn| !txn.changes().is_empty() && self.apply_change(txn, runtime))
+        edit.is_some_and(|edit| self.apply_indent_edit(edit, false, runtime))
     }
 
     /// Joins each range's lines, or a range on one line with the `count` lines below it,
@@ -178,63 +190,117 @@ impl Editor {
         config: &EditorConfig,
         runtime: &GlobalRuntime,
     ) -> bool {
-        let txn = self.indent_edit(config, runtime, |context, selection| {
+        let edit = self.indent_edit(config, runtime, |context, selection| {
             context.join_lines(selection, usize::from(count), select_space)
         });
-        txn.is_some_and(|txn| self.apply_change(txn, runtime))
+        edit.is_some_and(|edit| self.apply_indent_edit(edit, false, runtime))
     }
 
-    /// Deletes the whitespace before each cursor at the end of its line when the line holds
-    /// nothing else and this editor's last edit, still the newest, inserted all of it together
-    /// with a line ending, or was [`Self::insert_with_indent`] and nothing since, without a new
-    /// undo step. For leaving insert mode, so an untouched
-    /// auto-indented line is left empty.
+    /// Deletes the leading whitespace auto-indent put in on each cursor's line while the line
+    /// holds only that and nothing but dedenting has touched it, as part of this editor's last
+    /// edit. For leaving insert mode, so an unused auto-indented line is left empty. `false`, with
+    /// nothing changed, when there is none, or the last edit is not this editor's to amend.
     pub fn clear_untouched_indent(&mut self, runtime: &GlobalRuntime) -> bool {
-        let Some(changes) = self.own_last_edit() else { return false };
-        let only_indented = self.indented_empty_lines.take().as_ref() == Some(&changes);
-        let txn = {
+        let record = std::mem::take(&mut self.auto_indent);
+        let edit = {
             let buffer = self.document.buffer.read();
             let text = buffer.rope.slice(..);
-            let mut spans: Vec<(usize, usize)> = self
-                .document
-                .selection()
-                .iter()
-                .filter_map(|range| {
-                    let pos = range.cursor(text);
-                    let line = range.cursor_line(text);
-                    let line_start = text.line_to_char(line);
-                    let untouched = line_start < pos
-                        && pos == line_end_char_index(&text, line)
-                        && text.slice(line_start..pos).chars().all(|ch| ch == ' ' || ch == '\t')
-                        && (only_indented && inserted_all_of(changes.changes(), line_start..pos)
-                            || inserted_with_a_line_ending(text, changes.changes(), line, pos));
-                    untouched.then_some((line_start, pos))
+            let epoch = buffer.history.mutation_epoch();
+            let selection = self.document.selection();
+            let mut spans: Vec<(usize, usize)> = record
+                .spans
+                .into_iter()
+                .filter(|&(start, end)| {
+                    record.epoch == epoch
+                        && is_whole_line(text, start, end)
+                        && selection.iter().any(|range| range.cursor(text) == end)
+                        && is_blank(text.slice(start..end))
                 })
                 .collect();
             spans.sort_unstable();
             spans.dedup();
-            if spans.is_empty() {
-                return false;
-            }
-            Transaction::delete(&buffer.rope, spans.into_iter())
+            (!spans.is_empty())
+                .then(|| (Transaction::delete(&buffer.rope, spans.into_iter()), epoch))
         };
-        self.amend_last_edit(txn, runtime)
+        edit.is_some_and(|(txn, base_epoch)| self.amend_last_edit(&txn, base_epoch, false, runtime))
     }
 }
 
-/// Whether `changes` inserted `line`'s leading whitespace up to `pos` along with the line ending
-/// before it, as Enter and `o` do, or after it, as `O` does, rather than it being typed.
-fn inserted_with_a_line_ending(
-    text: RopeSlice,
-    changes: &[Operation],
-    line: usize,
-    pos: usize,
-) -> bool {
-    let line_start = text.line_to_char(line);
-    let before = line.checked_sub(1).map(|above| line_end_char_index(&text, above));
-    let after = (line + 1 < text.len_lines()).then(|| text.line_to_char(line + 1));
-    before.is_some_and(|before| inserted_all_of(changes, before..pos))
-        || after.is_some_and(|after| inserted_all_of(changes, line_start..after))
+/// The leading whitespace auto-indent put in at an editor's cursors, on lines only dedenting has
+/// touched since: what leaving insert mode clears.
+#[derive(Debug, Default)]
+pub(crate) struct AutoIndent {
+    /// The buffer epoch the spans are measured at; the record is void at any other.
+    epoch: u64,
+    /// Each a line's whole text, `line_start..line_end`, all spaces and tabs, with a cursor on it.
+    spans: SmallVec<[(usize, usize); 1]>,
+}
+
+impl AutoIndent {
+    /// Carries the record through this editor's edit of `changes`, which left `text` at `epoch`
+    /// and `selection` on it. A span shrinks with deletions inside it, and is dropped when any
+    /// other change reaches inside it, when it no longer spans its whole line, or when no cursor
+    /// is left on its line. With `auto_indents`, adds each cursor's line holding only whitespace
+    /// the edit put in.
+    pub(crate) fn carry(
+        &mut self,
+        changes: &ChangeSet,
+        text: RopeSlice,
+        epoch: u64,
+        selection: &Selection,
+        auto_indents: bool,
+    ) {
+        if self.spans.is_empty() && !auto_indents {
+            self.epoch = epoch;
+            return;
+        }
+        let cursors: SmallVec<[usize; 1]> = selection
+            .iter()
+            .filter(|range| range.to() <= text.len_chars())
+            .map(|range| range.cursor(text))
+            .collect();
+        let lines: SmallVec<[usize; 1]> =
+            cursors.iter().map(|&cursor| text.char_to_line(cursor)).collect();
+        self.spans.retain(|&mut (start, end)| {
+            let reached = changes.changes_iter().any(|(from, to, inserted)| {
+                let inserts = inserted.as_ref().is_some_and(|inserted| !inserted.is_empty());
+                let deletes_inside = !inserts && start <= from && to <= end;
+                let reaches_inside =
+                    if from == to { start < from && from < end } else { from < end && to > start };
+                reaches_inside && !deletes_inside
+            });
+            !reached
+        });
+        for span in &mut self.spans {
+            *span = (changes.map_pos(span.0, Assoc::After), changes.map_pos(span.1, Assoc::Before));
+        }
+        self.spans.retain(|&mut (start, end)| {
+            is_whole_line(text, start, end) && lines.contains(&text.char_to_line(start))
+        });
+        if auto_indents {
+            for &end in &cursors {
+                let start = text.line_to_char(text.char_to_line(end));
+                if is_whole_line(text, start, end)
+                    && is_blank(text.slice(start..end))
+                    && inserted_all_of(changes.changes(), start..end)
+                    && !self.spans.contains(&(start, end))
+                {
+                    self.spans.push((start, end));
+                }
+            }
+        }
+        self.epoch = epoch;
+    }
+}
+
+/// Whether `start..end` is a whole line of `text` short of its line ending, and not empty.
+fn is_whole_line(text: RopeSlice, start: usize, end: usize) -> bool {
+    let line = text.char_to_line(start);
+    start < end && text.line_to_char(line) == start && line_end_char_index(&text, line) == end
+}
+
+fn is_blank(text: RopeSlice) -> bool {
+    text.chars().all(|ch| ch == ' ' || ch == '\t')
 }
 
 /// Whether `changes` inserted every char of `span`, which is in the changed text.

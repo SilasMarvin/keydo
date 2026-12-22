@@ -7,7 +7,6 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use encoding_rs as encoding;
 use memchr::memchr;
@@ -32,6 +31,7 @@ use crate::editorconfig::EditorConfigProperties;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::history::History;
+use crate::history::Join;
 use crate::history::RevisionSelections;
 use crate::indent::IndentSources;
 use crate::indent::IndentStyle;
@@ -91,9 +91,6 @@ pub enum BufferRefreshError {
         source: EditRejected,
     },
 }
-
-/// How long after one typed edit the next can still join its undo step.
-const COALESCE_WINDOW: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Snafu, PartialEq, Eq)]
 #[non_exhaustive]
@@ -563,65 +560,40 @@ impl Buffer {
         loader: &LanguageRegistry,
     ) -> Result<u64, EditRejected> {
         let txn = Transaction::from(changes.clone());
-        self.commit(&txn, base_epoch, None, None, false, loader)
+        self.commit(&txn, base_epoch, None, None, Join::New, loader)
     }
 
-    /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history with the
-    /// selections of the window that made them, and records the edit. Returns the epoch the edit
-    /// produced. Ignores `txn.selection()`; `coalesce` only joins the previous undo step when the
-    /// same window made it.
+    /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history placed as
+    /// `join` says, with the selections of the window that made them, and records the edit.
+    /// Returns the epoch the edit produced. Ignores `txn.selection()`. [`Join::Amend`] is refused,
+    /// changing nothing, unless [`Self::foldable`] allows it for `selections`.
     pub(crate) fn commit(
         &mut self,
         txn: &Transaction,
         base_epoch: u64,
         selections: Option<RevisionSelections>,
         typed_in: Option<ModeId>,
-        coalesce: bool,
+        join: Join,
         loader: &LanguageRegistry,
     ) -> Result<u64, EditRejected> {
         self.check(txn, base_epoch)?;
+        if join == Join::Amend {
+            let own = selections.as_ref().is_some_and(|own| self.foldable(own.window, &own.before));
+            ensure!(own, NotAmendableSnafu);
+        }
         let pre_edit_rope = self.rope.clone();
         let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
         let window = selections.as_ref().map(|selections| selections.window);
-        let revision = self.history.commit_revision(
-            txn,
-            &pre_edit_rope,
-            selections,
-            coalesce,
-            COALESCE_WINDOW,
-        );
-        self.history.set_undo_salvage(revision, salvage);
+        self.history.commit(txn, &pre_edit_rope, selections, salvage, join);
         self.record_edit(txn.changes().clone(), window, typed_in);
         Ok(self.history.mutation_epoch())
     }
 
-    /// The last revision's transaction, while `window` made it, it is the newest, unsaved, and
-    /// `selection` is where it left that window's selection.
-    pub(crate) fn amendable(
-        &self,
-        window: WindowId,
-        selection: &Selection,
-    ) -> Option<&Transaction> {
-        self.history.amendable(window, selection)
-    }
-
-    /// Applies `txn`, measured at `base_epoch`, as part of the last revision, which
-    /// [`Self::amendable`] allows for `selections`, so one undo takes back both. Returns the epoch
-    /// the edit produced; the edit is announced like any other.
-    pub(crate) fn amend(
-        &mut self,
-        txn: &Transaction,
-        base_epoch: u64,
-        selections: RevisionSelections,
-        loader: &LanguageRegistry,
-    ) -> Result<u64, EditRejected> {
-        self.check(txn, base_epoch)?;
-        ensure!(self.amendable(selections.window, &selections.before).is_some(), NotAmendableSnafu);
-        let pre_edit_rope = self.rope.clone();
-        let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
-        self.history.amend_current(txn, &pre_edit_rope, selections.after, salvage);
-        self.record_edit(txn.changes().clone(), Some(selections.window), None);
-        Ok(self.history.mutation_epoch())
+    /// Whether an edit by `window`, whose selection is `selection`, may join the last revision
+    /// with [`Join::Amend`]: `window` made it, it is the newest, no save took it, and `selection`
+    /// is where it left that window's selection.
+    pub(crate) fn foldable(&self, window: WindowId, selection: &Selection) -> bool {
+        self.history.foldable(window, selection)
     }
 
     /// Whether `txn`, measured at `base_epoch`, would be accepted by [`Self::commit`].

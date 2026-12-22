@@ -8,6 +8,7 @@ use crate::context::Ctx;
 use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::context::Of;
+use crate::history::Join;
 use crate::history::RevisionSelections;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
@@ -24,6 +25,7 @@ use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::editor::events::SelectionChange;
 use crate::tui::widget::editor::events::SelectionChanged;
+use crate::tui::widget::editor::indenting::AutoIndent;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
@@ -67,9 +69,9 @@ pub struct Editor {
     replacing: Option<Selection>,
     /// Where the selection was when it last settled, against which buffer.
     settled: Option<(BufferId, Selection)>,
-    /// The changes of this editor's edit that only indented empty lines, while nothing has been
-    /// added to it.
-    pub(crate) indented_empty_lines: Option<ChangeSet>,
+    /// Leading whitespace auto-indent put in at this editor's cursors, for leaving insert mode to
+    /// clear while it is untouched.
+    pub(crate) auto_indent: AutoIndent,
 }
 
 /// Cursor state at the end of the most recent edit whose intent was coalescable.
@@ -110,7 +112,7 @@ impl Editor {
             window,
             replacing: None,
             settled: None,
-            indented_empty_lines: None,
+            auto_indent: AutoIndent::default(),
         }
     }
 
@@ -132,7 +134,7 @@ impl Editor {
             window,
             replacing: None,
             settled: None,
-            indented_empty_lines: None,
+            auto_indent: AutoIndent::default(),
         }
     }
 
@@ -165,6 +167,7 @@ impl Editor {
     /// Moves the selection, and the selection armed to replace, through an edit made elsewhere.
     pub(crate) fn follow(&mut self, changes: &ChangeSet) {
         self.replacing = self.replacing.take().map(|armed| armed.map(changes));
+        self.auto_indent = AutoIndent::default();
         self.document.follow(changes);
     }
 
@@ -189,11 +192,8 @@ impl Editor {
 
     /// Applies an edit that is not the user typing: its own undo step, announced as untyped.
     pub fn apply_change(&mut self, txn: Transaction, runtime: &GlobalRuntime) -> bool {
-        let prepared = {
-            let guard = self.document.buffer.read();
-            PreparedEdit::new(txn, guard.history.mutation_epoch())
-        };
-        self.apply_prepared_edit(&prepared, runtime)
+        let epoch = self.document.buffer.read().history.mutation_epoch();
+        self.apply_prepared_edit(&PreparedEdit::new(txn, epoch), runtime)
     }
 
     /// Applies `edit` only to the buffer it was measured against: `false`, with nothing changed,
@@ -201,15 +201,57 @@ impl Editor {
     /// empty, or it does not fit the rope.
     pub fn apply_prepared_edit(&mut self, edit: &PreparedEdit, runtime: &GlobalRuntime) -> bool {
         let txn = &edit.transaction;
-        let (mut buffer, selection) = self.document.buffer_and_selection_mut();
         let coalesce_intent = edit.history_coalescing && txn.changes().has_no_deletes();
         let same_as_last = self.coalesce_state.as_ref().is_some_and(|state| {
-            state.epoch == buffer.history.mutation_epoch()
-                && state.last_coalesced_selection == *selection
+            state.epoch == self.document.buffer.read().history.mutation_epoch()
+                && state.last_coalesced_selection == *self.document.selection()
         });
-        if buffer.check(txn, edit.base_epoch).is_err() {
+        let join = if coalesce_intent && same_as_last { Join::typing() } else { Join::New };
+        let Some(epoch) =
+            self.commit_edit(txn, edit.base_epoch, edit.typed_in, join, edit.auto_indents, runtime)
+        else {
             return false;
+        };
+        self.coalesce_state = coalesce_intent.then(|| CoalesceState {
+            epoch,
+            last_coalesced_selection: self.document.selection().clone(),
+        });
+        true
+    }
+
+    /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
+    /// takes back both. `auto_indents` says it is an auto-indenting edit. `false`, with nothing
+    /// changed, unless [`Buffer::foldable`](crate::buffer::core::Buffer::foldable) allows it, or
+    /// when the buffer refuses it.
+    pub(crate) fn amend_last_edit(
+        &mut self,
+        txn: &Transaction,
+        base_epoch: u64,
+        auto_indents: bool,
+        runtime: &GlobalRuntime,
+    ) -> bool {
+        let applied = self.commit_edit(txn, base_epoch, None, Join::Amend, auto_indents, runtime);
+        if applied.is_some() {
+            self.coalesce_state = None;
         }
+        applied.is_some()
+    }
+
+    /// Commits `txn`, measured at `base_epoch`, placed as `join` says, and carries the selection,
+    /// the armed replacement and the record of untouched auto-indentation through it. Returns
+    /// the epoch it produced, or `None`, with nothing changed, when the buffer refuses it.
+    pub(crate) fn commit_edit(
+        &mut self,
+        txn: &Transaction,
+        base_epoch: u64,
+        typed_in: Option<ModeId>,
+        join: Join,
+        auto_indents: bool,
+        runtime: &GlobalRuntime,
+    ) -> Option<u64> {
+        let (mut buffer, selection) = self.document.buffer_and_selection_mut();
+        // Mapping the selection through changes that do not fit would panic.
+        buffer.check(txn, base_epoch).ok()?;
         let after =
             txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
         let selections = RevisionSelections {
@@ -217,50 +259,19 @@ impl Editor {
             before: selection.clone(),
             after: after.clone(),
         };
-        let Ok(epoch) = buffer.commit(
-            txn,
-            edit.base_epoch,
-            Some(selections),
-            edit.typed_in,
-            coalesce_intent && same_as_last,
-            runtime.languages(),
-        ) else {
-            return false;
-        };
-
+        let epoch = buffer
+            .commit(txn, base_epoch, Some(selections), typed_in, join, runtime.languages())
+            .ok()?;
         *selection = after;
         self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
-        self.coalesce_state = coalesce_intent
-            .then(|| CoalesceState { epoch, last_coalesced_selection: selection.clone() });
-        true
-    }
-
-    /// The changes of the buffer's last revision while it is this editor's own to amend: made
-    /// here, the newest, unsaved, and with the selection still where it left it.
-    pub(crate) fn own_last_edit(&self) -> Option<ChangeSet> {
-        let buffer = self.document.buffer.read();
-        buffer.amendable(self.window, self.document.selection()).map(|txn| txn.changes().clone())
-    }
-
-    /// Applies `txn`, measured against the buffer's current text as for [`Self::apply_change`],
-    /// as part of this editor's last edit, so one undo takes back both. `false`, with nothing
-    /// changed, unless [`Self::own_last_edit`] has an edit, or when `txn` is empty or does not
-    /// fit.
-    pub(crate) fn amend_last_edit(&mut self, txn: Transaction, runtime: &GlobalRuntime) -> bool {
-        let window = self.window;
-        let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let epoch = buffer.history.mutation_epoch();
-        let after =
-            txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
-        let selections = RevisionSelections { window, before: selection.clone(), after };
-        let after = selections.after.clone();
-        if buffer.amend(&txn, epoch, selections, runtime.languages()).is_err() {
-            return false;
-        }
-        *selection = after;
-        self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
-        self.coalesce_state = None;
-        true
+        self.auto_indent.carry(
+            txn.changes(),
+            buffer.rope.slice(..),
+            epoch,
+            selection,
+            auto_indents,
+        );
+        Some(epoch)
     }
 
     /// Undo the most recent edit. Returns `false` at the history root.
@@ -274,6 +285,7 @@ impl Editor {
             _ => selection.clone().map(&step.changes),
         };
         self.coalesce_state = None;
+        self.auto_indent = AutoIndent::default();
         true
     }
 
@@ -288,6 +300,7 @@ impl Editor {
             _ => selection.clone().map(&step.changes),
         };
         self.coalesce_state = None;
+        self.auto_indent = AutoIndent::default();
         true
     }
 

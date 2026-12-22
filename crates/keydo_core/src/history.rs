@@ -108,56 +108,70 @@ impl Default for History {
     }
 }
 
+/// How long after one typed edit the next can still join its undo step.
+const TYPING_PAUSE: Duration = Duration::from_millis(700);
+
+/// How [`History::commit`] places an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Join {
+    /// A revision of its own.
+    New,
+    /// Into the current revision when typing may continue it: the same window made it no more
+    /// than `within` ago, nothing came after it, no save took it, and neither edit deletes.
+    /// Otherwise a revision of its own.
+    Coalesce { within: Duration },
+    /// Into the current revision, which [`History::foldable`] allows.
+    Amend,
+}
+
+impl Join {
+    /// [`Join::Coalesce`] for typing.
+    pub(crate) const fn typing() -> Self {
+        Self::Coalesce { within: TYPING_PAUSE }
+    }
+}
+
 impl History {
-    pub(crate) fn commit_revision(
+    /// Records `transaction`, made from `original_doc`, placed as `join` says; `salvage` holds
+    /// the marks applying it destroyed. Returns the revision that holds it.
+    pub(crate) fn commit(
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
         selections: Option<RevisionSelections>,
-        history_coalescing: bool,
-        coalesce_window: std::time::Duration,
+        salvage: Vec<SalvageEntry>,
+        join: Join,
     ) -> RevisionId {
-        self.commit_revision_at_timestamp(
-            transaction,
-            original_doc,
-            selections,
-            history_coalescing,
-            Instant::now(),
-            coalesce_window,
-        )
+        self.commit_at(transaction, original_doc, selections, salvage, join, Instant::now())
     }
 
-    pub(crate) fn commit_revision_at_timestamp(
+    pub(crate) fn commit_at(
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
         selections: Option<RevisionSelections>,
-        history_coalescing: bool,
+        salvage: Vec<SalvageEntry>,
+        join: Join,
         timestamp: Instant,
-        coalesce_window: std::time::Duration,
     ) -> RevisionId {
-        if history_coalescing
-            && self.try_coalesce(transaction, selections.as_ref(), timestamp, coalesce_window)
-        {
-            let old_transaction = self.revisions[self.current].transaction.clone();
-            let old_inversion = self.revisions[self.current].inversion.clone();
-            let new_inversion = transaction.invert(original_doc).compose(old_inversion);
-            let current = &mut self.revisions[self.current];
-            current.transaction = old_transaction.compose(transaction.clone());
-            current.inversion = new_inversion;
-            current.timestamp = timestamp;
-            if let (Some(first), Some(latest)) = (&current.selections, selections) {
-                let before = first.before.clone();
-                current.selections = Some(RevisionSelections { before, ..latest });
+        let fold = match join {
+            Join::New => false,
+            Join::Coalesce { within } => {
+                self.can_coalesce(transaction, selections.as_ref(), timestamp, within)
             }
-            // Coalescing needs both sides insert-only, so the forward edit destroys nothing;
-            // and `try_coalesce` refuses a revision with a child, so it has never been undone
-            // and its redo side has never been filled either.
-            debug_assert!(
-                current.mark_salvage.is_empty(),
-                "a coalesced revision cannot carry mark salvage"
-            );
-            self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+            Join::Amend => {
+                debug_assert!(
+                    selections.as_ref().is_some_and(|own| self.foldable(own.window, &own.before)),
+                    "an amendment needs a revision it may fold into"
+                );
+                true
+            }
+        };
+        if fold {
+            self.fold_into_current(transaction, original_doc, selections, salvage);
+            if matches!(join, Join::Coalesce { .. }) {
+                self.revisions[self.current].timestamp = timestamp;
+            }
             return RevisionId(self.current);
         }
 
@@ -170,7 +184,7 @@ impl History {
             transaction: transaction.clone(),
             inversion: transaction.invert(original_doc),
             timestamp,
-            mark_salvage: RevisionSalvage::default(),
+            mark_salvage: RevisionSalvage { undo: salvage, redo: Vec::new() },
             selections,
             sealed: false,
         });
@@ -179,68 +193,18 @@ impl History {
         new_id
     }
 
-    fn try_coalesce(
-        &self,
-        transaction: &Transaction,
-        selections: Option<&RevisionSelections>,
-        timestamp: Instant,
-        coalesce_window: std::time::Duration,
-    ) -> bool {
-        let last = &self.revisions[self.current];
-        if self.at_root() {
-            return false;
-        }
-        let same_window = matches!(
-            (&last.selections, selections),
-            (Some(last), Some(next)) if last.window == next.window
-        );
-        if !same_window {
-            return false;
-        }
-        if last.last_child.is_some() || last.sealed {
-            return false;
-        }
-        if timestamp.saturating_duration_since(last.timestamp) > coalesce_window {
-            return false;
-        }
-        if !last.transaction.changes().has_no_deletes() {
-            return false;
-        }
-        if !transaction.changes().has_no_deletes() {
-            return false;
-        }
-        true
-    }
-
-    /// The current revision's transaction, while `window` made it, nothing has been made after
-    /// it, no save took it, and `selection` is where it left that window's selection: when
-    /// [`Self::amend_current`] may fold another edit into it.
-    pub(crate) fn amendable(
-        &self,
-        window: WindowId,
-        selection: &Selection,
-    ) -> Option<&Transaction> {
-        let current = &self.revisions[self.current];
-        let own = current
-            .selections
-            .as_ref()
-            .is_some_and(|own| own.window == window && own.after == *selection);
-        (!self.at_root() && own && current.last_child.is_none() && !current.sealed)
-            .then_some(&current.transaction)
-    }
-
-    /// Folds `transaction`, made from `original_doc`, into the current revision, which
-    /// [`Self::amendable`] allowed, so one undo takes back both; `after` is where it leaves the
-    /// window's selection, and `salvage` the marks applying it destroyed.
-    pub(crate) fn amend_current(
+    /// Folds `transaction`, made from `original_doc`, into the current revision, so one undo
+    /// takes back both. The revision keeps the selection from before its first edit and takes
+    /// the one after this edit.
+    fn fold_into_current(
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
-        after: Selection,
+        selections: Option<RevisionSelections>,
         salvage: Vec<SalvageEntry>,
     ) {
         let current = &mut self.revisions[self.current];
-        // Undo lands before the revision's first edit, so the amendment's salvage is moved back
+        // Undo lands before the revision's first edit, so this edit's salvage is moved back
         // past it. The first edit's own salvage is replayed last and wins for a mark in both.
         let back = current.inversion.changes();
         let mut undo: Vec<SalvageEntry> = salvage
@@ -257,12 +221,47 @@ impl History {
         current.mark_salvage.undo = undo;
         current.transaction = current.transaction.clone().compose(transaction.clone());
         current.inversion = transaction.invert(original_doc).compose(current.inversion.clone());
-        if let Some(own) = current.selections.as_mut() {
-            own.after = after;
+        if let (Some(own), Some(latest)) = (current.selections.as_mut(), selections) {
+            own.after = latest.after;
         }
         // Captured against the old inversion's text; the new one maps marks back instead.
         current.mark_salvage.redo.clear();
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+    }
+
+    fn can_coalesce(
+        &self,
+        transaction: &Transaction,
+        selections: Option<&RevisionSelections>,
+        timestamp: Instant,
+        within: Duration,
+    ) -> bool {
+        let last = &self.revisions[self.current];
+        let Some(window) = selections.map(|own| own.window) else { return false };
+        self.owned_by(window)
+            && timestamp.saturating_duration_since(last.timestamp) <= within
+            && last.transaction.changes().has_no_deletes()
+            && transaction.changes().has_no_deletes()
+    }
+
+    /// Whether the current revision is `window`'s to fold into: made there, nothing made after
+    /// it, and no save took it.
+    fn owned_by(&self, window: WindowId) -> bool {
+        let current = &self.revisions[self.current];
+        !self.at_root()
+            && current.selections.as_ref().is_some_and(|own| own.window == window)
+            && current.last_child.is_none()
+            && !current.sealed
+    }
+
+    /// Whether [`Join::Amend`] may fold an edit by `window`, whose selection is `selection`, into
+    /// the current revision: `window` owns it and left its selection there.
+    pub(crate) fn foldable(&self, window: WindowId, selection: &Selection) -> bool {
+        self.owned_by(window)
+            && self.revisions[self.current]
+                .selections
+                .as_ref()
+                .is_some_and(|own| own.after == *selection)
     }
 
     #[inline]
@@ -591,13 +590,13 @@ mod test {
 
         let transaction1 =
             Transaction::change(&state.doc, vec![(5, 5, Some(" world!".into()))].into_iter());
-        history.commit_revision(&transaction1, &state.doc, None, false, std::time::Duration::ZERO);
+        history.commit(&transaction1, &state.doc, None, Vec::new(), Join::New);
         transaction1.apply(&mut state.doc);
         assert_eq!("hello world!", state.doc);
 
         let transaction2 =
             Transaction::change(&state.doc, vec![(6, 11, Some("世界".into()))].into_iter());
-        history.commit_revision(&transaction2, &state.doc, None, false, std::time::Duration::ZERO);
+        history.commit(&transaction2, &state.doc, None, Vec::new(), Join::New);
         transaction2.apply(&mut state.doc);
         assert_eq!("hello 世界!", state.doc);
 
@@ -658,14 +657,7 @@ mod test {
             instant: Instant,
         ) {
             let txn = Transaction::change(&state.doc, vec![change].into_iter());
-            history.commit_revision_at_timestamp(
-                &txn,
-                &state.doc,
-                None,
-                false,
-                instant,
-                std::time::Duration::ZERO,
-            );
+            history.commit_at(&txn, &state.doc, None, Vec::new(), Join::New, instant);
             txn.apply(&mut state.doc);
         }
 
@@ -791,7 +783,7 @@ mod test {
         let mut state = State { doc, selection: Selection::point(0) };
 
         let txn = Transaction::change(&state.doc, vec![(0, 0, Some("ab".into()))].into_iter());
-        history.commit_revision(&txn, &state.doc, None, false, std::time::Duration::ZERO);
+        history.commit(&txn, &state.doc, None, Vec::new(), Join::New);
         txn.apply(&mut state.doc);
         assert_eq!("ab", state.doc);
 
@@ -829,13 +821,13 @@ mod test {
             before: state.selection.clone(),
             after: post.clone(),
         };
-        let revision = history.commit_revision_at_timestamp(
+        let revision = history.commit_at(
             &txn,
             &state.doc,
             Some(selections),
-            history_coalescing,
+            Vec::new(),
+            if history_coalescing { Join::Coalesce { within: window } } else { Join::New },
             instant,
-            window,
         );
         txn.apply(&mut state.doc);
         state.selection = post;
@@ -854,11 +846,25 @@ mod test {
             before: Selection::point(0),
             after: Selection::point(1),
         };
-        history.commit_revision_at_timestamp(&txn, &doc, Some(by(TYPIST)), true, t0, window);
+        history.commit_at(
+            &txn,
+            &doc,
+            Some(by(TYPIST)),
+            Vec::new(),
+            Join::Coalesce { within: window },
+            t0,
+        );
         let doc = Rope::from("a");
         let txn = Transaction::change(&doc, [(1, 1, Some("b".into()))].into_iter());
 
-        history.commit_revision_at_timestamp(&txn, &doc, Some(by(TYPIST + 1)), true, t0, window);
+        history.commit_at(
+            &txn,
+            &doc,
+            Some(by(TYPIST + 1)),
+            Vec::new(),
+            Join::Coalesce { within: window },
+            t0,
+        );
 
         assert_eq!(history.current_revision().index(), 2, "a revision each");
     }
@@ -876,13 +882,13 @@ mod test {
                 before: Selection::point(at),
                 after: Selection::point(at + 1),
             };
-            history.commit_revision_at_timestamp(
+            history.commit_at(
                 &txn,
                 &doc,
                 Some(selections),
-                true,
+                Vec::new(),
+                Join::Coalesce { within: window },
                 instant,
-                window,
             );
             txn.apply(&mut doc);
         };
@@ -894,6 +900,73 @@ mod test {
         let selections = history.selections(history.current_revision()).expect("recorded");
         assert_eq!(selections.before, Selection::point(0), "before the first edit");
         assert_eq!(selections.after, Selection::point(2), "after the last");
+    }
+
+    /// Inserts `text` at `at` in `doc` as `TYPIST`, the cursor going from `at` to after it.
+    fn type_into(
+        history: &mut History,
+        doc: &mut Rope,
+        at: usize,
+        text: &str,
+        join: Join,
+        instant: Instant,
+    ) -> RevisionId {
+        let txn = Transaction::change(doc, [(at, at, Some(text.into()))].into_iter());
+        let selections = RevisionSelections {
+            window: TYPIST,
+            before: Selection::point(at),
+            after: Selection::point(at + text.chars().count()),
+        };
+        let revision = history.commit_at(&txn, doc, Some(selections), Vec::new(), join, instant);
+        txn.apply(doc);
+        revision
+    }
+
+    #[test]
+    fn an_amendment_keeps_the_revisions_time_and_typing_moves_it() {
+        let mut history = History::default();
+        let mut doc = Rope::new();
+        let t0 = Instant::now();
+        let later = t0 + std::time::Duration::from_millis(100);
+        let typed = type_into(&mut history, &mut doc, 0, "a", Join::typing(), t0);
+
+        assert!(history.foldable(TYPIST, &Selection::point(1)));
+        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Amend, later), typed);
+        assert_eq!(history.revisions[typed.0].timestamp, t0, "an amendment keeps the time");
+        assert_eq!(type_into(&mut history, &mut doc, 2, "c", Join::typing(), later), typed);
+        assert_eq!(history.revisions[typed.0].timestamp, later, "typing moves it");
+        assert_eq!(doc, "abc");
+    }
+
+    #[test]
+    fn a_saved_revision_is_not_folded_into() {
+        let mut history = History::default();
+        let mut doc = Rope::new();
+        let t0 = Instant::now();
+        let typed = type_into(&mut history, &mut doc, 0, "a", Join::typing(), t0);
+        history.seal_current();
+
+        assert!(!history.foldable(TYPIST, &Selection::point(1)));
+        assert_ne!(type_into(&mut history, &mut doc, 1, "b", Join::typing(), t0), typed);
+    }
+
+    #[test]
+    fn folding_into_a_redone_revision_drops_its_redo_salvage() {
+        let mut history = History::default();
+        let mut doc = Rope::new();
+        let t0 = Instant::now();
+        let typed = type_into(&mut history, &mut doc, 0, "a", Join::typing(), t0);
+        history.commit_undo();
+        history.commit_redo();
+        let entry = SalvageEntry {
+            id: crate::mark::MarkId::next(),
+            range: Range { start: 0, end: 0 },
+            generation: 0,
+        };
+        history.set_redo_salvage(typed, vec![entry]);
+
+        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::typing(), t0), typed);
+        assert!(history.redo_salvage(typed).is_empty(), "captured against the old inversion");
     }
 
     #[test]
@@ -954,7 +1027,7 @@ mod test {
         let t = Instant::now();
 
         let del = Transaction::change(&state.doc, vec![(0, 1, None)].into_iter());
-        history.commit_revision_at_timestamp(&del, &state.doc, None, false, t, window);
+        history.commit_at(&del, &state.doc, None, Vec::new(), Join::New, t);
         del.apply(&mut state.doc);
         state.selection = Selection::point(1);
         assert_eq!(history.current_revision().index(), 1);

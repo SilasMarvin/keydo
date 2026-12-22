@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use keydo_core::buffer::core::Buffer;
 use keydo_core::config::EditorConfig;
+use keydo_core::input::TextIntent;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::deps::ratatui::style::Modifier;
@@ -377,4 +378,20 @@ fn showing_another_buffer_drops_only_what_that_window_typed_in_the_one_it_left()
     };
     assert_eq!(windows, [other_window]);
     assert_eq!(buffer.read().rope().to_string(), "\\\\al");
+}
+
+#[test]
+fn an_abbreviation_put_in_after_enter_leaves_the_new_line_clearable() {
+    let mut fixture = fixture("  ");
+    fixture.select(Selection::point(2));
+    fixture.type_keys("\\alp");
+    fixture.stage.input(TextIntent::Enter);
+    fixture.pump();
+    assert_eq!(fixture.text(), "  α\n  ");
+
+    let cleared =
+        fixture.stage.act(|editor: &mut Editor, ctx| editor.clear_untouched_indent(ctx.runtime()));
+
+    assert!(cleared);
+    assert_eq!(fixture.text(), "  α\n");
 }

@@ -24,13 +24,22 @@ pub struct PreparedEdit {
     pub(crate) history_coalescing: bool,
     /// The mode the user typed this text in, for text they typed. Set by [`EditorView::prepare`].
     pub(crate) typed_in: Option<ModeId>,
+    /// The edit auto-indents the lines it leaves cursors on, like Enter. Set by
+    /// [`EditorView::prepare`].
+    pub(crate) auto_indents: bool,
 }
 
 impl PreparedEdit {
     /// An edit of `transaction`, measured against the buffer at `base_epoch`, that is not typed
     /// text: its own undo step.
     pub fn new(transaction: Transaction, base_epoch: u64) -> Self {
-        Self { transaction, base_epoch, history_coalescing: false, typed_in: None }
+        Self {
+            transaction,
+            base_epoch,
+            history_coalescing: false,
+            typed_in: None,
+            auto_indents: false,
+        }
     }
 
     /// Mark this edit as eligible to merge into the previous history entry's
@@ -141,6 +150,7 @@ impl<'a> EditorView<'a> {
         let mut edit = PreparedEdit::new(txn, self.epoch)
             .allow_history_coalescing(intent.coalesces_with_history());
         edit.typed_in = intent.is_typed_text().then_some(self.mode);
+        edit.auto_indents = matches!(intent, TextIntent::Enter);
         edit
     }
 }
