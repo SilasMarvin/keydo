@@ -110,5 +110,6 @@ These live in `keydo_core_actions`:
 | Normal, Select | `Alt+b`     | Move to the start of the parent node     |
 
 A line that holds only the indentation Enter, `o`, `O`, `A`, `I` or `c` put in, which you have
-only deleted from since, is emptied when you move off it or leave the mode you were typing in. The
-emptying is part of the undo step that indented it.
+only deleted from since, is emptied when you leave the mode you were typing in, joining your last
+undo step, or when you type somewhere else, in that edit's undo step. Moving off the line and
+back keeps it. After a save or another window's edit, the indentation stays.

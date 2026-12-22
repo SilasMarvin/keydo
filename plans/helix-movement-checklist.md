@@ -151,7 +151,7 @@ Sticky `Z` group would mirror every `z` binding (`Zz`/`Zc`/`Zt`/`Zb`/`Zm`/`Zj`/`
 - [x] `a` — `AppendAfter` — append after cursor (previously named `InsertAfter`; renamed for Helix fidelity)
 - [x] `I` — `InsertAtLineStart` — insert at first non-whitespace of each line; an empty line gets its computed indent (`Editor::insert_with_indent`)
 - [x] `A` — `AppendAtLineEnd` — append one past last char of each line; an empty line gets its computed indent
-- [x] `o` / `O` — `OpenBelow` / `OpenAbove` — indented by `IndentContext`, continuing line comments, count opens that many lines; `Esc` on an untouched opened line empties it without an undo step (`Editor::clear_untouched_indent`)
+- [x] `o` / `O` — `OpenBelow` / `OpenAbove` — indented by `IndentContext`, continuing line comments, count opens that many lines; leaving insert mode empties an untouched opened line in the same undo step (`Editor::take_ended_auto_indent`, as the editor settles)
 - [x] `c` / `Alt-c` — `ChangeSelection` / `ChangeSelectionNoYank` — whole-line selections reopen an indented line above in the same undo step
 - [x] `r` — replace_char — `Editor::replace_with_char` (point range + count → N graphemes → N copies; non-empty range → each char becomes one `ch`, length preserved, count ignored, selection stays); key-claim capture (matches the `f`/`t` pattern); bound in `EditorNormal` and `EditorSelect`; select mode stays.
 - [x] `>` / `<` — indent / unindent — `Editor::indent` / `Editor::unindent` (with the buffer's resolved `Indentation`) wrap `keydo_core::movement::indent::{indent_unit, unindent_leading_chars}`; `IndentSelection`/`UnindentSelection` actions apply the count prefix and exit select mode only when the transaction was applied. Bound in `EditorNormal` and `EditorSelect`.

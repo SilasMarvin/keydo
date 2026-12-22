@@ -1,6 +1,7 @@
 //! Edits on the editor widget that indent as they go, computed by [`IndentContext`] from the
 //! buffer's indentation and syntax tree.
 
+use ropey::Rope;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
 
@@ -197,11 +198,9 @@ impl Editor {
         edit.is_some_and(|edit| self.apply_indent_edit(edit, false, runtime))
     }
 
-    /// Takes the auto-indentation whose insert session has ended, settling in `mode`: no cursor
-    /// is left on its line, or `mode` is not the one the editor first settled in after the
-    /// whitespace went in. Returns its deletion and the epoch it is measured at, for
-    /// [`Self::amend_last_edit`], so it joins the revision that inserted it or, when that is no
-    /// longer this editor's to amend, leaves the whitespace.
+    /// Takes the auto-indentation whose insert session has ended now the editor settles in
+    /// `mode`, one other than the mode it first settled in after the newest span went in. Returns
+    /// its deletion and the epoch it is measured at, for [`Self::amend_last_edit`].
     pub(crate) fn take_ended_auto_indent(&mut self, mode: ModeId) -> Option<(Transaction, u64)> {
         let buffer = self.document.buffer.read();
         let epoch = buffer.history.mutation_epoch();
@@ -209,32 +208,17 @@ impl Editor {
         if record.epoch != epoch {
             record.spans.clear();
         }
-        if record.spans.is_empty() {
+        if record.spans.is_empty() || *record.session_mode.get_or_insert(mode) == mode {
             return None;
         }
-        let session = *record.mode.get_or_insert(mode);
         let text = buffer.rope.slice(..);
-        let lines: SmallVec<[usize; 1]> = cursors(self.document.selection(), text)
-            .into_iter()
-            .map(|cursor| text.char_to_line(cursor))
-            .collect();
-        let (ended, open): (SmallVec<[(usize, usize); 1]>, _) = record
-            .spans
-            .drain(..)
-            .partition(|&(start, _)| session != mode || !lines.contains(&text.char_to_line(start)));
-        record.spans = open;
-        let mut ended: Vec<(usize, usize)> = ended
-            .into_iter()
-            .filter(|&(start, end)| {
-                is_whole_line(text, start, end) && is_blank(text.slice(start..end))
-            })
-            .collect();
+        let mut ended = std::mem::take(&mut record.spans);
+        ended.retain(|&mut (start, end)| {
+            is_whole_line(text, start, end) && is_blank(text.slice(start..end))
+        });
         ended.sort_unstable();
         ended.dedup();
-        if ended.is_empty() {
-            return None;
-        }
-        Some((Transaction::delete(&buffer.rope, ended.into_iter()), epoch))
+        (!ended.is_empty()).then(|| (Transaction::delete(&buffer.rope, ended.into_iter()), epoch))
     }
 }
 
@@ -246,8 +230,9 @@ pub(crate) struct AutoIndent {
     epoch: u64,
     /// Each a line's whole text, `line_start..line_end`, all spaces and tabs.
     spans: SmallVec<[(usize, usize); 1]>,
-    /// The mode the editor settled in after the newest span went in; leaving it ends the session.
-    mode: Option<ModeId>,
+    /// The mode the editor first settled in after the newest span went in; settling in another
+    /// ends the session.
+    session_mode: Option<ModeId>,
 }
 
 impl AutoIndent {
@@ -272,18 +257,9 @@ impl AutoIndent {
         if self.spans.is_empty() && !auto_indents {
             return;
         }
-        self.spans.retain(|&mut (start, end)| {
-            let reached = changes.changes_iter().any(|(from, to, inserted)| {
-                let inserts = inserted.as_ref().is_some_and(|inserted| !inserted.is_empty());
-                let deletes_inside = !inserts && start <= from && to <= end;
-                let reaches_inside =
-                    if from == to { start < from && from < end } else { from < end && to > start };
-                reaches_inside && !deletes_inside
-            });
-            !reached
-        });
+        self.spans.retain(|span| !reaches_inside(changes, *span));
         for span in &mut self.spans {
-            *span = (changes.map_pos(span.0, Assoc::After), changes.map_pos(span.1, Assoc::Before));
+            *span = map_span(changes, *span);
         }
         self.spans.retain(|&mut (start, end)| is_whole_line(text, start, end));
         if auto_indents {
@@ -295,11 +271,75 @@ impl AutoIndent {
                     && !self.spans.contains(&(start, end))
                 {
                     self.spans.push((start, end));
-                    self.mode = None;
+                    self.session_mode = None;
                 }
             }
         }
     }
+}
+
+impl AutoIndent {
+    /// `txn`, measured at `base_epoch` against `rope`, with the deletion of each span it leaves
+    /// alone on a line no cursor of `selection` is on: an edit elsewhere ends those spans' insert
+    /// sessions. `None` when it ends none.
+    pub(crate) fn trimming(
+        &self,
+        txn: &Transaction,
+        base_epoch: u64,
+        rope: &Rope,
+        selection: &Selection,
+    ) -> Option<Transaction> {
+        if self.epoch != base_epoch || self.spans.is_empty() {
+            return None;
+        }
+        let text = rope.slice(..);
+        let lines: SmallVec<[usize; 1]> =
+            cursors(selection, text).into_iter().map(|cursor| text.char_to_line(cursor)).collect();
+        let mut edited = rope.clone();
+        if !txn.apply(&mut edited) {
+            return None;
+        }
+        let changes = txn.changes();
+        let edited_text = edited.slice(..);
+        let mut ended: SmallVec<[(usize, usize); 1]> = self
+            .spans
+            .iter()
+            .filter(|&&(start, _)| !lines.contains(&text.char_to_line(start)))
+            .filter(|&&span| !reaches_inside(changes, span))
+            .map(|&span| map_span(changes, span))
+            .filter(|&(start, end)| {
+                is_whole_line(edited_text, start, end) && is_blank(edited_text.slice(start..end))
+            })
+            .collect();
+        if ended.is_empty() {
+            return None;
+        }
+        ended.sort_unstable();
+        ended.dedup();
+        let trim = Transaction::delete(&edited, ended.into_iter());
+        let selection = txn.selection().map(|selection| selection.clone().map(trim.changes()));
+        let trimmed = Transaction::from(changes.clone().compose(trim.changes().clone()));
+        Some(match selection {
+            Some(selection) => trimmed.with_selection(selection),
+            None => trimmed,
+        })
+    }
+}
+
+/// Whether a change other than a deletion inside `span` reaches inside it.
+fn reaches_inside(changes: &ChangeSet, (start, end): (usize, usize)) -> bool {
+    changes.changes_iter().any(|(from, to, inserted)| {
+        let inserts = inserted.as_ref().is_some_and(|inserted| !inserted.is_empty());
+        let deletes_inside = !inserts && start <= from && to <= end;
+        let reaches =
+            if from == to { start < from && from < end } else { from < end && to > start };
+        reaches && !deletes_inside
+    })
+}
+
+/// `span` through `changes`, shrinking with what they delete from it.
+fn map_span(changes: &ChangeSet, (start, end): (usize, usize)) -> (usize, usize) {
+    (changes.map_pos(start, Assoc::After), changes.map_pos(end, Assoc::Before))
 }
 
 /// Where each of `selection`'s cursors is, leaving out any range past the end of `text`.

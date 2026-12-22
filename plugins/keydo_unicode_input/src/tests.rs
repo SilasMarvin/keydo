@@ -381,7 +381,7 @@ fn showing_another_buffer_drops_only_what_that_window_typed_in_the_one_it_left()
 }
 
 #[test]
-fn an_abbreviation_put_in_after_enter_leaves_the_new_line_to_empty() {
+fn an_abbreviation_put_in_after_enter_still_lets_the_new_line_empty() {
     let mut fixture = fixture("  ");
     fixture.select(Selection::point(2));
     fixture.type_keys("\\alp");

@@ -191,25 +191,59 @@ fn a_line_typed_on_keeps_its_indentation() {
 }
 
 #[test]
-fn moving_off_a_line_empties_it_in_the_step_that_indented_it() {
+fn moving_off_a_line_and_back_keeps_its_indentation() {
     let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
     input(&mut editor, TextIntent::Enter);
-    let entered = revision(&editor);
-    assert!(!settle(&mut editor, INSERT), "the cursor is still on the line");
-
+    let entered = editor.document.selection().clone();
     editor.set_selection(Selection::point(0));
-    assert!(settle(&mut editor, INSERT));
-    assert_eq!(show(&editor), "|fn a() {\n\n}\n");
-    assert_eq!(revision(&editor), entered);
-
-    assert!(editor.undo(runtime()));
-    assert_eq!(show(&editor), "fn a() {|\n}\n");
-    assert!(editor.redo(runtime()));
-    assert_eq!(show(&editor), "fn a() {\n|\n}\n", "redo lands on the emptied line");
+    assert!(!settle(&mut editor, INSERT));
+    editor.set_selection(entered);
+    input(&mut editor, TextIntent::Insert("x".into()));
+    assert_eq!(show(&editor), "fn a() {\n    x|\n}\n");
 }
 
 #[test]
-fn a_mode_entered_right_after_opening_a_line_keeps_it() {
+fn typing_elsewhere_empties_a_line_left_behind_in_the_same_step() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    editor.set_selection(Selection::point(0));
+    assert!(!settle(&mut editor, INSERT));
+    let entered = revision(&editor);
+
+    input(&mut editor, TextIntent::Insert("x".into()));
+    assert_eq!(show(&editor), "x|fn a() {\n\n}\n");
+    assert_ne!(revision(&editor), entered, "a step of its own, with the typing");
+    assert!(editor.undo(runtime()));
+    assert_eq!(show(&editor), "|fn a() {\n    \n}\n");
+}
+
+#[test]
+fn an_edit_that_is_not_typed_leaves_a_line_left_behind() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    editor.set_selection(Selection::point(0));
+    let change = {
+        let buffer = editor.document.buffer.read();
+        Transaction::change(&buffer.rope, [(0, 0, Some("x".into()))].into_iter())
+    };
+    assert!(editor.apply_change(change, runtime()));
+    assert_eq!(show(&editor), "x|fn a() {\n    \n}\n");
+}
+
+#[test]
+fn collapsing_cursors_keeps_the_lines_they_left() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() |{\n}\n") else { return };
+    editor.open_line_below(3, &config(), runtime());
+    let first = editor.document.selection().primary().head;
+    editor.set_selection(Selection::point(first));
+    assert!(!settle(&mut editor, INSERT));
+    assert_eq!(show(&editor), "fn a() {\n    |\n    \n    \n}\n");
+    assert!(settle(&mut editor, NORMAL), "leaving empties every line the session indented");
+    assert_eq!(show(&editor), "fn a() {\n|\n\n\n}\n");
+}
+
+#[test]
+fn the_session_is_the_mode_first_settled_in_after_indenting() {
     let Some(mut editor) = editor(Some("rust"), "fn a() |{\n}\n") else { return };
     editor.open_line_below(1, &config(), runtime());
     assert!(!settle(&mut editor, INSERT), "the first settle starts the session");
@@ -378,19 +412,6 @@ fn leaving_a_dedented_line_empties_it() {
     assert_eq!(show(&editor), "fn a() {\n    if b {\n    |\n    }\n}\n");
     assert!(leave(&mut editor));
     assert_eq!(show(&editor), "fn a() {\n    if b {\n|\n    }\n}\n");
-}
-
-#[test]
-fn indentation_left_by_an_action_that_also_edits_joins_that_edit() {
-    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
-    input(&mut editor, TextIntent::Enter);
-    editor.set_selection(Selection::point(0));
-    input(&mut editor, TextIntent::Insert("x".into()));
-    let typed = revision(&editor);
-
-    assert!(settle(&mut editor, INSERT));
-    assert_eq!(show(&editor), "x|fn a() {\n\n}\n");
-    assert_eq!(revision(&editor), typed);
 }
 
 #[test]

@@ -219,7 +219,8 @@ impl Editor {
     }
 
     /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
-    /// takes back both. The cursor moves only where `txn` says. `auto_indents` says it is an
+    /// takes back both. The selection is mapped through `txn`, not reset to where the revision
+    /// left it. `auto_indents` says it is an
     /// auto-indenting edit. `false`, with nothing changed, when the last revision is not this
     /// editor's to amend (see [`Join::Amend`]), or the buffer refuses it.
     pub(crate) fn amend_last_edit(
@@ -237,8 +238,9 @@ impl Editor {
     }
 
     /// Commits `txn`, measured at `base_epoch`, placed as `join` says, and carries the selection,
-    /// the armed replacement and the record of untouched auto-indentation through it. Returns
-    /// the epoch it produced, or `None`, with nothing changed, when the buffer refuses it.
+    /// the armed replacement and the record of untouched auto-indentation through it. A typed or
+    /// auto-indenting edit also empties the auto-indented lines it leaves behind. Returns the
+    /// epoch it produced, or `None`, with nothing changed, when the buffer refuses it.
     fn commit_edit(
         &mut self,
         txn: &Transaction,
@@ -251,13 +253,15 @@ impl Editor {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
         // Mapping the selection through changes that do not fit would panic.
         buffer.check(txn, base_epoch).ok()?;
-        // An amendment carries on from where the revision left the selection, wherever the
-        // cursor has gone since.
+        let trimmed = (join != Join::Amend && (typed_in.is_some() || auto_indents))
+            .then(|| self.auto_indent.trimming(txn, base_epoch, &buffer.rope, selection))
+            .flatten();
+        let txn = trimmed.as_ref().unwrap_or(txn);
+        // An amendment carries on from where the revision left the selection; commit checks the
+        // revision is this editor's.
         let before = match join {
             Join::Amend => {
-                let current = buffer.history.current_revision();
-                let own = buffer.history.selections(current)?;
-                (own.window == self.window).then(|| own.after.clone())?
+                buffer.history.selections(buffer.history.current_revision())?.after.clone()
             }
             Join::New | Join::Typing => selection.clone(),
         };
@@ -345,8 +349,7 @@ impl Renderable for Editor {
         let mode = ctx.mode();
         self.normalize_selection(&mode);
         if let Some((txn, epoch)) = self.take_ended_auto_indent(mode) {
-            // An edit is announced before the move that made it, so the deletion applies as an
-            // op and the next pass announces both, in order.
+            // Through an op, so the next pass announces the deletion before what moved since.
             let runtime = Arc::clone(ctx.read_only().runtime());
             let handle = ctx.read_only().handle();
             ctx.reach(handle, move |editor: &mut Editor| {
@@ -445,8 +448,19 @@ mod tests {
             .collect()
     }
 
+    struct LeftInsert;
+
+    impl crate::mode::Mode for LeftInsert {
+        const ID: &'static str = "test.left_insert";
+        const TITLE: &'static str = "Left insert";
+        const DESCRIPTION: &'static str = "Not typing, in a test.";
+        type Widget = Editor;
+    }
+
+    crate::register_mode!(LeftInsert);
+
     #[test]
-    fn moving_off_an_auto_indented_line_empties_it_before_the_move_is_announced() {
+    fn leaving_the_mode_empties_an_auto_indented_line_before_announcing_the_move() {
         let env = runtime::env(EditorConfig::default());
         let configured = env.live_config.load();
         let languages = configured.runtime.languages();
@@ -464,25 +478,44 @@ mod tests {
         }
         let recorder = Arc::new(Recorder::default());
         let mut stage = Stage::new(env, text, recorder.clone());
-        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(8)));
-        stage.input(TextIntent::Enter);
         let rope = |stage: &mut Stage| {
             stage.act(|editor: &mut Editor, _| editor.document.buffer.read().rope.to_string())
         };
-        assert_eq!(rope(&mut stage), "fn a() {\n    \n}\n");
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(8)));
+        stage.input(TextIntent::Enter);
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(0)));
+        assert_eq!(rope(&mut stage), "fn a() {\n    \n}\n", "moving off keeps it");
+        let line = "fn a() {\n    ".len();
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(line)));
         recorder.take();
 
-        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(0)));
+        let editor = stage.main::<Editor>();
+        stage.handle(|ctx| {
+            ctx.reach(editor, move |editor: &mut Editor| {
+                editor.set_selection(Selection::point(line - 1));
+            });
+            ctx.set_mode::<LeftInsert>(editor);
+        });
 
         assert_eq!(rope(&mut stage), "fn a() {\n\n}\n");
         let events = recorder.take();
-        let edited =
-            events.iter().position(|event| event.event_type == TypeId::of::<BufferEdited>());
-        let moved = events.iter().position(|event| event.payload.is::<SelectionChange>());
-        assert!(edited < moved, "the emptying is announced first: {edited:?} {moved:?}");
+        let edited = events
+            .iter()
+            .position(|event| event.event_type == TypeId::of::<BufferEdited>())
+            .expect("the emptying is announced");
+        let moved = events
+            .iter()
+            .position(|event| event.payload.is::<SelectionChange>())
+            .expect("the move is announced");
+        assert!(edited < moved, "the emptying is announced first");
         let epoch = stage
             .act(|editor: &mut Editor, _| editor.document.buffer.read().history.mutation_epoch());
-        assert_eq!(moves(events), [(Selection::point(0), epoch)], "against the emptied text");
+        let line_start = "fn a() {\n".len();
+        assert_eq!(
+            moves(events),
+            [(Selection::point(line_start), epoch)],
+            "against the emptied text"
+        );
     }
 
     #[test]
