@@ -230,9 +230,10 @@ impl Editor {
         buffer.amendable(self.window, self.document.selection()).map(|txn| txn.changes().clone())
     }
 
-    /// Applies `txn` as part of this editor's last edit, so one undo takes back both. `false`,
-    /// with nothing changed, unless [`Self::own_last_edit`] has an edit, or when `txn` is empty
-    /// or does not fit.
+    /// Applies `txn`, measured against the buffer's current text as for [`Self::apply_change`],
+    /// as part of this editor's last edit, so one undo takes back both. `false`, with nothing
+    /// changed, unless [`Self::own_last_edit`] has an edit, or when `txn` is empty or does not
+    /// fit.
     pub(crate) fn amend_last_edit(&mut self, txn: Transaction, runtime: &GlobalRuntime) -> bool {
         let window = self.window;
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();

@@ -137,7 +137,7 @@ impl Ini {
                 let glob = SectionGlob::new(section);
                 if glob.is_none() {
                     tracing::warn!(
-                        "ignoring the section [{section}] in {file:?}: too large a glob"
+                        "ignoring the section [{section}] in {file:?}, whose glob does not compile"
                     );
                 }
                 ini.sections.push(Section { glob, pairs: Pairs::new() });

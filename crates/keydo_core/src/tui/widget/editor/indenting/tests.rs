@@ -189,20 +189,32 @@ fn leaving_lines_opened_at_many_cursors_empties_each() {
 }
 
 #[test]
-fn leaving_indentation_however_it_was_inserted_empties_it() {
-    let Some(mut editor) = editor(Some("rust"), "fn a() {\n|\n}\n") else { return };
-    editor.insert_with_indent(LineEdge::End, &config(), runtime());
-    assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
-    assert!(editor.clear_untouched_indent(runtime()), "indentation without a line ending");
-    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
-
-    let Some(mut editor) = self::editor(Some("rust"), "fn a() {\n    b();   |\n}\n") else {
-        return;
-    };
+fn leaving_indentation_inserted_with_its_line_empties_it() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {\n    b();   |\n}\n") else { return };
     input(&mut editor, TextIntent::Enter);
     assert_eq!(show(&editor), "fn a() {\n    b();\n    |\n}\n");
     assert!(editor.clear_untouched_indent(runtime()), "after trimming the line above");
     assert_eq!(show(&editor), "fn a() {\n    b();\n|\n}\n");
+
+    let Some(mut editor) = self::editor(Some("rust"), "fn a() {\n    |b();\n}\n") else {
+        return;
+    };
+    editor.open_line_above(1, &config(), runtime());
+    assert_eq!(show(&editor), "fn a() {\n    |\n    b();\n}\n");
+    assert!(editor.clear_untouched_indent(runtime()), "with the line ending after it");
+    assert_eq!(show(&editor), "fn a() {\n|\n    b();\n}\n");
+}
+
+#[test]
+fn whitespace_typed_on_an_empty_line_stays() {
+    let Some(mut editor) = editor(None, "a\n|\nb\n") else { return };
+    input(&mut editor, TextIntent::Insert("    ".into()));
+    assert!(!editor.clear_untouched_indent(runtime()));
+
+    let Some(mut editor) = self::editor(None, "a\n|\nb\n") else { return };
+    input(&mut editor, TextIntent::Tab);
+    assert!(!editor.clear_untouched_indent(runtime()));
+    assert_eq!(show(&editor), "a\n    |\nb\n");
 }
 
 #[test]

@@ -515,7 +515,6 @@ impl<'t> Iterator for DocumentFormatter<'t> {
 
 #[cfg(test)]
 mod tests {
-
     use crate::config::EditorConfig;
     use crate::indent::Indentation;
     use crate::indent::TabWidth;

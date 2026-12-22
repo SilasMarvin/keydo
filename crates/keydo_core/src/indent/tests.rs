@@ -52,15 +52,18 @@ fn adding_levels_appends_units_and_removing_them_cuts_whole_columns() {
 }
 
 #[test]
-fn normalizing_keeps_the_width_in_the_buffer_style() {
-    let mut dst = Tendril::new();
-    let replaced = spaces(4, 4).normalize(RopeSlice::from(""), RopeSlice::from("\t  x"), &mut dst);
-    assert_eq!((replaced, dst.as_str()), (3, "      "));
-
-    let mut dst = Tendril::new();
+fn leading_whitespace_keeps_its_width_in_the_buffer_style() {
+    let leading = |indentation: Indentation, prefix: &str, line: &str| {
+        indentation.leading_in_style(RopeSlice::from(prefix), RopeSlice::from(line))
+    };
+    assert_eq!(leading(spaces(4, 4), "", "\t  x"), "      ");
     let tabs = Indentation::new(IndentStyle::Tabs, tab_width(4));
-    let replaced = tabs.normalize(RopeSlice::from("ab"), RopeSlice::from("\t      x"), &mut dst);
-    assert_eq!((replaced, dst.as_str()), (7, "\t\t"), "the tab after `ab` is two columns");
+    assert_eq!(
+        leading(tabs, "ab", "\t      x"),
+        "\t\t  ",
+        "the first tab after `ab` is two columns"
+    );
+    assert_eq!(leading(tabs, "  ", "    x"), "\t  ", "a tab reaches the stop the spaces passed");
 }
 
 fn detect(text: &str) -> Option<IndentStyle> {

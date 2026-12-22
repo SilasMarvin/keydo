@@ -102,10 +102,12 @@ pub struct EditorView<'a> {
 }
 
 impl<'a> EditorView<'a> {
+    /// The buffer's text.
     pub fn rope(&self) -> &'a Rope {
         &self.buffer.rope
     }
 
+    /// The editor's selection.
     pub fn selection(&self) -> &'a Selection {
         self.selection
     }

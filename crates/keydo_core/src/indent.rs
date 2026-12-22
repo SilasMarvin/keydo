@@ -112,7 +112,9 @@ const INDENTS: &str = "                ";
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum IndentStyle {
+    /// One tab.
     Tabs,
+    /// That many spaces.
     Spaces(IndentWidth),
 }
 
@@ -134,6 +136,7 @@ impl IndentStyle {
 /// How the indentation of a new line is computed. A heuristic the buffer's language cannot
 /// support, for want of an indent query, falls back to [`Self::Simple`].
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IndentHeuristic {
     /// The indentation of the line the cursor is on.
     Simple,
@@ -155,6 +158,7 @@ pub struct Indentation {
 }
 
 impl Indentation {
+    /// Levels of `style`, with tabs drawn `tab_width` columns wide.
     pub const fn new(style: IndentStyle, tab_width: TabWidth) -> Self {
         Self { style, tab_width }
     }
@@ -169,10 +173,12 @@ impl Indentation {
         Self::new(IndentStyle::Tabs, tab_width)
     }
 
+    /// The same levels, with tabs drawn `tab_width` columns wide.
     pub const fn with_tab_width(self, tab_width: TabWidth) -> Self {
         Self::new(self.style, tab_width)
     }
 
+    /// What one level is made of.
     pub const fn style(&self) -> IndentStyle {
         self.style
     }
@@ -224,32 +230,32 @@ impl Indentation {
         let rest = line.trim_start_matches([' ', '\t']);
         let level = &INDENTS[..self.level_columns()];
         let columns = line[..line.len() - rest.len()].replace('\t', level);
-        let mut leading = Tendril::new();
-        self.normalize(RopeSlice::from(prefix), RopeSlice::from(columns.as_str()), &mut leading);
-        (leading.to_string(), rest)
+        (self.leading_in_style(RopeSlice::from(prefix), RopeSlice::from(columns.as_str())), rest)
     }
 
-    /// Pushes `line`'s leading whitespace onto `dst` rewritten in this style, keeping its width
-    /// when it follows `prefix` on the same row. Returns how many chars of `line` it replaced.
-    pub(crate) fn normalize(&self, prefix: RopeSlice, line: RopeSlice, dst: &mut Tendril) -> usize {
+    /// `line`'s leading whitespace rewritten in this style, ending at the column it ends at when
+    /// it follows `prefix` on the same row.
+    pub(crate) fn leading_in_style(&self, prefix: RopeSlice, line: RopeSlice) -> String {
         let tab_width = self.tab_columns();
-        let offset = visual_width(prefix, tab_width);
-        let mut len = 0;
-        let mut original_len = 0;
+        let start = visual_width(prefix, tab_width);
+        let mut end = start;
         for ch in line.chars() {
             match ch {
-                '\t' => len += tab_width_at(len + offset, tab_width),
-                ' ' => len += 1,
+                '\t' => end += tab_width_at(end, tab_width),
+                ' ' => end += 1,
                 _ => break,
             }
-            original_len += 1;
         }
+        let mut leading = String::new();
+        let mut column = start;
         if self.style == IndentStyle::Tabs {
-            dst.extend(std::iter::repeat_n('\t', len / tab_width));
-            len %= tab_width;
+            while column + tab_width_at(column, tab_width) <= end {
+                leading.push('\t');
+                column += tab_width_at(column, tab_width);
+            }
         }
-        dst.extend(std::iter::repeat_n(' ', len));
-        original_len
+        leading.extend(std::iter::repeat_n(' ', end - column));
+        leading
     }
 
     /// `base` with `levels` levels added, or removed when negative, never below no indentation.
@@ -356,14 +362,12 @@ impl<'a> IndentContext<'a> {
             }
             return indent.to_string(&self.indentation);
         }
-        let mut indent = Tendril::new();
-        self.indentation.normalize(RopeSlice::from(""), self.text.line(fallback_line), &mut indent);
-        indent.to_string()
+        self.indentation.leading_in_style(RopeSlice::from(""), self.text.line(fallback_line))
     }
 
     /// `indent` shifted from the actual indentation of one of the few non-blank lines at or above
-    /// `line` that aligns the same way, so code indented its own way keeps its indentation. Lines
-    /// another indent query indents, like a Markdown fence above Rust, are passed over.
+    /// `line` that aligns the same way, so code indented its own way keeps its indentation. The
+    /// search stops at a line another indent query indents, like a Markdown fence above Rust.
     fn relative_to_line_above(
         &self,
         syntax: &Syntax,
@@ -378,7 +382,7 @@ impl<'a> IndentContext<'a> {
                 let first = self.text.line(line_idx).first_non_whitespace_char()?;
                 Some((line_idx, first))
             })
-            .filter(|&(line_idx, first)| {
+            .take_while(|&(line_idx, first)| {
                 let pos = self.text.line_to_char(line_idx) + first;
                 self.query_at(pos).is_some_and(|(_, other)| std::ptr::eq(other, query))
             })

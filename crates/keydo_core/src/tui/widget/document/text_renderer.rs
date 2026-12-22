@@ -360,7 +360,6 @@ impl<'a> TextRenderer<'a> {
 
 #[cfg(test)]
 mod tests {
-
     use ratatui::buffer::Buffer as RBuffer;
     use ratatui::layout::Rect;
     use ratatui::style::Color;

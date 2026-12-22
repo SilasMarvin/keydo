@@ -63,9 +63,9 @@ pub struct Tabstop {
 pub enum Indent<'a> {
     /// As the snippet writes them.
     AsIs,
-    /// After `line`, the indentation of the line the snippet goes in on, with the snippet's own
-    /// leading whitespace in `indentation`'s style, each tab a level.
-    Adjusted { line: &'a str, indentation: Indentation },
+    /// After `line_indent`, the indentation of the line the snippet goes in on, with the
+    /// snippet's own leading whitespace in `indentation`'s style, each tab a level.
+    Adjusted { line_indent: &'a str, indentation: Indentation },
 }
 
 impl Snippet {
@@ -191,8 +191,8 @@ impl<'s> Expanding<'_, 's> {
                 if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
             if !mem::take(&mut first) {
                 self.push_raw(self.line_ending);
-                if let Indent::Adjusted { line, .. } = self.indent {
-                    self.push_raw(line);
+                if let Indent::Adjusted { line_indent, .. } = self.indent {
+                    self.push_raw(line_indent);
                     self.line_start = Some(self.text.len());
                 }
             }

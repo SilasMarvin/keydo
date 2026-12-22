@@ -102,12 +102,12 @@ impl<'a> IndentContext<'a> {
             let anchor_offs: isize = edits
                 .iter()
                 .map(|(from, to, inserted)| match range.anchor {
-                    anchor if *to <= anchor => char_len(inserted) as isize - (to - from) as isize,
+                    anchor if *to < anchor => char_len(inserted) as isize - (to - from) as isize,
                     anchor if *from < anchor => *from as isize - anchor as isize,
                     _ => 0,
                 })
                 .sum();
-            ranges.push(if replace {
+            ranges.push(if replace || range.anchor == range.head {
                 Range::point(shift(pos, local_offs))
             } else {
                 Range::new(shift(range.anchor, anchor_offs), shift(range.head, local_offs))

@@ -542,6 +542,17 @@ fn enter_from_two_cursors_in_one_lines_indentation_moves_it_down_once() {
 }
 
 #[test]
+fn enter_between_a_pair_leaves_a_point_cursor() {
+    check(None, "a(|)\nb(|)\n", "a(\n    |\n)\nb(\n    |\n)\n", enter);
+    let Some((_, selection)) =
+        edited_with(&EditorConfig::default(), None, cursors("a(|)\n"), enter)
+    else {
+        return;
+    };
+    assert!(selection.iter().all(|range| range.anchor == range.head), "{selection:?}");
+}
+
+#[test]
 fn enter_keeps_a_backward_ranges_anchor_on_its_char() {
     let Some(buffer) = buffer(Some("rust"), "fn a() { f(); }\n") else { return };
     let context = IndentContext::new(&buffer, &LANGUAGES, &EditorConfig::default());

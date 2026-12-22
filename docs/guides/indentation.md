@@ -16,7 +16,8 @@ it:
 5. The editor's default, `editor.indentation` in your config.
 
 Each part is decided on its own. A `.editorconfig` with `indent_style = space` and no
-`indent_size` keeps the width the language gives.
+`indent_size` takes the width from the next source that gives one: the file's own, else the
+language's.
 
 ### `.editorconfig`
 
@@ -29,7 +30,8 @@ Keydo follows the [EditorConfig spec](https://spec.editorconfig.org/) and reads 
 - `charset`
 
 It searches from the file's directory upward and stops at a file with `root = true`. When a file
-moves, for example through a rename, its `.editorconfig` is read again from the new location.
+moves, for example through a rename, it takes its indentation from the `.editorconfig` at the new
+location.
 
 ### Languages
 
@@ -87,7 +89,7 @@ These live in `keydo_core_actions`:
 - `insert_tab` inserts one level of indentation. With spaces, the first level reaches the next
   multiple of the width.
 - `smart_tab` moves past the end of the syntax node the cursor is in when the cursor is after text
-  on its line, and inserts a level otherwise.
+  on its line and the buffer has a syntax tree, and inserts a level otherwise.
 - `reindent_selection` gives every line the selection touches the indentation its language's
   indent query computes.
 - `set_indent_style` takes `tabs`, a number of spaces, or `auto` to go back to what the buffer was

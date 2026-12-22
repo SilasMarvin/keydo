@@ -207,15 +207,23 @@ impl Attachment for SnippetSession {
     }
 }
 
-/// Applies sorted `changes` as one edit, the one at `at` inserting `snippet`; false if refused.
-/// With `adjust_indentation`, the snippet's lines after its first are indented as
-/// [`Indent::Adjusted`] says, else they go in as written.
+/// How [`insert`] indents a snippet's lines after its first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indenting {
+    /// As the snippet writes them.
+    AsIs,
+    /// Like the line it goes in on, as [`Indent::Adjusted`] says.
+    Adjusted,
+}
+
+/// Applies sorted `changes` as one edit, the one at `at` inserting `snippet`, its lines indented
+/// as `indenting` says; false if refused.
 pub fn insert(
     editor: &mut Editor,
     mut changes: Vec<Change>,
     at: usize,
     snippet: &Snippet,
-    adjust_indentation: bool,
+    indenting: Indenting,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> bool {
     let (transaction, expansion, landed) = {
@@ -228,7 +236,8 @@ pub fn insert(
         };
         let replaced = editor.document().selection().primary();
         let selected = buffer.rope().slice(replaced.from()..replaced.to()).to_string();
-        let indentation = adjust_indentation.then(|| buffer.indentation(&ctx.config().editor));
+        let indentation =
+            (indenting == Indenting::Adjusted).then(|| buffer.indentation(&ctx.config().editor));
         let expansion = expand_at(snippet, &buffer, indentation, start, &selected);
         changes[at].2 =
             (!expansion.text.is_empty()).then(|| Tendril::from(expansion.text.as_str()));
@@ -313,7 +322,7 @@ fn expand_at(
     let indent: String =
         rope.line(line).chars().take_while(|char| *char == ' ' || *char == '\t').collect();
     let indent = match indentation {
-        Some(indentation) => Indent::Adjusted { line: &indent, indentation },
+        Some(indentation) => Indent::Adjusted { line_indent: &indent, indentation },
         None => Indent::AsIs,
     };
     let path = buffer.source().path();

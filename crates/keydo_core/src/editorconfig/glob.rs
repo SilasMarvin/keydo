@@ -13,15 +13,20 @@ pub(super) struct SectionGlob {
 
 impl SectionGlob {
     /// Reads a section name. A glob with a `/` outside brackets is anchored at the file's
-    /// directory, the rest match a file in any directory below it. `None` only for a glob too
-    /// large to compile.
+    /// directory, the rest match a file in any directory below it. `None` for a glob the regex
+    /// engine rejects, like one too large or with a reversed range such as `[z-a]`.
     pub(super) fn new(section: &str) -> Option<Self> {
         let chars: Vec<char> = section.chars().collect();
         let relative = has_separator(&chars);
         let body = chars.strip_prefix(&['/']).unwrap_or(&chars);
+        // A leading `**/` matches no directory as well as any.
+        let (body, anywhere) = match body.strip_prefix(&['*', '*', '/']) {
+            Some(body) => (body, true),
+            None => (body, !relative),
+        };
         let mut ranges = Vec::new();
         let pattern = translate(body, &mut ranges);
-        let prefix = if relative { "^" } else { "^(?:.*/)?" };
+        let prefix = if anywhere { "^(?:.*/)?" } else { "^" };
         let regex = Regex::new(&format!("{prefix}{pattern}$")).ok()?;
         Some(Self { regex, ranges })
     }
@@ -31,7 +36,13 @@ impl SectionGlob {
         // An alternative that wasn't taken leaves its ranges' groups empty.
         self.ranges.iter().enumerate().all(|(idx, &(low, high))| {
             captures.get(idx + 1).is_none_or(|number| {
-                number.as_str().parse::<i64>().is_ok_and(|number| (low..=high).contains(&number))
+                let digits = number.as_str().trim_start_matches(['+', '-']);
+                let padded = digits.len() > 1 && digits.starts_with('0');
+                !padded
+                    && number
+                        .as_str()
+                        .parse::<i64>()
+                        .is_ok_and(|number| (low..=high).contains(&number))
             })
         })
     }
@@ -60,6 +71,11 @@ fn translate(glob: &[char], ranges: &mut Vec<(i64, i64)>) -> String {
             '\\' if idx + 1 < glob.len() => {
                 push_literal(&mut regex, glob[idx + 1]);
                 idx += 2;
+            }
+            // `/**/` matches one separator as well as any directories between two.
+            '/' if glob[idx + 1..].starts_with(&['*', '*', '/']) => {
+                regex.push_str("(?:/|/.*/)");
+                idx += 4;
             }
             '*' if glob.get(idx + 1) == Some(&'*') => {
                 regex.push_str(".*");
@@ -164,10 +180,7 @@ fn push_class(regex: &mut String, body: &[char]) {
             }
             ch => ch,
         };
-        if !ch.is_alphanumeric() {
-            regex.push('\\');
-        }
-        regex.push(ch);
+        push_literal(regex, ch);
         idx += 1;
     }
     regex.push(']');

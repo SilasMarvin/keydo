@@ -340,7 +340,9 @@ fn apply_edits(
             }
         }
         Planned::Snippet { changes, at, snippet, as_is } => {
-            if !session::insert(editor, changes, at, &snippet, !as_is, ctx) {
+            let indenting =
+                if as_is { session::Indenting::AsIs } else { session::Indenting::Adjusted };
+            if !session::insert(editor, changes, at, &snippet, indenting, ctx) {
                 tracing::debug!("the editor did not take the server's snippet");
             }
         }

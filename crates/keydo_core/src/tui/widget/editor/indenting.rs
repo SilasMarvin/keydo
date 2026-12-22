@@ -1,6 +1,8 @@
 //! Edits on the editor widget that indent as they go, computed by [`IndentContext`] from the
 //! buffer's indentation and syntax tree.
 
+use ropey::RopeSlice;
+
 use crate::config::EditorConfig;
 use crate::indent::IndentContext;
 use crate::indent::LineEdge;
@@ -181,8 +183,9 @@ impl Editor {
     }
 
     /// Deletes the whitespace before each cursor at the end of its line when the line holds
-    /// nothing else and this editor's last edit, still the newest, inserted all of it, without a
-    /// new undo step. For leaving insert mode, so an untouched auto-indented line is left empty.
+    /// nothing else and this editor's last edit, still the newest, inserted all of it together
+    /// with a line ending, without a new undo step. For leaving insert mode, so an untouched
+    /// auto-indented line is left empty.
     pub fn clear_untouched_indent(&mut self, runtime: &GlobalRuntime) -> bool {
         let Some(changes) = self.own_last_edit() else { return false };
         let txn = {
@@ -199,7 +202,7 @@ impl Editor {
                     let untouched = line_start < pos
                         && pos == line_end_char_index(&text, line)
                         && text.slice(line_start..pos).chars().all(|ch| ch == ' ' || ch == '\t')
-                        && inserted_all_of(changes.changes(), line_start..pos);
+                        && inserted_with_a_line_ending(text, changes.changes(), line, pos);
                     untouched.then_some((line_start, pos))
                 })
                 .collect();
@@ -212,6 +215,21 @@ impl Editor {
         };
         self.amend_last_edit(txn, runtime)
     }
+}
+
+/// Whether `changes` inserted `line`'s leading whitespace up to `pos` along with the line ending
+/// before it, as Enter and `o` do, or after it, as `O` does, rather than it being typed.
+fn inserted_with_a_line_ending(
+    text: RopeSlice,
+    changes: &[Operation],
+    line: usize,
+    pos: usize,
+) -> bool {
+    let line_start = text.line_to_char(line);
+    let before = line.checked_sub(1).map(|above| line_end_char_index(&text, above));
+    let after = (line + 1 < text.len_lines()).then(|| text.line_to_char(line + 1));
+    before.is_some_and(|before| inserted_all_of(changes, before..pos))
+        || after.is_some_and(|after| inserted_all_of(changes, line_start..after))
 }
 
 /// Whether `changes` inserted every char of `span`, which is in the changed text.
