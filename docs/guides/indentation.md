@@ -58,7 +58,8 @@ python.comment_tokens = vec!["#".into()];
 - `tab_width` is the columns a tab is drawn at, from 1 to 16.
 
 The language's indent query is `queries.indents`. `comment_tokens` are the tokens that start a
-line comment, which Enter continues and joining lines removes.
+line comment, which Enter continues and joining lines removes. `quote_tokens` are the markers
+that open a line of a block quote, like Markdown's `>`, which Enter continues inside a quote.
 
 ### The editor's default
 

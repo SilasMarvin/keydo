@@ -1,5 +1,5 @@
-//! Edits that keep indentation and line comments going: Enter, Tab and Backspace in leading
-//! whitespace, opening a line, inserting on an empty line, and joining lines.
+//! Edits that keep indentation, line comments and block quotes going: Enter, Tab and Backspace in
+//! leading whitespace, opening a line, inserting on an empty line, and joining lines.
 //!
 //! Partly derived from <https://github.com/helix-editor/helix/blob/master/helix-term/src/commands.rs>
 
@@ -17,7 +17,6 @@ use crate::line_ending::line_end_char_index;
 use crate::movement::skip_while;
 use crate::selection::Range;
 use crate::selection::Selection;
-use crate::syntax::config::LanguageConfig;
 use crate::transaction::Change;
 use crate::transaction::Transaction;
 
@@ -135,10 +134,10 @@ impl<'a> IndentContext<'a> {
     fn break_line(&self, line: usize, pos: usize, end: usize) -> (String, usize) {
         let text = self.text;
         let line_ending = self.line_ending.as_str();
-        let comment = self.continue_comments.then(|| self.continued_comment_token(line)).flatten();
+        let continued = self.continued_prefix(line);
         let slice = text.line(line);
         let indent = match slice.first_non_whitespace_char() {
-            Some(first) if comment.is_some() => slice.slice(..first).to_string(),
+            Some(first) if continued.is_some() => slice.slice(..first).to_string(),
             _ => self.indent_for_new_line(text.char_to_line(end), end, line),
         };
         let prev = if pos == 0 { ' ' } else { text.char(pos - 1) };
@@ -146,9 +145,8 @@ impl<'a> IndentContext<'a> {
 
         let mut new_text = String::from(line_ending);
         new_text.push_str(&indent);
-        if let Some(token) = comment {
-            new_text.push_str(token);
-            new_text.push(' ');
+        if let Some(prefix) = continued {
+            new_text.push_str(&prefix);
         } else if PAIRS.contains(&(prev, curr)) {
             new_text.push_str(self.indentation.unit());
             let cursor = new_text.chars().count();
@@ -220,8 +218,8 @@ impl<'a> IndentContext<'a> {
     }
 
     /// `count` new lines on the `open` side of each range's line, each indented as computed or,
-    /// with `comments` and the editor's setting on, continuing the line's comment, with a cursor
-    /// after the indentation of each.
+    /// with `comments` and the editor's setting on, continuing the line's comment or quote, with a
+    /// cursor after the indentation of each.
     pub(crate) fn open_lines(
         &self,
         selection: &Selection,
@@ -248,9 +246,7 @@ impl<'a> IndentContext<'a> {
                 Open::Above => line,
             };
             let above = new_line.saturating_sub(1);
-            let comment = (comments && self.continue_comments)
-                .then(|| self.continued_comment_token(line))
-                .flatten();
+            let continued = comments.then(|| self.continued_prefix(line)).flatten();
             let (insert_at, insert_at_width) = if new_line == 0 {
                 (0, 0)
             } else {
@@ -258,12 +254,11 @@ impl<'a> IndentContext<'a> {
             };
             let slice = text.line(line);
             let mut indent = match slice.first_non_whitespace_char() {
-                Some(first) if comment.is_some() => slice.slice(..first).to_string(),
+                Some(first) if continued.is_some() => slice.slice(..first).to_string(),
                 _ => self.indent_for_new_line(above, insert_at, line),
             };
-            if let Some(token) = comment {
-                indent.push_str(token);
-                indent.push(' ');
+            if let Some(prefix) = continued {
+                indent.push_str(&prefix);
             }
 
             let one = if new_line == 0 {
@@ -364,9 +359,10 @@ impl<'a> IndentContext<'a> {
         });
 
         for (start, end) in spans {
-            let byte = text.char_to_byte(text.line_to_char(start));
+            let byte = text.char_to_byte(text.line_to_char(start)) as u32;
             let mut tokens: Vec<&str> = self
-                .language_at(byte)
+                .languages_at(byte)
+                .first()
                 .map(|config| config.comment_tokens.iter().map(String::as_str).collect())
                 .unwrap_or_default();
             // Longest first, so `///` is not read as `//`.
@@ -421,13 +417,6 @@ impl<'a> IndentContext<'a> {
             return Some(transaction);
         }
         Some(transaction.with_selection(Selection::new(spaces, 0)))
-    }
-
-    /// The configuration of the innermost language at `byte`.
-    fn language_at(&self, byte: usize) -> Option<&'a LanguageConfig> {
-        let Some(syntax) = self.syntax else { return self.language };
-        let layer = syntax.layer_for_byte_range(byte as u32, byte as u32);
-        Some(&**self.languages.language(syntax.layer_language(layer)).config())
     }
 }
 

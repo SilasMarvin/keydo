@@ -19,6 +19,7 @@ use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use serde::Serialize;
+use smallvec::SmallVec;
 pub use sources::IndentKind;
 pub use sources::IndentSettings;
 pub(crate) use sources::IndentSources;
@@ -333,12 +334,11 @@ impl<'a> IndentContext<'a> {
         fallback_line: usize,
     ) -> String {
         if self.heuristic != IndentHeuristic::Simple
-            && let Some((syntax, query)) = self.query_at(pos)
-            && let Some(indent) =
-                engine::treesitter_indent_for_pos(self, query, syntax, line, pos, Target::NewLine)
+            && let Some((indent, query)) =
+                engine::treesitter_indent_for_pos(self, line, pos, Target::NewLine)
         {
             if self.heuristic == IndentHeuristic::Hybrid
-                && let Some(relative) = self.relative_to_line_above(syntax, query, line, &indent)
+                && let Some(relative) = self.relative_to_line_above(query, line, &indent)
             {
                 return relative;
             }
@@ -352,7 +352,6 @@ impl<'a> IndentContext<'a> {
     /// search stops at a line another indent query indents, like a Markdown fence above Rust.
     fn relative_to_line_above(
         &self,
-        syntax: &Syntax,
         query: &query::IndentQuery,
         line: usize,
         indent: &engine::ComputedIndent,
@@ -364,20 +363,14 @@ impl<'a> IndentContext<'a> {
                 let first = self.text.line(line_idx).first_non_whitespace_char()?;
                 Some((line_idx, first))
             })
-            .take_while(|&(line_idx, first)| {
+            .map_while(|(line_idx, first)| {
                 let pos = self.text.line_to_char(line_idx) + first;
-                self.query_at(pos).is_some_and(|(_, other)| std::ptr::eq(other, query))
+                let (computed, other) =
+                    engine::treesitter_indent_for_pos(self, line_idx, pos, Target::Existing)?;
+                std::ptr::eq(other, query).then_some((line_idx, first, computed))
             })
             .take(MAX_ATTEMPTS)
-            .find_map(|(line_idx, first)| {
-                let computed = engine::treesitter_indent_for_pos(
-                    self,
-                    query,
-                    syntax,
-                    line_idx,
-                    self.text.line_to_char(line_idx) + first,
-                    Target::Existing,
-                )?;
+            .find_map(|(line_idx, first, computed)| {
                 let leading_whitespace = self.text.line(line_idx).slice(..first);
                 indent.relative_indent(&computed, leading_whitespace, &self.indentation)
             })
@@ -388,16 +381,9 @@ impl<'a> IndentContext<'a> {
     /// its own.
     pub(crate) fn indent_for_line(&self, line: usize) -> Option<String> {
         let first = self.text.line(line).first_non_whitespace_char()?;
-        let (syntax, query) = self.query_at(self.text.line_to_char(line) + first)?;
-        engine::treesitter_indent_for_pos(
-            self,
-            query,
-            syntax,
-            line,
-            self.text.line_to_char(line) + first,
-            Target::Existing,
-        )
-        .map(|indent| indent.to_string(&self.indentation))
+        let pos = self.text.line_to_char(line) + first;
+        engine::treesitter_indent_for_pos(self, line, pos, Target::Existing)
+            .map(|(indent, _)| indent.to_string(&self.indentation))
     }
 
     /// The changes that give each non-blank line in `lines` the indentation
@@ -419,20 +405,18 @@ impl<'a> IndentContext<'a> {
     /// Whether the token at `pos`, first on its line, closes an indent scope, like `}` or `else`.
     #[cfg(test)]
     pub(crate) fn is_outdent_token_at(&self, pos: usize) -> bool {
-        self.query_at(pos).is_some_and(|(syntax, query)| {
-            let byte = self.text.char_to_byte(pos) as u32;
-            engine::is_outdent_token_at(query, syntax, self.languages, self.text, byte)
-        })
+        let byte = self.text.char_to_byte(pos) as u32;
+        self.indent_tree_at(byte)
+            .is_some_and(|tree| engine::is_outdent_token_at(&tree, self.text, byte))
     }
 
     /// Whether `pos` is inside a string or comment that began on an earlier line, where leading
     /// whitespace is content rather than indentation.
     #[cfg(test)]
     pub(crate) fn is_opaque_interior(&self, pos: usize) -> bool {
-        self.query_at(pos).is_some_and(|(syntax, query)| {
-            let byte = self.text.char_to_byte(pos) as u32;
-            engine::is_opaque_interior(query, syntax, self.languages, self.text, byte)
-        })
+        let byte = self.text.char_to_byte(pos) as u32;
+        self.indent_tree_at(byte)
+            .is_some_and(|tree| engine::is_opaque_interior(&tree, self.text, byte))
     }
 
     /// The line comment token `line` starts with, to start a new line below it with, from the
@@ -447,22 +431,83 @@ impl<'a> IndentContext<'a> {
             return self.language.and_then(|config| comment_token(self.text, line, config));
         };
         let byte = self.text.char_to_byte(self.text.line_to_char(line) + first) as u32;
-        let token = syntax.layers_for_byte_range(byte, byte).fold(None, |token, layer| {
-            let config = self.languages.language(syntax.layer_language(layer)).config();
-            comment_token(self.text, line, config).or(token)
-        });
+        let token = self
+            .languages_at(byte)
+            .into_iter()
+            .find_map(|config| comment_token(self.text, line, config));
         // A language that doesn't highlight comments always continues them.
-        token.filter(|_| syntax.is_comment_at(self.text, self.languages, byte) != Some(false))
+        token.filter(|_| {
+            syntax.highlights_as(self.text, self.languages, byte, "comment") != Some(false)
+        })
     }
 
-    /// The indent query for `pos`: its innermost language's, so a Rust block in Markdown indents
-    /// even though Markdown has none, else the document's.
-    fn query_at(&self, pos: usize) -> Option<(&'a Syntax, &'a query::IndentQuery)> {
+    /// What a new line below `line` starts with after its indentation to stay in the comment
+    /// or block quote `line` is in: a comment token, or the quote markers `line` starts with,
+    /// like `> > ` in Markdown, each followed by a space. `None` without either, or when
+    /// [`EditorConfig::continue_comments`](crate::config::EditorConfig) is off.
+    pub(crate) fn continued_prefix(&self, line: usize) -> Option<String> {
+        if !self.continue_comments {
+            return None;
+        }
+        if let Some(token) = self.continued_comment_token(line) {
+            return Some(format!("{token} "));
+        }
+        let slice = self.text.line(line);
+        let first = slice.first_non_whitespace_char()?;
+        let byte = self.text.char_to_byte(self.text.line_to_char(line) + first) as u32;
+        let config = self.languages_at(byte).into_iter().find(|c| !c.quote_tokens.is_empty())?;
+        let rest = slice.slice(first..);
+        let (mut end, mut at) = (0, 0);
+        loop {
+            let blank = rest.chars_at(at).take_while(|ch| *ch == ' ' || *ch == '\t').count();
+            let after = rest.slice(at + blank..);
+            let Some(token) = config.quote_tokens.iter().find(|token| after.starts_with(token))
+            else {
+                break;
+            };
+            at += blank + token.chars().count();
+            end = at;
+        }
+        if end == 0 {
+            return None;
+        }
+        let quoted = self.syntax.is_none_or(|syntax| {
+            syntax.highlights_as(self.text, self.languages, byte, "markup.quote") != Some(false)
+        });
+        quoted.then(|| format!("{} ", rest.slice(..end)))
+    }
+
+    /// The indent query for `byte` and the tree it runs over: those of [`Syntax::indent_layer`],
+    /// so a Rust block in Markdown indents though Markdown has none, when that layer's language
+    /// has a query and the layer is parsed; else the document's. `None` when neither has a query.
+    fn indent_tree_at(&self, byte: u32) -> Option<engine::IndentTree<'a>> {
         let syntax = self.syntax?;
-        let byte = self.text.char_to_byte(pos) as u32;
-        let language = syntax.layer_language(syntax.indent_layer(byte));
-        let query = self.languages.indent_query(language);
-        Some((syntax, query.or_else(|| self.languages.indent_query(syntax.root_language()))?))
+        let layer = syntax.indent_layer(byte);
+        if layer != syntax.root_layer()
+            && let Some(query) = self.languages.indent_query(syntax.layer_language(layer))
+            && let Some(tree) = syntax.layer_tree(layer)
+        {
+            return Some(engine::IndentTree {
+                syntax,
+                query,
+                root: tree.root_node(),
+                injected: true,
+            });
+        }
+        let query = self.languages.indent_query(syntax.root_language())?;
+        Some(engine::IndentTree { syntax, query, root: syntax.tree().root_node(), injected: false })
+    }
+
+    /// The languages whose layers include `byte`, innermost first; without a syntax tree, the
+    /// buffer's.
+    pub(crate) fn languages_at(&self, byte: u32) -> SmallVec<[&'a LanguageConfig; 2]> {
+        let Some(syntax) = self.syntax else { return self.language.into_iter().collect() };
+        let mut configs: SmallVec<[&'a LanguageConfig; 2]> = syntax
+            .layers_for_byte_range(byte, byte)
+            .map(|layer| &**self.languages.language(syntax.layer_language(layer)).config())
+            .collect();
+        configs.reverse();
+        configs
     }
 }
 
@@ -478,7 +523,6 @@ fn comment_token<'c>(text: RopeSlice, line: usize, config: &'c LanguageConfig) -
         .max_by_key(|token| token.len())
 }
 
-/// The columns `line`'s leading spaces and tabs take.
 /// The column `line`'s leading whitespace ends at, when the line starts at column `from`.
 pub(crate) fn leading_width(line: RopeSlice, from: usize, tab_width: usize) -> usize {
     let mut len = from;

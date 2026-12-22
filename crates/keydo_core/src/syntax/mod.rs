@@ -169,11 +169,6 @@ impl Syntax {
         Language(self.inner.layer(layer).language)
     }
 
-    /// The smallest injection layer that includes `start..=end`.
-    pub(crate) fn layer_for_byte_range(&self, start: u32, end: u32) -> Layer {
-        self.inner.layer_for_byte_range(start, end)
-    }
-
     /// The layers that include `start..=end`, from the root to the smallest.
     pub(crate) fn layers_for_byte_range(
         &self,
@@ -209,20 +204,23 @@ impl Syntax {
         self.inner.layer(layer).tree()
     }
 
-    /// Whether a layer at `byte_pos` highlights it as `@comment` or `@comment.*`; `None` when no
-    /// layer there highlights comments.
-    pub(crate) fn is_comment_at(
+    /// Whether a layer at `byte_pos` highlights it as `@{capture}` or `@{capture}.*`, like
+    /// `comment`; `None` when no layer there has that capture.
+    pub(crate) fn highlights_as(
         &self,
         source: RopeSlice,
         loader: &LanguageRegistry,
         byte_pos: u32,
+        capture: &str,
     ) -> Option<bool> {
-        let is_comment = |name: &str| name == "comment" || name.starts_with("comment.");
+        let is_capture = |name: &str| {
+            name.strip_prefix(capture).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
         self.layers_for_byte_range(byte_pos, byte_pos)
             .filter_map(|layer| {
                 let layer = self.inner.layer(layer);
                 let query = &loader.0.get_config(layer.language)?.highlight_query.query;
-                if !query.captures().any(|(_, name)| is_comment(name)) {
+                if !query.captures().any(|(_, name)| is_capture(name)) {
                     return None;
                 }
                 let mut cursor =
@@ -230,7 +228,7 @@ impl Syntax {
                         .execute_query(query, &layer.tree()?.root_node(), source);
                 while let Some((mat, idx)) = cursor.next_matched_node() {
                     let node = mat.matched_node(idx);
-                    if is_comment(query.capture_name(node.capture))
+                    if is_capture(query.capture_name(node.capture))
                         && node.node.byte_range().contains(&byte_pos)
                     {
                         return Some(true);

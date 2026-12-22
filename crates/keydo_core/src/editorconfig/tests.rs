@@ -90,11 +90,10 @@ fn style_size_and_tab_width_are_read_apart() {
     assert_eq!(indent("a.rs", source), settings(SPACES, Some(2), Some(8)));
     let source = "[*]\nindent_style = space\nindent_size = tab\ntab_width = 3\n";
     assert_eq!(indent("a.rs", source), settings(SPACES, Some(3), Some(3)));
-    assert_eq!(
-        indent("a.rs", "[*]\nindent_size = tab\n"),
-        settings(None, None, None),
-        "`tab` without a tab width says nothing"
-    );
+    let tab_sized = properties("a.rs", "[*]\nindent_size = tab\n");
+    assert_eq!(tab_sized.indent, settings(None, None, None), "no width of its own");
+    assert!(tab_sized.indent_size_is_tab_width, "but as wide as a tab, wherever that comes from");
+    assert!(!properties("a.rs", source).indent_size_is_tab_width);
 }
 
 #[test]
@@ -153,7 +152,7 @@ fn the_closest_file_wins_and_a_root_file_ends_the_search() {
         EditorConfigProperties {
             indent: settings(SPACES, Some(2), Some(2)),
             line_ending: Some(LineEnding::LF),
-            encoding: None,
+            ..EditorConfigProperties::default()
         },
         "`end_of_line = cr` sits above the root file"
     );

@@ -73,6 +73,9 @@ struct Revision {
     selections: Option<RevisionSelections>,
     /// A save took this revision's text, so no later edit may coalesce into it.
     sealed: bool,
+    /// For a revision typing made, the epoch its last keystroke left the buffer at: typing
+    /// continues it only while nothing else has changed the buffer since.
+    typed_at: Option<u64>,
 }
 
 /// The selection of the window that made a revision, from just before and just after it.
@@ -95,6 +98,7 @@ impl Default for History {
                 mark_salvage: RevisionSalvage::default(),
                 selections: None,
                 sealed: false,
+                typed_at: None,
             }],
             current: 0,
             saved: RevisionId::ROOT,
@@ -111,9 +115,11 @@ const TYPING_PAUSE: Duration = Duration::from_millis(700);
 pub(crate) enum Join {
     /// A revision of its own.
     New,
-    /// Into the current revision, which the caller has typed and may continue typing: the same
-    /// window made it no more than a typing pause ago, nothing came after it, no save took it,
-    /// and this edit does not delete. Otherwise a revision of its own.
+    /// Typed text: into the current revision when typing made it and may continue it, else a
+    /// revision of its own that later typing may continue. Typing continues a revision the same
+    /// window typed no more than a typing pause ago when nothing has changed the buffer since, the
+    /// window's selection is where that keystroke left it, no save took it, and this edit does
+    /// not delete.
     Typing,
     /// Into the current revision, which the caller has checked [`History::can_amend`] allows.
     Amend,
@@ -155,7 +161,12 @@ impl History {
             if join == Join::Typing {
                 self.revisions[self.current].timestamp = timestamp;
             }
+            let folded = self.current;
             self.fold_into_current(transaction, original_doc, selections, salvage);
+            // A fold that cancels the revision out retracts it; its parent was not typed.
+            if self.current == folded {
+                self.mark_typed(join);
+            }
             return RevisionId(self.current);
         }
 
@@ -171,10 +182,19 @@ impl History {
             mark_salvage: RevisionSalvage { undo: salvage, redo: Vec::new() },
             selections,
             sealed: false,
+            typed_at: None,
         });
         self.current = new_index;
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+        self.mark_typed(join);
         new_id
+    }
+
+    /// Lets later typing continue the current revision when `join` typed into it.
+    fn mark_typed(&mut self, join: Join) {
+        if join == Join::Typing && !self.at_root() {
+            self.revisions[self.current].typed_at = Some(self.mutation_epoch);
+        }
     }
 
     /// Folds `transaction`, made from `original_doc`, into the current revision, so one undo
@@ -240,8 +260,10 @@ impl History {
         timestamp: Instant,
     ) -> bool {
         let last = &self.revisions[self.current];
-        let Some(window) = selections.map(|own| own.window) else { return false };
-        self.can_amend(window)
+        let Some(own) = selections else { return false };
+        self.can_amend(own.window)
+            && last.typed_at == Some(self.mutation_epoch)
+            && last.selections.as_ref().is_some_and(|typed| typed.after == own.before)
             && timestamp.saturating_duration_since(last.timestamp) <= TYPING_PAUSE
             && transaction.changes().has_no_deletes()
     }
@@ -546,19 +568,50 @@ mod test {
     }
 
     #[test]
-    fn an_amendment_keeps_the_revisions_time_and_typing_moves_it() {
+    fn typing_moves_the_revisions_time_and_an_amendment_keeps_it() {
         let mut history = History::default();
         let mut doc = Rope::new();
         let t0 = Instant::now();
         let later = t0 + std::time::Duration::from_millis(100);
         let typed = type_into(&mut history, &mut doc, 0, "a", Join::Typing, t0);
+        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, later), typed);
+        assert_eq!(history.revisions[typed.0].timestamp, later, "typing moves it");
 
         assert!(history.can_amend(TYPIST));
-        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Amend, later), typed);
-        assert_eq!(history.revisions[typed.0].timestamp, t0, "an amendment keeps the time");
-        assert_eq!(type_into(&mut history, &mut doc, 2, "c", Join::Typing, later), typed);
-        assert_eq!(history.revisions[typed.0].timestamp, later, "typing moves it");
+        let latest = later + std::time::Duration::from_millis(100);
+        assert_eq!(type_into(&mut history, &mut doc, 2, "c", Join::Amend, latest), typed);
+        assert_eq!(history.revisions[typed.0].timestamp, later, "an amendment keeps the time");
         assert_eq!(doc, "abc");
+    }
+
+    #[test]
+    fn typing_continues_only_what_typing_left_untouched() {
+        let mut history = History::default();
+        let mut doc = Rope::new();
+        let t0 = Instant::now();
+        let untyped = type_into(&mut history, &mut doc, 0, "a", Join::New, t0);
+        assert_ne!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, t0), untyped);
+
+        let typed = history.current_revision();
+        type_into(&mut history, &mut doc, 2, "c", Join::Amend, t0);
+        assert_ne!(
+            type_into(&mut history, &mut doc, 3, "d", Join::Typing, t0),
+            typed,
+            "an amendment ends the typing"
+        );
+
+        let typed = history.current_revision();
+        history.commit_undo();
+        history.commit_redo();
+        assert_ne!(type_into(&mut history, &mut doc, 4, "e", Join::Typing, t0), typed);
+
+        let typed = history.current_revision();
+        assert_ne!(
+            type_into(&mut history, &mut doc, 0, "f", Join::Typing, t0),
+            typed,
+            "the cursor moved away from where typing left it"
+        );
+        assert_eq!(doc, "fabcde");
     }
 
     #[test]
@@ -585,7 +638,7 @@ mod test {
             SalvageEntry { id: MarkId::next(), range: Range { start: 0, end: 0 }, generation: 0 };
         history.set_redo_salvage(typed, vec![entry]);
 
-        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, t0), typed);
+        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Amend, t0), typed);
         assert!(history.redo_salvage(typed).is_empty(), "captured against the old inversion");
     }
 
@@ -687,7 +740,7 @@ mod test {
         let mut state = State { doc: Rope::from("ab"), selection: Selection::point(1) };
         let t = Instant::now();
 
-        commit_change(&mut history, &mut state, (0, 1, None), t, Join::New);
+        commit_change(&mut history, &mut state, (0, 1, None), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 1);
         commit_change(&mut history, &mut state, (0, 0, Some("X".into())), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 1);
