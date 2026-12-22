@@ -14,6 +14,7 @@ mod statusline;
 mod toggle;
 
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::thread;
 
@@ -72,6 +73,7 @@ pub use crate::toggle::ToggleInlineDiff;
 /// A resolved branch lookup, posted by the worker thread back onto the editor loop.
 struct ResolvedBranch {
     buffer_id: BufferId,
+    path: PathBuf,
     branch: Option<String>,
     dirty: bool,
 }
@@ -79,12 +81,14 @@ struct ResolvedBranch {
 /// A resolved diff, posted by the worker thread back onto the editor loop.
 struct ResolvedDiff {
     buffer_id: BufferId,
+    path: PathBuf,
     hunks: Vec<DiffHunk>,
 }
 
 /// Resolved per-line blame, posted by the worker thread back onto the editor loop.
 struct ResolvedBlame {
     buffer_id: BufferId,
+    path: PathBuf,
     blame: Vec<Option<BlameLineInfo>>,
 }
 
@@ -135,9 +139,13 @@ impl GitPlugin {
             return Ok(());
         };
         let path = {
-            let buffer = buffer_arc.read();
-            let Some(path) = buffer.source().path() else { return Ok(()) };
-            path.to_path_buf()
+            let mut buffer = buffer_arc.write();
+            let Some(path) = buffer.source().path().map(Path::to_owned) else { return Ok(()) };
+            let state = buffer.extensions_mut().get_or_default::<GitState>();
+            if state.path != path {
+                *state = GitState { path: path.clone(), ..GitState::default() };
+            }
+            path
         };
 
         let branch_id = *buffer_id;
@@ -147,6 +155,7 @@ impl GitPlugin {
             let dirty = repo::is_dirty(path.parent().unwrap_or(&path));
             dispatch.dispatch_event::<BranchResolved>(ResolvedBranch {
                 buffer_id: branch_id,
+                path,
                 branch,
                 dirty,
             });
@@ -188,6 +197,9 @@ impl GitPlugin {
         if let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) {
             // Read-modify-write: `hunks` may already be cached, so mutate only these fields.
             let mut buffer = buffer_arc.write();
+            if buffer.source().path() != Some(&resolved.path) {
+                return Ok(());
+            }
             let state = buffer.extensions_mut().get_or_default::<GitState>();
             state.branch = resolved.branch.clone();
             state.dirty = resolved.dirty;
@@ -206,7 +218,9 @@ impl GitPlugin {
         // Cache the result; if edits landed while the worker ran, recompute once more.
         let dirty = {
             let mut buffer = buffer_arc.write();
-            buffer.extensions_mut().get_or_default::<GitState>().hunks = resolved.hunks.clone();
+            if buffer.source().path() == Some(&resolved.path) {
+                buffer.extensions_mut().get_or_default::<GitState>().hunks = resolved.hunks.clone();
+            }
             let job = buffer.extensions_mut().get_or_default::<DiffJob>();
             job.in_flight = false;
             std::mem::take(&mut job.dirty)
@@ -227,7 +241,9 @@ impl GitPlugin {
         };
         let dirty = {
             let mut buffer = buffer_arc.write();
-            buffer.extensions_mut().get_or_default::<GitState>().blame = resolved.blame.clone();
+            if buffer.source().path() == Some(&resolved.path) {
+                buffer.extensions_mut().get_or_default::<GitState>().blame = resolved.blame.clone();
+            }
             let job = buffer.extensions_mut().get_or_default::<BlameJob>();
             job.in_flight = false;
             std::mem::take(&mut job.dirty)
@@ -265,7 +281,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     let dispatch = ctx.dispatch().clone();
     let spawned = thread::Builder::new().name("keydo.git-diff".into()).spawn(move || {
         let hunks = diff_for_path(&path, &rope.to_string(), &DiffBase::Index).unwrap_or_default();
-        dispatch.dispatch_event::<DiffResolved>(ResolvedDiff { buffer_id, hunks });
+        dispatch.dispatch_event::<DiffResolved>(ResolvedDiff { buffer_id, path, hunks });
     });
     if let Err(err) = spawned {
         tracing::error!("failed to spawn git diff thread: {err}");
@@ -301,7 +317,7 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     let dispatch = ctx.dispatch().clone();
     let spawned = thread::Builder::new().name("keydo.git-blame".into()).spawn(move || {
         let blame = repo::blame_for_path(&path).unwrap_or_default();
-        dispatch.dispatch_event::<BlameResolved>(ResolvedBlame { buffer_id, blame });
+        dispatch.dispatch_event::<BlameResolved>(ResolvedBlame { buffer_id, path, blame });
     });
     if let Err(err) = spawned {
         tracing::error!("failed to spawn git blame thread: {err}");
@@ -370,5 +386,39 @@ impl Plugin for GitPlugin {
         layer.bind::<HunksMode>().action::<PrevHunkItem>().keys("Up");
         layer.bind::<HunksMode>().action::<CancelHunks>().keys("Esc");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
+
+    use super::*;
+
+    #[test]
+    fn a_late_branch_lookup_cannot_replace_the_branch_for_a_new_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("before");
+        let buffer = Buffer::builder().from_file(path.clone()).build().unwrap();
+        let mut stage =
+            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+        let buffer_id = stage.buffer().id();
+        let new = dir.path().join("after");
+        let mut git = GitPlugin::new();
+        stage.handle_windowless(|ctx| {
+            ctx.retarget_buffers(&[(buffer_id, new.clone())]);
+            for (path, branch) in [(new, "current"), (path, "stale")] {
+                let result =
+                    ResolvedBranch { buffer_id, path, branch: Some(branch.into()), dirty: false };
+                git.on_branch_resolved(&result, ctx).unwrap();
+            }
+        });
+        assert_eq!(stage.read_only(branch_text).as_deref(), Some("current"));
     }
 }

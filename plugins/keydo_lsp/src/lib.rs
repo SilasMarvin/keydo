@@ -48,6 +48,7 @@ use keydo_core::buffer::events::BufferEdited;
 use keydo_core::buffer::events::BufferOpened;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::store::BufferReads;
+use keydo_core::buffer::store::canonical;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
@@ -455,12 +456,18 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Tells the servers a file is gone once the last buffer holding it closes.
     fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> anyhow::Result<()> {
+        let servers = self.close_document(buffer_id);
+        self.stop_unused(&servers);
+        Ok(())
+    }
+
+    /// Close the old URI before opening a new one, deferring shutdown so both can use one server.
+    fn close_document(&mut self, buffer_id: &BufferId) -> Vec<ServerKey> {
         self.edited_by.remove(buffer_id);
         self.forget_tokens(*buffer_id);
         let Some(closed) = self.tracked.remove(buffer_id) else {
-            return Ok(());
+            return Vec::new();
         };
         let asked: Vec<(ServerKey, i64)> = self
             .in_flight_hints
@@ -473,20 +480,25 @@ impl LspPlugin {
             self.in_flight_hints.remove(&(server, *buffer_id));
         }
         if !self.buffers_for_path(&closed.path).is_empty() {
-            return Ok(());
+            return Vec::new();
         }
 
         self.diagnostics.forget_file(&closed.path);
         self.sent.remove(&closed.path);
         for attached in &closed.servers {
             self.servers.notify(attached, Notice::DidClose { uri: closed.uri.clone() });
+        }
+        closed.servers
+    }
+
+    fn stop_unused(&mut self, servers: &[ServerKey]) {
+        for attached in servers {
             if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
                 tracing::info!(server = %attached.name, "last document closed; winding down");
                 self.servers.shutdown(attached);
                 self.forget(attached);
             }
         }
-        Ok(())
     }
 
     /// Drops everything held on behalf of a server that is no longer there.
@@ -657,7 +669,29 @@ impl LspPlugin {
     }
 
     /// Tells the servers the file was saved.
-    fn on_buffer_saved(&mut self, buffer_id: &BufferId) -> anyhow::Result<()> {
+    fn on_buffer_saved(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        if let Some(tracked) = self.tracked.get(buffer_id) {
+            let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
+            let Some(path) = buffer.read().source().path().map(canonical) else { return Ok(()) };
+            if tracked.path != path {
+                let servers = self.close_document(buffer_id);
+                {
+                    let mut buffer = buffer.write();
+                    buffer.marks_mut().drop_namespace::<diagnostic::Diagnostics>();
+                    buffer.marks_mut().drop_namespace::<inlay::Hints>();
+                    buffer.marks_mut().drop_namespace::<semantic::Tokens>();
+                }
+                let opened = self.on_buffer_opened(buffer_id, ctx);
+                self.stop_unused(&servers);
+                opened?;
+            }
+        } else {
+            self.on_buffer_opened(buffer_id, ctx)?;
+        }
         let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
         };
@@ -1030,7 +1064,7 @@ impl Plugin for LspPlugin {
         registrar.on::<BufferOpened>().call(Self::on_buffer_opened);
         registrar.on::<BufferClosed>().call(|lsp, buffer, _| lsp.on_buffer_closed(buffer));
         registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
-        registrar.on::<BufferSaved>().call(|lsp, buffer, _| lsp.on_buffer_saved(buffer));
+        registrar.on::<BufferSaved>().call(Self::on_buffer_saved);
 
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<CapabilitiesLearned>().call(Self::on_server_capabilities);
@@ -1782,6 +1816,48 @@ mod sync_tests {
         serving.deliver::<BufferSaved>(serving.buffer_id());
 
         assert_eq!(serving.notices(), [Notice::DidSave { uri: uri::from_path(&serving.path) }]);
+    }
+
+    #[tokio::test]
+    async fn saving_under_a_new_path_moves_the_document_without_restarting_its_server() {
+        let mut serving = Serving::new("fn main() {}\n");
+        let id = serving.buffer_id();
+        serving.deliver::<BufferOpened>(id);
+        let _opened = serving.notices();
+        let buffer = serving.stage.env().buffers().get(id).unwrap();
+        buffer.write().marks_mut().get_mut::<Diagnostics>();
+        let path = serving.path.with_file_name("new.rs");
+        fs::copy(&serving.path, &path).unwrap();
+        serving.stage.env().buffers().retarget(&[(id, path.clone())]);
+        serving.deliver::<BufferSaved>(id);
+
+        let notices = serving.notices();
+        let [
+            Notice::DidClose { uri: old },
+            Notice::DidOpen { uri, text, .. },
+            Notice::DidSave { uri: saved },
+        ] = notices.as_slice()
+        else {
+            panic!("expected close, open and save, got {notices:?}");
+        };
+        assert_eq!(old, &uri::from_path(&serving.path));
+        assert_eq!(uri, &uri::from_path(&path));
+        assert_eq!(saved, uri);
+        assert_eq!(text.to_string(), serving.text());
+        assert!(!serving.plugged.plugin().sent.contains_key(&serving.path));
+        assert!(buffer.read().marks().get::<Diagnostics>().is_none());
+        serving.edit(&[(0, 0, "// edit\n")]);
+        assert!(matches!(serving.notices().as_slice(),
+            [Notice::DidChange { uri: edited, .. }] if edited == uri));
+    }
+
+    #[tokio::test]
+    async fn a_first_save_attaches_an_untracked_buffer_to_its_language_server() {
+        let mut serving = Serving::new("fn main() {}\n");
+        serving.deliver::<BufferSaved>(serving.buffer_id());
+        assert!(matches!(serving.notices().as_slice(),
+            [Notice::DidOpen { uri, .. }, Notice::DidSave { uri: saved }]
+                if *uri == uri::from_path(&serving.path) && uri == saved));
     }
 
     #[tokio::test]
