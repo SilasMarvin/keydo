@@ -1,4 +1,5 @@
-//! The whitespace cleanups a save applies before it takes the text to write.
+//! The whitespace cleanups a save applies before it takes the text to write, and how the format
+//! settings resolve.
 
 use ropey::Rope;
 use ropey::RopeSlice;
@@ -15,6 +16,7 @@ use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 
 /// Each setting from the first source that gives it: `.editorconfig`, the language, the editor.
+/// `.editorconfig` says nothing about formatters.
 pub(crate) fn resolve(
     editorconfig: WhitespaceProperties,
     language: Option<&LanguageConfig>,
@@ -22,6 +24,8 @@ pub(crate) fn resolve(
 ) -> FormatConfig {
     let language = language.map(|config| &config.editor.format);
     let mut format = editor.clone();
+    format.on_save = language.and_then(|format| format.on_save).unwrap_or(editor.on_save);
+    format.timeout = language.and_then(|format| format.timeout).unwrap_or(editor.timeout);
     format.trim_trailing_whitespace = editorconfig
         .trim_trailing_whitespace
         .or(language.and_then(|format| format.trim_trailing_whitespace))
@@ -55,7 +59,7 @@ pub(crate) fn commit(
     languages: &LanguageRegistry,
 ) {
     if let Err(err) = buffer.apply(changes, epoch, languages) {
-        tracing::error!("Could not clean up whitespace before saving: {err}");
+        tracing::error!("Could not edit the buffer before saving: {err}");
     }
 }
 

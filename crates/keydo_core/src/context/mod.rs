@@ -489,6 +489,12 @@ impl<'a, S: CtxScope> Ctx<'a, S> {
         &self.rt.env().cwd
     }
 
+    /// The workspace root of the file at `path`, or [`Self::cwd`] for no file.
+    pub(crate) fn root_of(self, path: Option<&Path>) -> PathBuf {
+        let env = self.rt.env();
+        env.roots.root_of_path(path, &env.cwd)
+    }
+
     /// The providers that add virtual lines and text to a document's layout.
     pub fn layouts(self) -> &'a Arc<GlobalLayoutRegistry> {
         &self.rt.env().layouts

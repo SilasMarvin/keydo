@@ -58,6 +58,11 @@ pub struct LanguageConfig {
     /// The servers to run for it, by name, the preferred first. A language server plugin reads
     /// them; without one they do nothing.
     pub language_servers: Vec<String>,
+    /// The formatters to try for it, by name, the preferred first: the next is tried only when
+    /// one says it does not apply here, so this is a fallback, not a chain. `None` takes every
+    /// formatter registered as a default for the language; `Some(vec![])` formats nothing. A
+    /// name no plugin registers fails the build.
+    pub formatters: Option<Vec<String>>,
 }
 
 impl LanguageConfig {
@@ -76,6 +81,7 @@ impl LanguageConfig {
             quote_tokens: Vec::new(),
             language_id: None,
             language_servers: Vec::new(),
+            formatters: None,
         }
     }
 

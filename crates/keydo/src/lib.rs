@@ -12,6 +12,7 @@ use keydo_core::buffer::store::BufferStore;
 use keydo_core::catalog::CatalogError;
 use keydo_core::config::GlobalConfig;
 use keydo_core::extensions::GlobalExtensions;
+use keydo_core::formatting::FormattersError;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
@@ -145,6 +146,9 @@ pub enum Error {
 
     #[snafu(transparent)]
     ActionRegistry { source: ActionRegistryError },
+
+    #[snafu(transparent)]
+    Formatters { source: FormattersError },
 
     /// An edit to a catalog named an entry that is missing, or already there.
     #[snafu(transparent)]

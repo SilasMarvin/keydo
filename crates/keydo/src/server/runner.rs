@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
@@ -29,7 +30,9 @@ use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::ModifiedChange;
 use keydo_core::config::GlobalConfig;
+use keydo_core::context::CtxMut;
 use keydo_core::context::EventCtx;
+use keydo_core::context::Global;
 use keydo_core::context::RuntimeEnv;
 use keydo_core::context::WindowLookup;
 use keydo_core::context::factory::CtxFactory;
@@ -38,6 +41,9 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::event::AnyEvent;
+use keydo_core::formatting;
+use keydo_core::formatting::FormatMessage;
+use keydo_core::formatting::FormatPort;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::live_config::LiveConfigWriter;
@@ -321,6 +327,10 @@ pub enum ServerMsg {
     TimerDue {
         delayed: Delayed,
     },
+    /// A formatter's answer, or its timeout, to act on here on the main loop.
+    Format {
+        message: FormatMessage,
+    },
 }
 
 /// The runtime's windows, by id.
@@ -388,6 +398,8 @@ pub struct ServerRunner {
     /// Edits drained from their buffers and followed, not yet dispatched as `BufferEdited`.
     unannounced: Vec<BufferEdit>,
     buffer_watcher: BufferWatcher,
+    /// How formatters' answers and timeouts get back onto this loop.
+    format_port: Arc<dyn FormatPort>,
 }
 
 impl ServerRunner {
@@ -409,6 +421,7 @@ impl ServerRunner {
     ) -> io::Result<Self> {
         let buffer_watcher =
             BufferWatcher::new(env.watcher().clone(), Arc::clone(env.buffers()), tx.clone())?;
+        let format_port = Arc::new(RunnerFormatPort { tx: tx.clone() });
         let dispatch_sink = Arc::new(RunnerDispatchSink::new(tx));
         Ok(Self {
             env,
@@ -420,6 +433,7 @@ impl ServerRunner {
             settled: HashSet::new(),
             unannounced: Vec::new(),
             buffer_watcher,
+            format_port,
             dispatch_sink,
             shutting_down: false,
             splash_factory,
@@ -541,7 +555,11 @@ impl ServerRunner {
         render_windows: &mut HashSet<WindowId>,
     ) {
         match msg {
-            ServerMsg::Shutdown => self.shutting_down = true,
+            ServerMsg::Shutdown => {
+                self.shutting_down = true;
+                self.with_windowless(formatting::flush_all);
+                self.flush_buffer_events();
+            }
             ServerMsg::Init { request, reply } => {
                 let span = tracing::info_span!(
                     "server_init",
@@ -653,7 +671,20 @@ impl ServerRunner {
                 self.flush_buffer_events();
             }
             ServerMsg::Disk { buffer_id, check } => self.settle_disk(buffer_id, check),
+            ServerMsg::Format { message } => {
+                self.with_windowless(|ctx| formatting::receive(message, ctx));
+                self.flush_buffer_events();
+            }
         }
+    }
+
+    /// Runs `run` with no window, as a handler for a global event runs, and applies what it
+    /// queued.
+    fn with_windowless(&mut self, run: impl FnOnce(&mut CtxMut<'_, Global>)) {
+        let bus = self.bus();
+        let factory = CtxFactory::new(&self.env, &bus, &self.windows);
+        let ((), queued) = factory.windowless(run);
+        self.apply_queued_ops(queued).ok();
     }
 
     /// Logs an action a plugin sent that failed; one never registered is logged once, not per send.
@@ -1548,6 +1579,9 @@ impl ServerRunner {
             bus.dispatch_event::<BufferClosed>(buffer_id);
         }
         self.buffer_watcher.follow(self.env.buffers());
+        // After the edits, so a formatter has heard of every edit to the text it is sent.
+        let port = Arc::clone(&self.format_port);
+        self.with_windowless(|ctx| formatting::send_requests(&port, ctx));
     }
 
     /// Every window shows notifications.
@@ -1750,6 +1784,28 @@ impl Unhandled {
     }
 }
 
+/// Queues formatters' answers and timeouts on the runner's channel.
+struct RunnerFormatPort {
+    tx: mpsc::UnboundedSender<ServerMsg>,
+}
+
+impl FormatPort for RunnerFormatPort {
+    fn send(&self, message: FormatMessage) {
+        if self.tx.send(ServerMsg::Format { message }).is_err() {
+            tracing::debug!("a formatter answered after the run loop had gone");
+        }
+    }
+
+    fn send_after(&self, delay: Duration, message: FormatMessage) {
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            // Gone with the loop, or answered: a timeout for an answered request is ignored.
+            let _ = tx.send(ServerMsg::Format { message });
+        });
+    }
+}
+
 pub struct RunnerDispatchSink {
     tx: mpsc::UnboundedSender<ServerMsg>,
     loop_id: LoopId,
@@ -1789,6 +1845,9 @@ impl DispatchSink for RunnerDispatchSink {
         }
     }
 }
+
+#[cfg(test)]
+mod format_tests;
 
 #[cfg(test)]
 mod tests {

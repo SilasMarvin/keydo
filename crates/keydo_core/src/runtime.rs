@@ -7,6 +7,7 @@ use crate::catalog::CatalogError;
 use crate::catalog::Catalogs;
 use crate::catalog::Entry;
 use crate::config::ThemeConfig;
+use crate::formatting::Formatters;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::LanguageRegistryError;
 use crate::syntax::config::LanguageConfig;
@@ -36,6 +37,7 @@ pub struct GlobalRuntime {
     /// Shared by every runtime [`Self::with_theme`] makes, so grammars and queries load once.
     languages: Arc<LanguageRegistry>,
     catalogs: Arc<Catalogs>,
+    formatters: Arc<Formatters>,
 }
 
 impl GlobalRuntime {
@@ -48,6 +50,7 @@ impl GlobalRuntime {
             theme: named(&catalogs, theme)?,
             languages: Arc::new(languages),
             catalogs: Arc::new(catalogs),
+            formatters: Arc::default(),
         })
     }
 
@@ -63,7 +66,21 @@ impl GlobalRuntime {
             theme: named(&self.catalogs, theme)?,
             languages: Arc::clone(&self.languages),
             catalogs: Arc::clone(&self.catalogs),
+            formatters: Arc::clone(&self.formatters),
         })
+    }
+
+    /// This runtime with each language's formatters as `formatters` resolved them.
+    #[doc(hidden)]
+    #[must_use = "the formatters are only in the returned runtime"]
+    pub fn with_formatters(self, formatters: Formatters) -> Self {
+        Self { formatters: Arc::new(formatters), ..self }
+    }
+
+    /// Each language's formatters, in the order to try them.
+    #[doc(hidden)]
+    pub fn formatters(&self) -> &Formatters {
+        &self.formatters
     }
 
     pub fn theme(&self) -> &Arc<Theme> {

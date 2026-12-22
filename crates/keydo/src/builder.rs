@@ -8,6 +8,7 @@ use keydo_core::catalog::Catalog;
 use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
 use keydo_core::config::GlobalConfig;
+use keydo_core::formatting::FormatterRegistry;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
@@ -88,6 +89,7 @@ struct Parts {
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
     layouts: Arc<GlobalLayoutRegistry>,
+    formatters: Arc<FormatterRegistry>,
 }
 
 impl KeydoBuilder {
@@ -111,6 +113,7 @@ impl KeydoBuilder {
             gutters: Arc::new(GlobalGutterRegistry::new()),
             decorations: Arc::new(GlobalDecorationRegistry::new()),
             layouts: Arc::new(GlobalLayoutRegistry::new()),
+            formatters: Arc::default(),
         };
         Self { parts, tracking: PhantomData }
     }
@@ -133,6 +136,8 @@ impl<T: Tracking> KeydoBuilder<T> {
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
+    /// - [`Error::Formatters`] if a language names a formatter no plugin registers, or two plugins
+    ///   register one name.
     /// - [`Error::Runtime`] if a catalog is invalid, or has no theme by the configured name.
     pub fn build<Indices>(self) -> Result<Keydo, Error>
     where
@@ -164,6 +169,8 @@ impl<T: Tracking> KeydoBuilder<T> {
         )?;
 
         let runtime = GlobalRuntime::new(&parts.config.theme, parts.catalogs)?;
+        let formatters = parts.formatters.resolve(runtime.catalog())?;
+        let runtime = runtime.with_formatters(formatters);
 
         Ok(Keydo {
             plugins,
@@ -222,6 +229,7 @@ impl<T: Tracking> KeydoBuilder<T> {
             Arc::clone(&parts.gutters),
             Arc::clone(&parts.decorations),
             Arc::clone(&parts.layouts),
+            Arc::clone(&parts.formatters),
         );
 
         let wrapper = PluginWrapper::set_up(plugin, registrar)
@@ -250,6 +258,8 @@ mod tests {
     use keydo_core::config::GlobalConfig;
     use keydo_core::config::ThemeConfig;
     use keydo_core::plugin::Plugin;
+    use keydo_core::plugin::registrar::PluginRegistrar;
+    use keydo_core::syntax::config::LanguageConfig;
     use keydo_core::test::runtime::RecordingMultiplexer;
     use keydo_core::theme::Theme;
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
@@ -342,6 +352,50 @@ mod tests {
 
         let mut builder = Keydo::builder(config, LoggingConfig::from_env());
         builder.catalog_mut().add(Theme::new("mine")).expect("a new name");
+        assert!(builder.build().is_ok());
+    }
+
+    /// Registers a formatter named `formatter`.
+    struct Formatting;
+
+    impl Plugin for Formatting {
+        type Requires = ();
+
+        fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+            registrar.register_formatter("formatter", |_, _, reply, _| drop(reply));
+            Ok(())
+        }
+    }
+
+    fn formatted_by(names: &[&str]) -> LanguageConfig {
+        let mut language = LanguageConfig::new("formatted");
+        language.formatters = Some(names.iter().map(|&name| name.into()).collect());
+        language
+    }
+
+    #[test]
+    fn a_language_naming_a_formatter_no_plugin_registers_does_not_build() {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(Formatting)
+            .unwrap();
+        builder.catalog_mut().add(formatted_by(&["formatter", "fromatter"])).expect("new");
+
+        let Err(Error::Formatters { source }) = builder.build() else {
+            panic!("expected Error::Formatters");
+        };
+        assert_eq!(
+            source.to_string(),
+            "The language \"formatted\" lists the formatter \"fromatter\", which no plugin registers"
+        );
+    }
+
+    #[test]
+    fn a_language_naming_registered_formatters_builds() {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(Formatting)
+            .unwrap();
+        builder.catalog_mut().add(formatted_by(&["formatter"])).expect("new");
+
         assert!(builder.build().is_ok());
     }
 

@@ -20,6 +20,7 @@ use super::events::Retarget;
 use super::events::SavedFile;
 use crate::buffer::shared::SharedBuffer;
 use crate::editorconfig::EditorConfigProperties;
+use crate::formatting::jobs::Requests;
 
 /// What a call reads of the open buffers. Clone is an `Arc` clone, for workers and closures;
 /// the store's writes are on [`CtxMut`](crate::context::CtxMut).
@@ -71,6 +72,8 @@ pub struct BufferStore {
     saved: RwLock<Vec<SavedFile>>,
     /// Advanced whenever a buffer opens, closes or moves to another path.
     generation: AtomicU64,
+    /// The format requests waiting for a formatter or out with one.
+    pub(crate) formatting: Requests,
 }
 
 impl BufferStore {
@@ -82,6 +85,7 @@ impl BufferStore {
             retargeted: RwLock::new(Vec::new()),
             saved: RwLock::new(Vec::new()),
             generation: AtomicU64::new(0),
+            formatting: Requests::default(),
         }
     }
 

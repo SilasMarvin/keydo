@@ -15,6 +15,12 @@ impl WorkspaceRoots {
     /// The workspace root of the file `buffer` holds, or `cwd` for a buffer that holds none.
     pub(crate) fn root_of(&self, buffer: &Buffer, cwd: &Path) -> PathBuf {
         let BufferSource::File { path, .. } = &buffer.source else { return cwd.to_path_buf() };
+        self.root_of_path(Some(path), cwd)
+    }
+
+    /// The workspace root of the file at `path`, or `cwd` for no file.
+    pub(crate) fn root_of_path(&self, path: Option<&Path>, cwd: &Path) -> PathBuf {
+        let Some(path) = path else { return cwd.to_path_buf() };
         let dir = path.parent().unwrap_or(path);
         if let Some(root) = self.0.lock().get(dir) {
             return root.clone();

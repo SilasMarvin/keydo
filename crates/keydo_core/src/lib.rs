@@ -11,6 +11,7 @@ pub mod dispatch;
 mod editorconfig;
 pub mod event;
 pub mod extensions;
+pub mod formatting;
 pub mod graphemes;
 pub mod history;
 pub mod indent;

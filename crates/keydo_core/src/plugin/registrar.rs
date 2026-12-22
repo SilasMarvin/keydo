@@ -23,6 +23,7 @@ use crate::context::EventCtx;
 use crate::context::InWindow;
 use crate::context::scope::EventSealed;
 use crate::event::Event;
+use crate::formatting::FormatterRegistry;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
@@ -63,6 +64,7 @@ pub struct PluginRegistrar<'a, P> {
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
     layouts: Arc<GlobalLayoutRegistry>,
+    formatters: Arc<FormatterRegistry>,
     pub(crate) listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
     pub(crate) action_handlers: PluginHandlers<P>,
 }
@@ -122,6 +124,7 @@ impl<P: Plugin> PluginHandlers<P> {
 
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
@@ -130,6 +133,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         gutters: Arc<GlobalGutterRegistry>,
         decorations: Arc<GlobalDecorationRegistry>,
         layouts: Arc<GlobalLayoutRegistry>,
+        formatters: Arc<FormatterRegistry>,
     ) -> Self {
         Self {
             config,
@@ -139,6 +143,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             gutters,
             decorations,
             layouts,
+            formatters,
             listeners: HashMap::default(),
             action_handlers: PluginHandlers::default(),
         }
@@ -180,6 +185,10 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         L: LayoutProvider + 'static,
     {
         self.layouts.register(Box::new(provider));
+    }
+
+    pub(crate) fn formatters(&self) -> &Arc<FormatterRegistry> {
+        &self.formatters
     }
 
     /// Registers `P`'s actions linked into the binary.

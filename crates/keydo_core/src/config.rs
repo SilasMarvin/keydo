@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::indent::IndentHeuristic;
 use crate::indent::IndentWidth;
@@ -81,13 +82,28 @@ impl Default for EditorConfig {
 }
 
 /// What a save does to the text before writing it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FormatConfig {
+    /// Run the language's formatters before writing. Off by default.
+    pub on_save: bool,
+    /// How long a formatter has to answer before the save writes the text unformatted.
+    pub timeout: Duration,
     /// Remove the spaces and tabs that end each line.
     pub trim_trailing_whitespace: bool,
     /// End text that does not end with a line break with the buffer's line ending.
     pub insert_final_newline: bool,
+}
+
+impl Default for FormatConfig {
+    fn default() -> Self {
+        Self {
+            on_save: false,
+            timeout: Duration::from_secs(2),
+            trim_trailing_whitespace: false,
+            insert_final_newline: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

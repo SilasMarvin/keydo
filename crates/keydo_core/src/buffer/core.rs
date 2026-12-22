@@ -35,6 +35,7 @@ use crate::editorconfig::EditorConfigProperties;
 use crate::editorconfig::WhitespaceProperties;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
+use crate::formatting::jobs::FormatJob;
 use crate::history::History;
 use crate::history::Join;
 use crate::history::RevisionSelections;
@@ -144,6 +145,8 @@ pub struct Buffer {
     /// Serializes disk checks and writes without holding the text lock during I/O.
     saving: Arc<Mutex<()>>,
     pub(crate) queued_save: Option<Box<QueuedSave>>,
+    /// The save or format waiting for a formatter.
+    pub(crate) format_job: Option<FormatJob>,
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
     /// this buffer.
     announced_modified: bool,
@@ -366,6 +369,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             lifetime: self.lifetime,
             saving: Arc::default(),
             queued_save: None,
+            format_job: None,
             announced_modified: false,
         };
         buffer.detect_settings(&editorconfig);
@@ -406,6 +410,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             lifetime: self.lifetime,
             saving: Arc::default(),
             queued_save: None,
+            format_job: None,
             announced_modified: false,
         };
         buffer.detect_settings(&EditorConfigProperties::default());
@@ -602,6 +607,7 @@ impl Buffer {
             lifetime: BufferLifetime::default(),
             saving: Arc::default(),
             queued_save: None,
+            format_job: None,
             announced_modified: false,
         };
         buffer.detect_settings(&EditorConfigProperties::default());
@@ -623,6 +629,24 @@ impl Buffer {
     ) -> Result<u64, EditRejected> {
         let txn = Transaction::from(changes.clone());
         self.commit(&txn, base_epoch, None, None, Join::New, loader)
+    }
+
+    /// [`Self::apply`], recording `selections` for undo and redo in their window. No editor
+    /// made the edit, so every editor follows it, that window's included.
+    pub(crate) fn apply_in(
+        &mut self,
+        changes: &ChangeSet,
+        base_epoch: u64,
+        selections: RevisionSelections,
+        loader: &LanguageRegistry,
+    ) -> Result<u64, EditRejected> {
+        let txn = Transaction::from(changes.clone());
+        self.check(&txn, base_epoch)?;
+        let pre_edit_rope = self.rope.clone();
+        let salvage = self.change_text(&txn, loader).ok_or(EditRejected::DoesNotFit)?;
+        self.history.commit(&txn, &pre_edit_rope, Some(selections), salvage, Join::New);
+        self.record_edit(txn.changes().clone(), None, None);
+        Ok(self.history.mutation_epoch())
     }
 
     /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history placed as
@@ -806,8 +830,10 @@ impl Buffer {
         };
         let reloaded = self.history.seal_current();
         self.history.mark_saved(reloaded);
-        // A queued snapshot predates the contents and file stamp just accepted from disk.
+        // A queued snapshot or pending format predates the contents and file stamp just
+        // accepted from disk.
         self.queued_save = None;
+        self.format_job = None;
 
         if let BufferSource::File { load, .. } = &mut self.source {
             *load = FileLoad::Complete;

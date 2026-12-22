@@ -3,13 +3,16 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use encoding_rs::UTF_16BE;
 use encoding_rs::UTF_16LE;
+use ropey::Rope;
 use snafu::OptionExt;
 use snafu::ResultExt;
 
 use super::AfterSave;
+use super::AfterWrite;
 use super::AlreadyOpenSnafu;
 use super::IrregularFileSnafu;
 use super::ModifiedExternallySnafu;
@@ -27,9 +30,15 @@ use crate::buffer::events::Retarget;
 use crate::buffer::events::SavedFile;
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferReads;
+use crate::buffer::store::BufferStore;
 use crate::context::CtxMut;
 use crate::context::Global;
 use crate::editorconfig::EditorConfigProperties;
+use crate::formatting::jobs;
+use crate::formatting::jobs::FormatJob;
+use crate::formatting::jobs::SaveJob;
+use crate::syntax::LanguageRegistry;
+use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 
 /// A proposed new path for one buffer. Keep this through overwrite confirmation so the
@@ -74,64 +83,155 @@ impl SaveTarget {
         self.original.is_some()
     }
 
-    /// Save synchronously after any [required confirmation](Self::needs_confirmation), then run
-    /// `then`. Writes the text cleaned up as the destination's `.editorconfig`, language and the
-    /// editor ask for. Only after the write succeeds does it apply that cleanup as one undo
-    /// step, change the buffer's path and announce [`BufferSaved`], after the cleanup's edit. On
-    /// failure it returns the error, leaves the buffer as it was and drops `then`.
+    /// Saves after any [required confirmation](Self::needs_confirmation), then runs `then`.
+    ///
+    /// The text is cleaned up as the destination's `.editorconfig`, language and the editor ask
+    /// for. Without a formatter to run, the write is synchronous: only after it succeeds does
+    /// this apply that cleanup as one undo step, change the buffer's path and announce
+    /// [`BufferSaved`], after the cleanup's edit. On failure it returns the error, leaves the
+    /// buffer as it was and drops `then`.
+    ///
+    /// With format-on-save on and a formatter for the destination's language, this returns once
+    /// the request is made, and the write follows the formatter's answer as
+    /// [`request_save`](super::request_save) describes. The path still changes only once the
+    /// file is written; a failure is reported in a [`UserNotification`].
     ///
     /// [`BufferSaved`]: crate::buffer::events::BufferSaved
+    /// [`UserNotification`]: crate::notification::UserNotification
     pub fn save(
         self,
         then: Option<AfterSave>,
         ctx: &mut CtxMut<'_, Global>,
     ) -> Result<(), SaveBufferError> {
-        let Self { handle, source_generation, path: requested, resolved, original } = self;
         // Another pane may have opened the destination while the prompt was waiting.
-        check_available(ctx.buffers(), &resolved)?;
-        let path = file_path(&requested)?;
+        check_available(ctx.buffers(), &self.resolved)?;
+        let path = file_path(&self.path)?;
         let config = EditorConfigProperties::find(&path);
+        let store = Arc::clone(&ctx.buffers().0);
+        let buffer = store.get_from_handle(&self.handle);
+        // What is queued or formatting for the original path is written there first.
+        jobs::flush_pending(&buffer, ctx);
+        {
+            let saving = buffer.read().saving();
+            let _writing = saving.lock();
+            super::write_queued(&buffer);
+        }
+        let source_generation = self.source_generation;
+        let editor = &ctx.config().editor;
         let languages = ctx.runtime().languages();
-        let buffer = ctx.buffers().get_from_handle(&handle);
-        let saving = buffer.read().saving();
-        let writing = saving.lock();
-        let (from, text, cleanup, epoch, encoding, has_bom) = {
-            let guard = buffer.read();
-            if guard.source_generation() != source_generation {
-                return SourceChangedSnafu.fail();
-            }
-            let language = language_config_at(languages, &guard.rope, &path);
-            let format = cleanup::resolve(
-                config.whitespace,
-                language.as_deref(),
-                &ctx.config().editor.format,
-            );
-            let line_ending = config.line_ending.unwrap_or(guard.line_ending);
+        let guard = buffer.read();
+        if guard.source_generation() != source_generation {
+            return SourceChangedSnafu.fail();
+        }
+        let language = language_config_at(languages, &guard.rope, &path);
+        let format = cleanup::resolve(config.whitespace, language.as_deref(), &editor.format);
+        let line_ending = config.line_ending.unwrap_or(guard.line_ending);
+        let formatters = format.on_save.then(|| ctx.runtime().formatters().of(language.as_deref()));
+        let destination = Destination { target: self, path, config };
+        let (Some(language), Some(formatters)) =
+            (language, formatters.filter(|formatters| !formatters.is_empty()))
+        else {
             let cleanup = cleanup::changes(&guard.rope, &format, line_ending);
             let mut text = guard.rope.clone();
             if let Some(changes) = &cleanup {
                 Transaction::from(changes.clone()).apply(&mut text);
             }
-            let from = guard.source.path().map(Path::to_owned);
             let epoch = guard.history.mutation_epoch();
-            (from, text, cleanup, epoch, guard.encoding, guard.has_bom)
+            drop(guard);
+            destination.write(
+                &text,
+                Finish::Apply { changes: cleanup, epoch },
+                &store,
+                languages,
+            )?;
+            if let Some(then) = then {
+                then.send(ctx.dispatch());
+            }
+            return Ok(());
         };
-        super::write_queued(&buffer);
+        drop(guard);
+        let mut guard = buffer.write();
+        let root = ctx.root_of(Some(&destination.path));
+        let path = Some(destination.path.clone());
+        let request = jobs::request_for(&guard, path, language, line_ending, editor, root);
+        let snapshot = Snapshot::take(&mut guard);
+        let after = AfterWrite::alone(then);
+        let save = SaveJob {
+            snapshot,
+            format: format.clone(),
+            line_ending,
+            after,
+            destination: Some(destination),
+        };
+        let job = FormatJob::save(request, &formatters, &format, source_generation, save);
+        jobs::start(&buffer, guard, job, &store);
+        Ok(())
+    }
+}
+
+/// The new path of a Save As, confirmed, and what its `.editorconfig` says.
+pub(crate) struct Destination {
+    target: SaveTarget,
+    /// The path to take, resolved through its directory.
+    path: PathBuf,
+    config: EditorConfigProperties,
+}
+
+/// What a write to a new path makes of the buffer once it succeeds.
+pub(crate) enum Finish {
+    /// Applies `changes`, measured at `epoch`, as one undo step, then saves the text.
+    Apply { changes: Option<ChangeSet>, epoch: u64 },
+    /// Marks the revision this snapshot took as saved.
+    Saved(Snapshot),
+}
+
+impl Destination {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes `text` to the new path, then makes the buffer what `finish` says and moves it
+    /// there. Leaves the buffer as it was on failure.
+    pub(crate) fn write(
+        self,
+        text: &Rope,
+        finish: Finish,
+        store: &BufferStore,
+        languages: &LanguageRegistry,
+    ) -> Result<(), SaveBufferError> {
+        let Self { target, path, config } = self;
+        let SaveTarget { handle, source_generation, path: requested, resolved, original } = target;
+        let buffer = store.get_from_handle(&handle);
+        let saving = buffer.read().saving();
+        let writing = saving.lock();
+        let (from, encoding, has_bom) = {
+            let guard = buffer.read();
+            if guard.source_generation() != source_generation {
+                return SourceChangedSnafu.fail();
+            }
+            let from = guard.source.path().map(Path::to_owned);
+            (from, guard.encoding, guard.has_bom)
+        };
         // Match the decoder's precedence when the new file is opened again.
         let encoding = if has_bom { encoding } else { config.encoding.unwrap_or(encoding) };
         // Without a declared charset, UTF-16 needs a BOM to be recognized on reopen.
         let has_bom = has_bom
             || (config.encoding.is_none() && (encoding == UTF_16LE || encoding == UTF_16BE));
-        let file = super::stage(&resolved, original.as_ref(), &text, encoding, has_bom)?;
+        let file = super::stage(&resolved, original.as_ref(), text, encoding, has_bom)?;
         if resolve(&requested)? != resolved {
             return ModifiedExternallySnafu { path }.fail();
         }
         let stamp = super::publish(&resolved, original, file)?;
         let mut guard = buffer.write();
-        if let Some(changes) = &cleanup {
-            cleanup::commit(&mut guard, changes, epoch, languages);
-        }
-        let snapshot = Snapshot::take(&mut guard);
+        let snapshot = match finish {
+            Finish::Apply { changes, epoch } => {
+                if let Some(changes) = &changes {
+                    cleanup::commit(&mut guard, changes, epoch, languages);
+                }
+                Snapshot::take(&mut guard)
+            }
+            Finish::Saved(snapshot) => snapshot,
+        };
         guard.adopt_file(path.clone(), languages, &config);
         guard.encoding = encoding;
         guard.has_bom = has_bom;
@@ -139,12 +239,8 @@ impl SaveTarget {
         let saved = SavedFile::of(&guard).context(SourceChangedSnafu)?;
         drop(guard);
         drop(writing);
-        let store = &ctx.buffers().0;
         store.record_retarget(Retarget::new(handle.id(), from, path));
         store.record_saved(saved);
-        if let Some(then) = then {
-            then.send(ctx.dispatch());
-        }
         Ok(())
     }
 }

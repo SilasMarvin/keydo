@@ -61,6 +61,10 @@ pub struct EditorConfigOverride {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FormatConfigOverride {
+    /// Override `FormatConfig::on_save`.
+    pub on_save: Option<bool>,
+    /// Override `FormatConfig::timeout`.
+    pub timeout: Option<Duration>,
     /// Override `FormatConfig::trim_trailing_whitespace`.
     pub trim_trailing_whitespace: Option<bool>,
     /// Override `FormatConfig::insert_final_newline`.

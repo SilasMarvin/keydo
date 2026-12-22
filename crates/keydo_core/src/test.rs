@@ -337,6 +337,15 @@ pub mod runtime {
         env_parts(config(editor, Arc::new(RecordingMultiplexer::default())))
     }
 
+    /// [`env_and_writer`], on `runtime` rather than keydo's own languages and theme.
+    pub fn env_and_writer_on(
+        editor: EditorConfig,
+        runtime: GlobalRuntime,
+    ) -> (RuntimeEnv, LiveConfigWriter) {
+        let config = config(editor, Arc::new(RecordingMultiplexer::default()));
+        env_on(config, Arc::new(runtime))
+    }
+
     fn env_parts(config: Arc<GlobalConfig>) -> (RuntimeEnv, LiveConfigWriter) {
         static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
         let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
@@ -522,6 +531,7 @@ pub mod runtime {
                 Arc::clone(&env.gutters),
                 Arc::clone(&env.decorations),
                 Arc::clone(&env.layouts),
+                Arc::default(),
             );
             let wrapper = PluginWrapper::set_up(plugin, registrar).expect("the plugin sets up");
             Self { wrapper }
