@@ -209,6 +209,7 @@ pub mod runtime {
     use crate::buffer::events::BufferEdited;
     use crate::buffer::events::BufferModifiedChanged;
     use crate::buffer::events::BufferRetargeted;
+    use crate::buffer::events::BufferSaved;
     use crate::buffer::events::ModifiedChange;
     use crate::buffer::store::BufferHandle;
     use crate::catalog::Catalogs;
@@ -866,6 +867,9 @@ pub mod runtime {
             for retarget in self.env.buffers().take_retargeted() {
                 self.window.follow_retarget(&retarget, &self.env);
                 self.dispatch.dispatch_event::<BufferRetargeted>(retarget);
+            }
+            for saved in self.env.buffers().take_saved() {
+                self.dispatch.dispatch_event::<BufferSaved>(saved);
             }
             for buffer_id in self.env.buffers().take_closed() {
                 self.dispatch.dispatch_event::<BufferClosed>(buffer_id);

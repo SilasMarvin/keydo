@@ -54,6 +54,9 @@ pub struct EditorConfig {
     pub indent_guides: IndentGuidesConfig,
     /// Whether to show the types and parameter names language servers put inside lines.
     pub inlay_hints: bool,
+    /// What a save does to the text before writing it, where `.editorconfig` and the language
+    /// say nothing.
+    pub format: FormatConfig,
 }
 
 impl Default for EditorConfig {
@@ -68,8 +71,19 @@ impl Default for EditorConfig {
             continue_comments: true,
             indent_guides: IndentGuidesConfig::default(),
             inlay_hints: true,
+            format: FormatConfig::default(),
         }
     }
+}
+
+/// What a save does to the text before writing it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FormatConfig {
+    /// Remove the spaces and tabs that end each line.
+    pub trim_trailing_whitespace: bool,
+    /// End text that does not end with a line break with the buffer's line ending.
+    pub insert_final_newline: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -17,6 +17,7 @@ use super::core::Buffer;
 use super::core::BufferSource;
 use super::core::EncodingInfo;
 use super::core::from_reader;
+use crate::buffer::save::AfterSave;
 use crate::buffer::shared::SharedBuffer;
 use crate::diff;
 use crate::dispatch::DispatchBus;
@@ -94,6 +95,8 @@ impl FileStamp {
 pub(crate) struct QueuedSave {
     pub(crate) snapshot: Snapshot,
     pub(crate) dispatch: DispatchBus,
+    /// Run in order once the snapshot is written.
+    pub(crate) then: Vec<AfterSave>,
 }
 
 pub(crate) struct Snapshot {

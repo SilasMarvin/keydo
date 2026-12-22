@@ -7,6 +7,9 @@ use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
+use keydo_core::buffer::save;
+use keydo_core::buffer::save::AfterSave;
+use keydo_core::buffer::save::SaveTarget;
 use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -35,8 +38,6 @@ use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::cursor::Cursor;
-use keydo_core::tui::widget::document::save;
-use keydo_core::tui::widget::document::save::SaveTarget;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_stdx::path::expand_tilde;
 
@@ -61,11 +62,13 @@ struct Prompt {
     input: InputLine,
     overwrite: Option<SaveTarget>,
     error: Option<String>,
+    then: Option<AfterSave>,
 }
 
 pub(super) fn open(
     buffer: &SharedBuffer,
     path: Option<&Path>,
+    then: Option<AfterSave>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
     let (id, source_generation, from) = {
@@ -82,8 +85,16 @@ pub(super) fn open(
         ensure!(!text.chars().any(char::is_control), "Invalid character in filename");
         input.set_text(text);
     }
-    let mut prompt =
-        Prompt { buffer: id, source_generation, from, base, input, overwrite: None, error: None };
+    let mut prompt = Prompt {
+        buffer: id,
+        source_generation,
+        from,
+        base,
+        input,
+        overwrite: None,
+        error: None,
+        then,
+    };
     if path.is_some() && prompt.submit(&mut ctx.global_mut())? {
         return Ok(());
     }
@@ -107,7 +118,7 @@ impl Prompt {
         );
         let path = self.base.join(expand_tilde(Path::new(&text)));
         if self.from.as_ref() == Some(&path) {
-            save::save_buffer_sync(&buffer, ctx.dispatch())?;
+            save::request_save(&buffer, self.then.take(), ctx);
             return Ok(true);
         }
         let target = match overwrite {
@@ -121,7 +132,8 @@ impl Prompt {
                 target
             }
         };
-        target.save(ctx)?;
+        // A failed write leaves the prompt open to retry, so `then` waits for the next attempt.
+        target.save(self.then.clone(), ctx)?;
         Ok(true)
     }
 

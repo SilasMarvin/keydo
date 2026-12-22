@@ -151,13 +151,13 @@ mod tests {
     use std::sync::Arc;
 
     use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::save::SaveTarget;
     use keydo_core::config::EditorConfig;
     use keydo_core::selection::Selection;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::Plugged;
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
-    use keydo_core::tui::widget::document::save::SaveTarget;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChange;
     use keydo_lsp::extension::Answered;
@@ -262,7 +262,7 @@ mod tests {
             let id = self.buffer_id();
             let path = self.dir.path().join(name);
             self.stage.handle_windowless(|ctx| {
-                SaveTarget::prepare(ctx.buffers(), id, path).unwrap().save(ctx).unwrap();
+                SaveTarget::prepare(ctx.buffers(), id, path).unwrap().save(None, ctx).unwrap();
             });
             for moved in self.recorder.take_events::<BufferRetargeted>() {
                 self.stage.deliver::<BufferRetargeted, _>(&mut self.plugged, moved);

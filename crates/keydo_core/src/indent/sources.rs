@@ -94,19 +94,12 @@ pub(crate) struct IndentSources {
 }
 
 impl IndentSources {
-    pub(crate) fn new(text: &Rope, editorconfig: &EditorConfigProperties) -> Self {
-        let mut sources = Self::default();
-        sources.detect(text, editorconfig);
-        sources
-    }
-
-    /// Takes in what `.editorconfig` and `text` say now, keeping the manual style.
-    pub(crate) fn detect(&mut self, text: &Rope, editorconfig: &EditorConfigProperties) {
-        self.take_editorconfig(editorconfig);
+    /// Takes in what `text` uses now, keeping the rest.
+    pub(crate) fn detect(&mut self, text: &Rope) {
         self.detected = auto_detect_indent_style(text);
     }
 
-    /// Takes in what `.editorconfig` says now, for a file that moved, keeping the rest.
+    /// Takes in what `.editorconfig` says now, keeping the rest.
     pub(crate) fn take_editorconfig(&mut self, editorconfig: &EditorConfigProperties) {
         self.editorconfig = editorconfig.indent;
         self.editorconfig_size_is_tab_width = editorconfig.indent_size_is_tab_width;

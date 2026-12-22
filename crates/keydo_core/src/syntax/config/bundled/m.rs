@@ -1,4 +1,5 @@
 use crate::syntax::EditorConfigOverride;
+use crate::syntax::FormatConfigOverride;
 use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
@@ -81,6 +82,14 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "markdown"),
                 injections: query!(injections: "markdown"),
                 ..Queries::default()
+            },
+            // Trailing spaces are hard line breaks.
+            editor: EditorConfigOverride {
+                format: FormatConfigOverride {
+                    trim_trailing_whitespace: Some(false),
+                    ..FormatConfigOverride::default()
+                },
+                ..EditorConfigOverride::default()
             },
             indent: spaces(2),
             quote_tokens: strings(&[">"]),

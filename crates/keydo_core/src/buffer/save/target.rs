@@ -9,6 +9,7 @@ use encoding_rs::UTF_16LE;
 use snafu::OptionExt;
 use snafu::ResultExt;
 
+use super::AfterSave;
 use super::AlreadyOpenSnafu;
 use super::IrregularFileSnafu;
 use super::ModifiedExternallySnafu;
@@ -17,10 +18,11 @@ use super::PartialFileSnafu;
 use super::SaveBufferError;
 use super::SourceChangedSnafu;
 use super::WriteFileSnafu;
+use super::cleanup;
 use crate::buffer::BufferId;
+use crate::buffer::core::language_config_at;
 use crate::buffer::disk::Snapshot;
 use crate::buffer::disk::destination;
-use crate::buffer::events::BufferSaved;
 use crate::buffer::events::Retarget;
 use crate::buffer::events::SavedFile;
 use crate::buffer::store::BufferHandle;
@@ -28,6 +30,7 @@ use crate::buffer::store::BufferReads;
 use crate::context::CtxMut;
 use crate::context::Global;
 use crate::editorconfig::EditorConfigProperties;
+use crate::transaction::Transaction;
 
 /// A proposed new path for one buffer. Keep this through overwrite confirmation so the
 /// approval applies only to the file the user saw.
@@ -40,7 +43,7 @@ pub struct SaveTarget {
 }
 
 impl SaveTarget {
-    /// Checks a new absolute path. Use [`super::save_buffer_sync`] for the current one.
+    /// Checks a new absolute path. Use [`super::request_save`] for the current one.
     pub fn prepare(
         buffers: &BufferReads,
         id: BufferId,
@@ -71,49 +74,77 @@ impl SaveTarget {
         self.original.is_some()
     }
 
-    /// Save synchronously after any [required confirmation](Self::needs_confirmation).
-    /// Changes the buffer's path and dispatches [`BufferSaved`] only after the write succeeds.
-    pub fn save(self, ctx: &mut CtxMut<'_, Global>) -> Result<(), SaveBufferError> {
+    /// Save synchronously after any [required confirmation](Self::needs_confirmation), then run
+    /// `then`. Writes the text cleaned up as the destination's `.editorconfig`, language and the
+    /// editor ask for. Only after the write succeeds does it apply that cleanup as one undo
+    /// step, change the buffer's path and announce [`BufferSaved`], after the cleanup's edit. On
+    /// failure it returns the error, leaves the buffer as it was and drops `then`.
+    ///
+    /// [`BufferSaved`]: crate::buffer::events::BufferSaved
+    pub fn save(
+        self,
+        then: Option<AfterSave>,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> Result<(), SaveBufferError> {
         let Self { handle, source_generation, path: requested, resolved, original } = self;
         // Another pane may have opened the destination while the prompt was waiting.
         check_available(ctx.buffers(), &resolved)?;
+        let path = file_path(&requested)?;
+        let config = EditorConfigProperties::find(&path);
+        let languages = ctx.runtime().languages();
         let buffer = ctx.buffers().get_from_handle(&handle);
         let saving = buffer.read().saving();
         let writing = saving.lock();
-        let (from, snapshot) = {
-            let mut guard = buffer.write();
+        let (from, text, cleanup, epoch, encoding, has_bom) = {
+            let guard = buffer.read();
             if guard.source_generation() != source_generation {
                 return SourceChangedSnafu.fail();
             }
-            (guard.source.path().map(Path::to_owned), Snapshot::take(&mut guard))
+            let language = language_config_at(languages, &guard.rope, &path);
+            let format = cleanup::resolve(
+                config.whitespace,
+                language.as_deref(),
+                &ctx.config().editor.format,
+            );
+            let line_ending = config.line_ending.unwrap_or(guard.line_ending);
+            let cleanup = cleanup::changes(&guard.rope, &format, line_ending);
+            let mut text = guard.rope.clone();
+            if let Some(changes) = &cleanup {
+                Transaction::from(changes.clone()).apply(&mut text);
+            }
+            let from = guard.source.path().map(Path::to_owned);
+            let epoch = guard.history.mutation_epoch();
+            (from, text, cleanup, epoch, guard.encoding, guard.has_bom)
         };
         super::write_queued(&buffer);
-        let path = file_path(&requested)?;
-        let config = EditorConfigProperties::find(&path);
         // Match the decoder's precedence when the new file is opened again.
-        let encoding = if snapshot.has_bom {
-            snapshot.encoding
-        } else {
-            config.encoding.unwrap_or(snapshot.encoding)
-        };
+        let encoding = if has_bom { encoding } else { config.encoding.unwrap_or(encoding) };
         // Without a declared charset, UTF-16 needs a BOM to be recognized on reopen.
-        let has_bom = snapshot.has_bom
+        let has_bom = has_bom
             || (config.encoding.is_none() && (encoding == UTF_16LE || encoding == UTF_16BE));
-        let file = super::stage(&resolved, original.as_ref(), &snapshot.text, encoding, has_bom)?;
+        let file = super::stage(&resolved, original.as_ref(), &text, encoding, has_bom)?;
         if resolve(&requested)? != resolved {
             return ModifiedExternallySnafu { path }.fail();
         }
         let stamp = super::publish(&resolved, original, file)?;
         let mut guard = buffer.write();
-        guard.adopt_file(path.clone(), ctx.runtime().languages(), &config);
+        if let Some(changes) = &cleanup {
+            cleanup::commit(&mut guard, changes, epoch, languages);
+        }
+        let snapshot = Snapshot::take(&mut guard);
+        guard.adopt_file(path.clone(), languages, &config);
         guard.encoding = encoding;
         guard.has_bom = has_bom;
         snapshot.mark_saved(&mut guard, stamp);
         let saved = SavedFile::of(&guard).context(SourceChangedSnafu)?;
         drop(guard);
         drop(writing);
-        ctx.buffers().0.record_retarget(Retarget::new(handle.id(), from, path));
-        ctx.dispatch().dispatch_event::<BufferSaved>(saved);
+        let store = &ctx.buffers().0;
+        store.record_retarget(Retarget::new(handle.id(), from, path));
+        store.record_saved(saved);
+        if let Some(then) = then {
+            then.send(ctx.dispatch());
+        }
         Ok(())
     }
 }
