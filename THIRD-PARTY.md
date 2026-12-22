@@ -4,6 +4,9 @@ Keydo’s code and the portions adapted from [Helix](https://github.com/helix-ed
 are covered by the [Mozilla Public License 2.0](LICENSE). The notices below apply to
 the corresponding upstream material.
 
+We do our best to keep these notices up to date, but we may have missed something.
+If you spot a missing or outdated credit, please open an issue or a pull request.
+
 | Material in Keydo | Source | Notice |
 | --- | --- | --- |
 | Grapheme traversal in `keydo_core` | Nathan Vegdahl’s [Led](https://github.com/cessen/led/blob/c4fa72405f510b7fd16052f90a598c429b3104a6/src/graphemes.rs) | [MIT](crates/keydo_core/licenses/led.LICENSE) |
