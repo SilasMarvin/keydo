@@ -67,6 +67,9 @@ pub struct Editor {
     replacing: Option<Selection>,
     /// Where the selection was when it last settled, against which buffer.
     settled: Option<(BufferId, Selection)>,
+    /// The changes of this editor's edit that only indented empty lines, while nothing has been
+    /// added to it.
+    pub(crate) indented_empty_lines: Option<ChangeSet>,
 }
 
 /// Cursor state at the end of the most recent edit whose intent was coalescable.
@@ -107,6 +110,7 @@ impl Editor {
             window,
             replacing: None,
             settled: None,
+            indented_empty_lines: None,
         }
     }
 
@@ -121,7 +125,15 @@ impl Editor {
             .selection(selection)
             .center_on_selection()
             .build();
-        Self { document, movement, coalesce_state: None, window, replacing: None, settled: None }
+        Self {
+            document,
+            movement,
+            coalesce_state: None,
+            window,
+            replacing: None,
+            settled: None,
+            indented_empty_lines: None,
+        }
     }
 
     pub fn set_selection(&mut self, selection: Selection) {

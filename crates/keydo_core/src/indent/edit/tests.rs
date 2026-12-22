@@ -553,6 +553,20 @@ fn enter_between_a_pair_leaves_a_point_cursor() {
 }
 
 #[test]
+fn enter_keeps_a_forward_ranges_anchor_before_its_cursor() {
+    let ranges = |text: &str, anchor: usize, head: usize| {
+        let before = (text.to_string(), Selection::single(anchor, head));
+        let (_, after) =
+            edited_with(&EditorConfig::default(), None, before, enter).expect("plain text");
+        (after.primary().anchor, after.primary().head)
+    };
+    assert_eq!(ranges("ab\n", 1, 2), (2, 3));
+    assert_eq!(ranges("a()\n", 2, 3), (7, 8));
+    assert_eq!(ranges("ab  cd\n", 4, 5), (3, 4));
+    assert_eq!(ranges("  x\n", 0, 3), (1, 4));
+}
+
+#[test]
 fn enter_keeps_a_backward_ranges_anchor_on_its_char() {
     let Some(buffer) = buffer(Some("rust"), "fn a() { f(); }\n") else { return };
     let context = IndentContext::new(&buffer, &LANGUAGES, &EditorConfig::default());

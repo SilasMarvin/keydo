@@ -99,8 +99,10 @@ impl Editor {
         let txn = self.indent_edit(config, runtime, |context, selection| {
             Some(context.insert_with_indent(selection, edge))
         });
-        if let Some(txn) = txn {
-            let _ = self.apply_or_select(txn, runtime);
+        if let Some(txn) = txn
+            && self.apply_or_select(txn, runtime)
+        {
+            self.indented_empty_lines = self.own_last_edit();
         }
     }
 
@@ -184,10 +186,12 @@ impl Editor {
 
     /// Deletes the whitespace before each cursor at the end of its line when the line holds
     /// nothing else and this editor's last edit, still the newest, inserted all of it together
-    /// with a line ending, without a new undo step. For leaving insert mode, so an untouched
+    /// with a line ending, or was [`Self::insert_with_indent`] and nothing since, without a new
+    /// undo step. For leaving insert mode, so an untouched
     /// auto-indented line is left empty.
     pub fn clear_untouched_indent(&mut self, runtime: &GlobalRuntime) -> bool {
         let Some(changes) = self.own_last_edit() else { return false };
+        let only_indented = self.indented_empty_lines.take().as_ref() == Some(&changes);
         let txn = {
             let buffer = self.document.buffer.read();
             let text = buffer.rope.slice(..);
@@ -202,7 +206,8 @@ impl Editor {
                     let untouched = line_start < pos
                         && pos == line_end_char_index(&text, line)
                         && text.slice(line_start..pos).chars().all(|ch| ch == ' ' || ch == '\t')
-                        && inserted_with_a_line_ending(text, changes.changes(), line, pos);
+                        && (only_indented && inserted_all_of(changes.changes(), line_start..pos)
+                            || inserted_with_a_line_ending(text, changes.changes(), line, pos));
                     untouched.then_some((line_start, pos))
                 })
                 .collect();

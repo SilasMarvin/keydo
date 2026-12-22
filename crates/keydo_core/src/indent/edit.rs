@@ -102,7 +102,9 @@ impl<'a> IndentContext<'a> {
             let anchor_offs: isize = edits
                 .iter()
                 .map(|(from, to, inserted)| match range.anchor {
-                    anchor if *to < anchor => char_len(inserted) as isize - (to - from) as isize,
+                    anchor if *to < anchor || (*to == anchor && anchor < range.head) => {
+                        char_len(inserted) as isize - (to - from) as isize
+                    }
                     anchor if *from < anchor => *from as isize - anchor as isize,
                     _ => 0,
                 })
@@ -110,7 +112,14 @@ impl<'a> IndentContext<'a> {
             ranges.push(if replace || range.anchor == range.head {
                 Range::point(shift(pos, local_offs))
             } else {
-                Range::new(shift(range.anchor, anchor_offs), shift(range.head, local_offs))
+                let anchor = shift(range.anchor, anchor_offs);
+                // A forward range ends on its cursor, which may sit inside what it inserted.
+                let anchor = if range.anchor < range.head {
+                    anchor.min(shift(pos, local_offs))
+                } else {
+                    anchor
+                };
+                Range::new(anchor, shift(range.head, local_offs))
             });
             global_offs += delta;
             last_end = end;

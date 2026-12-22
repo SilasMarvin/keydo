@@ -206,6 +206,21 @@ fn leaving_indentation_inserted_with_its_line_empties_it() {
 }
 
 #[test]
+fn leaving_an_empty_line_indented_by_append_empties_it() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {\n|\n}\n") else { return };
+    editor.insert_with_indent(LineEdge::End, &config(), runtime());
+    assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
+    assert!(editor.clear_untouched_indent(runtime()));
+    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
+
+    let Some(mut editor) = self::editor(Some("rust"), "fn a() {\n|\n}\n") else { return };
+    editor.insert_with_indent(LineEdge::End, &config(), runtime());
+    input(&mut editor, TextIntent::Insert(" ".into()));
+    input(&mut editor, TextIntent::Backspace);
+    assert!(!editor.clear_untouched_indent(runtime()), "typed on since");
+}
+
+#[test]
 fn whitespace_typed_on_an_empty_line_stays() {
     let Some(mut editor) = editor(None, "a\n|\nb\n") else { return };
     input(&mut editor, TextIntent::Insert("    ".into()));
