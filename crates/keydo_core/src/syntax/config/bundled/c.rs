@@ -25,9 +25,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "c"),
                 injections: query!(injections: "c"),
                 locals: query!(locals: "c"),
-                ..Queries::default()
+                indents: query!(indents: "c"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["clangd"]),
             ..blank()
         },
@@ -44,9 +45,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "c-sharp"),
                 injections: query!(injections: "c-sharp"),
                 locals: query!(locals: "c-sharp"),
-                ..Queries::default()
+                indents: query!(indents: "c-sharp"),
             },
             indent: tabs(4),
+            comment_tokens: strings(&["//", "///"]),
             language_servers: strings(&["roslyn-language-server", "omnisharp", "csharp-ls"]),
             ..blank()
         },
@@ -65,6 +67,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["c3-lsp"]),
             ..blank()
         },
@@ -72,6 +75,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             name: "cabal".into(),
             file_types: extensions(&["cabal"]),
             indent: spaces(2),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["haskell-language-server"]),
             ..blank()
         },
@@ -91,9 +95,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "caddyfile"),
                 injections: query!(injections: "caddyfile"),
                 locals: query!(locals: "caddyfile"),
-                ..Queries::default()
+                indents: query!(indents: "caddyfile"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -109,9 +114,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "cairo"),
                 injections: query!(injections: "cairo"),
                 locals: query!(locals: "cairo"),
-                ..Queries::default()
+                indents: query!(indents: "cairo"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["cairo-language-server"]),
             ..blank()
         },
@@ -128,9 +134,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "capnp"),
                 injections: query!(injections: "capnp"),
                 locals: query!(locals: "capnp"),
-                ..Queries::default()
+                indents: query!(indents: "capnp"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -144,6 +151,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("cel".into()),
             queries: Queries { highlights: query!(highlights: "cel"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -157,6 +165,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("^chuck$|^ck$".into()),
             queries: Queries { highlights: query!(highlights: "chuck"), ..Queries::default() },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -174,6 +183,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["circom-lsp"]),
             ..blank()
         },
@@ -189,9 +199,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "clarity"),
                 locals: query!(locals: "clarity"),
+                indents: query!(indents: "clarity"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";;"]),
             language_servers: strings(&["clarinet"]),
             ..blank()
         },
@@ -207,9 +219,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "clojure"),
                 injections: query!(injections: "clojure"),
+                indents: query!(indents: "clojure"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             language_servers: strings(&["clojure-lsp"]),
             ..blank()
         },
@@ -225,9 +239,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "cmake"),
                 injections: query!(injections: "cmake"),
+                indents: query!(indents: "cmake"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["neocmakelsp", "cmake-language-server"]),
             ..blank()
         },
@@ -242,6 +258,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("codeql".into()),
             queries: Queries { highlights: query!(highlights: "codeql"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["codeql"]),
             ..blank()
         },
@@ -271,6 +288,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             language_servers: strings(&["cl-lsp"]),
             ..blank()
         },
@@ -286,9 +304,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "concerto"),
                 locals: query!(locals: "concerto"),
+                indents: query!(indents: "concerto"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -300,8 +320,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["cpon", "cp"]),
             injection_regex: Some("cpon".into()),
-            queries: Queries { highlights: query!(highlights: "cpon"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "cpon"),
+                indents: query!(indents: "cpon"),
+                ..Queries::default()
+            },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -323,9 +348,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "c", "cpp"),
                 injections: query!(injections: "c", "cpp"),
                 locals: query!(locals: "c", "cpp"),
-                ..Queries::default()
+                indents: query!(indents: "c", "cpp"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["clangd"]),
             ..blank()
         },
@@ -340,6 +366,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -355,9 +382,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "crystal"),
                 injections: query!(injections: "crystal"),
                 locals: query!(locals: "crystal"),
-                ..Queries::default()
+                indents: query!(indents: "crystal"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["crystalline", "ameba-ls"]),
             ..blank()
         },
@@ -373,6 +401,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "css"),
                 injections: query!(injections: "css"),
+                indents: query!(indents: "css"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -401,6 +430,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("cue".into()),
             queries: Queries { highlights: query!(highlights: "cue"), ..Queries::default() },
             indent: tabs(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["cuelsp"]),
             ..blank()
         },
@@ -416,9 +446,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "cylc"),
                 injections: query!(injections: "cylc"),
+                indents: query!(indents: "cylc"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -433,9 +465,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "cython"),
                 injections: query!(injections: "cython"),
                 locals: query!(locals: "cython"),
-                ..Queries::default()
+                indents: query!(indents: "cython"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
     ]

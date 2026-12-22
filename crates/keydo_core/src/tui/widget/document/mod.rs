@@ -12,7 +12,6 @@ use crate::buffer::shared::SharedBuffer;
 use crate::context::Ctx;
 use crate::context::Global;
 use crate::context::InWindow;
-use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::mode::ModeId;
@@ -62,7 +61,6 @@ pub mod highlight;
 pub mod layout;
 pub mod provider;
 pub mod refresh;
-pub mod save;
 pub mod text_annotation;
 pub mod text_renderer;
 pub mod visible;
@@ -308,16 +306,6 @@ impl Document {
             view: ViewPosition::default(),
             align: None,
         }
-    }
-
-    /// Queue a snapshot of this document for [background saving](save::save_buffer).
-    pub fn save_buffer(&self, dispatch: DispatchBus) {
-        save::save_buffer(self.buffer.clone(), dispatch);
-    }
-
-    /// [Save this document synchronously](save::save_buffer_sync), returning any write error.
-    pub fn save_buffer_sync(&self, dispatch: &DispatchBus) -> Result<(), save::SaveBufferError> {
-        save::save_buffer_sync(&self.buffer, dispatch)
     }
 
     /// This document as a frame drawn now in `area` shows it, for a widget in `mode` (`None` for

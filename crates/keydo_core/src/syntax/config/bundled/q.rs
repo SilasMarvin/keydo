@@ -24,9 +24,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "qml"),
                 injections: query!(injections: "qml"),
+                indents: query!(indents: "qml"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["qmlls"]),
             ..blank()
         },
@@ -71,6 +73,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["quint-language-server"]),
             ..blank()
         },

@@ -43,3 +43,29 @@ fn themes_with_only_a_header_can_still_shade_the_logo() {
     assert_eq!(tones.shadow, Color::Blue);
     assert_eq!(tones.highlight, Color::Cyan);
 }
+
+#[test]
+fn logo_sizes_keep_the_aspect_ratio_and_fit() {
+    let size = |width, height| logo_size(Size::new(width, height));
+    assert_eq!(size(200, 60), Some(Size::new(WIDTH, HEIGHT)));
+    assert_eq!(size(39, 60), Some(Size::new(39, 6)));
+    assert_eq!(size(200, 6), Some(Size::new(39, 6)));
+    assert_eq!(size(MIN_WIDTH - 1, 60), None);
+    for width in MIN_WIDTH..100 {
+        for height in 4..20 {
+            let logo = size(width, height).expect("a legible logo");
+            assert!(logo.width <= width && logo.height <= height);
+        }
+    }
+}
+
+#[test]
+fn full_size_frames_are_drawn_unchanged() {
+    let frame = &TILT.as_ref().expect("tilt frames")[..FRAME_BYTES];
+    for (index, &[dots, light]) in frame.as_chunks::<2>().0.iter().enumerate() {
+        let (col, row) = (index as u16 % WIDTH, index as u16 / WIDTH);
+        let expected = (dots != 0)
+            .then(|| (char::from_u32(0x2800 + u32::from(dots)).expect("Braille pattern"), light));
+        assert_eq!(scaled_cell(frame, WIDTH, col, row), expected);
+    }
+}

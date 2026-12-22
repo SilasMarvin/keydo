@@ -215,3 +215,13 @@ fn a_slash_after_an_unclosed_bracket_makes_a_glob_relative() {
     assert!(is_glob_relative("a[b/c"));
     assert!(!is_glob_relative("a[b]c"));
 }
+
+#[test]
+fn whitespace_flags_read_true_false_and_leave_anything_else_unsaid() {
+    let source = "[*]\ntrim_trailing_whitespace = TRUE\ninsert_final_newline = false\n";
+    let whitespace = properties("a.rs", source).whitespace;
+    assert_eq!(whitespace.trim_trailing_whitespace, Some(true));
+    assert_eq!(whitespace.insert_final_newline, Some(false));
+    let unset = "[*]\ntrim_trailing_whitespace = unset\ninsert_final_newline = yes\n";
+    assert_eq!(properties("a.rs", unset).whitespace, WhitespaceProperties::default());
+}

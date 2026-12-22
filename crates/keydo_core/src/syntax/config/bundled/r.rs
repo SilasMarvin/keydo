@@ -30,9 +30,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "r"),
                 injections: query!(injections: "r"),
                 locals: query!(locals: "r"),
-                ..Queries::default()
+                indents: query!(indents: "r"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#", "#'"]),
             language_servers: strings(&["r"]),
             ..blank()
         },
@@ -44,9 +45,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "scheme", "racket"),
                 injections: query!(injections: "scheme", "racket"),
+                indents: query!(indents: "scheme", "racket"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&[";"]),
             language_servers: strings(&["racket"]),
             ..blank()
         },
@@ -76,6 +79,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "rego"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["regols"]),
             ..blank()
         },
@@ -94,6 +98,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["rescript-language-server"]),
             ..blank()
         },
@@ -115,6 +120,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["ripple-lsp"]),
             ..blank()
         },
@@ -143,8 +149,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["robot", "resource"]),
             injection_regex: Some("robot".into()),
             language_id: Some("robotframework".into()),
-            queries: Queries { highlights: query!(highlights: "robot"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "robot"),
+                indents: query!(indents: "robot"),
+                ..Queries::default()
+            },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["robotcode", "robotframework_ls"]),
             ..blank()
         },
@@ -162,6 +173,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "robots.txt"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -176,9 +188,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "ron"),
                 injections: query!(injections: "ron"),
+                indents: query!(indents: "ron"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["ron-lsp"]),
             ..blank()
         },
@@ -191,6 +205,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["spec"]),
             queries: Queries { highlights: query!(highlights: "rpmspec"), ..Queries::default() },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -223,6 +238,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["rst"]),
             queries: Queries { highlights: query!(highlights: "rst"), ..Queries::default() },
+            comment_tokens: strings(&[".."]),
             ..blank()
         },
         LanguageConfig {
@@ -273,9 +289,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ruby"),
                 injections: query!(injections: "ruby"),
                 locals: query!(locals: "ruby"),
-                ..Queries::default()
+                indents: query!(indents: "ruby"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["ruby-lsp", "solargraph"]),
             ..blank()
         },
@@ -317,7 +334,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "rust", "rust-format-args-macro"),
                 injections: query!(injections: "rust", "rust-format-args-macro"),
                 locals: query!(locals: "rust", "rust-format-args-macro"),
-                ..Queries::default()
+                indents: query!(indents: "rust", "rust-format-args-macro"),
             },
             ..blank()
         },

@@ -8,9 +8,9 @@ use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::layout::Size;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::plugin::deps::ratatui::text::Text;
 use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
@@ -31,13 +31,7 @@ const MAX_ACTIONS: usize = 8;
 const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
 
-const HEADER_TEXT: &str = r#":::    ::: :::::::::: :::   ::: :::::::::   ::::::::  
-:+:   :+:  :+:        :+:   :+: :+:    :+: :+:    :+: 
-+:+  +:+   +:+         +:+ +:+  +:+    +:+ +:+    +:+ 
-+#++:++    +#++:++#     +#++:   +#+    +:+ +#+    +:+ 
-+#+  +#+   +#+           +#+    +#+    +#+ +#+    +#+ 
-#+#   #+#  #+#           #+#    #+#    #+# #+#    #+# 
-###    ### ##########    ###    #########   ########  "#;
+const HEADER_TEXT: &str = "Keydo";
 const POSITIVE_TEXT: &str = "[ build something awesome ]";
 
 pub const SPLASH_MODE_ID: &str = "keydo_splash.splash";
@@ -107,8 +101,10 @@ impl Shortcuts {
         Self { table, width, height }
     }
 
-    fn fits_animation(&self, area: Rect) -> bool {
-        area.width >= animation::WIDTH && area.height >= animation::HEIGHT + 2 + self.height
+    /// The size of the logo above the tagline and shortcuts, if there is room for one.
+    fn logo_size(&self, area: Rect) -> Option<Size> {
+        let height = area.height.saturating_sub(self.height).saturating_sub(2);
+        animation::logo_size(Size::new(area.width, height))
     }
 }
 
@@ -117,7 +113,7 @@ impl Renderable for SplashWidget {
 
     fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         let shortcuts = self.shortcuts.get_or_insert_with(|| Shortcuts::build(ctx.read_only()));
-        let fits = ctx.area().is_some_and(|area| shortcuts.fits_animation(area));
+        let fits = ctx.area().is_some_and(|area| shortcuts.logo_size(area).is_some());
         Animation::settle(&mut self.animation, ctx, fits);
     }
 
@@ -128,19 +124,9 @@ impl Renderable for SplashWidget {
         }
 
         let theme = ctx.runtime().theme();
-        let animation = self.animation.as_ref().filter(|_| shortcuts.fits_animation(area));
+        let animation = self.animation.as_ref().zip(shortcuts.logo_size(area));
         let available = area.height.saturating_sub(shortcuts.height);
-        let fallback = animation.is_none().then(|| {
-            let compact = Text::raw(HEADER_TEXT);
-            if compact.width() <= usize::from(area.width)
-                && compact.height() + 2 <= usize::from(available)
-            {
-                compact
-            } else {
-                Text::raw("Keydo")
-            }
-        });
-        let height = fallback.as_ref().map_or(animation::HEIGHT, |text| text.height() as u16);
+        let height = animation.map_or(1, |(_, size)| size.height);
         let spare = available.saturating_sub(height);
         let tagline = spare >= 2 && usize::from(area.width) >= POSITIVE_TEXT.len();
         let gap = if tagline { (spare - 2).min(2) } else { 0 };
@@ -155,10 +141,10 @@ impl Renderable for SplashWidget {
         ])
         .areas(header.centered_vertically(Constraint::Length(block)));
 
-        if let Some(animation) = animation {
-            animation.draw(logo, buf);
-        } else if let Some(text) = fallback {
-            text.style(theme.get(ui::SPLASH_HEADER)).centered().render(logo, buf);
+        if let Some((animation, size)) = animation {
+            animation.draw(logo.centered_horizontally(Constraint::Length(size.width)), buf);
+        } else {
+            Line::styled(HEADER_TEXT, theme.get(ui::SPLASH_HEADER)).centered().render(logo, buf);
         }
         if tagline {
             Line::styled(POSITIVE_TEXT, theme.get(ui::SPLASH_POSITIVE))

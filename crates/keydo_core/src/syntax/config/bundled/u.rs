@@ -5,6 +5,7 @@ use crate::syntax::config::bundled::blank;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::query;
 use crate::syntax::config::bundled::spaces;
+use crate::syntax::config::bundled::strings;
 
 pub(super) fn languages() -> Vec<LanguageConfig> {
     vec![
@@ -19,6 +20,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("ungrammar".into()),
             queries: Queries { highlights: query!(highlights: "ungrammar"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -33,9 +35,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "unison"),
                 injections: query!(injections: "unison"),
+                indents: query!(indents: "unison"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["--"]),
             ..blank()
         },
         LanguageConfig {

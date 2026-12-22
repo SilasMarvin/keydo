@@ -27,6 +27,14 @@ pub(crate) struct EditorConfigProperties {
     pub(crate) indent_size_is_tab_width: bool,
     pub(crate) line_ending: Option<LineEnding>,
     pub(crate) encoding: Option<&'static Encoding>,
+    pub(crate) whitespace: WhitespaceProperties,
+}
+
+/// What `.editorconfig` says a save does to whitespace; `None` where it does not say.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WhitespaceProperties {
+    pub(crate) trim_trailing_whitespace: Option<bool>,
+    pub(crate) insert_final_newline: Option<bool>,
 }
 
 impl EditorConfigProperties {
@@ -101,8 +109,20 @@ impl EditorConfigProperties {
             _ => None,
         });
 
+        let flag = |key: &str| {
+            pairs.get(key).and_then(|value| match value.as_ref() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            })
+        };
+        let whitespace = WhitespaceProperties {
+            trim_trailing_whitespace: flag("trim_trailing_whitespace"),
+            insert_final_newline: flag("insert_final_newline"),
+        };
+
         let indent_size_is_tab_width = size == Some("tab") && tab_width.is_none();
-        Self { indent, indent_size_is_tab_width, line_ending, encoding }
+        Self { indent, indent_size_is_tab_width, line_ending, encoding, whitespace }
     }
 }
 

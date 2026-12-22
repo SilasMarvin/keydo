@@ -82,7 +82,9 @@ query computes. Three `editor.indent_heuristic` values choose how:
 - `TreeSitter` uses what the query computes.
 - `Simple` copies the indentation of the line the cursor is on.
 
-A language without an indent query falls back to `Simple`. A line inside an embedded language,
+The bundled languages that Helix gives an indent query use it unchanged, and Lean uses Keydo's
+own. A language without
+one, such as Markdown, falls back to `Simple`. A line inside an embedded language,
 such as a Rust block in Markdown, uses the embedded language's query.
 
 ### Indent queries
@@ -99,11 +101,13 @@ these captures:
 - `@opaque` marks a node, such as a multi-line string, whose inner lines keep the indentation they
   have.
 
-The predicates are `#not-kind-eq?`, `#same-line?`, `#not-same-line?`, `#one-line?` and
-`#not-one-line?`. The one property is `(#set! "scope" "header")`: the scope of an `@indent` then
-opens on its parent's first line, so the first line of a body without braces, such as
-Python's after `if x:`, is inside it. Helix's `"tail"` and `"all"` scopes are not supported, and a
-query that uses them does not compile; `kdc --health` reports it.
+Other captures, like `@first`, do nothing but feed predicates. Besides tree-sitter's `#eq?`,
+`#match?` and their negations, the predicates are `#not-kind-eq?`, `#same-line?`,
+`#not-same-line?`, `#one-line?` and `#not-one-line?`; every predicate of a pattern must hold. The
+one property is `(#set! "scope" "header")`: the scope of an `@indent` then opens on its parent's
+first line, so the first line of a body without braces, such as Python's after `if x:`, is inside
+it. Any other scope, like the `"tail"` and `"all"` of older Helix queries, does not compile;
+`kdc --health` reports it.
 
 With `editor.continue_comments` on, a new line opened from a line comment starts with the
 comment's token. The `set_continue_comments` action switches it while the editor runs.

@@ -1697,6 +1697,7 @@ mod sync_tests {
 
     use keydo_core::action::invocation::ActionInvocation;
     use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::save::SaveTarget;
     use keydo_core::catalog::Catalogs;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::RuntimeEnv;
@@ -1708,7 +1709,6 @@ mod sync_tests {
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_core::transaction::Transaction;
-    use keydo_core::tui::widget::document::save::SaveTarget;
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -1776,7 +1776,7 @@ mod sync_tests {
             self.stage.handle_windowless(|ctx| {
                 SaveTarget::prepare(ctx.buffers(), id, self.path.clone())
                     .unwrap()
-                    .save(ctx)
+                    .save(None, ctx)
                     .unwrap();
             });
             self.pump();
@@ -1956,6 +1956,24 @@ mod sync_tests {
 
         serving.deliver::<BufferClosed>(buffer_id);
         assert!(serving.plugged.plugin().not_installed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_save_as_cleanup_reaches_the_servers_once() {
+        let mut serving = Serving::new("a \nb");
+        let root = serving.path.parent().expect("a root").to_path_buf();
+        fs::write(
+            root.join(".editorconfig"),
+            "root = true\n[*]\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n",
+        )
+        .expect("write");
+        serving.deliver::<BufferOpened>(serving.buffer_id());
+
+        serving.save_as("other.rs");
+
+        assert_eq!(serving.text(), "a\nb\n");
+        let held = Rope::from(serving.text());
+        assert!(serving.plugged.plugin().servers_hold(&serving.path, &held));
     }
 
     #[tokio::test]

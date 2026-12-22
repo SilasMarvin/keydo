@@ -17,6 +17,7 @@ use super::core::BufferSource;
 use super::core::FileLoad;
 use super::disk::destination;
 use super::events::Retarget;
+use super::events::SavedFile;
 use crate::buffer::shared::SharedBuffer;
 use crate::editorconfig::EditorConfigProperties;
 
@@ -66,6 +67,8 @@ pub struct BufferStore {
     leases: RwLock<LeaseRegistry>,
     closed: RwLock<Vec<BufferId>>,
     retargeted: RwLock<Vec<Retarget>>,
+    /// Saves made on the loop, announced after the edits and moves made before them.
+    saved: RwLock<Vec<SavedFile>>,
     /// Advanced whenever a buffer opens, closes or moves to another path.
     generation: AtomicU64,
 }
@@ -77,6 +80,7 @@ impl BufferStore {
             leases: RwLock::new(LeaseRegistry::new()),
             closed: RwLock::new(Vec::new()),
             retargeted: RwLock::new(Vec::new()),
+            saved: RwLock::new(Vec::new()),
             generation: AtomicU64::new(0),
         }
     }
@@ -205,6 +209,17 @@ impl BufferStore {
 
     fn advance(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn record_saved(&self, saved: SavedFile) {
+        self.saved.write().push(saved);
+    }
+
+    /// Takes the saves made on the loop since the last call, oldest first. Announce them after
+    /// the edits and [moves](Self::take_retargeted), which a save's listeners expect to have heard.
+    #[doc(hidden)]
+    pub fn take_saved(&self) -> Vec<SavedFile> {
+        std::mem::take(&mut *self.saved.write())
     }
 
     /// Takes the open buffers pointed at a new path since the last call, one move each.

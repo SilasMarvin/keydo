@@ -25,6 +25,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(3),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["ada-language-server"]),
             ..blank()
         },
@@ -37,8 +38,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["adl"]),
             injection_regex: Some("adl".into()),
-            queries: Queries { highlights: query!(highlights: "adl"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "adl"),
+                indents: query!(indents: "adl"),
+                ..Queries::default()
+            },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -52,6 +58,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("agda".into()),
             queries: Queries { highlights: query!(highlights: "agda"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["--"]),
             ..blank()
         },
         LanguageConfig {
@@ -65,6 +72,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("alloy".into()),
             queries: Queries { highlights: query!(highlights: "alloy"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -78,9 +86,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "amber"),
                 injections: query!(injections: "amber"),
+                indents: query!(indents: "amber"),
                 ..Queries::default()
             },
             indent: spaces(4),
+            comment_tokens: strings(&["//", "///"]),
             language_servers: strings(&["amber-lsp"]),
             ..blank()
         },
@@ -118,6 +128,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["awk-language-server"]),
             ..blank()
         },

@@ -1,4 +1,5 @@
 use crate::syntax::EditorConfigOverride;
+use crate::syntax::FormatConfigOverride;
 use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
@@ -43,9 +44,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "make"),
                 injections: query!(injections: "make"),
+                indents: query!(indents: "make"),
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -79,6 +82,14 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "markdown"),
                 injections: query!(injections: "markdown"),
                 ..Queries::default()
+            },
+            // Trailing spaces are hard line breaks.
+            editor: EditorConfigOverride {
+                format: FormatConfigOverride {
+                    trim_trailing_whitespace: Some(false),
+                    ..FormatConfigOverride::default()
+                },
+                ..EditorConfigOverride::default()
             },
             indent: spaces(2),
             quote_tokens: strings(&[">"]),
@@ -128,9 +139,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "matlab"),
                 injections: query!(injections: "matlab"),
                 locals: query!(locals: "matlab"),
-                ..Queries::default()
+                indents: query!(indents: "matlab"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["%"]),
             ..blank()
         },
         LanguageConfig {
@@ -144,6 +156,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("mermaid".into()),
             queries: Queries { highlights: query!(highlights: "mermaid"), ..Queries::default() },
             indent: spaces(4),
+            comment_tokens: strings(&["%%"]),
             ..blank()
         },
         LanguageConfig {
@@ -158,9 +171,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "meson"),
                 injections: query!(injections: "meson"),
+                indents: query!(indents: "meson"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["mesonlsp"]),
             ..blank()
         },
@@ -191,6 +206,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["mint"]),
             injection_regex: Some("mint".into()),
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["mint"]),
             ..blank()
         },
@@ -214,9 +230,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "toml", "miseconfig"),
                 injections: query!(injections: "toml", "miseconfig"),
+                indents: query!(indents: "toml", "miseconfig"),
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -233,9 +251,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "mojo"),
                 injections: query!(injections: "python", "mojo"),
                 locals: query!(locals: "python", "mojo"),
-                ..Queries::default()
+                indents: query!(indents: "python", "mojo"),
             },
             indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["mojo-lsp-server"]),
             ..blank()
         },
@@ -252,9 +271,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "moonbit"),
                 injections: query!(injections: "moonbit"),
                 locals: query!(locals: "moonbit"),
-                ..Queries::default()
+                indents: query!(indents: "moonbit"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//", "///"]),
             language_servers: strings(&["moonbit-lsp"]),
             ..blank()
         },
@@ -267,8 +287,13 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["move"]),
             injection_regex: Some("move".into()),
-            queries: Queries { highlights: query!(highlights: "move"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "move"),
+                indents: query!(indents: "move"),
+                ..Queries::default()
+            },
             indent: spaces(4),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -279,6 +304,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "xml", "msbuild"),
                 injections: query!(injections: "xml", "msbuild"),
+                indents: query!(indents: "xml", "msbuild"),
                 ..Queries::default()
             },
             indent: spaces(2),

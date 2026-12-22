@@ -26,9 +26,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "v"),
                 injections: query!(injections: "v"),
+                indents: query!(indents: "v"),
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["vlang-language-server"]),
             ..blank()
         },
@@ -48,6 +50,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["vala-language-server"]),
             ..blank()
         },
@@ -62,6 +65,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("varlink".into()),
             queries: Queries { highlights: query!(highlights: "varlink"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["varlink-language-server"]),
             ..blank()
         },
@@ -97,6 +101,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             language_servers: strings(&["verible-verilog-ls"]),
             ..blank()
         },
@@ -115,6 +120,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["vhdl_ls"]),
             ..blank()
         },
@@ -128,6 +134,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["tape"]),
             queries: Queries { highlights: query!(highlights: "vhs"), ..Queries::default() },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -145,6 +152,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["\""]),
             ..blank()
         },
         LanguageConfig {
@@ -159,6 +167,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "vue"),
                 injections: query!(injections: "vue"),
+                indents: query!(indents: "vue"),
                 ..Queries::default()
             },
             indent: spaces(2),

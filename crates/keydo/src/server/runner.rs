@@ -26,6 +26,7 @@ use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::BufferEdited;
 use keydo_core::buffer::events::BufferModifiedChanged;
 use keydo_core::buffer::events::BufferRetargeted;
+use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::ModifiedChange;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::EventCtx;
@@ -1531,6 +1532,9 @@ impl ServerRunner {
                 state.window.follow_retarget(&retarget, &self.env);
             }
             bus.dispatch_event::<BufferRetargeted>(retarget);
+        }
+        for saved in self.env.buffers().take_saved() {
+            bus.dispatch_event::<BufferSaved>(saved);
         }
         for buffer_id in self.env.buffers().take_closed() {
             bus.dispatch_event::<BufferClosed>(buffer_id);

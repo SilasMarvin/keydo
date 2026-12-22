@@ -19,6 +19,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["idr"]),
             injection_regex: Some("idr".into()),
             indent: spaces(2),
+            comment_tokens: strings(&["--"]),
             language_servers: strings(&["idris2-lsp"]),
             ..blank()
         },
@@ -36,6 +37,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "iex"),
                 ..Queries::default()
             },
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -67,6 +69,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: tabs(4),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
         LanguageConfig {
@@ -81,6 +84,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "ink"),
                 locals: query!(locals: "ink"),
+                indents: query!(indents: "ink"),
                 ..Queries::default()
             },
             editor: EditorConfigOverride {
@@ -91,6 +95,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..EditorConfigOverride::default()
             },
             indent: spaces(2),
+            comment_tokens: strings(&["//"]),
             ..blank()
         },
         LanguageConfig {
@@ -106,9 +111,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "inko"),
                 injections: query!(injections: "inko"),
                 locals: query!(locals: "inko"),
-                ..Queries::default()
+                indents: query!(indents: "inko"),
             },
             indent: spaces(2),
+            comment_tokens: strings(&["#"]),
             ..blank()
         },
     ]
