@@ -27,7 +27,9 @@ python.language_servers = vec!["pyright".into()];
 - **`args`** are passed as given. Most servers need a flag to speak over stdin and stdout.
 - **`roots`** lists project markers in priority order. For each marker Keydo searches
   upward from the file’s directory. For Rust, an ancestor’s `Cargo.lock` takes priority
-  over a nearer `Cargo.toml`. If no marker matches, Keydo uses the fallback root.
+  over a nearer `Cargo.toml`. A marker with any of `*?[{` in it is a glob over the names in each
+  directory, such as `*.sln`; one without can be a path, such as `workflow/`. If
+  no marker matches, Keydo uses the fallback root.
 - **`settings`** is JSON handed to the server at startup as its `initializationOptions`, and again
   in `workspace/didChangeConfiguration` once it has initialized. A server that asks for a section
   of its configuration, such as `yaml.format`, gets what `settings` holds under those keys, or

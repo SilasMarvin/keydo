@@ -147,6 +147,50 @@ fn an_earlier_marker_beats_a_nearer_one() {
 }
 
 #[test]
+fn a_glob_marks_the_directory_holding_a_name_it_matches() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let solution = dir.path().join("solution");
+    let project = solution.join("app");
+    let deep = project.join("src");
+    std::fs::create_dir_all(&deep).expect("dirs");
+    std::fs::write(solution.join("Shop.sln"), "").expect("solution");
+    std::fs::write(project.join("App.csproj"), "").expect("project");
+    let root_for = |roots| server(roots).root_for(&deep.join("a.cs"), dir.path());
+
+    assert_eq!(root_for(&["*.csproj"]), project);
+    assert_eq!(root_for(&["*.slnx", "*.{sln,csproj}"]), project, "the nearest either matches");
+    assert_eq!(root_for(&["*.sln", "*.csproj"]), solution, "an earlier marker beats a nearer one");
+    assert_eq!(root_for(&["*.sln", "App.csproj"]), solution, "whether or not each is a glob");
+    assert_eq!(root_for(&["*.fsproj"]), dir.path(), "none matches");
+}
+
+#[test]
+fn a_marker_with_a_slash_is_a_path_from_the_root() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("workflow/rules")).expect("dirs");
+
+    let config = server(&["workflow/"]);
+    let file = project.join("workflow/rules/a.smk");
+    assert_eq!(config.root_for(&file, dir.path()), project);
+
+    std::fs::write(dir.path().join("workflow"), "").expect("a file of that name");
+    assert_eq!(config.root_for(&dir.path().join("a.smk"), Path::new("/else")), Path::new("/else"));
+}
+
+#[test]
+fn a_root_marker_that_can_match_nothing_is_an_error() {
+    for marker in ["*.{sln", "src/*.sln"] {
+        let result = runtime(|catalogs| {
+            catalogs.catalog_mut::<ServerConfig>().get_mut(LEAN).unwrap().roots =
+                vec!["lakefile.lean".into(), marker.into()];
+        });
+        let error = result.err().expect("the marker is not usable").to_string();
+        assert!(error.contains(&format!("lean has the root marker `{marker}`")), "{error}");
+    }
+}
+
+#[test]
 fn a_crate_outside_the_workspace_keeps_its_own_root() {
     // An excluded crate carries its own lockfile.
     let dir = tempfile::tempdir().expect("temp dir");

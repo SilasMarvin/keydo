@@ -30,6 +30,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::bail;
+use globset::Glob;
+use globset::GlobMatcher;
 use keydo_core::catalog::Catalog;
 use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
@@ -55,7 +57,8 @@ pub struct ServerConfig {
     /// The binary, found on `PATH`. Keydo never downloads one.
     pub command: String,
     pub args: Vec<String>,
-    /// Files that mark a project root, searched upward from the file, in the order given.
+    /// Files or directories that mark a project root, searched upward from the file, in the order
+    /// given. One with any of `*?[{` is a glob over the names in each directory, such as `*.sln`.
     pub roots: Vec<String>,
     /// Settings for the server itself, sent at startup as its `initializationOptions` and in
     /// `workspace/didChangeConfiguration`. `Null` sends neither. A server that asks for its
@@ -89,16 +92,43 @@ impl ServerConfig {
 
     /// The root to start this server in for `file`, or `fallback` when no marker matches.
     pub(crate) fn root_for(&self, file: &Path, fallback: &Path) -> PathBuf {
-        for marker in &self.roots {
-            let mut dir = file.parent();
-            while let Some(candidate) = dir {
-                if candidate.join(marker).exists() {
-                    return candidate.to_path_buf();
-                }
-                dir = candidate.parent();
+        // An invalid marker stopped the editor from being built.
+        let markers = self.roots.iter().filter_map(|marker| Marker::read(marker).ok());
+        for marker in markers {
+            if let Some(root) = file.ancestors().skip(1).find(|dir| marker.is_in(dir)) {
+                return root.to_path_buf();
             }
         }
         fallback.to_path_buf()
+    }
+}
+
+/// One of [`ServerConfig::roots`], read.
+enum Marker<'a> {
+    /// A path from the root, which may name a directory.
+    Path(&'a str),
+    /// Matches the name of something in the root.
+    Name(GlobMatcher),
+}
+
+impl<'a> Marker<'a> {
+    fn read(marker: &'a str) -> anyhow::Result<Self> {
+        if !marker.contains(['*', '?', '[', '{']) {
+            return Ok(Self::Path(marker));
+        }
+        if marker.contains('/') {
+            bail!("a glob matches one name, so it cannot contain `/`");
+        }
+        Ok(Self::Name(Glob::new(marker)?.compile_matcher()))
+    }
+
+    fn is_in(&self, dir: &Path) -> bool {
+        match self {
+            Self::Path(path) => dir.join(path).exists(),
+            Self::Name(glob) => std::fs::read_dir(dir).is_ok_and(|entries| {
+                entries.flatten().any(|entry| glob.is_match(entry.file_name()))
+            }),
+        }
     }
 }
 
@@ -117,6 +147,11 @@ impl Entry for ServerConfig {
         for server in catalog.iter() {
             if let Some(selector) = server.semantic_tokens.unreadable() {
                 bail!("{} draws `{selector}`, which is not `type.modifier`", server.name);
+            }
+            for marker in &server.roots {
+                if let Err(err) = Marker::read(marker) {
+                    bail!("{} has the root marker `{marker}`: {err}", server.name);
+                }
             }
         }
         for language in all.catalog::<LanguageConfig>().into_iter().flat_map(Catalog::iter) {
