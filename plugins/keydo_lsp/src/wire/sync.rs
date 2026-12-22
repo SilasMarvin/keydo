@@ -23,7 +23,8 @@ use crate::wire::position;
 ///
 /// `None` when an edit cuts a `\r\n` in half. LSP has no way to name a position between those
 /// two characters — they are one line break — so there is no range that says what happened,
-/// and the caller sends the whole document instead.
+/// and the caller sends the whole document instead. Also `None` when the changes would take
+/// more to send than a document that is not small, as a reformat's change per line can.
 pub fn incremental(
     old: &Rope,
     new: &Rope,
@@ -35,6 +36,7 @@ pub fn incremental(
     let mut old_pos = 0;
     let mut new_pos = 0;
     let mut changes = Vec::new();
+    let (mut payload, mut counted) = (0, 0);
 
     while let Some(operation) = operations.next() {
         let len = match operation {
@@ -75,10 +77,23 @@ pub fn incremental(
             }
         }
         old_pos = old_end;
+        if let Some(change) = changes.get(counted) {
+            counted += 1;
+            payload += CHANGE_OVERHEAD + change.text.len();
+        }
+        if payload > new.len_bytes().max(SMALL_DOCUMENT) {
+            return None;
+        }
     }
 
     Some(changes)
 }
+
+/// Roughly the bytes a change's range and field names take in the JSON.
+const CHANGE_OVERHEAD: usize = 80;
+
+/// Below this many bytes the whole document is cheap either way, so changes are always sent.
+const SMALL_DOCUMENT: usize = 4096;
 
 /// Whether `old[from..to]` cuts a `\r\n` in half at either end.
 ///
@@ -284,6 +299,32 @@ mod tests {
         let (_, described) = changes("fn main() {}\n", &[]);
 
         assert!(described.is_empty());
+    }
+
+    #[test]
+    fn a_change_on_every_line_of_a_large_document_sends_the_document() {
+        let before = "x = 1\n".repeat(2_000);
+        let old = Rope::from_str(&before);
+        let edits = (0..2_000).map(|line| (line * 6, line * 6, Some("    ".into())));
+        let transaction = Transaction::change(&old, edits);
+        let mut new = old.clone();
+        assert!(transaction.apply(&mut new));
+
+        assert!(incremental(&old, &new, transaction.changes()).is_none());
+        let one_line = Transaction::change(&old, [(0, 0, Some("    ".into()))].into_iter());
+        let mut new = old.clone();
+        assert!(one_line.apply(&mut new));
+        assert!(incremental(&old, &new, one_line.changes()).is_some(), "one change is cheaper");
+
+        // 100 changes of about 84 bytes weigh less than the 12 KB of text, counted once each.
+        let sparse = (0..100).map(|line| (line * 120, line * 120, Some("    ".into())));
+        let sparse = Transaction::change(&old, sparse);
+        let mut new = old.clone();
+        assert!(sparse.apply(&mut new));
+        assert!(
+            incremental(&old, &new, sparse.changes()).is_some(),
+            "a sparse reindent is cheaper"
+        );
     }
 
     /// `\r\n` is one line break, so there is no LSP position between the two characters. An
