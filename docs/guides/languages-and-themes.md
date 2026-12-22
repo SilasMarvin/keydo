@@ -22,7 +22,7 @@ theme.set("keyword", Color::from_u32(0xf7ab72));
 
 Each catalog has the same methods. `get_mut(name)` edits an entry in place, `add(entry)` adds
 one under a new name, `set(entry)` replaces any of the same name, and `remove(name)` drops one.
-A name that is missing, or already taken for `add`, is an error that lists the names there are.
+A name that is missing, or already taken for `add`, is an error.
 
 Edits apply in the order they are written, so make them after adding your plugins. `build()`
 checks the result. The starter's test calls it, so `cargo test` reports a mistake before you
@@ -58,21 +58,37 @@ themes.add(dusk)?;
 
 ## Languages
 
+Keydo bundles [definitions](../../crates/keydo_core/src/syntax/config/bundled.rs) for about 340
+languages, ported from Helix. Add one it lacks:
+
 ```rust
-let mut zig = LanguageConfig::new("zig");
-zig.file_types = vec!["zig".into(), "zon".into()];
-zig.grammar = Some(Grammar::git(
-    "zig",
-    "https://github.com/tree-sitter-grammars/tree-sitter-zig",
+let mut roc = LanguageConfig::new("roc");
+roc.file_types = vec!["roc".into(), FileType::Glob("roc/config".into())];
+roc.grammar = Some(Grammar::git(
+    "roc",
+    "https://github.com/faldor20/tree-sitter-roc",
     "<commit>",
 ));
-zig.queries.highlights = include_str!("../queries/zig/highlights.scm").into();
-builder.catalog_mut().add(zig)?;
+roc.queries.highlights = include_str!("../queries/roc/highlights.scm").into();
+builder.catalog_mut().add(roc)?;
 ```
 
-Install the editor, then build the grammar with `kdc --grammar --fetch` and
-`kdc --grammar --build`. Both run in the installed editor, which is what knows its languages.
-`kdc --health` shows which grammars are built and whether each language's queries compile.
+A glob matches the end of the path, or all of it when it starts with `/`. It beats an extension.
+
+Install the editor, then fetch and build the grammars you use:
+
+```sh
+kdc --grammar --fetch roc rust markdown
+kdc --grammar --build roc rust markdown
+```
+
+Languages embedded in the ones you name come with them, such as HTML in Markdown. With no names
+these take every grammar, which needs about 2 GB. Both run in the installed editor, which is what
+knows its languages. `kdc --health` shows which grammars are built and whether each language's
+queries compile.
+
+A language's `editor` settings, such as its indentation, override the ones in your `EditorConfig`.
+Edit them on the language.
 
 If two languages claim one extension or shebang, the one added or set last gets it.
 
@@ -108,12 +124,23 @@ rust.queries.highlights = std::fs::read_to_string("/path/to/highlights.scm").unw
 A plugin edits the same catalogs in `setup`:
 
 ```rust
-impl Plugin for ZigPlugin {
+fn roc() -> LanguageConfig {
+    let mut roc = LanguageConfig::new("roc");
+    roc.file_types = vec!["roc".into()];
+    roc.language_servers = vec!["roc-ls".into()];
+    roc
+}
+
+fn roc_ls() -> ServerConfig {
+    ServerConfig::new("roc-ls", "roc_language_server")
+}
+
+impl Plugin for RocPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        registrar.catalog_mut().set(zig());
-        registrar.catalog_mut().set(zls());
+        registrar.catalog_mut::<LanguageConfig>().set(roc());
+        registrar.catalog_mut::<ServerConfig>().set(roc_ls());
         Ok(())
     }
 }

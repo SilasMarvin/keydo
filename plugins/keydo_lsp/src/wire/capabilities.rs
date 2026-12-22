@@ -28,6 +28,7 @@ use gen_lsp_types::DefinitionRequest;
 use gen_lsp_types::DiagnosticClientCapabilities;
 use gen_lsp_types::DiagnosticProvider;
 use gen_lsp_types::DiagnosticWorkspaceClientCapabilities;
+use gen_lsp_types::DidChangeConfigurationClientCapabilities;
 use gen_lsp_types::DidChangeWatchedFilesClientCapabilities;
 use gen_lsp_types::DocumentFormattingClientCapabilities;
 use gen_lsp_types::DocumentFormattingProvider;
@@ -409,6 +410,10 @@ pub fn client(
         }),
         apply_edit: Some(true),
         execute_command: Some(ExecuteCommandClientCapabilities {
+            dynamic_registration: Some(false),
+        }),
+        configuration: Some(true),
+        did_change_configuration: Some(DidChangeConfigurationClientCapabilities {
             dynamic_registration: Some(false),
         }),
         did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {

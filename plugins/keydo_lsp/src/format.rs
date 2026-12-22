@@ -109,6 +109,7 @@ impl LspPlugin {
             (options, Origin { buffer_id, epoch: buffer.history().mutation_epoch() })
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
+            self.say_unwatched(buffer_id, ctx.dispatch());
             return Ok(());
         };
 

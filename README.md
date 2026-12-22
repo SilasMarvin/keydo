@@ -92,15 +92,17 @@ For Tree-sitter highlighting, install Git and a C/C++ compiler. If you skipped
 grammar setup or installed the example, run
 
 ```sh
-kdc --grammar --fetch
-kdc --grammar --build
+kdc --grammar --fetch rust python markdown
+kdc --grammar --build rust python markdown
 kdc --health
 ```
 
-Keydo bundles [definitions](/crates/keydo_core/src/syntax/config/bundled.rs) for Rust, Python,
-Markdown and Lean. These commands ask your installed editor for its languages, so run
-`kdc --install` first, and again after changing them. Language servers are separate programs.
-Install `rust-analyzer` for Rust or make `lake serve` available for Lean. See
+Name the languages you use. Naming none takes every grammar, which needs about 2 GB.
+
+Keydo bundles [definitions](/crates/keydo_core/src/syntax/config/bundled.rs) for about 340 languages
+and 200 language servers, most of them ported from Helix. These commands ask your installed editor
+for its languages, so run `kdc --install` first, and again after changing them. Language servers are
+separate programs. Install one a language names, such as `rust-analyzer`, and it runs. See
 [Configuring a language server](/docs/guides/language-servers.md).
 
 ## Change a theme or language

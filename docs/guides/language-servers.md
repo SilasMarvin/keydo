@@ -3,39 +3,58 @@
 A language server gives you diagnostics, goto definition, references, hover, rename and symbol
 search. Servers and the languages that use them are defined in your editor's `src/main.rs`.
 
-## Attaching a server to a language
+## Choosing a language's servers
 
-Two pieces: the language says which servers it wants, and each server says how to start. After
-adding your plugins, define the server and name it in the language.
+Keydo bundles [definitions](../../plugins/keydo_lsp/src/config/bundled.rs) for about 200 servers,
+ported from Helix, and most bundled languages already name the ones that serve them. Install one
+and it runs. Several can run at once, so Python uses whichever of `ty`, `ruff`, `jedi`, `pylsp` and
+`zuban` you have.
+
+To choose for yourself, name them on the language after adding your plugins:
 
 ```rust
 use keydo_core::syntax::config::LanguageConfig;
-use keydo_lsp::config::ServerConfig;
-
-let mut pyright = ServerConfig::new("pyright", "pyright-langserver");
-pyright.args = vec!["--stdio".into()];
-pyright.roots = vec!["pyproject.toml".into(), "setup.py".into(), ".git".into()];
-builder.catalog_mut().add(pyright)?;
 
 let python = builder.catalog_mut::<LanguageConfig>().get_mut("python")?;
-python.language_servers = vec!["pyright".into()];
+python.language_servers = vec!["pyright".into(), "ruff".into()];
+```
+
+## Adding a server
+
+A server Keydo does not bundle needs a definition for a language to name.
+
+```rust
+use keydo_lsp::config::ServerConfig;
+
+let mut roc_ls = ServerConfig::new("roc-ls", "roc_language_server");
+roc_ls.roots = vec!["main.roc".into(), ".git".into()];
+builder.catalog_mut().add(roc_ls)?;
 ```
 
 - **`command`**, the second argument of `new`, is the binary, found on your `PATH`. It has to be
-  installed separately; the editor never downloads one.
+  installed separately; the editor never downloads one. A language can name several servers and
+  only the installed ones run.
 - **`args`** are passed as given. Most servers need a flag to speak over stdin and stdout.
 - **`roots`** lists project markers in priority order. For each marker Keydo searches
   upward from the file’s directory. For Rust, an ancestor’s `Cargo.lock` takes priority
-  over a nearer `Cargo.toml`. If no marker matches, Keydo uses the fallback root.
-- **`settings`** is JSON handed to the server at startup as its `initializationOptions`. What
-  belongs in it is the server's own business; see its documentation.
+  over a nearer `Cargo.toml`. A marker with any of `*?[{` in it is a glob over the names in each
+  directory, such as `*.sln`; one without can be a path, such as `workflow/`. If
+  no marker matches, Keydo uses the fallback root.
+- **`settings`** is JSON handed to the server at startup as its `initializationOptions`, and again
+  in `workspace/didChangeConfiguration` once it has initialized. A server that asks for a section
+  of its configuration, such as `yaml.format`, gets what `settings` holds under those keys, or
+  `null`. What belongs in it, and under which section, is the server's own business; see its
+  documentation.
+- **`startup_timeout`** is how long the server gets to initialize, 30 seconds unless set.
+
+Servers are told the language's name in `didOpen`. Set `language_id` on the language when the
+protocol calls it something else, such as `typescriptreact` for `tsx`.
 
 A language naming a server that is not defined is an error when the editor is built.
 
 ## Changing a bundled server
 
-Keydo bundles `rust-analyzer` for Rust and `lean` for Lean. Edit either in place. Everything
-you leave alone stays as it was.
+Edit a bundled server in place. Everything you leave alone stays as it was.
 
 ```rust
 use keydo_lsp::config::RUST_ANALYZER;
@@ -101,11 +120,15 @@ A server that answers only for ranges of a document is asked for the whole docum
 
 ## Troubleshooting
 
-The LSP plugin sends notifications when a server fails to start or a request arrives
+A server whose command is not installed is noted in the log. If none of a file's servers is
+installed, asking for something they would answer names them. Install one, then close the file and
+open it again.
+
+The LSP plugin sends notifications when an installed server fails to start or a request arrives
 before initialization finishes. The starter and the example display them through
 `NotificationToastPlugin`.
-Keydo gives the server 30 seconds to answer `initialize`. Indexing may continue
-after initialization.
+Keydo gives a server 30 seconds to answer `initialize`, or its `startup_timeout` if you set one.
+Indexing may continue after initialization.
 
 The default log is `~/Library/Application Support/com.keydo.keydo/keydo.log`
 on macOS and `$XDG_STATE_HOME/keydo/keydo.log` on Linux (normally

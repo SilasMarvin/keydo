@@ -2488,6 +2488,7 @@ dependencies = [
  "rand 0.9.5",
  "ratatui",
  "ratatui-widgets",
+ "regex",
  "regex-cursor",
  "ropey",
  "serde",
@@ -2496,6 +2497,7 @@ dependencies = [
  "smallvec",
  "smartstring",
  "snafu",
+ "strsim",
  "tantivy",
  "tempfile",
  "tokio",
@@ -4881,9 +4883,9 @@ dependencies = [
 
 [[package]]
 name = "tree-house"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d00ea55222392f171ae004dd13b62edd09d995633abf0c13406a8df3547fb999"
+checksum = "333476442882205ab249a8ced263ae53db3d0797c727cc3424836a6fb221d7b1"
 dependencies = [
  "arc-swap",
  "hashbrown 0.15.5",
@@ -4898,9 +4900,9 @@ dependencies = [
 
 [[package]]
 name = "tree-house-bindings"
-version = "0.2.2"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f24f037be888a6ea5521046288c126aa700ade79e9fe7c74cdef79207281c20b"
+checksum = "6f5d0eed0db98578618e598b8f6f413f7c172bade1f12f8242d71c38dd5deb0f"
 dependencies = [
  "cc",
  "libloading",

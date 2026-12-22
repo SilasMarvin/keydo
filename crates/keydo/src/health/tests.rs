@@ -22,19 +22,18 @@ fn a_language_without_a_grammar_has_nothing_to_report() {
 }
 
 #[test]
-fn a_grammar_nobody_built_says_what_to_run() {
+fn a_local_grammar_that_is_not_there_is_a_problem() {
     let row = row(|language| {
         language.grammar = Some(Grammar::local("health_test_no_such_grammar", "/no/such/source"));
     });
     assert_eq!((row.source, row.grammar, row.queries), ("MISSING", "MISSING", "-"));
     assert!(row.problems[0].contains("/no/such/source does not exist"), "{:?}", row.problems);
-    assert!(row.problems[1].contains("kdc --grammar --build"), "{:?}", row.problems);
 }
 
 #[test]
 fn the_report_lists_every_language() {
     let report = report(&GlobalRuntime::built_in().unwrap());
-    for name in ["rust", "python", "markdown", "markdown_inline", "lean"] {
+    for name in ["rust", "python", "markdown", "markdown.inline", "lean"] {
         assert!(report.lines().any(|line| line.split(' ').next() == Some(name)), "{report}");
     }
 }
