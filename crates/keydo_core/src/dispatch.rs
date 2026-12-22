@@ -1,3 +1,4 @@
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -10,6 +11,8 @@ use crate::context::Global;
 use crate::context::InWindow;
 use crate::event::AnyEvent;
 use crate::event::Event;
+use crate::notification::Notification;
+use crate::notification::UserNotification;
 use crate::server::ServerAction;
 use crate::settings::SettingChange;
 use crate::window::WindowId;
@@ -81,6 +84,18 @@ impl Drop for Timer {
 
 pub trait DispatchSink: Send + Sync {
     fn dispatch(&self, message: DispatchMessage);
+
+    #[doc(hidden)]
+    fn spawn_save(&self, save: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        tokio::spawn(save);
+    }
+
+    #[doc(hidden)]
+    fn save_failed(&self, message: String) {
+        self.dispatch(DispatchMessage::Event(AnyEvent::new::<UserNotification>(
+            Notification::error(message),
+        )));
+    }
 }
 
 /// Gets messages onto the main loop from anywhere, including off it.
@@ -103,6 +118,14 @@ pub struct DispatchBus {
 impl DispatchBus {
     pub fn new(sink: Arc<dyn DispatchSink>) -> Self {
         Self { sink }
+    }
+
+    pub(crate) fn spawn_save(&self, save: impl Future<Output = ()> + Send + 'static) {
+        self.sink.spawn_save(Box::pin(save));
+    }
+
+    pub(crate) fn save_failed(&self, message: String) {
+        self.sink.save_failed(message);
     }
 
     /// Dispatches an event to every window's widgets, and once to plugins with no window.

@@ -1,141 +1,58 @@
+use std::fs;
+use std::fs::File;
+use std::fs::Metadata;
+use std::io;
+use std::io::Seek;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::path::PathBuf;
 
 use encoding_rs as encoding;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
+use tempfile::NamedTempFile;
 
 use crate::buffer::core::BufferSource;
+use crate::buffer::disk::Basis;
 use crate::buffer::disk::FileStamp;
 use crate::buffer::events::BufferSaved;
 use crate::buffer::shared::SharedBuffer;
 use crate::dispatch::DispatchBus;
-use crate::notification::Notification;
-use crate::notification::UserNotification;
 
-const BUF_SIZE: usize = 8192;
+mod encode;
 
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum SaveBufferError {
-    #[snafu(display("Parent directory does not exist for {path:?}"))]
-    #[non_exhaustive]
-    ParentDirMissing {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        path: PathBuf,
-    },
-
-    #[snafu(display("Failed to create parent directory for {path:?}"))]
-    #[non_exhaustive]
-    CreateParentDir {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
-
     #[snafu(display("File modified by an external process: {path:?}"))]
     #[non_exhaustive]
-    ModifiedExternally {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        path: PathBuf,
-    },
+    ModifiedExternally { path: PathBuf },
 
     #[snafu(display("Path is read only: {path:?}"))]
     #[non_exhaustive]
-    ReadOnly {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        path: PathBuf,
-    },
+    ReadOnly { path: PathBuf },
 
-    #[snafu(display("Failed to check read-only status for {path:?}"))]
+    #[snafu(display("Not a regular file: {path:?}"))]
     #[non_exhaustive]
-    ReadOnlyCheck {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: keydo_stdx::faccess::FaccessError,
-        path: PathBuf,
-    },
+    IrregularFile { path: PathBuf },
 
-    #[snafu(display("Failed to create backup for {path:?}"))]
+    #[snafu(display("Could not save {path:?}: {source}"))]
     #[non_exhaustive]
-    BackupCreate {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
+    WriteFile { path: PathBuf, source: io::Error },
 
-    #[snafu(display("Failed to persist backup for {path:?}"))]
+    #[snafu(display("Save task for {path:?} failed: {source}"))]
     #[non_exhaustive]
-    BackupPersist {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: tempfile::PathPersistError,
-        path: PathBuf,
-    },
+    SaveTask { path: PathBuf, source: tokio::task::JoinError },
 
-    #[snafu(display("Failed to create backup file for {path:?}"))]
+    #[snafu(display("Could not restore {path:?}: {source}. Original contents kept at {backup:?}"))]
     #[non_exhaustive]
-    BackupTempfile {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
-
-    #[snafu(display("Backup task failed for {path:?}"))]
-    #[non_exhaustive]
-    BackupTask {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: tokio::task::JoinError,
-        path: PathBuf,
-    },
-
-    #[snafu(display("Failed to create file {path:?}"))]
-    #[non_exhaustive]
-    CreateFile {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
-
-    #[snafu(display("Failed to write file {path:?}"))]
-    #[non_exhaustive]
-    WriteFile {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
-
-    #[snafu(display("Failed to sync file {path:?}"))]
-    #[non_exhaustive]
-    SyncFile {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
-
-    #[snafu(display("Failed to restore backup for {path:?}"))]
-    #[non_exhaustive]
-    RestoreBackup {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
+    RestoreBackup { path: PathBuf, backup: PathBuf, source: io::Error },
 }
 
 pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
-    // The text is taken now, so an edit made after the save was asked for is not written.
+    // Snapshot text now. Read the disk stamp only after the preceding save completes.
     let (saving, ticket, buffer_id, path, text, revision, encoding, has_bom) = {
         let mut guard = buffer.write();
         let BufferSource::File { path, .. } = &guard.source else {
@@ -143,10 +60,10 @@ pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
             return;
         };
         if !guard.holds_whole_file() {
-            dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+            dispatch.save_failed(format!(
                 "Save refused: {} holds only part of the file",
                 path.display()
-            )));
+            ));
             return;
         }
         let path = path.clone();
@@ -161,16 +78,28 @@ pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
             guard.has_bom,
         )
     };
-    tokio::spawn(async move {
+    dispatch.clone().spawn_save(async move {
         let mut newest_written = saving.lock().await;
         if *newest_written > ticket {
             return;
         }
-        let saved_stamp = buffer.read().saved_stamp;
-        match save_buffer_impl(path, text, saved_stamp, encoding, has_bom, false).await {
+        let Some(basis) = Basis::of(&buffer.read()).filter(|basis| basis.path == path) else {
+            dispatch.save_failed(format!(
+                "Save cancelled: the buffer no longer points at {}", path.display()
+            ));
+            return;
+        };
+        let result = tokio::task::spawn_blocking(move || write_snapshot(&basis, &text, encoding, has_bom))
+            .await
+            .context(SaveTaskSnafu { path: &path })
+            .and_then(|result| result);
+        match result {
             Ok(stamp) => {
                 *newest_written = ticket;
                 let mut guard = buffer.write();
+                if !matches!(&guard.source, BufferSource::File { path: current, .. } if *current == path) {
+                    return;
+                }
                 guard.exists = true;
                 guard.saved_stamp = stamp;
                 guard.history.mark_saved(revision);
@@ -178,212 +107,144 @@ pub fn save_buffer(buffer: SharedBuffer, dispatch: DispatchBus) {
             }
             Err(err) => {
                 tracing::error!("Failed to save buffer {buffer_id}: {err:#}");
-                dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                dispatch.save_failed(format!(
                     "Save failed: {err}"
-                )));
+                ));
             }
         }
     });
 }
 
-async fn save_buffer_impl(
-    path: PathBuf,
-    text: Rope,
-    saved_stamp: Option<FileStamp>,
-    encoding: &'static encoding::Encoding,
-    has_bom: bool,
-    force: bool,
-) -> Result<Option<FileStamp>, SaveBufferError> {
-    let mut path = path;
-
-    if let Ok(canon) = tokio::fs::canonicalize(&path).await {
-        path = canon;
-    }
-
-    let write_path = tokio::fs::read_link(&path)
-        .await
-        .ok()
-        .and_then(|p| {
-            if p.is_relative() { path.parent().map(|parent| parent.join(p)) } else { Some(p) }
-        })
-        .unwrap_or_else(|| path.clone());
-
-    if let Some(parent) = write_path.parent()
-        && tokio::fs::metadata(parent).await.is_err()
-    {
-        if force {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .context(CreateParentDirSnafu { path: parent.to_path_buf() })?;
-        } else {
-            return ParentDirMissingSnafu { path: parent.to_path_buf() }.fail();
+fn destination(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(target) => Ok(target),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // A dangling symlink to a new file should stay a symlink.
+            match fs::read_link(path) {
+                Ok(target) => Ok(path.parent().unwrap_or(Path::new(".")).join(target)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+                Err(err) => Err(err),
+            }
         }
+        Err(err) => Err(err),
     }
+}
 
-    if !force
-        && let Ok(metadata) = tokio::fs::metadata(&write_path).await
-        && saved_stamp.is_some_and(|saved| FileStamp::of(&metadata) != Some(saved))
-    {
-        return ModifiedExternallySnafu { path: write_path.clone() }.fail();
-    }
-
-    if keydo_stdx::faccess::readonly(&write_path)
-        .await
-        .context(ReadOnlyCheckSnafu { path: write_path.clone() })?
-    {
-        return ReadOnlySnafu { path: write_path.clone() }.fail();
-    }
-
-    let is_hardlink = keydo_stdx::faccess::hardlink_count(&write_path).await.unwrap_or(2) > 1;
-    let backup: Option<PathBuf> = if tokio::fs::metadata(&write_path).await.is_ok() {
-        let path_ = write_path.clone();
-        let path_for_task = path_.clone();
-
-        // tempfile + std::fs copy/rename are blocking; keep them off the async runtime.
-        let backup = tokio::task::spawn_blocking(move || -> Result<PathBuf, SaveBufferError> {
-            let mut builder = tempfile::Builder::new();
-            let file_name = path_
-                .file_name()
-                .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name")
-                })
-                .context(BackupTempfileSnafu { path: path_.clone() })?;
-            builder.prefix(file_name);
-            builder.suffix(".bck");
-
-            let parent = path_
-                .parent()
-                .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent")
-                })
-                .context(BackupTempfileSnafu { path: path_.clone() })?;
-
-            let backup_path = if is_hardlink {
-                builder
-                    .make_in(parent, |backup| std::fs::copy(&path_, backup).map(|_| ()))
-                    .context(BackupCreateSnafu { path: path_.clone() })?
-                    .into_temp_path()
-            } else {
-                builder
-                    .make_in(parent, |backup| std::fs::rename(&path_, backup))
-                    .context(BackupCreateSnafu { path: path_.clone() })?
-                    .into_temp_path()
-            };
-
-            backup_path.keep().context(BackupPersistSnafu { path: path_.clone() })
-        })
-        .await
-        .context(BackupTaskSnafu { path: path_for_task })??;
-
-        Some(backup)
-    } else {
-        None
+fn inspect(path: &Path, basis: &Basis) -> Result<Option<Metadata>, SaveBufferError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if basis.existed && basis.saved.is_some() {
+                return ModifiedExternallySnafu { path }.fail();
+            }
+            return Ok(None);
+        }
+        Err(err) => return Err(err).context(WriteFileSnafu { path }),
     };
-
-    let write_result: Result<_, SaveBufferError> = async {
-        let mut dst = tokio::fs::File::create(&write_path)
-            .await
-            .context(CreateFileSnafu { path: write_path.clone() })?;
-        to_writer(&mut dst, encoding, has_bom, &text)
-            .await
-            .context(WriteFileSnafu { path: write_path.clone() })?;
-        dst.sync_all().await.context(SyncFileSnafu { path: write_path.clone() })?;
-        Ok(())
+    if !metadata.is_file() {
+        return IrregularFileSnafu { path }.fail();
     }
-    .await;
-
-    if let Some(backup) = backup {
-        if is_hardlink {
-            if write_result.is_err() {
-                tokio::fs::copy(&backup, &write_path)
-                    .await
-                    .context(RestoreBackupSnafu { path: write_path.clone() })?;
-            }
-
-            let _ = tokio::fs::remove_file(backup).await;
-        } else if write_result.is_err() {
-            tokio::fs::rename(&backup, &write_path)
-                .await
-                .context(RestoreBackupSnafu { path: write_path.clone() })?;
-        } else {
-            let write_path = write_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(err) = keydo_stdx::faccess::copy_metadata(&backup, &write_path) {
-                    tracing::error!(
-                        "Failed to copy metadata from {backup:?} to {write_path:?}: {err:#}"
-                    );
-                }
-                let _ = std::fs::remove_file(backup);
-            })
-            .await;
-        }
+    if !basis.existed || basis.saved.is_some_and(|saved| FileStamp::of(&metadata) != Some(saved)) {
+        return ModifiedExternallySnafu { path }.fail();
     }
-
-    write_result?;
-
-    Ok(tokio::fs::metadata(&write_path).await.ok().as_ref().and_then(FileStamp::of))
+    if metadata.permissions().readonly() {
+        return ReadOnlySnafu { path }.fail();
+    }
+    Ok(Some(metadata))
 }
 
-fn apply_bom(encoding: &'static encoding::Encoding, out: &mut [u8]) -> usize {
-    if encoding == encoding::UTF_8 {
-        out[..3].copy_from_slice(&[0xEF, 0xBB, 0xBF]);
-        3
-    } else if encoding == encoding::UTF_16LE {
-        out[..2].copy_from_slice(&[0xFF, 0xFE]);
-        2
-    } else if encoding == encoding::UTF_16BE {
-        out[..2].copy_from_slice(&[0xFE, 0xFF]);
-        2
-    } else {
-        0
-    }
-}
-
-/// Encodes the text inside `rope` into the given `encoding` and writes the
-/// encoded output into `writer.` As a `Rope` can only contain valid UTF-8,
-/// replacement characters may appear in the encoded text.
-async fn to_writer<W: tokio::io::AsyncWriteExt + Unpin + ?Sized>(
-    writer: &mut W,
+fn write_snapshot(
+    basis: &Basis,
+    text: &Rope,
     encoding: &'static encoding::Encoding,
     has_bom: bool,
-    rope: &Rope,
-) -> Result<(), std::io::Error> {
-    let iter = rope.chunks().filter(|chunk| !chunk.is_empty()).chain(std::iter::once(""));
-    let mut buf = [0u8; BUF_SIZE];
-    let mut total_written = if has_bom { apply_bom(encoding, &mut buf) } else { 0 };
-    let mut encoder = encoding.new_encoder();
-
-    for chunk in iter {
-        let is_empty = chunk.is_empty();
-        let mut total_read = 0usize;
-
-        loop {
-            let (result, read, written, ..) =
-                encoder.encode_from_utf8(&chunk[total_read..], &mut buf[total_written..], is_empty);
-            total_read += read;
-            total_written += written;
-            match result {
-                encoding::CoderResult::InputEmpty => break,
-                encoding::CoderResult::OutputFull => {
-                    writer.write_all(&buf[..total_written]).await?;
-                    total_written = 0;
-                }
-            }
-        }
-
-        if is_empty {
-            writer.write_all(&buf[..total_written]).await?;
-            writer.flush().await?;
-            break;
-        }
+) -> Result<Option<FileStamp>, SaveBufferError> {
+    let target = destination(&basis.path).context(WriteFileSnafu { path: &basis.path })?;
+    let path = target.as_path();
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let original = inspect(path, basis)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".keydo-");
+    if original.is_none() {
+        // Apply the process umask as File::create would for a new document.
+        builder.permissions(fs::Permissions::from_mode(0o666));
     }
+    let mut staged = builder.tempfile_in(parent).context(WriteFileSnafu { path })?;
+    encode::write_text(&mut staged, encoding, has_bom, text).context(WriteFileSnafu { path })?;
+    if let Some(meta) = &original {
+        staged.as_file().set_permissions(meta.permissions()).context(WriteFileSnafu { path })?;
+    }
+    staged.as_file().sync_all().context(WriteFileSnafu { path })?;
 
-    Ok(())
+    let written = if let Some(meta) = original {
+        let current = inspect(path, basis)?;
+        if !current.is_some_and(|now| same_file(&meta, &now)) {
+            return ModifiedExternallySnafu { path }.fail();
+        }
+        if meta.nlink() > 1 {
+            overwrite_link(path, &meta, staged)?
+        } else {
+            staged.persist(path).map_err(|err| err.error).context(WriteFileSnafu { path })?
+        }
+    } else {
+        match staged.persist_noclobber(path) {
+            Ok(file) => file,
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                return ModifiedExternallySnafu { path }.fail();
+            }
+            Err(err) => return Err(err.error).context(WriteFileSnafu { path }),
+        }
+    };
+    Ok(written.metadata().ok().as_ref().and_then(FileStamp::of))
+}
+
+fn same_file(before: &Metadata, after: &Metadata) -> bool {
+    before.dev() == after.dev()
+        && before.ino() == after.ino()
+        && before.nlink() == after.nlink()
+        && before.mode() == after.mode()
+        && FileStamp::of(before) == FileStamp::of(after)
+}
+
+// Replacing a hard link would leave every other name pointing at the old contents.
+fn overwrite_link(
+    path: &Path,
+    original: &Metadata,
+    mut staged: NamedTempFile,
+) -> Result<File, SaveBufferError> {
+    let mut file =
+        File::options().read(true).write(true).open(path).context(WriteFileSnafu { path })?;
+    let mut backup = tempfile::Builder::new()
+        .prefix(".keydo-")
+        .suffix(".bck")
+        .tempfile_in(path.parent().unwrap_or(Path::new(".")))
+        .context(WriteFileSnafu { path })?;
+    copy_contents(&mut file, backup.as_file_mut()).context(WriteFileSnafu { path })?;
+    if !same_file(original, &file.metadata().context(WriteFileSnafu { path })?) {
+        return ModifiedExternallySnafu { path }.fail();
+    }
+    if let Err(err) = copy_contents(staged.as_file_mut(), &mut file) {
+        if let Err(source) = copy_contents(backup.as_file_mut(), &mut file) {
+            backup.disable_cleanup(true);
+            return Err(source).context(RestoreBackupSnafu { path, backup: backup.path() });
+        }
+        return Err(err).context(WriteFileSnafu { path });
+    }
+    Ok(file)
+}
+
+fn copy_contents(from: &mut File, to: &mut File) -> io::Result<()> {
+    from.rewind()?;
+    to.rewind()?;
+    let bytes = io::copy(from, to)?;
+    to.set_len(bytes)?;
+    to.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::os::unix::fs::symlink;
     use std::sync::Arc;
 
     use super::*;
@@ -402,6 +263,90 @@ mod tests {
         let buffer =
             Buffer::builder().from_file(path.clone()).build().expect("load buffer from file");
         (buffer, path, dir)
+    }
+
+    #[test]
+    fn saving_a_utf16_file_keeps_the_bom_and_character_encoding() {
+        for bytes in [b"\xff\xfe\x41\x00\x4c\x75\x0a\x00", b"\xfe\xff\x00\x41\x75\x4c\x00\x0a"] {
+            let (buffer, path, _dir) = load(bytes);
+            assert_eq!(buffer.rope, "A界\n");
+            write_snapshot(
+                &Basis::of(&buffer).unwrap(),
+                &buffer.rope,
+                buffer.encoding,
+                buffer.has_bom,
+            )
+            .unwrap();
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn failed_encoding_preserves_the_original_and_removes_the_temporary_file() {
+        let (buffer, path, dir) = load(b"original");
+        let error = write_snapshot(
+            &Basis::of(&buffer).unwrap(),
+            &Rope::from_str("unrepresentable 界"),
+            encoding::WINDOWS_1252,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, SaveBufferError::WriteFile { source, .. } if source.kind() == io::ErrorKind::InvalidData)
+        );
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_new_document_does_not_replace_a_file_created_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.txt");
+        let buffer = Buffer::builder().from_file(path.clone()).build().unwrap();
+        let basis = Basis::of(&buffer).unwrap();
+        fs::write(&path, b"another process").unwrap();
+        let result = write_snapshot(&basis, &buffer.rope, buffer.encoding, buffer.has_bom);
+        assert!(matches!(result, Err(SaveBufferError::ModifiedExternally { .. })));
+        assert_eq!(fs::read(path).unwrap(), b"another process");
+    }
+
+    #[test]
+    fn atomic_replacement_preserves_permissions_and_symlinks() {
+        let (_buffer, path, dir) = load(b"original");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.path().join("link");
+        symlink(path.file_name().unwrap(), &link).unwrap();
+        let buffer = Buffer::builder().from_file(link.clone()).build().unwrap();
+        let original = File::open(&path).unwrap();
+        write_snapshot(
+            &Basis::of(&buffer).unwrap(),
+            &Rope::from_str("saved"),
+            buffer.encoding,
+            false,
+        )
+        .unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        assert_ne!(original.metadata().unwrap().ino(), meta.ino());
+        assert_eq!(meta.mode() & 0o777, 0o700);
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(link).unwrap(), b"saved");
+    }
+
+    #[test]
+    fn saving_through_hard_links_preserves_both_names_and_truncates_old_bytes() {
+        let (buffer, path, dir) = load(b"long original");
+        let link = dir.path().join("link");
+        fs::hard_link(&path, &link).unwrap();
+        write_snapshot(
+            &Basis::of(&buffer).unwrap(),
+            &Rope::from_str("short"),
+            buffer.encoding,
+            false,
+        )
+        .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().ino(), fs::metadata(&link).unwrap().ino());
+        assert_eq!(fs::read(link).unwrap(), b"short");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -511,22 +456,18 @@ mod tests {
 
     #[test]
     fn a_save_over_a_rewrite_in_the_same_clock_tick_is_refused() {
-        let rt =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let (buffer, path, _dir) = load(b"a\n");
         let loaded = std::fs::metadata(&path).and_then(|meta| meta.modified()).expect("mtime");
         std::fs::write(&path, b"longer\n").expect("rewrite");
         let file = std::fs::File::options().write(true).open(&path).expect("open");
         file.set_modified(loaded).expect("same tick");
 
-        let saved = rt.block_on(save_buffer_impl(
-            path.clone(),
-            Rope::from_str("b\n"),
-            buffer.saved_stamp,
+        let saved = write_snapshot(
+            &Basis::of(&buffer).unwrap(),
+            &Rope::from_str("b\n"),
             buffer.encoding,
             buffer.has_bom,
-            false,
-        ));
+        );
 
         assert!(matches!(saved, Err(SaveBufferError::ModifiedExternally { .. })), "{saved:?}");
         assert_eq!(std::fs::read(&path).expect("read"), b"longer\n", "the rewrite survives");
@@ -570,18 +511,9 @@ mod tests {
 
     #[test]
     fn save_round_trips_every_line_break_byte_for_byte() {
-        let rt =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let (buffer, path, _dir) = load(EXOTIC);
-        let encoding = buffer.encoding;
-        let has_bom = buffer.has_bom;
-        let rope = buffer.rope.clone();
-
-        rt.block_on(async {
-            save_buffer_impl(path.clone(), rope, None, encoding, has_bom, false)
-                .await
-                .expect("save");
-        });
+        write_snapshot(&Basis::of(&buffer).unwrap(), &buffer.rope, buffer.encoding, buffer.has_bom)
+            .unwrap();
 
         let after = std::fs::read(&path).expect("read back");
         assert_eq!(
@@ -591,17 +523,5 @@ mod tests {
             String::from_utf8_lossy(EXOTIC),
             String::from_utf8_lossy(&after)
         );
-    }
-
-    /// What the rest of the editor believes about this text, recorded so the ropey feature
-    /// change shows up here as a diff rather than as a surprise somewhere else.
-    #[test]
-    fn records_what_the_rope_thinks_the_lines_are() {
-        let (buffer, _path, _dir) = load(EXOTIC);
-        let lines: Vec<String> = buffer.rope.lines().map(|l| l.to_string()).collect();
-        eprintln!("len_lines = {}", buffer.rope.len_lines());
-        eprintln!("lines = {lines:?}");
-        eprintln!("detected line_ending = {:?}", buffer.line_ending);
-        // Recorded for the report; both feature states are printed, neither is asserted here.
     }
 }
