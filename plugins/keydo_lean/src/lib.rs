@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdited;
+use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::CtxScope;
@@ -31,6 +32,7 @@ use keydo_lsp::extension::Stopped;
 
 use crate::goal::At;
 use crate::goal::GoalPanel;
+use crate::progress::Processing;
 use crate::progress::ProgressGutter;
 
 pub struct LeanPlugin {
@@ -124,6 +126,12 @@ impl Plugin for LeanPlugin {
             lean.ask_again(edit.buffer_id, Some(&edit.changes), ctx);
             Ok(())
         });
+        registrar.on::<BufferRetargeted>().call(|lean, moved, ctx| {
+            if let Some(buffer) = ctx.buffers().get(moved.buffer_id) {
+                buffer.write().marks_mut().drop_namespace::<Processing>();
+            }
+            lean.refresh_goals(Some(moved.buffer_id), ctx)
+        });
         registrar.on::<ServerStopped>().call(Self::on_server_stopped);
         registrar.on::<ServerStarted>().call(Self::on_server_started);
         registrar.on::<ServerAnswered>().call(Self::on_server_answered);
@@ -149,6 +157,7 @@ mod tests {
     use keydo_core::test::runtime::Plugged;
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::tui::widget::document::save::SaveTarget;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChange;
     use keydo_lsp::extension::Answered;
@@ -163,7 +172,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::progress::Processing;
     use crate::restart::Restart;
 
     /// The plugin over one window showing a Lean file holding `text`.
@@ -171,7 +179,7 @@ mod tests {
         plugged: Plugged<LeanPlugin>,
         stage: Stage,
         recorder: Arc<Recorder>,
-        _dir: TempDir,
+        dir: TempDir,
     }
 
     fn fixture(text: &str) -> Fixture {
@@ -188,7 +196,7 @@ mod tests {
             .expect("a buffer");
         let recorder = Arc::new(Recorder::default());
         let stage = Stage::new(env, buffer, recorder.clone());
-        Fixture { plugged, stage, recorder, _dir: dir }
+        Fixture { plugged, stage, recorder, dir }
     }
 
     impl Fixture {
@@ -248,6 +256,31 @@ mod tests {
             for edit in self.recorder.take_events::<BufferEdited>() {
                 self.stage.deliver::<BufferEdited, _>(&mut self.plugged, edit);
             }
+        }
+
+        fn save_as(&mut self, name: &str) {
+            let id = self.buffer_id();
+            let path = self.dir.path().join(name);
+            self.stage.handle_windowless(|ctx| {
+                SaveTarget::prepare(ctx.buffers(), id, path).unwrap().save(ctx).unwrap();
+            });
+            for moved in self.recorder.take_events::<BufferRetargeted>() {
+                self.stage.deliver::<BufferRetargeted, _>(&mut self.plugged, moved);
+            }
+        }
+
+        fn report_progress(&mut self) {
+            let uri = self.read(|buffer| {
+                let path = buffer.source().path().expect("a file");
+                format!("file://{}", path.display())
+            });
+            let params = json!({
+                "textDocument": { "uri": uri },
+                "processing": [{ "range": { "start": { "line": 0, "character": 0 },
+                                            "end": { "line": 1, "character": 0 } }, "kind": 1 }],
+            });
+            let notified = Notified::new("lean", "$/lean/fileProgress", params);
+            self.stage.deliver::<ServerNotified, _>(&mut self.plugged, notified);
         }
 
         fn drawn(&mut self) -> String {
@@ -337,15 +370,7 @@ mod tests {
     #[test]
     fn progress_bars_go_when_the_server_stops() {
         let mut fixture = fixture("theorem t : True := by\n  trivial\n");
-        let path = fixture.read(|buffer| buffer.source().path().map(|path| path.to_path_buf()));
-        let uri = format!("file://{}", path.expect("a file").display());
-        let params = json!({
-            "textDocument": { "uri": uri },
-            "processing": [{ "range": { "start": { "line": 0, "character": 0 },
-                                        "end": { "line": 1, "character": 0 } }, "kind": 1 }],
-        });
-        let notified = Notified::new("lean", "$/lean/fileProgress", params);
-        fixture.stage.deliver::<ServerNotified, _>(&mut fixture.plugged, notified);
+        fixture.report_progress();
         let checking = |fixture: &Fixture| {
             fixture.read(|buffer| buffer.marks().get::<Processing>().map_or(0, |marks| marks.len()))
         };
@@ -358,6 +383,33 @@ mod tests {
         let here = Stopped::new("lean", vec![fixture.buffer_id()]);
         fixture.stage.deliver::<ServerStopped, _>(&mut fixture.plugged, here);
         assert_eq!(checking(&fixture), 0);
+    }
+
+    #[test]
+    fn save_as_updates_progress_and_goals_without_a_cursor_move() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.move_to(0);
+        let _first = fixture.asked();
+        fixture.answer("keydo_lean.goals", 0, json!({ "rendered": "⊢ True" }));
+        fixture.report_progress();
+        assert!(fixture.drawn().contains("⊢ True"));
+        assert!(fixture.read(|buffer| buffer.marks().get::<Processing>().is_some()));
+
+        fixture.save_as("B.txt");
+        assert!(fixture.read(|buffer| buffer.marks().get::<Processing>().is_none()));
+        assert!(fixture.plugged.plugin().panels.is_empty());
+        assert!(fixture.plugged.plugin().asked.is_empty());
+        assert!(!fixture.drawn().contains("⊢ True"));
+        assert!(fixture.asked().is_empty());
+
+        fixture.save_as("C.lean");
+        assert!(fixture.drawn().contains("Nothing to prove here."));
+        assert_eq!(fixture.asked().len(), 2);
+
+        fixture.answer("keydo_lean.goals", 0, json!({ "rendered": "⊢ True" }));
+        fixture.save_as("D.lean");
+        assert!(!fixture.drawn().contains("⊢ True"));
+        assert_eq!(fixture.asked().len(), 2);
     }
 
     #[test]
@@ -484,6 +536,7 @@ mod tests {
         *plugin = std::mem::take(plugin).auto_open(false);
 
         fixture.move_to(25);
+        fixture.save_as("B.lean");
         assert!(fixture.asked().is_empty() && !fixture.drawn().contains("Nothing to prove"));
 
         let plugin = fixture.plugged.plugin();

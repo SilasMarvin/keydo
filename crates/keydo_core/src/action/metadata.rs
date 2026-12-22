@@ -30,7 +30,7 @@ impl ActionMetadata {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum ActionParamsError {
-    #[snafu(display("Failed to parse action params: {source}"))]
+    #[snafu(display("{source}"))]
     #[non_exhaustive]
     Parse {
         #[snafu(implicit)]

@@ -9,6 +9,8 @@ use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
+use keydo_core::buffer::core::Buffer;
+use keydo_core::buffer::store::BufferHandle;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::buffers::open_buffer_from_url_at;
@@ -104,6 +106,29 @@ fn parse_open_url(params: &OpenFileArgs) -> anyhow::Result<Url> {
     Url::from_file_path(absolute).map_err(|_| anyhow::anyhow!("Invalid file path for URL"))
 }
 
+pub struct NewScratchBuffer;
+
+impl Action for NewScratchBuffer {
+    const ID: &'static str = "keydo_core_actions.new_scratch_buffer";
+    const TITLE: &'static str = "New Scratch Buffer";
+    const DESCRIPTION: &'static str = "Open an empty buffer in memory in the current window.";
+    const CATEGORY: &'static str = "Core";
+    type Params = ();
+    type Target = PluginTarget<CoreActionsPlugin>;
+}
+
+register_action!(NewScratchBuffer, new_scratch_buffer);
+
+fn new_scratch_buffer(
+    _: &mut CoreActionsPlugin,
+    _: &(),
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    let handle = ctx.insert_buffer(Buffer::builder().scratch("scratch").build()?);
+    activate_buffer(ctx, handle);
+    Ok(())
+}
+
 pub struct ShowBuffer;
 
 #[derive(Debug, Clone, Parser, Serialize, Deserialize)]
@@ -133,25 +158,31 @@ fn show_buffer(
         .buffers()
         .lease(buffer_id)
         .with_context(|| format!("Buffer {buffer_id} is not open"))?;
+    activate_buffer(ctx, handle);
+    Ok(())
+}
+
+fn activate_buffer(ctx: &mut CtxMut<'_, InWindow>, handle: BufferHandle) {
     let here = Location::main(ctx.read_only());
+    let buffer_id = handle.id();
     ctx.set_active_buffer(handle);
     if let Some(here) = here
         && here.buffer != buffer_id
     {
         keydo_jump_list::push(ctx, here);
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::BufferSource;
+    use keydo_core::buffer::events::BufferOpened;
     use keydo_core::config::EditorConfig;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_jump_list::list::JumpList;
     use ropey::Rope;
@@ -182,6 +213,26 @@ mod tests {
             memory("shown"),
             Arc::new(NoopDispatchSink),
         )
+    }
+
+    #[test]
+    fn a_new_scratch_buffer_is_empty_and_keeps_the_previous_buffer_open() {
+        let events = Arc::new(Recorder::default());
+        let mut stage =
+            Stage::new(runtime::env(EditorConfig::default()), memory("shown"), events.clone());
+        let previous = stage.buffer().id();
+        stage.handle(|ctx| new_scratch_buffer(&mut CoreActionsPlugin, &(), ctx)).unwrap();
+
+        let id = stage.window().active_buffer_id().unwrap();
+        assert_ne!(id, previous);
+        assert_eq!(events.take_events::<BufferOpened>(), [id]);
+        let scratch = stage.env().buffers().get(id).unwrap();
+        assert!(matches!(scratch.read().source(), BufferSource::Memory { .. }));
+        assert_eq!(scratch.read().rope().len_chars(), 0);
+        assert!(!scratch.read().is_modified());
+        assert!(stage.env().buffers().contains(previous));
+        let extensions = stage.window().read_extensions().unwrap();
+        assert_eq!(extensions.get::<JumpList>().unwrap().len(), 1);
     }
 
     #[test]

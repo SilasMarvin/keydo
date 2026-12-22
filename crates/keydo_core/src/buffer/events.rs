@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::BufferId;
+use super::core::Buffer;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::event::Event;
@@ -28,19 +29,19 @@ impl Event for BufferClosed {
 #[non_exhaustive]
 pub struct Retarget {
     pub buffer_id: BufferId,
-    /// As the buffer held it.
-    pub from: PathBuf,
+    /// The previous path, or `None` when a memory buffer first became a file.
+    pub from: Option<PathBuf>,
     /// As the move named it.
     pub to: PathBuf,
 }
 
 impl Retarget {
-    pub fn new(buffer_id: BufferId, from: PathBuf, to: PathBuf) -> Self {
-        Self { buffer_id, from, to }
+    pub fn new(buffer_id: BufferId, from: impl Into<Option<PathBuf>>, to: PathBuf) -> Self {
+        Self { buffer_id, from: from.into(), to }
     }
 }
 
-/// A buffer now holds a different path: its file, or a directory above it, was renamed.
+/// A buffer acquired a path or changed paths, including through a filesystem rename.
 pub struct BufferRetargeted;
 
 impl Event for BufferRetargeted {
@@ -64,10 +65,35 @@ impl Event for BufferUnfocused {
     type Scope = InWindow;
 }
 
+/// The file written by a save, even if the buffer has since changed paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SavedFile {
+    pub buffer_id: BufferId,
+    pub path: PathBuf,
+    source_generation: u64,
+}
+
+impl SavedFile {
+    pub fn of(buffer: &Buffer) -> Option<Self> {
+        Some(Self {
+            buffer_id: buffer.id(),
+            path: buffer.source().path()?.to_owned(),
+            source_generation: buffer.source_generation(),
+        })
+    }
+
+    /// Whether the buffer still refers to the same file. Its text may have changed.
+    pub fn is_current(&self, buffer: &Buffer) -> bool {
+        self.buffer_id == buffer.id() && self.source_generation == buffer.source_generation()
+    }
+}
+
+/// A successful write. A worker's notification may arrive after a subsequent Save As.
 pub struct BufferSaved;
 
 impl Event for BufferSaved {
-    type Payload = BufferId;
+    type Payload = SavedFile;
     type Scope = Global;
 }
 

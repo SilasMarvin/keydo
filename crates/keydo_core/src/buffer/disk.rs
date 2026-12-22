@@ -19,7 +19,9 @@ use super::core::EncodingInfo;
 use super::core::from_reader;
 use crate::buffer::shared::SharedBuffer;
 use crate::diff;
+use crate::dispatch::DispatchBus;
 use crate::editorconfig::EditorConfigProperties;
+use crate::history::RevisionId;
 use crate::transaction::ChangeSet;
 
 #[derive(Debug, Snafu)]
@@ -43,6 +45,38 @@ pub enum FileReadError {
     },
 }
 
+/// The file a write would reach, including a dangling symlink's target and a new file's parent.
+pub(crate) fn destination(path: &Path) -> io::Result<PathBuf> {
+    let missing = match path.canonicalize() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => err,
+        other => return other,
+    };
+    let mut target = path.to_owned();
+    // A link can change after canonicalize checked for cycles.
+    let mut remaining = 40;
+    loop {
+        match target.read_link() {
+            Ok(link) => {
+                if remaining == 0 {
+                    return Err(io::Error::from_raw_os_error(libc::ELOOP));
+                }
+                remaining -= 1;
+                target.pop();
+                target.push(link);
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+            Err(err) => return Err(err),
+        }
+    }
+    let Some(name) = target.file_name() else { return Err(missing) };
+    // A trailing slash or "/." requires an existing directory.
+    if !target.as_os_str().as_encoded_bytes().ends_with(name.as_encoded_bytes()) {
+        return Err(missing);
+    }
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()?.join(name))
+}
+
 /// When a file was last written and how long it was, to tell whether it has changed since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
@@ -53,6 +87,38 @@ pub struct FileStamp {
 impl FileStamp {
     pub fn of(metadata: &fs::Metadata) -> Option<Self> {
         Some(Self { modified: metadata.modified().ok()?, len: metadata.len() })
+    }
+}
+
+/// The most recent save request that has yet to start writing.
+pub(crate) struct QueuedSave {
+    pub(crate) snapshot: Snapshot,
+    pub(crate) dispatch: DispatchBus,
+}
+
+pub(crate) struct Snapshot {
+    pub(crate) text: Rope,
+    pub(crate) encoding: &'static encoding::Encoding,
+    pub(crate) has_bom: bool,
+    pub(crate) source_generation: u64,
+    revision: RevisionId,
+}
+
+impl Snapshot {
+    pub(crate) fn take(buffer: &mut Buffer) -> Self {
+        Self {
+            text: buffer.rope.clone(),
+            encoding: buffer.encoding,
+            has_bom: buffer.has_bom,
+            source_generation: buffer.source_generation(),
+            revision: buffer.history.seal_current(),
+        }
+    }
+
+    pub(crate) fn mark_saved(self, buffer: &mut Buffer, stamp: Option<FileStamp>) {
+        buffer.exists = true;
+        buffer.saved_stamp = stamp;
+        buffer.history.mark_saved(self.revision);
     }
 }
 

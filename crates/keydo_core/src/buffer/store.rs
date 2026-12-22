@@ -15,6 +15,7 @@ use super::core::Buffer;
 use super::core::BufferLifetime;
 use super::core::BufferSource;
 use super::core::FileLoad;
+use super::disk::destination;
 use super::events::Retarget;
 use crate::buffer::shared::SharedBuffer;
 use crate::editorconfig::EditorConfigProperties;
@@ -118,27 +119,25 @@ impl BufferStore {
                 let mut guard = buffer.write();
                 let BufferSource::File { path, load } = &guard.source else { return None };
                 let from = path.clone();
-                guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
-                guard.indent.take_editorconfig(&editorconfig);
-                // As on load, a named line ending outranks the one the text uses.
-                if let Some(line_ending) = editorconfig.line_ending {
-                    guard.line_ending = line_ending;
-                }
+                let load = load.clone();
+                guard.set_file_source(to.clone(), load, &editorconfig);
                 drop(guard);
-                Some((Retarget { buffer_id: *id, from, to: to.clone() }, buffer.clone()))
+                Some((Retarget::new(*id, from, to.clone()), buffer.clone()))
             })
             .collect();
-        let mut retargeted = self.retargeted.write();
         for (retarget, _) in &moved {
-            match retargeted.iter_mut().find(|queued| queued.buffer_id == retarget.buffer_id) {
-                Some(queued) => queued.to.clone_from(&retarget.to),
-                None => retargeted.push(retarget.clone()),
-            }
-        }
-        if !moved.is_empty() {
-            self.advance();
+            self.record_retarget(retarget.clone());
         }
         moved
+    }
+
+    pub(crate) fn record_retarget(&self, retarget: Retarget) {
+        let mut retargeted = self.retargeted.write();
+        match retargeted.iter_mut().find(|queued| queued.buffer_id == retarget.buffer_id) {
+            Some(queued) => queued.to = retarget.to,
+            None => retargeted.push(retarget),
+        }
+        self.advance();
     }
 
     /// Every buffer whose file is `path` or inside it, with its path inside; asked while it exists.
@@ -213,7 +212,9 @@ impl BufferStore {
     pub fn take_retargeted(&self) -> Vec<Retarget> {
         let mut retargeted = std::mem::take(&mut *self.retargeted.write());
         let buffers = self.buffers.read();
-        retargeted.retain(|moved| moved.from != moved.to && buffers.contains_key(&moved.buffer_id));
+        retargeted.retain(|moved| {
+            moved.from.as_ref() != Some(&moved.to) && buffers.contains_key(&moved.buffer_id)
+        });
         retargeted
     }
 }
@@ -221,10 +222,7 @@ impl BufferStore {
 /// `path` with its symlinks resolved. A file not on disk yet resolves through its directory, or
 /// stands as it is when that is missing too.
 pub fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .ok()
-        .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
-        .unwrap_or_else(|| path.to_path_buf())
+    destination(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl Default for BufferStore {
@@ -460,6 +458,9 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).expect("link");
 
         assert_eq!(canonical(&link.join("new.rs")), canonical(&real).join("new.rs"));
+        let dangling = dir.path().join("alias.rs");
+        std::os::unix::fs::symlink("link/new.rs", &dangling).unwrap();
+        assert_eq!(canonical(&dangling), canonical(&real.join("new.rs")));
         assert_eq!(canonical(Path::new("/no/such/dir/x.rs")), Path::new("/no/such/dir/x.rs"));
     }
 
@@ -489,6 +490,20 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_the_same_path_invalidates_old_results_but_does_not_edit_text() {
+        let store = store();
+        let kept = store.insert(file("/work/foo.rs"));
+        let buffer = store.get_from_handle(&kept);
+        let epoch = buffer.read().history().mutation_epoch();
+        assert_eq!(buffer.read().source_generation(), 0);
+        store.retarget(&[(kept.id(), PathBuf::from("/work/bar.rs"))]);
+        store.retarget(&[(kept.id(), PathBuf::from("/work/foo.rs"))]);
+        assert_eq!(buffer.read().source_generation(), 2);
+        assert_eq!(buffer.read().history().mutation_epoch(), epoch);
+        assert!(store.take_retargeted().is_empty());
+    }
+
+    #[test]
     fn a_moved_buffer_is_announced_once() {
         let store = store();
         let handle = store.insert(file("/work/foo.rs"));
@@ -498,7 +513,7 @@ mod tests {
 
         let moved = Retarget {
             buffer_id: handle.id(),
-            from: PathBuf::from("/work/foo.rs"),
+            from: Some(PathBuf::from("/work/foo.rs")),
             to: PathBuf::from("/work/baz.rs"),
         };
         assert_eq!(store.take_retargeted(), [moved]);

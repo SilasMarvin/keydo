@@ -28,7 +28,8 @@ pub enum Switch {
 }
 
 impl Switch {
-    fn apply(self, flag: &mut bool) -> bool {
+    /// Sets or flips `flag`, returning whether that changed it.
+    pub fn apply(self, flag: &mut bool) -> bool {
         let next = match self {
             Self::On => true,
             Self::Off => false,

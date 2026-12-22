@@ -192,17 +192,8 @@ impl<T: Parser + Send + Sync + 'static> From<T> for ClapParams<T> {
 
 impl<T: Parser + Send + Sync + 'static> ActionParams for ClapParams<T> {
     fn parse(argv: &[String]) -> anyhow::Result<Self> {
-        let with_bin = std::iter::once("action".to_string()).chain(argv.iter().cloned());
-        match T::try_parse_from(with_bin) {
-            Ok(parsed) => Ok(ClapParams(parsed)),
-            Err(first_err) => {
-                // Allow params structs using `#[command(no_binary_name = true)]`.
-                match T::try_parse_from(argv.iter().cloned()) {
-                    Ok(parsed) => Ok(ClapParams(parsed)),
-                    Err(_) => Err(anyhow::anyhow!(first_err.to_string())),
-                }
-            }
-        }
+        let mut matches = T::command().no_binary_name(true).try_get_matches_from(argv)?;
+        Ok(Self(T::from_arg_matches_mut(&mut matches)?))
     }
 
     fn help() -> ActionParamsHelp {

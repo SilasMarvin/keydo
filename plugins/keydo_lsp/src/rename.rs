@@ -2,16 +2,12 @@
 
 use gen_lsp_types::Position;
 use gen_lsp_types::RenameParams;
-use gen_lsp_types::TextDocumentIdentifier;
-use gen_lsp_types::TextDocumentPositionParams;
-use gen_lsp_types::Uri;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::chars;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -28,7 +24,6 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
-use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -69,8 +64,7 @@ register_mode!(RenameMode);
 /// The prompt, holding what asking the server will need once a name is typed.
 pub(crate) struct RenamePrompt {
     input: InputLine,
-    buffer_id: BufferId,
-    uri: String,
+    origin: Origin,
     /// Where the cursor was when the rename was asked for, in the server's coordinates.
     position: Position,
     /// The name the symbol has now.
@@ -78,11 +72,11 @@ pub(crate) struct RenamePrompt {
 }
 
 impl RenamePrompt {
-    fn new(buffer_id: BufferId, uri: String, position: Position, current: String) -> Self {
+    fn new(origin: Origin, position: Position, current: String) -> Self {
         let mut input =
             InputLine::new().with_mapper(TextInputMapper::new(TextInputConfig::single_line()));
         input.set_text(&current);
-        Self { input, buffer_id, uri, position, current }
+        Self { input, origin, position, current }
     }
 
     fn commit(
@@ -96,8 +90,7 @@ impl RenamePrompt {
             return Ok(WidgetActionOutcome::done());
         }
         ctx.dispatch_action_here::<RequestRename>(RenameArgs {
-            buffer_id: self.buffer_id,
-            uri: self.uri.clone(),
+            origin: self.origin,
             line: self.position.line,
             character: self.position.character,
             new_name,
@@ -122,9 +115,8 @@ impl Renderable for RenamePrompt {
         let theme = ctx.runtime().theme();
         PopupFrame::block(theme).title(" Rename to ").render(area, buf);
         let style = theme.get("ui.text");
-        let text = self.input.text();
         let inner = PopupFrame::inner(area);
-        self.input.render_with(inner, buf, |_| Line::from(Span::styled(text, style)));
+        self.input.render_with(inner, buf, |line| Line::styled(line.text, style));
     }
 }
 
@@ -159,10 +151,8 @@ fn centered(full: Rect) -> Rect {
 /// The rename the prompt was closed on.
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct RenameArgs {
-    /// The buffer the symbol is in.
-    pub(crate) buffer_id: BufferId,
-    /// That buffer's document, as its servers name it.
-    pub(crate) uri: String,
+    #[command(flatten)]
+    pub(crate) origin: Origin,
     /// The line the symbol is on, in the server's coordinates.
     pub(crate) line: u32,
     /// The symbol's column on that line, in the server's coordinates.
@@ -210,12 +200,11 @@ keydo_core::register_action!(Rename, crate::LspPlugin::rename);
 
 pub(crate) fn open(
     ctx: &mut CtxMut<'_, InWindow>,
-    buffer_id: BufferId,
-    uri: String,
+    origin: Origin,
     position: Position,
     current: String,
 ) {
-    let prompt = RenamePrompt::new(buffer_id, uri, position, current);
+    let prompt = RenamePrompt::new(origin, position, current);
     let handle = ctx.add_floating_focus::<RenameMode>(prompt, PROMPT_Z);
     ctx.set_focus(handle);
 }
@@ -265,7 +254,6 @@ impl LspPlugin {
             self.say_unwatched(buffer_id, ctx.dispatch());
             return Ok(());
         };
-        let uri = tracked.uri.clone();
         if !tracked
             .servers
             .iter()
@@ -274,16 +262,14 @@ impl LspPlugin {
             return Err(crate::nobody_offers(gen_lsp_types::RenameRequest::FEATURE));
         }
 
-        let current = match ctx.buffers().get(buffer_id) {
-            Some(buffer_arc) => {
-                let buffer = buffer_arc.read();
-                let text = buffer.rope().slice(..);
-                text.slice(chars::word_at(text, at.offset)).to_string()
-            }
-            None => String::new(),
+        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else { return Ok(()) };
+        let (origin, current) = {
+            let buffer = buffer_arc.read();
+            let text = buffer.rope().slice(..);
+            (Origin::of(&buffer), text.slice(chars::word_at(text, at.offset)).to_string())
         };
 
-        open(ctx, buffer_id, uri, at.position, current);
+        open(ctx, origin, at.position, current);
         Ok(())
     }
 
@@ -294,14 +280,14 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let request = &**payload;
-        let Some(buffer_arc) = ctx.buffers().get(request.buffer_id) else {
+        let origin = request.origin;
+        let Some(buffer_arc) = ctx.buffers().get(origin.buffer_id) else {
             return Ok(());
         };
-        let origin = Origin {
-            buffer_id: request.buffer_id,
-            epoch: buffer_arc.read().history().mutation_epoch(),
-        };
-        let Some(tracked) = self.tracked.get(&request.buffer_id) else {
+        if Origin::of(&buffer_arc.read()) != origin {
+            anyhow::bail!("The document changed while the rename prompt was open");
+        }
+        let Some(tracked) = self.tracked.get(&origin.buffer_id) else {
             return Ok(());
         };
         let Some(attached) = tracked
@@ -315,10 +301,8 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         let params = RenameParams {
             new_name: request.new_name.clone(),
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri: Uri(request.uri.clone()) },
-                position: Position { line: request.line, character: request.character },
-            },
+            text_document_position_params: tracked
+                .at(Position { line: request.line, character: request.character }),
             work_done_progress_params: WorkDoneProgressParams::default(),
         };
         let server_name = attached.name.clone();
@@ -377,6 +361,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::sync_tests::Serving;
 
     /// Keeps every message a handler put on the bus.
     #[derive(Default)]
@@ -428,8 +413,7 @@ mod tests {
 
     fn prompt(current: &str) -> RenamePrompt {
         RenamePrompt::new(
-            7,
-            "file:///w/a.rs".to_string(),
+            Origin { buffer_id: 7, source_generation: 2, epoch: 3 },
             Position { line: 3, character: 5 },
             current.to_string(),
         )
@@ -450,7 +434,7 @@ mod tests {
             "changes": { "file:///w/a.rs": [good.clone(), { "range": 7, "newText": "x" }, good] }
         });
 
-        deliver(&dispatch, Origin { buffer_id: 1, epoch: 0 }, result);
+        deliver(&dispatch, Origin { buffer_id: 1, source_generation: 0, epoch: 0 }, result);
 
         let messages = recorder.messages.lock().expect("an unpoisoned recorder");
         let [DispatchMessage::Event(event)] = messages.as_slice() else {
@@ -476,8 +460,23 @@ mod tests {
         assert_eq!(open_prompts(&stage), 0, "the prompt closed");
         let [asked] = renames(&recorder, stage.window().id()).try_into().expect("one rename");
         assert_eq!(asked.new_name, "calculate");
-        assert_eq!((asked.buffer_id, asked.uri.as_str()), (7, "file:///w/a.rs"));
+        assert_eq!(asked.origin, Origin { buffer_id: 7, source_generation: 2, epoch: 3 });
         assert_eq!((asked.line, asked.character), (3, 5), "where the prompt was opened");
+    }
+
+    #[test]
+    fn a_rename_prompt_expires_even_when_the_buffer_returns_to_the_old_path() {
+        let mut serving = Serving::new("fn main() {}\n");
+        let origin = serving.stage.read_only(Origin::active).unwrap();
+        let args =
+            ClapParams::new(RenameArgs { origin, line: 0, character: 3, new_name: "run".into() });
+        for name in ["other.rs", "main.rs"] {
+            let path = serving.server.root.join(name);
+            serving.stage.env().buffers().retarget(&[(origin.buffer_id, path)]);
+        }
+        let plugin = serving.plugged.plugin();
+        let result = serving.stage.handle(|ctx| plugin.request_rename(&args, ctx));
+        assert!(result.is_err());
     }
 
     #[test]

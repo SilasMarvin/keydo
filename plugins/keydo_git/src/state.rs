@@ -6,6 +6,7 @@
 //!   handlers all read it through [`shared`] — action handlers get no `&mut Plugin`, so a shared
 //!   handle is the only way they can reach this state.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
@@ -16,6 +17,7 @@ use crate::repo::BlameLineInfo;
 /// Per-buffer git state, cached in the buffer's extension bag.
 #[derive(Default)]
 pub struct GitState {
+    pub path: PathBuf,
     pub branch: Option<String>,
     /// Whether the working tree has uncommitted changes (repo-level; cached per buffer).
     pub dirty: bool,

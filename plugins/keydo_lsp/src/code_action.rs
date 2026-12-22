@@ -504,16 +504,13 @@ impl LspPlugin {
         let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
         self.supersede(Feature::CodeAction, window_id);
-        let Some(buffer_id) = ctx.active_buffer_id() else {
+        let Some(origin) = Origin::active(ctx.read_only()) else {
             return Ok(());
         };
+        let buffer_id = origin.buffer_id;
         let Some(at) = self.selected(buffer_id, ctx.read_only()) else {
             return Ok(());
         };
-        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-            return Ok(());
-        };
-        let origin = Origin { buffer_id, epoch: buffer_arc.read().history().mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             self.say_unwatched(buffer_id, ctx.dispatch());
             return Ok(());
@@ -551,7 +548,9 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let gathered = &resolved.gathered;
-        if !self.take_gathered(Feature::CodeAction, ctx.window_id(), gathered.id) {
+        if !self.take_gathered(Feature::CodeAction, ctx.window_id(), gathered.id)
+            || !resolved.origin.still_open(ctx.buffers())
+        {
             return Ok(());
         }
         gathered.log_failures();
@@ -598,7 +597,7 @@ impl LspPlugin {
         let Some(mut parked) = self.code_actions.claim(payload.batch) else {
             return Ok(());
         };
-        if payload.index >= parked.offered.len() {
+        if payload.index >= parked.offered.len() || !parked.origin.still_open(ctx.buffers()) {
             return Ok(());
         }
         let chosen = parked.offered.swap_remove(payload.index);
@@ -627,6 +626,9 @@ impl LspPlugin {
         resolution: &Resolution,
         ctx: &mut CtxMut<'_, Global>,
     ) -> anyhow::Result<()> {
+        if !resolution.origin.still_open(ctx.buffers()) {
+            return Ok(());
+        }
         let (edit, command) = (resolution.edit.clone(), resolution.command.clone());
         if let Err(err) = self.perform(&resolution.server, resolution.origin, edit, command, ctx) {
             refuse(ctx.dispatch(), err.to_string());
@@ -1267,9 +1269,8 @@ mod tests {
         let resolved = Arc::new(Resolved::default());
         let dispatch = DispatchBus::new(resolved.clone());
 
-        plugin
-            .resolve_code_action(Origin { buffer_id: 1, epoch: 0 }, chosen, &dispatch)
-            .expect("asked");
+        let origin = Origin { buffer_id: 1, source_generation: 0, epoch: 0 };
+        plugin.resolve_code_action(origin, chosen, &dispatch).expect("asked");
 
         assert!(sent(&mut to_first).is_empty(), "pyright offered nothing");
         let Some(Outbound::Request { method, reply, .. }) = sent(&mut to_second).pop() else {

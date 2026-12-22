@@ -2519,8 +2519,10 @@ dependencies = [
  "clap",
  "keydo_core",
  "keydo_jump_list",
+ "keydo_stdx",
  "ropey",
  "serde",
+ "tempfile",
  "url",
 ]
 

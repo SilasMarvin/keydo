@@ -217,7 +217,7 @@ enum RunnerError {
         location: Location,
     },
 
-    #[snafu(display("Plugin action handler failed for action {action:?}"))]
+    #[snafu(display("{source} ({})", action.as_str()))]
     PluginAction {
         action: ActionId,
         source: anyhow::Error,
@@ -225,7 +225,7 @@ enum RunnerError {
         location: Location,
     },
 
-    #[snafu(display("Widget action handler failed for action {action:?}"))]
+    #[snafu(display("{source} ({})", action.as_str()))]
     WidgetAction {
         action: ActionId,
         source: anyhow::Error,
@@ -3471,6 +3471,29 @@ mod tests {
 
         assert!(runner.env.buffers().get_from_handle(&handle).read().exists());
         assert!(announced::<UserNotification>(&mut dispatched).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deletion_warning_for_the_old_path_does_not_hide_one_for_the_new_path() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        fs::write(&from, "one").unwrap();
+        let handle = file_buffer(&runner, &from);
+        runner.flush_buffer_events();
+        fs::remove_file(&from).unwrap();
+        runner.settle_disk(handle.id(), found(&runner, &handle, DiskChange::Missing));
+        assert_eq!(announced::<UserNotification>(&mut dispatched).len(), 1);
+
+        fs::write(&to, "one").unwrap();
+        runner.env.buffers().retarget(&[(handle.id(), to.clone())]);
+        runner.env.buffers().get_from_handle(&handle).write().set_exists(true);
+        runner.flush_buffer_events();
+        fs::remove_file(&to).unwrap();
+        runner.settle_disk(handle.id(), found(&runner, &handle, DiskChange::Missing));
+        let warnings = announced::<UserNotification>(&mut dispatched);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("b.txt"));
     }
 
     #[tokio::test]

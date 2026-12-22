@@ -645,6 +645,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saving_as_hides_the_signature_even_when_a_reply_arrives_later() {
+        let mut serving = signing("fn main() {\n    compute(1, );\n}\n", 27, true);
+        let id = serving.buffer_id();
+        let panel = serving.plugged.plugin().signature_panels[&serving.stage.window().id()];
+        let visible = |serving: &Serving| {
+            serving.stage.read_only(|ctx| ctx.read(panel).unwrap().is_about(id))
+        };
+        serving.stage.type_text("2");
+        serving.pump();
+        assert!(visible(&serving));
+        let Some(Outbound::Request { reply, .. }) =
+            tests::sent(&mut serving.received).into_iter().find(asks_for_signatures)
+        else {
+            panic!("a signature request");
+        };
+
+        serving.save_as("other.rs");
+        assert!(!visible(&serving));
+        reply(Ok(answer(0)));
+        serving.pump();
+        assert!(!visible(&serving));
+    }
+
+    #[tokio::test]
     async fn moving_the_cursor_while_a_signature_shows_asks_the_server_again() {
         let mut serving = signing("fn main() {\n    compute(1, 2);\n}\n", 24, true);
 

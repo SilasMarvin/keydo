@@ -51,6 +51,8 @@ pub struct EditorConfig {
     pub continue_comments: bool,
     /// Indent guides
     pub indent_guides: IndentGuidesConfig,
+    /// Whether to show the types and parameter names language servers put inside lines.
+    pub inlay_hints: bool,
 }
 
 impl Default for EditorConfig {
@@ -64,6 +66,7 @@ impl Default for EditorConfig {
             indent_heuristic: IndentHeuristic::default(),
             continue_comments: true,
             indent_guides: IndentGuidesConfig::default(),
+            inlay_hints: true,
         }
     }
 }

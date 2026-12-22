@@ -118,6 +118,8 @@ impl BufferWatcher {
         }
         self.generation = Some(generation);
         let mut files: HashMap<PathBuf, Vec<BufferId>> = HashMap::new();
+        let previous = self.files.read();
+        let mut unchanged = HashSet::new();
         for buffer in buffers.values() {
             let (id, path) = {
                 let buffer = buffer.read();
@@ -128,12 +130,16 @@ impl BufferWatcher {
                     _ => continue,
                 }
             };
-            files.entry(canonical(&path)).or_default().push(id);
+            let path = canonical(&path);
+            if previous.get(&path).is_some_and(|ids| ids.contains(&id)) {
+                unchanged.insert(id);
+            }
+            files.entry(path).or_default().push(id);
         }
+        drop(previous);
         let wanted: HashSet<PathBuf> =
             files.keys().filter_map(|path| path.parent().map(Path::to_path_buf)).collect();
-        let open: HashSet<BufferId> = files.values().flatten().copied().collect();
-        self.told.retain(|buffer_id, _| open.contains(buffer_id));
+        self.told.retain(|buffer_id, _| unchanged.contains(buffer_id));
         *self.files.write() = files;
 
         self.dirs.retain(|dir, _| wanted.contains(dir));
