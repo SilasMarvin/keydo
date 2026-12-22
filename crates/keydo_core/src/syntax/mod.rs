@@ -9,9 +9,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use Operation::*;
-use keydo_loader::assets::QueryLoader;
+use regex_cursor::engines::meta::Regex;
 use ropey::RopeSlice;
-use serde::Deserialize;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -31,9 +30,8 @@ pub mod scope;
 pub(crate) use tree_house::highlighter::Highlight;
 pub(crate) use tree_house::highlighter::HighlightEvent;
 
-use crate::syntax::config::Configuration;
 use crate::syntax::config::FileType;
-use crate::syntax::config::LanguageConfiguration;
+use crate::syntax::config::LanguageConfig;
 use crate::syntax::scope::ScopeId;
 use crate::transaction::ChangeSet;
 use crate::transaction::Operation;
@@ -41,8 +39,7 @@ use crate::transaction::Operation;
 /// Optional overrides for language-specific editor behavior.
 ///
 /// Fields mirror [`crate::config::EditorConfig`]; use `None` to inherit the global value.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct EditorConfigOverride {
     /// Override `EditorConfig::indent_with_tabs`.
@@ -56,8 +53,7 @@ pub struct EditorConfigOverride {
 }
 
 /// Optional overrides for [`crate::config::SoftWrapConfig`].
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct SoftWrapConfigOverride {
     /// Override `SoftWrapConfig::enable`.
@@ -156,47 +152,51 @@ impl Syntax {
 
 #[derive(Debug)]
 pub struct LanguageData {
-    config: Arc<LanguageConfiguration>,
+    config: Arc<LanguageConfig>,
+    injection_regex: Option<Regex>,
     syntax: OnceLock<Option<SyntaxConfig>>,
 }
 
 impl LanguageData {
-    fn new(config: LanguageConfiguration) -> Self {
-        Self { config: Arc::new(config), syntax: OnceLock::new() }
+    fn new(config: LanguageConfig) -> Result<Self, LanguageRegistryError> {
+        let injection_regex =
+            config.injection_regex.as_deref().map(Regex::new).transpose().map_err(|err| {
+                LanguageRegistryError::InjectionRegex {
+                    language: config.name.clone(),
+                    error: err.to_string(),
+                    location: location!(),
+                }
+            })?;
+        Ok(Self { config: Arc::new(config), injection_regex, syntax: OnceLock::new() })
     }
 
-    pub fn config(&self) -> &Arc<LanguageConfiguration> {
+    pub fn config(&self) -> &Arc<LanguageConfig> {
         &self.config
     }
 
     /// Loads the grammar and compiles the highlights, injections and locals for the language.
     fn compile_syntax_config(
-        config: &LanguageConfiguration,
-        queries: &QueryLoader<'_>,
+        config: &LanguageConfig,
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.name;
-        let parser_name = config.grammar.as_deref().unwrap_or(name);
+        let Some(grammar) = &config.grammar else { return Ok(None) };
         let grammar =
-            keydo_loader::grammar::runtime::get_language(parser_name).context(LoadGrammarSnafu)?;
+            keydo_loader::grammar::get_language(&grammar.name).context(LoadGrammarSnafu)?;
         let Some(grammar) = grammar else {
             tracing::info!(
                 "Skipping syntax config for '{name}' because the parser's shared library does not exist",
             );
             return Ok(None);
         };
-        let highlight_query_text = read_query(queries, name, "highlights.scm");
-        if highlight_query_text.trim().is_empty() {
-            tracing::warn!(
-                "no highlights for '{name}': queries/{name}/highlights.scm is missing or empty",
-            );
+        let queries = &config.queries;
+        if queries.highlights.as_str().trim().is_empty() {
+            tracing::warn!("no highlights for '{name}': its highlights query is empty");
         }
-        let injection_query_text = read_query(queries, name, "injections.scm");
-        let local_query_text = read_query(queries, name, "locals.scm");
         let config = SyntaxConfig::new(
             grammar,
-            &highlight_query_text,
-            &injection_query_text,
-            &local_query_text,
+            queries.highlights.as_str(),
+            queries.injections.as_str(),
+            queries.locals.as_str(),
         )
         .map_err(|e| SyntaxConfigError::CompileSyntax {
             name: name.to_string(),
@@ -208,10 +208,16 @@ impl LanguageData {
         Ok(Some(config))
     }
 
-    fn syntax_config(&self, queries: &QueryLoader<'_>) -> Option<&SyntaxConfig> {
+    /// Whether the grammar is installed and the queries compile against it.
+    #[doc(hidden)]
+    pub fn check_syntax(&self) -> Result<bool, SyntaxConfigError> {
+        Self::compile_syntax_config(&self.config).map(|config| config.is_some())
+    }
+
+    fn syntax_config(&self) -> Option<&SyntaxConfig> {
         self.syntax
             .get_or_init(|| {
-                Self::compile_syntax_config(&self.config, queries)
+                Self::compile_syntax_config(&self.config)
                     .map_err(|err| {
                         tracing::error!("Failed to compile syntax config: {err:?}");
                     })
@@ -225,7 +231,6 @@ impl LanguageData {
 /// The configured languages, as tree-house loads them.
 #[derive(Debug, Default)]
 pub(crate) struct Languages {
-    queries: QueryLoader<'static>,
     languages: Vec<LanguageData>,
     languages_by_extension: HashMap<String, Language>,
     languages_by_shebang: HashMap<String, Language>,
@@ -236,16 +241,16 @@ pub(crate) struct Languages {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum LanguageRegistryError {
-    #[snafu(display("Failed to load languages configuration"))]
+    #[snafu(display("Invalid injection regex for the language '{language}': {error}"))]
     #[non_exhaustive]
-    UserLangConfig {
-        #[snafu(source(from(keydo_loader::config::ConfigError, Box::new)))]
-        source: Box<keydo_loader::config::ConfigError>,
+    InjectionRegex {
+        language: String,
+        error: String,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Failed to build language glob matcher"))]
+    #[snafu(display("Invalid file type glob: {source}"))]
     #[non_exhaustive]
     Globset {
         #[snafu(source(from(globset::Error, Box::new)))]
@@ -262,12 +267,12 @@ pub enum SyntaxConfigError {
     #[snafu(display("Failed to load grammar"))]
     #[non_exhaustive]
     LoadGrammar {
-        source: keydo_loader::grammar::runtime::GrammarRuntimeError,
+        source: keydo_loader::grammar::GrammarRuntimeError,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Failed to compile highlights for '{name}'"))]
+    #[snafu(display("Failed to compile the queries for '{name}': {error}"))]
     #[non_exhaustive]
     CompileSyntax {
         name: String,
@@ -281,8 +286,10 @@ pub enum SyntaxConfigError {
 pub struct LanguageRegistry(Languages);
 
 impl LanguageRegistry {
-    pub fn new(config: Configuration) -> Result<Self, LanguageRegistryError> {
-        Languages::new(config).map(Self)
+    pub fn new(
+        languages: impl IntoIterator<Item = LanguageConfig>,
+    ) -> Result<Self, LanguageRegistryError> {
+        Languages::new(languages).map(Self)
     }
 
     pub fn language(&self, lang: Language) -> &LanguageData {
@@ -307,13 +314,15 @@ impl LanguageRegistry {
 }
 
 impl Languages {
-    fn new(config: Configuration) -> Result<Self, LanguageRegistryError> {
-        let mut languages = Vec::with_capacity(config.language.len());
+    fn new(
+        configs: impl IntoIterator<Item = LanguageConfig>,
+    ) -> Result<Self, LanguageRegistryError> {
+        let mut languages = Vec::new();
         let mut languages_by_extension = HashMap::new();
         let mut languages_by_shebang = HashMap::new();
         let mut file_type_globs = Vec::new();
 
-        for config in config.language {
+        for config in configs {
             let language = Language::at(languages.len());
 
             for file_type in &config.file_types {
@@ -321,7 +330,7 @@ impl Languages {
                     FileType::Extension(extension) => {
                         languages_by_extension.insert(extension.clone(), language);
                     }
-                    FileType::Glob { glob } => {
+                    FileType::Glob(glob) => {
                         file_type_globs
                             .push(FileTypeGlob::new(glob.clone(), language).context(GlobsetSnafu)?);
                     }
@@ -331,11 +340,10 @@ impl Languages {
                 languages_by_shebang.insert(shebang.clone(), language);
             }
 
-            languages.push(LanguageData::new(config));
+            languages.push(LanguageData::new(config)?);
         }
 
         Ok(Self {
-            queries: QueryLoader::default(),
             languages,
             languages_by_extension,
             languages_by_shebang,
@@ -367,7 +375,7 @@ impl Languages {
         let mut best_match_length = 0;
         let mut best_match_position = None;
         for (idx, data) in self.languages.iter().enumerate() {
-            if let Some(injection_regex) = &data.config.injection_regex
+            if let Some(injection_regex) = &data.injection_regex
                 && let Some(mat) = injection_regex.find(regex_cursor::Input::new(text))
             {
                 let length = mat.end() - mat.start();
@@ -397,7 +405,6 @@ impl Languages {
     pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
         // NOTE: this is slightly different than the one for injection markers in tree-house. It
         // is anchored at the beginning.
-        use regex_cursor::engines::meta::Regex;
         const SHEBANG: &str = r"^#!\s*(?:\S*[/\\](?:env\s+(?:\-\S+\s+)*)?)?([^\s\.\d]+)";
         static SHEBANG_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(SHEBANG).unwrap());
 
@@ -424,7 +431,7 @@ impl LanguageLoader for Languages {
     }
 
     fn get_config(&self, lang: tree_house::Language) -> Option<&SyntaxConfig> {
-        self.languages[lang.idx()].syntax_config(&self.queries)
+        self.languages[lang.idx()].syntax_config()
     }
 }
 
@@ -492,17 +499,6 @@ pub(crate) fn generate_input_edits(old_text: RopeSlice, changeset: &ChangeSet) -
         old_pos = old_end;
     }
     edits
-}
-
-/// Reads a query on first use of a language. Injections and locals are optional.
-fn read_query(queries: &QueryLoader<'_>, lang: &str, query_filename: &str) -> Cow<'static, str> {
-    match queries.read(lang, query_filename) {
-        Ok(text) => text.unwrap_or_default(),
-        Err(err) => {
-            tracing::warn!("failed to read queries/{lang}/{query_filename}: {err}");
-            Cow::Borrowed("")
-        }
-    }
 }
 
 #[derive(Debug)]

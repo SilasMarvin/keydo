@@ -1,4 +1,3 @@
-pub mod assets;
 pub mod config;
 pub mod grammar;
 
@@ -39,7 +38,7 @@ fn prioritize_runtime_dirs() -> Vec<PathBuf> {
     rt_dirs
 }
 
-/// Filesystem search order for grammar libraries and overrides of bundled text.
+/// Filesystem search order for grammar libraries.
 pub fn runtime_dirs() -> &'static [PathBuf] {
     &RUNTIME_DIRS
 }
@@ -49,62 +48,6 @@ fn find_runtime_file(rel_path: &Path) -> Option<PathBuf> {
         let path = rt_dir.join(rel_path);
         if path.exists() { Some(path) } else { None }
     })
-}
-
-/// Merges `right` over `left`.
-///
-/// Tables union recursively. An array is the right side's answer whole, except `[[name]]`
-/// entries, which pair up by name and merge.
-///
-/// `merge_depth` caps how far down that reaches; past it the right side replaces outright.
-pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usize) -> toml::Value {
-    use toml::Value;
-
-    fn get_name(v: &Value) -> Option<&str> {
-        v.get("name").and_then(Value::as_str)
-    }
-
-    match (left, right) {
-        (Value::Array(mut left_items), Value::Array(right_items)) => {
-            // Named tables pair up by name and merge; any other array is replaced outright.
-            let named = |items: &[Value]| items.iter().all(|item| get_name(item).is_some());
-            if merge_depth == 0 || !named(&left_items) || !named(&right_items) {
-                return Value::Array(right_items);
-            }
-            left_items.reserve(right_items.len());
-            for rvalue in right_items {
-                let lvalue = get_name(&rvalue)
-                    .and_then(|rname| left_items.iter().position(|v| get_name(v) == Some(rname)))
-                    .map(|lpos| left_items.remove(lpos));
-                let mvalue = match lvalue {
-                    Some(lvalue) => merge_toml_values(lvalue, rvalue, merge_depth - 1),
-                    None => rvalue,
-                };
-                left_items.push(mvalue);
-            }
-            Value::Array(left_items)
-        }
-        (Value::Table(mut left_map), Value::Table(right_map)) => {
-            if merge_depth > 0 {
-                for (rname, rvalue) in right_map {
-                    match left_map.remove(&rname) {
-                        Some(lvalue) => {
-                            let merged_value = merge_toml_values(lvalue, rvalue, merge_depth - 1);
-                            left_map.insert(rname, merged_value);
-                        }
-                        None => {
-                            left_map.insert(rname, rvalue);
-                        }
-                    }
-                }
-                Value::Table(left_map)
-            } else {
-                Value::Table(right_map)
-            }
-        }
-        // Catch everything else we didn't handle, and use the right value
-        (_, value) => value,
-    }
 }
 
 /// Searches for a workspace from the current directory.
@@ -131,151 +74,4 @@ pub fn find_workspace_in(dir: impl AsRef<Path>) -> (PathBuf, bool) {
 
 fn canonicalize_workspace_root(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-#[cfg(test)]
-mod merge_toml_tests {
-    use toml::Value;
-
-    use super::merge_toml_values;
-
-    #[test]
-    fn language_toml_map_merges() {
-        const USER: &str = r#"
-        [[language]]
-        name = "rust"
-        test = "bbb"
-        indent = { tab_width = 4, unit = "    ", test = "aaa" }
-        "#;
-
-        let base: Value = toml::from_str(
-            r#"
-            [[language]]
-            name = "rust"
-            indent = { tab_width = 2, unit = "  " }
-            "#,
-        )
-        .expect("Couldn't parse built-in languages config");
-        let user: Value = toml::from_str(USER).unwrap();
-
-        let merged = merge_toml_values(base, user, usize::MAX);
-        let languages = merged.get("language").unwrap().as_array().unwrap();
-        let rust =
-            languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
-        let rust_indent = rust.get("indent").unwrap();
-
-        // We changed tab-width and unit in indent so check them if they are the new values
-        assert_eq!(rust_indent.get("tab_width").unwrap().as_integer().unwrap(), 4);
-        assert_eq!(rust_indent.get("unit").unwrap().as_str().unwrap(), "    ");
-        // We added a new keys, so check them
-        assert_eq!(rust.get("test").unwrap().as_str().unwrap(), "bbb");
-        assert_eq!(rust_indent.get("test").unwrap().as_str().unwrap(), "aaa");
-    }
-
-    #[test]
-    fn a_list_of_names_merges_and_a_list_of_anything_else_replaces() {
-        let base: Value = toml::from_str(
-            r#"
-            [[language]]
-            name = "rust"
-            file-types = ["rs", "rs.in"]
-            [[language]]
-            name = "python"
-            "#,
-        )
-        .unwrap();
-        let user: Value =
-            toml::from_str("[[language]]\nname = \"rust\"\nfile-types = [\"rs\"]").unwrap();
-
-        let merged = merge_toml_values(base, user, usize::MAX);
-
-        let languages = merged.get("language").unwrap().as_array().unwrap();
-        assert_eq!(languages.len(), 2, "python is still there");
-        let rust =
-            languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
-        assert_eq!(
-            rust.get("file-types").unwrap().as_array().unwrap(),
-            &vec![Value::String("rs".into())],
-            "the user's list, not both lists"
-        );
-    }
-
-    #[test]
-    fn language_toml_nested_array_merges() {
-        const USER: &str = r#"
-        [[language]]
-        name = "rust"
-        tooling = { args = ["fmt"] }
-        "#;
-
-        let base: Value = toml::from_str(
-            r#"
-            [[language]]
-            name = "rust"
-            tooling = { command = "cargo", args = ["check"] }
-            "#,
-        )
-        .expect("Couldn't parse built-in languages config");
-        let user: Value = toml::from_str(USER).unwrap();
-
-        let merged = merge_toml_values(base, user, usize::MAX);
-        let languages = merged.get("language").unwrap().as_array().unwrap();
-        let rust =
-            languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
-        let tooling = rust.get("tooling").unwrap();
-        assert_eq!(
-            tooling.get("args").unwrap().as_array().unwrap(),
-            &vec![Value::String("fmt".into())],
-            "the user's list, not both lists"
-        );
-        assert_eq!(
-            tooling.get("command").unwrap().as_str(),
-            Some("cargo"),
-            "and the key the user did not spell"
-        );
-    }
-
-    #[test]
-    fn a_setting_deep_in_a_server_config_merges_rather_than_replacing_the_table() {
-        let base: Value = toml::from_str(
-            r#"
-            [language-server.rust-analyzer]
-            command = "rust-analyzer"
-            [language-server.rust-analyzer.config]
-            diagnostics.experimental.enable = true
-            "#,
-        )
-        .unwrap();
-        let user: Value = toml::from_str(
-            r#"
-            [language-server.rust-analyzer.config]
-            check.command = "clippy"
-            "#,
-        )
-        .unwrap();
-
-        let merged = merge_toml_values(base, user, usize::MAX);
-
-        let server = &merged["language-server"]["rust-analyzer"];
-        assert_eq!(server["command"].as_str(), Some("rust-analyzer"));
-        assert_eq!(server["config"]["check"]["command"].as_str(), Some("clippy"));
-        assert_eq!(
-            server["config"]["diagnostics"]["experimental"]["enable"].as_bool(),
-            Some(true),
-            "the setting it was shipped with"
-        );
-    }
-
-    #[test]
-    fn past_the_depth_the_right_side_replaces() {
-        let base: Value =
-            toml::from_str("[palette]\nred = \"#ff0000\"\nblue = \"#0000ff\"").unwrap();
-        let user: Value = toml::from_str("[palette]\nred = \"#aa0000\"").unwrap();
-
-        let merged = merge_toml_values(base, user, 1);
-
-        let palette = merged["palette"].as_table().unwrap();
-        assert_eq!(palette.len(), 1, "the user's table, not both tables");
-        assert_eq!(palette["red"].as_str(), Some("#aa0000"));
-    }
 }

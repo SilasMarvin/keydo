@@ -9,6 +9,7 @@ use keydo_core::action::registry::ActionRegistry;
 use keydo_core::action::registry::ActionRegistryError;
 use keydo_core::action::registry::KeymapValidationError;
 use keydo_core::buffer::store::BufferStore;
+use keydo_core::catalog::CatalogError;
 use keydo_core::config::GlobalConfig;
 use keydo_core::extensions::GlobalExtensions;
 use keydo_core::keymap::KeymapRegistry;
@@ -31,6 +32,8 @@ use tokio::task::JoinSet;
 use tokio_serde::formats::MessagePack;
 
 pub mod builder;
+mod grammars;
+mod health;
 mod server;
 
 use keydo_core::context::RuntimeEnv;
@@ -143,9 +146,14 @@ pub enum Error {
     #[snafu(transparent)]
     ActionRegistry { source: ActionRegistryError },
 
-    #[snafu(display("Failed to load theme '{name}'"))]
-    ThemeLoad {
-        name: String,
+    /// An edit to a catalog named an entry that is missing, or already there.
+    #[snafu(transparent)]
+    Catalog { source: CatalogError },
+
+    /// Surfaced by [`crate::builder::KeydoBuilder::build`] when the languages, themes or another
+    /// catalog are invalid, or the configured theme is not among the themes.
+    #[snafu(transparent)]
+    Runtime {
         #[snafu(source(from(GlobalRuntimeError, Box::new)))]
         source: Box<GlobalRuntimeError>,
     },
@@ -222,14 +230,29 @@ impl LoggingConfig {
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
+#[command(group = clap::ArgGroup::new("mode").required(true))]
 struct Args {
-    #[arg(short, long)]
-    server: u64,
+    /// Serve a workspace under this id
+    #[arg(short, long, group = "mode")]
+    server: Option<u64>,
+
+    /// Fetch the sources of the grammars this editor's languages use
+    #[arg(long, group = "mode")]
+    fetch_grammars: bool,
+
+    /// Build the fetched grammars
+    #[arg(long, group = "mode")]
+    build_grammars: bool,
+
+    /// Report on this editor's grammars and queries
+    #[arg(long, group = "mode")]
+    health: bool,
 }
 
 pub struct Keydo {
     plugins: PluginRegistry,
     config: Arc<GlobalConfig>,
+    runtime: Arc<GlobalRuntime>,
     actions: Arc<ActionRegistry>,
     keymaps: Arc<KeymapRegistry>,
     logging: LoggingInfo,
@@ -244,15 +267,34 @@ impl Keydo {
         KeydoBuilder::new(config, logging)
     }
 
+    /// Runs what the command line asks for: a workspace server, or one of the jobs `kdc` hands to
+    /// the installed editor because only it knows its languages.
+    ///
+    /// A failed job prints why and exits the process.
     pub async fn run(self) -> Result<(), Error> {
         let args = Args::parse();
+        if let Some(server) = args.server {
+            return self.serve(server).await;
+        }
 
+        let done = if args.fetch_grammars {
+            grammars::fetch(grammars::of(&self.runtime))
+        } else if args.build_grammars {
+            grammars::build(grammars::of(&self.runtime))
+        } else {
+            print!("{}", health::report(&self.runtime));
+            Ok(())
+        };
+        if let Err(err) = done {
+            eprintln!("Error: {}", snafu::Report::from_error(err));
+            std::process::exit(1);
+        }
+        Ok(())
+    }
+
+    async fn serve(self, server: u64) -> Result<(), Error> {
         let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
-        let runtime = Arc::new(
-            GlobalRuntime::new(self.config.as_ref())
-                .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
-        );
-        let (live_config, live_config_writer) = LiveConfig::new(self.config, runtime);
+        let (live_config, live_config_writer) = LiveConfig::new(self.config, self.runtime);
         let env = RuntimeEnv::new(RuntimeParts {
             buffers: Arc::new(BufferStore::default()),
             live_config,
@@ -262,7 +304,7 @@ impl Keydo {
             decorations: self.decorations,
             layouts: self.layouts,
             globals: GlobalExtensions::new(),
-            server_snapshot: ServerSnapshot::new(args.server, self.logging),
+            server_snapshot: ServerSnapshot::new(server, self.logging),
             watcher: FileWatcher::new().context(StartingWatcherSnafu)?,
             cwd: std::env::current_dir()
                 .unwrap_or_else(|_| keydo_loader::config::fallback_base_dir()),
@@ -275,7 +317,7 @@ impl Keydo {
             self.splash_factory,
         )
         .context(StartingRunnerSnafu)?;
-        let socket_path = get_socket_path(args.server);
+        let socket_path = get_socket_path(server);
         let listener =
             UnixListener::bind(&socket_path).context(ServerSocketSnafu { path: &socket_path })?;
         let bound = std::fs::symlink_metadata(&socket_path)

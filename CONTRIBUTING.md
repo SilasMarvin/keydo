@@ -23,8 +23,10 @@ To try the [example editor](example_config/src/main.rs), follow the
 - `example_config/` is the full example editor. The [starter](crates/keydo_cli/starter/)
   is a standalone project. The mise tasks test both against the checkout.
 
-Add themes and queries under [runtime](crates/keydo_loader/runtime/) with their
-license notices. Use `KEYDO_RUNTIME` to try changes without rebuilding the editor.
+Bundled languages are defined in [bundled.rs](crates/keydo_core/src/syntax/config/bundled.rs),
+with their [queries](crates/keydo_core/queries/) beside the crate’s source, and
+[themes](crates/keydo_core/src/theme/) are Rust modules. Bundled language servers are in
+[keydo_lsp](plugins/keydo_lsp/src/config.rs). Add the license notice of anything adapted.
 
 For packaging changes, run `cargo package --locked --workspace --exclude keydo_user_instance`
 from a clean checkout.

@@ -24,7 +24,7 @@ fn failing_install(_path: &Path) -> Result<(), InstallError> {
     install::install(Path::new("/nonexistent/kdc-setup-test"))
 }
 
-fn record_grammars() -> Result<(), GrammarToolsError> {
+fn record_grammars() -> Result<(), EditorError> {
     CALLS.with(|calls| calls.borrow_mut().push("grammars".to_string()));
     Ok(())
 }
@@ -104,7 +104,7 @@ fn declined_steps_are_printed_as_commands() {
 }
 
 #[test]
-fn a_failed_install_still_offers_grammars_then_fails() {
+fn a_failed_install_skips_the_grammars_it_would_have_built() {
     let scratch = TempDir::new().unwrap();
     let dir = scratch.path().join("keydo");
     let steps = Steps { install: failing_install, grammars: record_grammars };
@@ -113,7 +113,8 @@ fn a_failed_install_still_offers_grammars_then_fails() {
     assert!(matches!(outcome.result, Err(SetupError::Install { .. })));
     assert!(outcome.output.contains("Install failed: "));
     assert!(outcome.output.contains("Install your editor with `kdc --install --config"));
-    assert_eq!(outcome.calls, vec!["grammars".to_string()]);
+    assert!(outcome.output.contains("Fetch and build grammars with `kdc --grammar --fetch`"));
+    assert!(outcome.calls.is_empty());
 }
 
 #[test]

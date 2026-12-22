@@ -1,28 +1,16 @@
 [package]
 name = "keydo_loader"
-description = "Runtime assets, language configuration and grammar management for Keydo"
+description = "Keydo's directories, and its loader of compiled grammars"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "MPL-2.0 AND MIT AND Apache-2.0"
+license.workspace = true
 repository.workspace = true
 
 [dependencies]
 keydo_stdx.workspace = true
 
 snafu.workspace = true
-serde = { workspace = true, features = ["derive"], optional = true }
-toml.workspace = true
-cc = { version = "1", optional = true }
-threadpool = { version = "1.0", optional = true }
-tempfile = { workspace = true, optional = true }
 tree-house.workspace = true
 directories.workspace = true
 dunce.workspace = true
-tracing.workspace = true
-
-[features]
-grammar-tools = ["dep:cc", "dep:serde", "dep:threadpool", "dep:tempfile"]
-
-[dev-dependencies]
-tempfile.workspace = true

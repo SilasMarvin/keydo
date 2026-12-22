@@ -11,15 +11,13 @@ use crossterm::event::PopKeyboardEnhancementFlags;
 use crossterm::event::PushKeyboardEnhancementFlags;
 use crossterm::execute;
 use crossterm::style::Print;
-use keydo_loader::grammar::tools;
-use keydo_loader::grammar::tools::GrammarToolsError;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 
-mod health;
+mod editor;
 mod install;
 mod run;
 mod setup;
@@ -34,10 +32,7 @@ enum Error {
     Install { source: install::InstallError },
 
     #[snafu(transparent)]
-    Grammar { source: GrammarToolsError },
-
-    #[snafu(transparent)]
-    Health { source: health::HealthError },
+    Editor { source: editor::EditorError },
 
     #[snafu(transparent)]
     Run { source: run::RunError },
@@ -159,23 +154,22 @@ async fn main() -> Result<(), Error> {
         }
         CommandMode::Grammar => {
             if args.fetch {
-                Ok(tools::fetch_grammars()?)
+                Ok(editor::fetch_grammars()?)
             } else {
-                Ok(tools::build_grammars()?)
+                Ok(editor::build_grammars()?)
             }
         }
         CommandMode::Runtime => {
             let user_dir = keydo_loader::config::user_runtime_dir();
-            println!("Runtime directories in search order:");
+            println!("Directories searched for grammars/, in order:");
             for (index, dir) in keydo_loader::runtime_dirs().iter().enumerate() {
                 let state = if dir.exists() { "exists" } else { "missing" };
-                let label = if *dir == user_dir { " (user overrides)" } else { "" };
+                let label = if *dir == user_dir { " (user)" } else { "" };
                 println!("{:>2}. {} ({state}){label}", index + 1, dir.display());
             }
-            println!("Bundled themes and queries are used when no override exists.");
             Ok(())
         }
-        CommandMode::Health => Ok(health::check()?),
+        CommandMode::Health => Ok(editor::health()?),
         CommandMode::ActionDispatch => {
             let server = args.server.expect("validated server when using --action");
             let window = args.window.expect("validated window when using --action");

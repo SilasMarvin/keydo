@@ -2363,18 +2363,21 @@ version = "0.0.1"
 dependencies = [
  "ahash",
  "anyhow",
+ "cc",
  "clap",
  "crossterm 0.29.0",
  "futures",
  "keydo_core",
  "keydo_loader",
  "keydo_server_common",
+ "keydo_stdx",
  "parking_lot",
  "ratatui",
  "ropey",
  "snafu",
  "tarpc",
  "tempfile",
+ "threadpool",
  "tokio",
  "tokio-serde",
  "tokio-util",
@@ -2497,7 +2500,6 @@ dependencies = [
  "tantivy",
  "tempfile",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
  "tree-house",
@@ -2638,16 +2640,10 @@ dependencies = [
 name = "keydo_loader"
 version = "0.0.1"
 dependencies = [
- "cc",
  "directories",
  "dunce",
  "keydo_stdx",
- "serde",
  "snafu",
- "tempfile",
- "threadpool",
- "toml",
- "tracing",
  "tree-house",
 ]
 
@@ -2661,7 +2657,6 @@ dependencies = [
  "globset",
  "keydo_core",
  "keydo_core_actions",
- "keydo_loader",
  "keydo_picker",
  "keydo_snippet",
  "keydo_stdx",
@@ -2672,7 +2667,6 @@ dependencies = [
  "snafu",
  "tempfile",
  "tokio",
- "toml",
  "tracing",
  "unicode-segmentation",
 ]

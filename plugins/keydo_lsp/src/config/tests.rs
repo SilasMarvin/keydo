@@ -1,0 +1,157 @@
+use keydo_core::config::ThemeConfig;
+
+use super::*;
+
+fn server(roots: &[&str]) -> ServerConfig {
+    let mut server = ServerConfig::new("test", "test");
+    server.roots = roots.iter().map(ToString::to_string).collect();
+    server
+}
+
+fn bundled() -> GlobalRuntime {
+    runtime(|_| ()).expect("the bundled servers are valid")
+}
+
+fn runtime(edit: impl FnOnce(&mut Catalogs)) -> anyhow::Result<GlobalRuntime> {
+    let mut catalogs = Catalogs::new();
+    catalogs.catalog_mut::<ServerConfig>();
+    edit(&mut catalogs);
+    Ok(GlobalRuntime::new(&ThemeConfig::default(), catalogs)?)
+}
+
+#[test]
+fn rust_and_lean_have_servers_out_of_the_box() {
+    let runtime = bundled();
+    let named = |language| -> Vec<_> {
+        servers_for(&runtime, language).into_iter().map(|server| server.name).collect()
+    };
+    assert_eq!(named("rust"), [RUST_ANALYZER]);
+    assert_eq!(named("lean"), [LEAN]);
+    assert!(named("python").is_empty());
+}
+
+#[test]
+fn changing_one_setting_keeps_the_bundled_ones() {
+    let runtime = runtime(|catalogs| {
+        let server = catalogs.catalog_mut::<ServerConfig>().get_mut(RUST_ANALYZER).unwrap();
+        server.settings["check"]["command"] = "clippy".into();
+    })
+    .unwrap();
+
+    let options = server_named(&runtime, RUST_ANALYZER).initialization_options().unwrap();
+    assert_eq!(options["diagnostics"]["experimental"]["enable"], json!(true));
+    assert_eq!(options["check"]["command"], json!("clippy"));
+}
+
+#[test]
+fn a_server_with_no_settings_has_no_options() {
+    assert!(server(&[]).initialization_options().is_none());
+}
+
+#[test]
+fn the_shipped_servers_draw_their_own_token_types() {
+    let runtime = bundled();
+    let rust_analyzer = server_named(&runtime, RUST_ANALYZER).semantic_tokens.names();
+    assert!(rust_analyzer.types.contains(&"builtinType".to_string()));
+    assert!(rust_analyzer.modifiers.contains(&"injected".to_string()));
+    let lean = server_named(&runtime, LEAN).semantic_tokens.names();
+    assert!(lean.types.contains(&"leanSorryLike".to_string()));
+}
+
+#[test]
+fn a_languages_servers_come_in_the_order_it_names_them() {
+    let runtime = runtime(|catalogs| {
+        catalogs.catalog_mut().add(ServerConfig::new("first", "a")).unwrap();
+        let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").unwrap();
+        rust.language_servers.insert(0, "first".into());
+    })
+    .unwrap();
+
+    let servers = servers_for(&runtime, "rust");
+    let names: Vec<_> = servers.iter().map(ServerConfig::name).collect();
+    assert_eq!(names, ["first", RUST_ANALYZER]);
+}
+
+#[test]
+fn a_language_asking_for_an_undefined_server_is_an_error() {
+    let result = runtime(|catalogs| {
+        catalogs.catalog_mut::<ServerConfig>().remove(LEAN).unwrap();
+    });
+    let error = result.err().expect("lean still asks for it").to_string();
+    assert!(error.contains("lean asks for a server that is not defined"), "{error}");
+}
+
+#[test]
+fn a_token_selector_that_does_not_read_is_an_error() {
+    let result = runtime(|catalogs| {
+        let server = catalogs.catalog_mut::<ServerConfig>().get_mut(LEAN).unwrap();
+        server.semantic_tokens.leave("type.");
+    });
+    let error = result.err().expect("the selector has an empty modifier").to_string();
+    assert!(error.contains("lean draws `type.`"), "{error}");
+}
+
+fn server_named<'a>(runtime: &'a GlobalRuntime, name: &str) -> &'a ServerConfig {
+    super::server(runtime, name).expect("defined")
+}
+
+#[test]
+fn the_root_is_the_nearest_ancestor_holding_a_marker() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let project = dir.path().join("project");
+    let deep = project.join("src").join("nested");
+    std::fs::create_dir_all(&deep).expect("dirs");
+    std::fs::write(project.join("Cargo.toml"), "[package]").expect("marker");
+
+    let config = server(&["Cargo.toml"]);
+    let root = config.root_for(&deep.join("a.rs"), dir.path());
+    assert_eq!(root, project, "the marker's directory wins over the editor's root");
+}
+
+#[test]
+fn an_earlier_marker_beats_a_nearer_one() {
+    // A cargo workspace: the lockfile is at the root, the member has only a manifest.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let workspace = dir.path().join("workspace");
+    let member = workspace.join("crates").join("member");
+    std::fs::create_dir_all(member.join("src")).expect("dirs");
+    std::fs::write(workspace.join("Cargo.toml"), "[workspace]").expect("root manifest");
+    std::fs::write(workspace.join("Cargo.lock"), "").expect("lockfile");
+    std::fs::write(member.join("Cargo.toml"), "[package]").expect("member manifest");
+
+    let config = server(&["Cargo.lock", "Cargo.toml"]);
+    assert_eq!(
+        config.root_for(&member.join("src").join("lib.rs"), dir.path()),
+        workspace,
+        "the workspace root wins over the member the file sits in"
+    );
+}
+
+#[test]
+fn a_crate_outside_the_workspace_keeps_its_own_root() {
+    // An excluded crate carries its own lockfile.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let workspace = dir.path().join("workspace");
+    let excluded = workspace.join("plugins").join("thing");
+    std::fs::create_dir_all(excluded.join("src")).expect("dirs");
+    std::fs::write(workspace.join("Cargo.lock"), "").expect("workspace lockfile");
+    std::fs::write(excluded.join("Cargo.lock"), "").expect("own lockfile");
+    std::fs::write(excluded.join("Cargo.toml"), "[package]").expect("own manifest");
+
+    let config = server(&["Cargo.lock", "Cargo.toml"]);
+    assert_eq!(config.root_for(&excluded.join("src").join("lib.rs"), dir.path()), excluded);
+}
+
+#[test]
+fn a_file_outside_any_project_falls_back_to_the_editor_root() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = server(&["Cargo.toml"]);
+    assert_eq!(config.root_for(&dir.path().join("loose.rs"), dir.path()), dir.path());
+}
+
+#[test]
+fn a_server_with_no_markers_takes_the_editor_root_as_is() {
+    let config = server(&[]);
+    let fallback = Path::new("/work");
+    assert_eq!(config.root_for(Path::new("/work/deep/a.rs"), fallback), fallback);
+}
