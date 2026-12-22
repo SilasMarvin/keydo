@@ -2086,6 +2086,7 @@ pub mod panel {
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
     use keydo_core::plugin::deps::ratatui::widgets::Widget;
+    use keydo_core::theme::scope;
     use keydo_core::tui::markdown::FenceHighlighter;
     use keydo_core::tui::markdown::Header;
     use keydo_core::tui::popup::MarkdownPanel;
@@ -2554,13 +2555,10 @@ pub mod panel {
             let block = PopupFrame::block(theme);
             let inner = block.inner(list);
             block.render(list, buf);
-            let chosen = theme
-                .try_get("ui.menu.selected")
-                .or_else(|| theme.try_get("ui.selection"))
-                .unwrap_or_else(|| Style::new().reversed());
-            let dim = theme.try_get("ui.text.muted").unwrap_or_default();
+            let chosen = theme.selected_row();
+            let dim = theme.try_get(scope::UI_TEXT_MUTED).unwrap_or_default();
             let matched = theme
-                .try_get_exact("ui.menu.match")
+                .try_get_exact(scope::UI_MENU_MATCH)
                 .unwrap_or_else(|| Style::new().add_modifier(Modifier::BOLD));
             let content = PopupFrame::inner(list);
             let (label_width, _) = self.columns;

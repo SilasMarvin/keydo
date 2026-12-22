@@ -22,6 +22,7 @@ use ropey::RopeSlice;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 use crate::theme::Theme;
+use crate::theme::scope;
 use crate::tui::widget::document::highlight::highlight_lines;
 
 /// How far a code block sits in from the prose around it, unless its [`Layout`] says otherwise.
@@ -45,14 +46,11 @@ pub struct MarkdownStyles {
 
 impl MarkdownStyles {
     pub fn from_theme(theme: &Theme) -> Self {
-        let bold = Style::new().add_modifier(Modifier::BOLD);
         Self {
-            heading: theme.try_get_exact("ui.popup.heading").unwrap_or(bold),
+            heading: theme.heading(),
             code: theme.try_get("markup.raw").unwrap_or_default(),
             quote: theme.try_get("markup.quote").unwrap_or_default(),
-            rule: theme
-                .try_get_exact("ui.popup.border")
-                .unwrap_or_else(|| theme.try_get("ui.text.muted").unwrap_or_default()),
+            rule: theme.get(scope::UI_BORDER),
         }
     }
 }

@@ -1683,7 +1683,7 @@ impl Window {
         let pass = Pass { main: layout.main, placed: &layout.placed, cursor: &cursor };
         let at = WindowAt { window: self, pass: Some(pass) };
         // Widgets draw over the theme's background, so a theme colours the whole window.
-        let background = rt.call.configured.runtime.theme().get("ui.background");
+        let background = rt.call.configured.runtime.theme().base();
         buffer.set_style(layout.full, background);
         for placed in &layout.placed {
             // A floating widget draws over what is beneath it, on a blank of its own.

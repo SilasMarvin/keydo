@@ -29,6 +29,7 @@ use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::theme::scope;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
 use keydo_core_actions::settings::SetSoftWrap;
@@ -250,7 +251,7 @@ fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
     let scope = format!("ui.statusline.mode.{}", mode_text(ctx).to_lowercase());
     theme
         .try_get_exact(&scope)
-        .or_else(|| theme.try_get_exact("ui.statusline.mode"))
+        .or_else(|| theme.try_get_exact(scope::UI_STATUSLINE_MODE))
         .unwrap_or_default()
 }
 
@@ -264,19 +265,19 @@ fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> 
 /// The solid background painted across the whole bar: the theme's own status
 /// line style, so the bar follows the theme like every other block.
 fn bar_background(ctx: Ctx<'_, InWindow>) -> Style {
-    Style { bg: ctx.runtime().theme().get("ui.statusline").bg, ..Style::default() }
+    Style { bg: ctx.runtime().theme().get(scope::UI_STATUSLINE).bg, ..Style::default() }
 }
 
 /// The accent used by the cursor blocks (as their background) and the branch
 /// (as its text color): the background of `ui.statusline.mode`.
 fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
-    ctx.runtime().theme().get("ui.statusline.mode")
+    ctx.runtime().theme().get(scope::UI_STATUSLINE_MODE)
 }
 
 fn fancy_status_line() -> StatusLinePlugin {
     let mode_block = Segment::new(|ctx| {
         let mode = mode_style(ctx);
-        let section = ctx.runtime().theme().get("ui.statusline");
+        let section = ctx.runtime().theme().get(scope::UI_STATUSLINE);
         let label = mode_text(ctx).to_uppercase();
         Some(Line::from(vec![
             Span::styled(format!(" {label} "), mode),
@@ -285,7 +286,7 @@ fn fancy_status_line() -> StatusLinePlugin {
     });
 
     let file_block = Segment::new(|ctx| {
-        let section = ctx.runtime().theme().get("ui.statusline");
+        let section = ctx.runtime().theme().get(scope::UI_STATUSLINE);
         let name = file_name_text(ctx).unwrap_or_else(|| "[no name]".to_string());
         let mark = if modified_flag(ctx) { " [+]" } else { "" };
         Some(Line::from(vec![
@@ -305,7 +306,7 @@ fn fancy_status_line() -> StatusLinePlugin {
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
-    // One count per severity, each in its own `diagnostic.*` color; nothing on a clean buffer.
+    // One count per severity, each in its own color; nothing on a clean buffer.
     let diagnostics_block = Segment::new(|ctx| {
         let counts = keydo_lsp::diagnostic_counts(ctx);
         if counts.is_empty() {
@@ -313,18 +314,14 @@ fn fancy_status_line() -> StatusLinePlugin {
         }
         let theme = ctx.runtime().theme();
         let severity = |key: &str, fallback: Color| {
-            // A theme may give `diagnostic.*` only an underline color; fall back to it for fg.
-            let color = theme
-                .try_get(key)
-                .and_then(|style| style.fg.or(style.underline_color))
-                .unwrap_or(fallback);
+            let color = theme.try_get(key).and_then(|style| style.fg).unwrap_or(fallback);
             Style::default().fg(color)
         };
         let mut spans: Vec<Span<'_>> = [
-            (counts.errors, ERROR_ICON, "diagnostic.error", Color::Red),
-            (counts.warnings, WARNING_ICON, "diagnostic.warning", Color::Yellow),
-            (counts.infos, INFO_ICON, "diagnostic.info", Color::Blue),
-            (counts.hints, HINT_ICON, "diagnostic.hint", Color::Cyan),
+            (counts.errors, ERROR_ICON, scope::ERROR, Color::Red),
+            (counts.warnings, WARNING_ICON, scope::WARNING, Color::Yellow),
+            (counts.infos, INFO_ICON, scope::INFO, Color::Blue),
+            (counts.hints, HINT_ICON, scope::HINT, Color::Cyan),
         ]
         .into_iter()
         .filter(|&(count, ..)| count > 0)
@@ -338,8 +335,9 @@ fn fancy_status_line() -> StatusLinePlugin {
 
     let keys = Segment::new(|ctx| {
         let keys = pending_keys_text(ctx);
-        (!keys.is_empty())
-            .then(|| Line::from(Span::styled(keys, ctx.runtime().theme().get("ui.text.muted"))))
+        (!keys.is_empty()).then(|| {
+            Line::from(Span::styled(keys, ctx.runtime().theme().get(scope::UI_TEXT_MUTED)))
+        })
     });
 
     // Cursor position: an accent block whose powerline wedge rises out of the

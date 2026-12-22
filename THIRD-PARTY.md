@@ -26,6 +26,6 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 The other languages, their [queries](crates/keydo_core/queries/) and the language server
 definitions come from [Helix](https://github.com/helix-editor/helix/tree/ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4), under the MPL. The Rust and Python indent queries and their test corpora also come from Helix.
 
-The [Base16](crates/keydo_core/src/theme/base16.rs) and
+The [Terminal](crates/keydo_core/src/theme/terminal.rs) and
 [Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt
-NNB’s and Paul Graydon’s Helix themes respectively.
+NNB’s Base16 and Paul Graydon’s Tokyo Night themes for Helix respectively.

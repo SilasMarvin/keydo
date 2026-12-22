@@ -42,56 +42,56 @@ fn themes_asked(recorder: &Recorder) -> Vec<String> {
 
 #[test]
 fn the_theme_the_session_opened_with_is_marked() {
-    let names = vec!["base16".to_string(), "tokyonight".to_string()];
+    let names = vec!["terminal".to_string(), "tokyo_night".to_string()];
 
     assert_eq!(
-        items(names, "tokyonight"),
+        items(names, "tokyo_night"),
         [
-            ThemeItem { name: "base16".into(), current: false },
-            ThemeItem { name: "tokyonight".into(), current: true },
+            ThemeItem { name: "terminal".into(), current: false },
+            ThemeItem { name: "tokyo_night".into(), current: true },
         ]
     );
 }
 
 #[test]
 fn selecting_a_theme_draws_the_session_in_it() {
-    let (mut trial, recorder, _open) = trial("base16");
+    let (mut trial, recorder, _open) = trial("terminal");
 
-    trial.selected(Some(&item("tokyonight")));
+    trial.selected(Some(&item("tokyo_night")));
 
-    assert_eq!(themes_asked(&recorder), ["tokyonight"]);
+    assert_eq!(themes_asked(&recorder), ["tokyo_night"]);
 }
 
 #[test]
 fn a_filter_matching_nothing_shows_the_theme_it_opened_with() {
-    let (mut trial, recorder, _open) = trial("base16");
-    trial.selected(Some(&item("tokyonight")));
+    let (mut trial, recorder, _open) = trial("terminal");
+    trial.selected(Some(&item("tokyo_night")));
 
     trial.selected(None);
 
-    assert_eq!(themes_asked(&recorder), ["tokyonight", "base16"]);
+    assert_eq!(themes_asked(&recorder), ["tokyo_night", "terminal"]);
 }
 
 #[test]
 fn closing_without_a_pick_goes_back_to_the_theme_it_opened_with() {
-    let (mut trial, recorder, open) = trial("base16");
-    trial.selected(Some(&item("tokyonight")));
+    let (mut trial, recorder, open) = trial("terminal");
+    trial.selected(Some(&item("tokyo_night")));
 
     drop(trial);
 
-    assert_eq!(themes_asked(&recorder), ["tokyonight", "base16"]);
+    assert_eq!(themes_asked(&recorder), ["tokyo_night", "terminal"]);
     assert!(!open.load(Ordering::Acquire), "another picker can open");
 }
 
 #[test]
 fn a_pick_asks_for_the_original_and_then_the_theme_and_stays() {
-    let (mut trial, recorder, open) = trial("base16");
-    trial.selected(Some(&item("tokyonight")));
+    let (mut trial, recorder, open) = trial("terminal");
+    trial.selected(Some(&item("tokyo_night")));
 
-    trial.keep("tokyonight");
+    trial.keep("tokyo_night");
     drop(trial);
 
-    assert_eq!(themes_asked(&recorder), ["tokyonight", "base16", "tokyonight"]);
+    assert_eq!(themes_asked(&recorder), ["tokyo_night", "terminal", "tokyo_night"]);
     assert!(!open.load(Ordering::Acquire));
 }
 

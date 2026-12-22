@@ -1,13 +1,13 @@
-//! Base16, adapted from NNB's Helix theme. It uses only the terminal's own sixteen colors.
+//! Adapted from NNB's Base16 theme for Helix. It uses only the terminal's own sixteen colors.
 
 use ratatui::style::Color;
 use ratatui::style::Style;
 
-use crate::theme::BASE16;
+use crate::theme::TERMINAL;
 use crate::theme::Theme;
 
 pub(super) fn theme() -> Theme {
-    Theme::new(BASE16).with([
+    Theme::new(TERMINAL).with([
         ("ui.menu", Style::new().fg(Color::Black).bg(Color::White)),
         ("ui.menu.selected", Style::new().reversed()),
         ("ui.linenr", Style::new().fg(Color::Gray).bg(Color::Black)),
@@ -15,19 +15,24 @@ pub(super) fn theme() -> Theme {
         ("ui.linenr.selected", Style::new().fg(Color::White).bg(Color::Black).bold()),
         ("ui.selection", Style::new().fg(Color::Black).bg(Color::Blue)),
         ("ui.selection.primary", Style::new().fg(Color::White).bg(Color::Blue)),
-        ("ui.text.inactive", Style::new().fg(Color::Gray)),
-        ("comment", Style::new().fg(Color::Gray)),
+        ("comment", Style::new().fg(Color::DarkGray)),
+        ("ui.text.muted", Style::new().fg(Color::DarkGray)),
+        ("ui.border", Style::new().fg(Color::DarkGray)),
+        ("ui.heading", Style::new().bold()),
+        ("ui.scrollbar", Style::new().fg(Color::Gray)),
+        ("ui.menu.match", Style::new().bold().underlined()),
+        ("ui.signature.active", Style::new().bold().underlined()),
         ("ui.splash.shadow", Style::new().fg(Color::Gray)),
         ("ui.splash.header", Style::new().fg(Color::Magenta)),
         ("ui.splash.highlight", Style::new().fg(Color::White)),
         ("ui.splash.positive", Style::new().fg(Color::Green)),
         ("ui.statusline", Style::new().fg(Color::Black).bg(Color::White)),
         ("ui.statusline.inactive", Style::new().fg(Color::Gray).bg(Color::White)),
-        ("ui.cursor", Style::new().fg(Color::White).reversed()),
+        ("ui.cursor.secondary", Style::new().fg(Color::White).reversed()),
         ("variable", Style::new().fg(Color::Red)),
         ("constant.numeric", Style::new().fg(Color::Yellow)),
         ("constant", Style::new().fg(Color::Yellow)),
-        ("attributes", Style::new().fg(Color::Yellow)),
+        ("attribute", Style::new().fg(Color::Yellow)),
         ("type", Style::new().fg(Color::Yellow)),
         ("ui.cursor.match", Style::new().fg(Color::Yellow).underlined()),
         ("string", Style::new().fg(Color::Green)),
@@ -39,10 +44,12 @@ pub(super) fn theme() -> Theme {
         ("keyword", Style::new().fg(Color::Magenta)),
         ("label", Style::new().fg(Color::Magenta)),
         ("namespace", Style::new().fg(Color::Magenta)),
-        ("ui.help", Style::new().fg(Color::White).bg(Color::Black)),
-        ("ui.statusline.insert", Style::new().fg(Color::Black).bg(Color::Green)),
-        ("ui.statusline.select", Style::new().fg(Color::Black).bg(Color::Blue)),
-        ("ui.virtual", Style::new().fg(Color::Gray).italic()),
+        ("ui.statusline.mode", Style::new().fg(Color::Black).bg(Color::Magenta)),
+        ("ui.statusline.mode.insert", Style::new().fg(Color::Black).bg(Color::Green)),
+        ("ui.statusline.mode.select", Style::new().fg(Color::Black).bg(Color::Blue)),
+        ("ui.virtual", Style::new().fg(Color::DarkGray).italic()),
+        ("ui.virtual.whitespace", Style::new().fg(Color::DarkGray)),
+        ("ui.virtual.inlay-hint", Style::new().fg(Color::DarkGray).italic()),
         ("ui.virtual.jump-label", Style::new().fg(Color::Blue).bold().underlined()),
         ("ui.virtual.ruler", Style::new().bg(Color::Black)),
         ("markup.heading", Style::new().fg(Color::Blue)),
@@ -58,11 +65,13 @@ pub(super) fn theme() -> Theme {
         ("diff.plus", Style::new().fg(Color::Green)),
         ("diff.delta", Style::new().fg(Color::Yellow)),
         ("diff.minus", Style::new().fg(Color::Red)),
-        ("diagnostic", Style::new().underlined()),
+        ("diagnostic.error", Style::new().underline_color(Color::Red).underlined()),
+        ("diagnostic.warning", Style::new().underline_color(Color::Yellow).underlined()),
+        ("diagnostic.info", Style::new().underline_color(Color::Blue).underlined()),
+        ("diagnostic.hint", Style::new().underline_color(Color::Cyan).underlined()),
         ("ui.gutter", Style::new().bg(Color::Black)),
         ("info", Style::new().fg(Color::Blue)),
-        ("hint", Style::new().fg(Color::Gray)),
-        ("debug", Style::new().fg(Color::Gray)),
+        ("hint", Style::new().fg(Color::Cyan)),
         ("warning", Style::new().fg(Color::Yellow)),
         ("error", Style::new().fg(Color::Red)),
     ])

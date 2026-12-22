@@ -33,7 +33,7 @@ install. Afterwards run `kdc --install --config .` and restart the workspace ser
 Set `config.theme = ThemeConfig::new("name")` to start in a theme.
 
 To change one color wherever a bundled theme uses it, change it in the theme's palette and
-replace the theme. `Noctis` (`bordo()` and `lux()`) and `TokyoNight` have palettes. Base16 has
+replace the theme. `Noctis` (`bordo()` and `lux()`) and `TokyoNight` have palettes. `terminal` has
 none, since its colors are the terminal's.
 
 ```rust
@@ -52,6 +52,19 @@ let mut dusk = themes.get(NOCTIS_BORDO)?.clone().renamed("dusk");
 dusk.set("ui.background", Style::new().bg(Color::from_u32(0x1b1720)));
 themes.add(dusk)?;
 ```
+
+A theme styles two kinds of scope. Syntax scopes, such as `keyword.control`, are the names
+highlight queries give to code. The rest draw the editor itself, and are constants in
+[`keydo_core::theme::scope`](../../crates/keydo_core/src/theme/scope.rs), which says what each one
+draws. A plugin should draw in those too, so it follows every theme:
+
+| For | Scopes |
+| --- | --- |
+| Text | `ui.text`, `ui.text.muted`, `ui.heading` |
+| Popups and lists | `ui.border`, `ui.scrollbar`, `ui.menu.selected`, `ui.menu.match` |
+| Errors, warnings, information and hints | `error`, `warning`, `info`, `hint` |
+| The text a diagnostic is about | `diagnostic.error` and so on, usually an underline |
+| Diffs | `diff.plus`, `diff.minus` and `diff.delta` for signs, and `diff.plus.line` and so on for lines |
 
 `Theme::new("name").with([...])` starts from nothing. `Color` and `Style` come from
 `keydo_core::plugin::deps::ratatui::style`.

@@ -30,7 +30,7 @@ fn themes_with_only_a_header_can_still_shade_the_logo() {
     let mut theme = Theme::default();
     theme.set("ui.splash.header", Style::default().fg(Color::Magenta));
     theme.set("ui.selection.primary", Style::default().bg(Color::DarkGray));
-    theme.set("ui.text.focus", Style::default().fg(Color::White));
+    theme.set("ui.text", Style::default().fg(Color::White));
     let tones = Tones::from_theme(&theme);
     assert_eq!(tones.shadow, Color::DarkGray);
     assert_eq!(tones.face, Color::Magenta);

@@ -28,6 +28,7 @@ use crate::selection::Selection;
 use crate::syntax::Highlighter;
 use crate::theme::Theme;
 use crate::theme::ThemedStyle;
+use crate::theme::scope;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::tui::widget::cursor::CursorStyle;
@@ -452,9 +453,10 @@ impl Document {
         let mut selection_cursor = SelectionCursor::new(self.selection.line_ranges(doc).collect());
 
         // Selection background styling. `ui.selection.primary` falls back to `ui.selection`.
-        let selection_style = theme.try_get("ui.selection");
-        let selection_secondary_cursor_style = theme.try_get("ui.cursor.secondary");
-        let primary_selection_style = theme.try_get("ui.selection.primary").or(selection_style);
+        let selection_style = theme.try_get(scope::UI_SELECTION);
+        let selection_secondary_cursor_style = theme.try_get(scope::UI_CURSOR_SECONDARY);
+        let primary_selection_style =
+            theme.try_get(scope::UI_SELECTION_PRIMARY).or(selection_style);
         let primary_idx = self.selection.primary_index();
         let mut selection_style_cursor = SelectionStyleCursor::new(
             self.selection

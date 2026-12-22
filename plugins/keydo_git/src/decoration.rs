@@ -9,6 +9,7 @@ use keydo_core::context::Global;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::theme::ThemedStyle;
+use keydo_core::theme::scope;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::decoration::Visible;
@@ -26,14 +27,10 @@ use crate::state::GitState;
 const DIFF_PRIORITY: i32 = 100;
 
 /// Removed lines carry no syntax highlighting of their own, so the theme's foreground applies.
-const REMOVED_LINE: ThemedStyle = ThemedStyle::new("diff.minus");
+const REMOVED_LINE: ThemedStyle = ThemedStyle::new(scope::DIFF_MINUS_LINE);
 
-/// Style a full-line highlight from a `diff.*` theme entry: background only, so the line's
+/// Style a full-line highlight from a `diff.*.line` theme entry: background only, so the line's
 /// syntax highlighting survives.
-///
-/// Most themes set `diff.*` as a foreground (`"diff.plus" = "green"`), which suits a sign
-/// glyph but would repaint the whole line here. Only an explicit background wins over
-/// `fallback`.
 fn line_highlight_style(themed: Option<Style>, fallback: Style) -> Style {
     match themed.and_then(|style| style.bg) {
         Some(bg) => Style::new().bg(bg),
@@ -68,10 +65,14 @@ impl DecorationProvider for DiffDecorationProvider {
             return;
         };
         let theme = |key| ctx.runtime().theme().try_get(key);
-        let plus =
-            line_highlight_style(theme("diff.plus"), Style::new().bg(Color::Rgb(20, 48, 28)));
-        let delta =
-            line_highlight_style(theme("diff.delta"), Style::new().bg(Color::Rgb(48, 40, 16)));
+        let plus = line_highlight_style(
+            theme(scope::DIFF_PLUS_LINE),
+            Style::new().bg(Color::Rgb(20, 48, 28)),
+        );
+        let delta = line_highlight_style(
+            theme(scope::DIFF_DELTA_LINE),
+            Style::new().bg(Color::Rgb(48, 40, 16)),
+        );
 
         for hunk in &state.hunks {
             let style = match hunk.kind {

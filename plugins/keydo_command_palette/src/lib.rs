@@ -32,7 +32,6 @@ use keydo_core::plugin::deps::ratatui::layout::Direction;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::prelude::Widget;
-use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Block;
@@ -47,6 +46,7 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::term::TerminalInput;
+use keydo_core::theme::scope;
 use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
@@ -377,7 +377,7 @@ impl CommandPaletteWidget {
 
     fn build_input_line(&self, ctx: Ctx<'_, Of<Self>>) -> Line<'static> {
         let theme = ctx.runtime().theme();
-        let base = theme.get("ui.text.focus");
+        let base = theme.get(scope::UI_TEXT);
         Line::from(vec![Span::styled(self.input.text(), base)])
     }
 }
@@ -461,12 +461,14 @@ impl Renderable for CommandPaletteWidget {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(left);
-        let input_style = ctx.runtime().theme().get("ui.text.focus");
-        buf.set_style(left_layout[0], input_style);
         let line = self.build_input_line(ctx);
         self.input.render_with(left_layout[0], buf, |_| line);
 
-        let list_block = Block::default().borders(Borders::ALL).title("Commands");
+        let border = ctx.runtime().theme().get(scope::UI_BORDER);
+        let list_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(border)
+            .title(Span::styled("Commands", ctx.runtime().theme().heading()));
         let list_area = list_block.inner(left_layout[1]);
         list_block.render(left_layout[1], buf);
 
@@ -477,7 +479,7 @@ impl Renderable for CommandPaletteWidget {
         let title_width = (available as usize).saturating_mul(3) / 5;
         let id_width = available.saturating_sub(title_width as u16) as usize;
 
-        let muted = ctx.runtime().theme().get("ui.text.muted");
+        let muted = ctx.runtime().theme().get(scope::UI_TEXT_MUTED);
         let rows: Vec<Row> = self
             .matches
             .iter()
@@ -510,12 +512,12 @@ impl Renderable for CommandPaletteWidget {
             ],
         )
         .column_spacing(column_spacing)
-        .row_highlight_style(Style::default().reversed());
+        .row_highlight_style(ctx.runtime().theme().selected_row());
         StatefulWidget::render(table, list_area, buf, &mut state);
 
-        let text_style = ctx.runtime().theme().get("ui.text");
-        let muted = ctx.runtime().theme().get("ui.text.muted");
-        let section_title = ctx.runtime().theme().get("ui.text.focus");
+        let text_style = ctx.runtime().theme().get(scope::UI_TEXT);
+        let muted = ctx.runtime().theme().get(scope::UI_TEXT_MUTED);
+        let section_title = ctx.runtime().theme().heading();
 
         let (info_title, meta_lines, help_text, bindings) =
             if let Some(info) = self.selected_action() {
@@ -562,7 +564,10 @@ impl Renderable for CommandPaletteWidget {
                 )
             };
 
-        let info_block = Block::default().borders(Borders::ALL).title(info_title);
+        let info_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(border)
+            .title(Span::styled(info_title, section_title));
         let info_area = info_block.inner(right);
         info_block.render(right, buf);
 
@@ -574,8 +579,10 @@ impl Renderable for CommandPaletteWidget {
 
         Paragraph::new(meta_lines).render(right_layout[0], buf);
 
-        let help_block =
-            Block::default().borders(Borders::TOP).title(Span::styled("Help", section_title));
+        let help_block = Block::default()
+            .borders(Borders::TOP)
+            .border_style(border)
+            .title(Span::styled("Help", section_title));
         let help_area = help_block.inner(right_layout[1]);
         help_block.render(right_layout[1], buf);
         if !help_text.is_empty() {
@@ -584,8 +591,10 @@ impl Renderable for CommandPaletteWidget {
             Paragraph::new(Span::styled("No arguments.", muted)).render(help_area, buf);
         }
 
-        let bindings_block =
-            Block::default().borders(Borders::TOP).title(Span::styled("Bindings", section_title));
+        let bindings_block = Block::default()
+            .borders(Borders::TOP)
+            .border_style(border)
+            .title(Span::styled("Bindings", section_title));
         let bindings_area = bindings_block.inner(right_layout[2]);
         bindings_block.render(right_layout[2], buf);
         if bindings.is_empty() {

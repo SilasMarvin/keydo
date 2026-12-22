@@ -30,6 +30,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::Syntax;
+use keydo_core::theme::scope;
 use keydo_core::tui::widget::document::highlight::highlight_lines;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRefresher;
@@ -198,7 +199,7 @@ fn load(
     // Highlight both sides against their own full parse, so each line is correct.
     let loader = runtime.languages();
     let theme = runtime.theme();
-    let base_style = theme.try_get("ui.text").unwrap_or_default();
+    let base_style = theme.try_get(scope::UI_TEXT).unwrap_or_default();
     let language = loader.language_for_filename(&target.path);
 
     let new_rope = Rope::from_str(&new_norm);
@@ -365,7 +366,11 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
             }
             _ => "Diff",
         };
-        let block = Block::default().borders(Borders::ALL).title(title.to_string());
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(ctx.runtime().theme().get(scope::UI_BORDER))
+            .title_style(ctx.runtime().theme().heading())
+            .title(title.to_string());
         let inner = block.inner(area);
         block.render(area, buf);
 
@@ -422,12 +427,12 @@ impl<T: PickerItem> GitDiffPreview<T> {
         buf: &mut Buffer,
         ctx: Ctx<'_, InWindow>,
     ) {
-        let num_style = Style::new().fg(key_fg(ctx, "ui.linenr", Color::DarkGray));
-        let muted = Style::new().fg(key_fg(ctx, "ui.text.muted", Color::DarkGray));
-        let plus_bg = key_bg(ctx, "diff.plus", Color::Rgb(20, 48, 28));
-        let minus_bg = key_bg(ctx, "diff.minus", Color::Rgb(48, 20, 20));
-        let plus_fg = key_fg(ctx, "diff.plus", Color::Green);
-        let minus_fg = key_fg(ctx, "diff.minus", Color::Red);
+        let num_style = Style::new().fg(key_fg(ctx, scope::UI_LINENR, Color::DarkGray));
+        let muted = Style::new().fg(key_fg(ctx, scope::UI_TEXT_MUTED, Color::DarkGray));
+        let plus_bg = key_bg(ctx, scope::DIFF_PLUS_LINE, Color::Rgb(20, 48, 28));
+        let minus_bg = key_bg(ctx, scope::DIFF_MINUS_LINE, Color::Rgb(48, 20, 20));
+        let plus_fg = key_fg(ctx, scope::DIFF_PLUS, Color::Green);
+        let minus_fg = key_fg(ctx, scope::DIFF_MINUS, Color::Red);
 
         let (ow, nw) = (prepared.old_width, prepared.new_width);
         let gutter = ow + 1 + nw + 1; // two right-aligned columns, each followed by a space

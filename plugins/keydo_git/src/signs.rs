@@ -6,6 +6,7 @@ use keydo_core::context::Global;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::theme::scope;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLine;
 use keydo_core::tui::widget::document::gutter::GutterLines;
@@ -75,9 +76,9 @@ impl GutterRenderer for GitSignsGutter {
             None => Span::raw(" "),
             Some(kind) => {
                 let (glyph, key, fallback) = match kind {
-                    HunkKind::Added => ("▎", "diff.plus", Color::Green),
-                    HunkKind::Modified => ("▎", "diff.delta", Color::Yellow),
-                    HunkKind::Deleted => ("▁", "diff.minus", Color::Red),
+                    HunkKind::Added => ("▎", scope::DIFF_PLUS, Color::Green),
+                    HunkKind::Modified => ("▎", scope::DIFF_DELTA, Color::Yellow),
+                    HunkKind::Deleted => ("▁", scope::DIFF_MINUS, Color::Red),
                 };
                 let color = ctx
                     .runtime()

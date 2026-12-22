@@ -23,6 +23,7 @@ use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::theme::Theme;
+use keydo_core::theme::scope;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::decoration::Visible;
@@ -32,7 +33,7 @@ use keydo_core::tui::widget::editor::Editor;
 use crate::labels::Target;
 
 /// The theme key a label is drawn in.
-pub const LABEL_STYLE: &str = "ui.virtual.jump-label";
+pub const LABEL_STYLE: &str = scope::UI_VIRTUAL_JUMP_LABEL;
 
 /// Above any other plugin's overlay on the same grapheme.
 const LABEL_PRIORITY: i32 = 1000;

@@ -4,6 +4,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::theme::scope;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLine;
 use keydo_core::tui::widget::document::gutter::GutterLines;
@@ -140,9 +141,9 @@ impl GutterRenderer for LineNumberGutter {
         };
         let text = format!("{number:>width$} ", width = digits);
         let style = if line.has_cursor {
-            ctx.runtime().theme().get("ui.linenr.selected")
+            ctx.runtime().theme().get(scope::UI_LINENR_SELECTED)
         } else {
-            ctx.runtime().theme().get("ui.linenr")
+            ctx.runtime().theme().get(scope::UI_LINENR)
         };
         items.push(GutterItem { order: 0, span: Span::styled(text, style) });
     }

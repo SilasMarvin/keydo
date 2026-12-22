@@ -34,7 +34,7 @@ pub struct DiagnosticDecorationProvider;
 impl DiagnosticDecorationProvider {
     fn style(theme: &Theme, severity: Severity) -> Style {
         theme
-            .try_get(severity.theme_key())
+            .try_get(severity.underline_scope())
             .unwrap_or_else(|| Style::new().underline_color(severity.color(theme)).underlined())
     }
 }
@@ -127,7 +127,7 @@ impl LayoutProvider for DiagnosticLineLayout {
         }
 
         if let Some(((severity, ..), diagnostic)) = at_cursor {
-            let style = ThemedStyle::new(severity.message_scope());
+            let style = ThemedStyle::new(severity.scope());
             let rows = wrapped(&diagnostic.label(), format.viewport_width as usize)
                 .into_iter()
                 .map(|row| VirtualLine::view_aligned(vec![(row.into(), style)]))
@@ -252,7 +252,6 @@ impl GutterRenderer for DiagnosticGutter {
 
         // Always one cell, blank or not.
         let span = match worst {
-            // A `diagnostic.*` style often carries no foreground, so take the severity's own.
             Some(severity) => {
                 Span::styled(sign(severity), Style::new().fg(severity.color(ctx.runtime().theme())))
             }

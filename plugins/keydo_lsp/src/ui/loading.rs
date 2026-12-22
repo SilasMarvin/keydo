@@ -21,6 +21,7 @@ use keydo_core::plugin::deps::ratatui::widgets::BorderType;
 use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
+use keydo_core::theme::scope;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
@@ -216,8 +217,8 @@ impl Renderable for LoadingWidget {
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let rows = Self::rows();
         let theme = ctx.runtime().theme();
-        let accent = theme.get("ui.notification.info");
-        let text_style = theme.get("ui.notification.text");
+        let accent = theme.get(scope::INFO);
+        let text_style = theme.get(scope::UI_TEXT);
         let frame = frame();
 
         for (row, slot) in rows.iter().zip(block_areas(area, rows.len())) {

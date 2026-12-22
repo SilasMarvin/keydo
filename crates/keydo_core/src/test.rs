@@ -249,7 +249,7 @@ pub mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::settings::SettingChange;
-    use crate::theme::BASE16;
+    use crate::theme::TERMINAL;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::editor::Editor;
@@ -310,7 +310,7 @@ pub mod runtime {
             editor,
             leader: default_leader_sequence(),
             multiplexer,
-            theme: ThemeConfig::new(BASE16),
+            theme: ThemeConfig::new(TERMINAL),
         })
     }
 
