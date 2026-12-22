@@ -17,8 +17,6 @@ use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 
-// TODO: Should this be moved under the document module?
-
 /// Represents a single point in a text buffer. Zero indexed.
 ///
 /// This is not to be confused with ratatui::layout::Position which represents a position in the
@@ -66,10 +64,8 @@ impl Position {
         Self { row, col }
     }
 
-    // TODO: generalize
     pub fn traverse(self, text: &crate::Tendril) -> Self {
         let Self { mut row, mut col } = self;
-        // TODO: there should be a better way here
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
             if char_is_line_ending(ch) && !(ch == '\r' && chars.peek() == Some(&'\n')) {
@@ -596,7 +592,6 @@ mod test {
         assert_eq!(visual_coords_at_pos(slice, 9, 8), (1, 0).into());
 
         // Test with wide-character grapheme clusters.
-        // TODO: account for cluster.
         let text = Rope::from("किमपि\n");
         let slice = text.slice(..);
         assert_eq!(visual_coords_at_pos(slice, 0, 8), (0, 0).into());
@@ -646,7 +641,6 @@ mod test {
         assert_eq!(visual_offset_from_block(slice, 0, 9, &text_fmt, &annot).0, (1, 0).into());
 
         // Test with wide-character grapheme clusters.
-        // TODO: account for cluster.
         let text = Rope::from("किमपि\n");
         let slice = text.slice(..);
         assert_eq!(visual_offset_from_block(slice, 0, 0, &text_fmt, &annot).0, (0, 0).into());
@@ -675,7 +669,6 @@ mod test {
         assert_eq!(pos_at_coords(slice, (1, 4).into(), false), 10); // position on d
 
         // Test with wide characters.
-        // TODO: account for character width.
         let text = Rope::from("今日はいい\n");
         let slice = text.slice(..);
         assert_eq!(pos_at_coords(slice, (0, 0).into(), false), 0);
@@ -700,10 +693,8 @@ mod test {
         assert_eq!(pos_at_coords(slice, (1, 0).into(), false), 9);
 
         // Test with wide-character grapheme clusters.
-        // TODO: account for character width.
         let text = Rope::from("किमपि");
         // 2 - 1 - 2 codepoints
-        // TODO: delete handling as per https://news.ycombinator.com/item?id=20058454
         let slice = text.slice(..);
         assert_eq!(pos_at_coords(slice, (0, 0).into(), false), 0);
         assert_eq!(pos_at_coords(slice, (0, 1).into(), false), 2);
@@ -711,8 +702,7 @@ mod test {
         assert_eq!(pos_at_coords(slice, (0, 3).into(), false), 5);
         assert_eq!(pos_at_coords(slice, (0, 3).into(), true), 5);
 
-        // Test with tabs.
-        // Todo: account for tab stops.
+        // Logical coordinates count a tab as one grapheme.
         let text = Rope::from("\tHello\n");
         let slice = text.slice(..);
         assert_eq!(pos_at_coords(slice, (0, 0).into(), false), 0);

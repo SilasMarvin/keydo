@@ -1360,8 +1360,7 @@ impl Window {
         Ok(())
     }
 
-    // TODO: This is kind of a footgun -- a user may set an Editor or something to this when they
-    // should be going through the set active buffer methods
+    // Replacing the main widget clears the active buffer. Use set_active_buffer for editors.
     pub(crate) fn set_main_widget(&mut self, focus_id: FocusId, widget: FocusEntry) {
         let old_main_id = self.main_widget.0;
         self.active_buffer_handle = None;
@@ -3279,6 +3278,23 @@ mod tests {
     impl WindowLookup for Lookup<'_> {
         fn window(&self, window_id: WindowId) -> Option<&Window> {
             self.0.iter().copied().find(|window| window.id == window_id)
+        }
+    }
+
+    #[test]
+    fn a_picker_uses_its_origin_project_while_that_window_is_open() {
+        let mut origin = make_window();
+        origin.active_root = "/project".into();
+        let mut picker = make_window();
+        picker.active_root = "/elsewhere".into();
+        picker.origin = OriginContext::new(origin.id, None);
+        let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
+        for (windows, expected) in
+            [(vec![&origin], &origin.active_root), (vec![], &picker.active_root)]
+        {
+            let lookup = Lookup(windows);
+            let factory = CtxFactory::new(test_env(), &bus, &lookup);
+            factory.in_window(&picker, |ctx| assert_eq!(ctx.origin_root(), expected));
         }
     }
 

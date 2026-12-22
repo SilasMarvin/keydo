@@ -50,14 +50,10 @@ impl<'a> Grapheme<'a> {
         }
     }
 
-    /// Returns the a visual width of this grapheme,
+    /// Returns this grapheme’s width in terminal cells.
     #[inline]
     pub fn width(&self) -> usize {
         match *self {
-            // width is not cached because we are dealing with
-            // ASCII almost all the time which already has a fastpath
-            // it's okay to convert to u16 here because no codepoint has a width larger
-            // than 2 and graphemes are usually atmost two visible codepoints wide
             Grapheme::Other { ref g } => grapheme_width(g),
             Grapheme::Tab { width } => width,
             Grapheme::Newline => 1,
@@ -68,10 +64,7 @@ impl<'a> Grapheme<'a> {
         !matches!(&self, Grapheme::Other { g } if !g.chars().next().is_some_and(char_is_whitespace))
     }
 
-    // TODO currently word boundaries are used for softwrapping.
-    // This works best for programming languages and well for prose.
-    // This could however be improved in the future by considering unicode
-    // character classes but
+    /// Soft wrapping treats non-word graphemes as break opportunities.
     pub fn is_word_boundary(&self) -> bool {
         !matches!(&self, Grapheme::Other { g,.. } if g.chars().next().is_some_and(char_is_word))
     }
@@ -97,25 +90,9 @@ impl Display for Grapheme<'_> {
 #[must_use]
 pub fn grapheme_width(g: &str) -> usize {
     if g.as_bytes()[0] <= 127 {
-        // Fast-path ascii.
-        // Point 1: theoretically, ascii control characters should have zero
-        // width, but in our case we actually want them to have width: if they
-        // show up in text, we want to treat them as textual elements that can
-        // be edited.  So we can get away with making all ascii single width
-        // here.
-        // Point 2: we're only examining the first codepoint here, which means
-        // we're ignoring graphemes formed with combining characters.  However,
-        // if it starts with ascii, it's going to be a single-width grapeheme
-        // regardless, so, again, we can get away with that here.
-        // Point 3: we're only examining the first _byte_.  But for utf8, when
-        // checking for ascii range values only, that works.
         1
     } else {
-        // We use max(1) here because all grapeheme clusters--even illformed
-        // ones--should have at least some width so they can be edited
-        // properly.
-        // TODO properly handle unicode width for all codepoints
-        // example of where unicode width is currently wrong: 🤦🏼‍♂️ (taken from https://hsivonen.fi/string-length/)
+        // Even a zero-width cluster needs a cell for the cursor.
         UnicodeWidthStr::width(g).max(1)
     }
 }

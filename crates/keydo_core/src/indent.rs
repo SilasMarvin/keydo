@@ -14,8 +14,8 @@ use std::ops::Range;
 pub use edit::LineEdge;
 pub(crate) use edit::Open;
 use keydo_stdx::rope::RopeSliceExt;
-pub(crate) use layer::IndentKind;
-pub(crate) use layer::IndentLayer;
+pub use layer::IndentKind;
+pub use layer::IndentLayer;
 pub(crate) use layer::IndentSources;
 use ropey::Rope;
 use ropey::RopeSlice;
@@ -31,7 +31,7 @@ use crate::graphemes::tab_width_at;
 use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
-use crate::syntax::config::LanguageConfiguration;
+use crate::syntax::config::LanguageConfig;
 use crate::transaction::Change;
 
 /// Columns, 1 to `MAX`: how wide one level of space indentation is, or how far a tab advances.
@@ -292,7 +292,7 @@ pub(crate) struct IndentContext<'a> {
     rope: &'a Rope,
     text: RopeSlice<'a>,
     syntax: Option<&'a Syntax>,
-    language: Option<&'a LanguageConfiguration>,
+    language: Option<&'a LanguageConfig>,
     languages: &'a LanguageRegistry,
     indentation: Indentation,
     heuristic: IndentHeuristic,
@@ -489,11 +489,7 @@ impl<'a> IndentContext<'a> {
 }
 
 /// The longest of `config`'s line comment tokens that `line` starts with.
-fn comment_token<'c>(
-    text: RopeSlice,
-    line: usize,
-    config: &'c LanguageConfiguration,
-) -> Option<&'c str> {
+fn comment_token<'c>(text: RopeSlice, line: usize, config: &'c LanguageConfig) -> Option<&'c str> {
     let line = text.line(line);
     let start = line.first_non_whitespace_char()?;
     config

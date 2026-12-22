@@ -694,7 +694,7 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let query = &**payload;
-        let root = ctx.active_root().to_path_buf();
+        let root = ctx.origin_root().to_path_buf();
         let servers: Vec<ServerKey> = self
             .capabilities
             .iter()

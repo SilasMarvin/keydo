@@ -17,7 +17,7 @@ use crate::line_ending::line_end_char_index;
 use crate::movement::skip_while;
 use crate::selection::Range;
 use crate::selection::Selection;
-use crate::syntax::config::LanguageConfiguration;
+use crate::syntax::config::LanguageConfig;
 use crate::transaction::Change;
 use crate::transaction::Transaction;
 
@@ -424,7 +424,7 @@ impl<'a> IndentContext<'a> {
     }
 
     /// The configuration of the innermost language at `byte`.
-    fn language_at(&self, byte: usize) -> Option<&'a LanguageConfiguration> {
+    fn language_at(&self, byte: usize) -> Option<&'a LanguageConfig> {
         let Some(syntax) = self.syntax else { return self.language };
         let layer = syntax.layer_for_byte_range(byte as u32, byte as u32);
         Some(&**self.languages.language(syntax.layer_language(layer)).config())

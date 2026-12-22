@@ -12,7 +12,7 @@ it:
 1. The style you set for the buffer with `set_indent_style`.
 2. The `.editorconfig` files that apply to the file.
 3. The style the file's text already uses.
-4. The language's `indent` in `languages.toml`.
+4. The language's `indent`.
 5. The editor's default, `editor.indentation` in your config.
 
 Each part is decided on its own. A `.editorconfig` with `indent_style = space` and no
@@ -36,25 +36,28 @@ location.
 
 ### Languages
 
-The bundled languages set a style and a width, and leave the tab width to the editor. Set your own
-in your `languages.toml`; see [Configuring a Language Server](language-servers.md) for where it
-lives.
+The bundled languages set a style and a width, and leave the tab width to the editor. Change a
+language's in your editor's `src/main.rs`, as [Changing languages and
+themes](languages-and-themes.md) describes:
 
-```toml
-[[language]]
-name = "python"
-indent = { style = "tabs", tab_width = 8 }
-comment_tokens = ["#"]
+```rust
+use keydo_core::indent::IndentKind;
+use keydo_core::indent::TabWidth;
+use keydo_core::syntax::config::LanguageConfig;
+
+let python = builder.catalog_mut::<LanguageConfig>().get_mut("python")?;
+python.indent.kind = Some(IndentKind::Tabs);
+python.indent.tab_width = TabWidth::new(8);
+python.comment_tokens = vec!["#".into()];
 ```
 
-`indent` takes three keys:
+`indent` has three parts, each `None` to leave it to the editor:
 
-- `style` is `"tabs"` or `"spaces"`.
-- `width` is the columns in a level of spaces, from 1 to 16.
+- `kind` is tabs or spaces.
+- `indent_width` is the columns in a level of spaces, from 1 to 16.
 - `tab_width` is the columns a tab is drawn at, from 1 to 16.
 
-Your `indent` merges with the bundled one key by key, but a key can't be unset. `comment_tokens`
-replaces the bundled list whole.
+The language's indent query is `queries.indents`. `comment_tokens` are the tokens that start a line comment, which Enter continues.
 
 ### The editor's default
 

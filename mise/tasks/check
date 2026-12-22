@@ -1,35 +1,14 @@
 #!/usr/bin/env bash
-#MISE description="Run cargo check quietly for workspace, example_config, starter_config, and all plugins"
+#MISE description="Check the workspace, isolated plugin libraries and starter editor"
 
 set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 
-REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-cd "${REPO_ROOT}"
+cargo check --locked --workspace --all-targets
 
-run_check() {
-  if [[ -n "${1:-}" ]]; then
-    cargo check -q --manifest-path "$1" "${@:2}"
-  else
-    cargo check -q "${@:2}"
-  fi
-}
+# Workspace feature unification gives plugins access to runner and test-only APIs.
+for manifest in plugins/*/Cargo.toml; do
+  cargo check --locked --quiet --lib --manifest-path "$manifest"
+done
 
-echo "==> cargo check (workspace)" >&2
-run_check "" --all --all-targets
-
-echo "==> cargo check (example_config)" >&2
-run_check "example_config/Cargo.toml" --all-targets
-
-echo "==> cargo check (starter_config)" >&2
-(cd starter_config && cargo check -q --all-targets)
-
-PLUGIN_DIR="plugins"
-if [[ -d "${PLUGIN_DIR}" ]]; then
-  find "${PLUGIN_DIR}" -maxdepth 2 -name Cargo.toml -print0 | while IFS= read -r -d '' manifest; do
-    crate_dir=$(dirname "${manifest}")
-    echo "==> cargo check (${crate_dir})" >&2
-    run_check "${manifest}" --all-targets
-  done
-fi
-
-echo "==> all checks passed" >&2
+bash mise/starter check --all-targets

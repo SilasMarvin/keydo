@@ -288,7 +288,7 @@ impl LspPlugin {
         let (buffer_id, typed_in) = (resolved.buffer_id, resolved.typed_in);
         let language = ctx.buffers().get(buffer_id).and_then(|buffer| {
             let buffer = buffer.read();
-            buffer.language().map(|language| language.config.name.clone())
+            buffer.language().map(|language| language.config.name().to_owned())
         });
         let signature =
             resolved.signature.clone().map(|signature| Signature { language, ..signature });

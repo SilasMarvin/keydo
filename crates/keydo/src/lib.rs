@@ -2,8 +2,6 @@ use std::any::TypeId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
@@ -11,6 +9,7 @@ use keydo_core::action::registry::ActionRegistry;
 use keydo_core::action::registry::ActionRegistryError;
 use keydo_core::action::registry::KeymapValidationError;
 use keydo_core::buffer::store::BufferStore;
+use keydo_core::catalog::CatalogError;
 use keydo_core::config::GlobalConfig;
 use keydo_core::extensions::GlobalExtensions;
 use keydo_core::keymap::KeymapRegistry;
@@ -25,14 +24,16 @@ use keydo_core::watch::FileWatcher;
 use keydo_loader::config;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
+use keydo_server_common::remove_socket;
 use tarpc::serde_transport;
 use tarpc::server::Channel;
-use tarpc::tokio_util;
 use tokio::net::UnixListener;
-use tokio::sync::Notify;
+use tokio::task::JoinSet;
 use tokio_serde::formats::MessagePack;
 
 pub mod builder;
+mod grammars;
+mod health;
 mod server;
 
 use keydo_core::context::RuntimeEnv;
@@ -47,6 +48,7 @@ use tracing_subscriber::filter::Directive;
 
 use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerHandle;
+use crate::server::runner::ServerMsg;
 use crate::server::runner::ServerRunner;
 
 /// Each requirement as a sentence, for the error that lists them.
@@ -84,6 +86,12 @@ pub enum Error {
         location: snafu::Location,
         source: std::io::Error,
     },
+
+    #[snafu(display("Server socket error at {}", path.display()))]
+    ServerSocket { path: PathBuf, source: std::io::Error },
+
+    #[snafu(display("The server runner stopped unexpectedly"))]
+    RunnerTask { source: tokio::task::JoinError },
 
     #[snafu(display("Could not start watching files"))]
     StartingWatcher {
@@ -138,9 +146,14 @@ pub enum Error {
     #[snafu(transparent)]
     ActionRegistry { source: ActionRegistryError },
 
-    #[snafu(display("Failed to load theme '{name}'"))]
-    ThemeLoad {
-        name: String,
+    /// An edit to a catalog named an entry that is missing, or already there.
+    #[snafu(transparent)]
+    Catalog { source: CatalogError },
+
+    /// Surfaced by [`crate::builder::KeydoBuilder::build`] when the languages, themes or another
+    /// catalog are invalid, or the configured theme is not among the themes.
+    #[snafu(transparent)]
+    Runtime {
         #[snafu(source(from(GlobalRuntimeError, Box::new)))]
         source: Box<GlobalRuntimeError>,
     },
@@ -217,36 +230,29 @@ impl LoggingConfig {
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
+#[command(group = clap::ArgGroup::new("mode").required(true))]
 struct Args {
-    #[arg(short, long)]
-    server: u64,
-}
+    /// Serve a workspace under this id
+    #[arg(short, long, group = "mode")]
+    server: Option<u64>,
 
-struct ConnectionGuardState {
-    count: AtomicUsize,
-    shutdown_notify: Notify,
-}
+    /// Fetch the sources of the grammars this editor's languages use
+    #[arg(long, group = "mode")]
+    fetch_grammars: bool,
 
-struct ConnectionGuard {
-    state: Arc<ConnectionGuardState>,
-}
+    /// Build the fetched grammars
+    #[arg(long, group = "mode")]
+    build_grammars: bool,
 
-impl Drop for ConnectionGuard {
-    fn drop(&mut self) {
-        // Decrement the counter
-        let previous_count = self.state.count.fetch_sub(1, Ordering::SeqCst);
-
-        // If the count was 1, it is now 0. It's time to shut down.
-        if previous_count == 1 {
-            tracing::debug!("Last client disconnected. Shutting down.");
-            self.state.shutdown_notify.notify_waiters();
-        }
-    }
+    /// Report on this editor's grammars and queries
+    #[arg(long, group = "mode")]
+    health: bool,
 }
 
 pub struct Keydo {
     plugins: PluginRegistry,
     config: Arc<GlobalConfig>,
+    runtime: Arc<GlobalRuntime>,
     actions: Arc<ActionRegistry>,
     keymaps: Arc<KeymapRegistry>,
     logging: LoggingInfo,
@@ -261,15 +267,34 @@ impl Keydo {
         KeydoBuilder::new(config, logging)
     }
 
+    /// Runs what the command line asks for: a workspace server, or one of the jobs `kdc` hands to
+    /// the installed editor because only it knows its languages.
+    ///
+    /// A failed job prints why and exits the process.
     pub async fn run(self) -> Result<(), Error> {
         let args = Args::parse();
+        if let Some(server) = args.server {
+            return self.serve(server).await;
+        }
 
+        let done = if args.fetch_grammars {
+            grammars::fetch(grammars::of(&self.runtime))
+        } else if args.build_grammars {
+            grammars::build(grammars::of(&self.runtime))
+        } else {
+            print!("{}", health::report(&self.runtime));
+            Ok(())
+        };
+        if let Err(err) = done {
+            eprintln!("Error: {}", snafu::Report::from_error(err));
+            std::process::exit(1);
+        }
+        Ok(())
+    }
+
+    async fn serve(self, server: u64) -> Result<(), Error> {
         let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
-        let runtime = Arc::new(
-            GlobalRuntime::new(self.config.as_ref())
-                .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
-        );
-        let (live_config, live_config_writer) = LiveConfig::new(self.config, runtime);
+        let (live_config, live_config_writer) = LiveConfig::new(self.config, self.runtime);
         let env = RuntimeEnv::new(RuntimeParts {
             buffers: Arc::new(BufferStore::default()),
             live_config,
@@ -279,7 +304,7 @@ impl Keydo {
             decorations: self.decorations,
             layouts: self.layouts,
             globals: GlobalExtensions::new(),
-            server_snapshot: ServerSnapshot::new(args.server, self.logging),
+            server_snapshot: ServerSnapshot::new(server, self.logging),
             watcher: FileWatcher::new().context(StartingWatcherSnafu)?,
             cwd: std::env::current_dir()
                 .unwrap_or_else(|_| keydo_loader::config::fallback_base_dir()),
@@ -292,62 +317,54 @@ impl Keydo {
             self.splash_factory,
         )
         .context(StartingRunnerSnafu)?;
-        tokio::spawn(runner.run(runner_rx));
-
-        let connection_guard_state = Arc::new(ConnectionGuardState {
-            shutdown_notify: Notify::new(),
-            count: AtomicUsize::new(0),
-        });
-
-        let socket_path = get_socket_path(args.server);
-        let listener = UnixListener::bind(&socket_path).unwrap();
-
-        loop {
+        let socket_path = get_socket_path(server);
+        let listener =
+            UnixListener::bind(&socket_path).context(ServerSocketSnafu { path: &socket_path })?;
+        let bound = std::fs::symlink_metadata(&socket_path)
+            .context(ServerSocketSnafu { path: &socket_path })?;
+        let runner = tokio::spawn(runner.run(runner_rx));
+        let mut connections = JoinSet::new();
+        let result = loop {
             tokio::select! {
-                accept_result = listener.accept() => {
-                    let (stream, _address) = accept_result.unwrap();
-
-                    // Increment here, decrement is handled automatically by the drop
-                    // implementation of ConnectionGuard
-                    connection_guard_state.count.fetch_add(1, Ordering::SeqCst);
-                    let state_clone = connection_guard_state.clone();
-
-
-                    let window_id = Arc::new(OnceLock::new());
-                    let local_keydo_server = KeydoServerHandle::new(runner_tx.clone(), Arc::clone(&window_id));
-                    let local_runner_tx = runner_tx.clone();
-
-                    tokio::spawn(async move {
-                        let _guard = ConnectionGuard { state: state_clone };
-
-                        let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
-                        let server_transport = serde_transport::new(
-                            codec_builder.new_framed(stream),
+                accepted = listener.accept() => {
+                    let (stream, _) = match accepted {
+                        Ok(connection) => connection,
+                        Err(err) => break Err(err),
+                    };
+                    let tx = runner_tx.clone();
+                    connections.spawn(async move {
+                        let window_id = Arc::new(OnceLock::new());
+                        let handle = KeydoServerHandle::new(tx.clone(), Arc::clone(&window_id));
+                        let codec = tokio_util::codec::LengthDelimitedCodec::builder();
+                        let transport = serde_transport::new(
+                            codec.new_framed(stream),
                             MessagePack::default(),
                         );
-
-                        let server = tarpc::server::BaseChannel::with_defaults(server_transport);
-
-                        server
-                            .execute(local_keydo_server.serve())
-                            .for_each(|response| async move {
-                                tokio::spawn(response);
-                            })
+                        tarpc::server::BaseChannel::with_defaults(transport)
+                            .execute(handle.serve())
+                            .for_each_concurrent(None, std::convert::identity)
                             .await;
-
-
-                        if let Some(window_id) = window_id.get() {
-                            let _ = local_runner_tx.send(server::runner::ServerMsg::CloseWindow { window_id: *window_id });
+                        if let Some(&window_id) = window_id.get() {
+                            let _ = tx.send(ServerMsg::CloseWindow { window_id });
                         }
                     });
                 }
-
-                _ = connection_guard_state.shutdown_notify.notified() => {
-                    break;
+                finished = connections.join_next(), if !connections.is_empty() => {
+                    if let Some(Err(err)) = finished {
+                        tracing::error!("Client task failed: {err}");
+                    }
+                    if connections.is_empty() {
+                        break Ok(());
+                    }
                 }
             }
+        };
+        if let Err(err) = remove_socket(&socket_path, &bound) {
+            tracing::warn!("Could not clean up {}: {err}", socket_path.display());
         }
-
-        Ok(())
+        drop(listener);
+        let _ = runner_tx.send(ServerMsg::Shutdown);
+        runner.await.context(RunnerTaskSnafu)?;
+        result.context(ServerSocketSnafu { path: socket_path })
     }
 }

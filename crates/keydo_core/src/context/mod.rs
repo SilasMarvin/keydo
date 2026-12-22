@@ -658,6 +658,12 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         &self.window().active_root
     }
 
+    /// The workspace of the window that opened this one, or this window's if it has closed.
+    pub fn origin_root(self) -> &'a Path {
+        self.window_by_id(self.origin().window_id)
+            .map_or_else(|| self.active_root(), |origin| origin.active_root())
+    }
+
     /// The keys typed in this window that have not resolved, or that fired the running action.
     pub fn pending_keys(self) -> PendingKeysSnapshot {
         self.window().pending_keys()

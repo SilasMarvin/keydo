@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -12,18 +11,19 @@ use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 
-use crate::grammar;
-use crate::grammar::GrammarError;
+use crate::editor;
+use crate::editor::EditorError;
 use crate::install;
 use crate::install::InstallError;
+use crate::utils::expand_home;
 
-const STARTER_CARGO_TOML: &str = include_str!("../../../starter_config/Cargo.toml");
+const STARTER_CARGO_TOML: &str = include_str!("../starter/Cargo.toml.in");
 
 /// The files `kdc --setup` writes, relative to the editor's directory.
 const STARTER_FILES: [(&str, &str); 3] = [
     ("Cargo.toml", STARTER_CARGO_TOML),
-    ("README.md", include_str!("../../../starter_config/README.md")),
-    ("src/main.rs", include_str!("../../../starter_config/src/main.rs")),
+    ("README.md", include_str!("../starter/README.md")),
+    ("src/main.rs", include_str!("../starter/src/main.rs")),
 ];
 
 #[derive(Debug, Snafu)]
@@ -50,7 +50,7 @@ pub enum SetupError {
     Install { source: InstallError },
 
     #[snafu(transparent)]
-    Grammar { source: GrammarError },
+    Grammar { source: EditorError },
 }
 
 /// Runs `kdc --setup` against the terminal.
@@ -68,9 +68,9 @@ pub fn setup(config: Option<&Path>, yes: bool) -> Result<(), SetupError> {
     run(&path, &mut prompt, &Steps { install: install::install, grammars: build_grammars })
 }
 
-fn build_grammars() -> Result<(), GrammarError> {
-    grammar::fetch()?;
-    grammar::build()
+fn build_grammars() -> Result<(), EditorError> {
+    editor::fetch_grammars()?;
+    editor::build_grammars()
 }
 
 /// `$XDG_CONFIG_HOME/keydo`, else `~/.config/keydo`, on every platform.
@@ -82,17 +82,9 @@ fn default_dir(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Opt
     Some(config_home.join("keydo"))
 }
 
-/// Expands a leading `~`, which the shell leaves alone in `--config=~/...`; `None` without a home.
-fn expand_home(path: &Path, home: Option<&OsStr>) -> Option<PathBuf> {
-    match path.strip_prefix("~") {
-        Ok(rest) => home.map(|home| Path::new(home).join(rest)),
-        Err(_) => Some(path.to_path_buf()),
-    }
-}
-
 struct Steps {
     install: fn(&Path) -> Result<(), InstallError>,
-    grammars: fn() -> Result<(), GrammarError>,
+    grammars: fn() -> Result<(), EditorError>,
 }
 
 fn run<R: BufRead, W: Write>(
@@ -132,14 +124,18 @@ fn run<R: BufRead, W: Write>(
         failure = Some(SetupError::from(err));
     }
 
-    prompt.say("")?;
     let grammars = "`kdc --grammar --fetch` and `kdc --grammar --build`";
-    let mut built =
-        prompt.confirm(&format!("Fetch and build tree-sitter grammars? Runs {grammars}."))?;
-    if built && let Err(err) = (steps.grammars)() {
-        prompt.say(&format!("Grammars failed: {err}"))?;
-        built = false;
-        failure.get_or_insert(SetupError::from(err));
+    let mut built = false;
+    // The editor builds its own grammars, and one from before a failed install may want others.
+    if failure.is_none() {
+        prompt.say("")?;
+        built =
+            prompt.confirm(&format!("Fetch and build tree-sitter grammars? Runs {grammars}."))?;
+        if built && let Err(err) = (steps.grammars)() {
+            prompt.say(&format!("Grammars failed: {err}"))?;
+            built = false;
+            failure = Some(SetupError::from(err));
+        }
     }
 
     prompt.say("")?;

@@ -131,7 +131,6 @@ impl<'a> TextRenderer<'a> {
         if !self.column_in_bounds(position.col, grapheme.width()) {
             return false;
         }
-        // TODO is it correct to apply the whitspace style to all unicode white spaces?
         if grapheme.is_whitespace() {
             style = style.patch(self.whitespace_style);
         }
@@ -187,7 +186,6 @@ impl<'a> TextRenderer<'a> {
         let cut_off_start = self.offset.col.saturating_sub(position.col);
         let is_whitespace = grapheme.is_whitespace();
 
-        // TODO is it correct to apply the whitespace style to all unicode white spaces?
         let mut style = grapheme_style.syntax_style;
         if is_whitespace {
             style = style.patch(self.whitespace_style);
@@ -204,7 +202,6 @@ impl<'a> TextRenderer<'a> {
                 let grapheme_tab_width = char_to_byte_idx(tab, width);
                 &tab[..grapheme_tab_width]
             }
-            // TODO special rendering for other whitespaces?
             Grapheme::Other { ref g } if g == " " => space,
             Grapheme::Other { ref g } if g == "\u{00A0}" => nbsp,
             Grapheme::Other { ref g } if g == "\u{202F}" => nnbsp,

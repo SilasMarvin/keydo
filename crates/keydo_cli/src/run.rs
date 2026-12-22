@@ -27,6 +27,7 @@ use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
+use keydo_server_common::remove_socket;
 use ratatui::Terminal;
 use ratatui::prelude::CrosstermBackend;
 use snafu::Location;
@@ -67,7 +68,7 @@ pub enum RunError {
     },
 
     #[snafu(display(
-        "Init RPC failed: {source:?}. This usually means the running keydo server is from an incompatible build; kill the keydo_user_instance process and retry."
+        "Init RPC failed: {source:?}. This usually means the running keydo server is from an incompatible build; save your work and close all clients for this workspace before retrying."
     ))]
     InitRpc {
         source: tarpc::client::RpcError,
@@ -236,7 +237,6 @@ fn end_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
     Ok(())
 }
 
-// TODO: Hide cursor if its not provided on RenderResult?
 fn apply_cursor(cursor: &Option<keydo_core::window::CursorRenderInfo>) -> Result<(), RunError> {
     let Some(cursor) = cursor else {
         return Ok(());
@@ -262,24 +262,8 @@ fn apply_cursor(cursor: &Option<keydo_core::window::CursorRenderInfo>) -> Result
     Ok(())
 }
 
-async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>), RunError> {
-    let mut attempts = 0;
-    let callback_path = loop {
-        let candidate =
-            std::env::temp_dir().join(format!("keydo-client-{}.sock", rand::random::<u64>()));
-        if !candidate.exists() {
-            break candidate;
-        }
-        attempts += 1;
-        if attempts > 10 {
-            return Err(RunError::Generic {
-                message: "Failed to allocate callback socket path".to_string(),
-                source: None,
-            });
-        }
-    };
-
-    let listener = UnixListener::bind(&callback_path).context(CallbackSocketSnafu)?;
+fn start_callback_server(callback_path: &Path) -> Result<mpsc::Receiver<ClientPush>, RunError> {
+    let listener = UnixListener::bind(callback_path).context(CallbackSocketSnafu)?;
     let (push_tx, push_rx) = mpsc::channel(16);
     let callback = ClientCallback { push_tx };
 
@@ -317,12 +301,13 @@ async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>)
         }
     });
 
-    Ok((callback_path, push_rx))
+    Ok(push_rx)
 }
 
 async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClient, RunError> {
     let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
     let socket_path = get_socket_path(server_id);
+    let existing = std::fs::symlink_metadata(&socket_path).ok();
 
     match UnixStream::connect(&socket_path).await {
         Ok(conn) => Ok(KeydoServerClient::new(
@@ -333,13 +318,20 @@ async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClie
         Err(err) => match mode {
             ConnectMode::ConnectOnly => Err(err).context(ConnectingToUnixStreamSnafu),
             ConnectMode::SpawnIfMissing => {
-                if socket_path.exists() {
-                    let _ = std::fs::remove_file(&socket_path);
+                match err.kind() {
+                    io::ErrorKind::NotFound => {}
+                    io::ErrorKind::ConnectionRefused => {
+                        if let Some(existing) = existing {
+                            remove_socket(&socket_path, &existing)
+                                .context(ConnectingToUnixStreamSnafu)?;
+                        }
+                    }
+                    _ => return Err(err).context(ConnectingToUnixStreamSnafu),
                 }
 
                 spawn_detached_keydo_server(server_id).context(SpawningKeydoUserInstanceSnafu)?;
 
-                // Attemp to connect to socket with some safe retry level
+                // Wait for the server to bind its socket.
                 let mut wait_attempts = 0;
                 let conn = loop {
                     match (wait_attempts > 24, UnixStream::connect(&socket_path).await) {
@@ -428,7 +420,9 @@ pub async fn run(
     origin_window_id: Option<u64>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
-    let (callback_socket, mut push_rx) = start_callback_server().await?;
+    let callbacks = tempfile::tempdir().context(CallbackSocketSnafu)?;
+    let callback_socket = callbacks.path().join("client.sock");
+    let mut push_rx = start_callback_server(&callback_socket)?;
     let resolved_server_id = match server_id {
         Some(server_id) => server_id,
         None => {
@@ -465,8 +459,6 @@ pub async fn run(
         }
     }
 
-    // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
-    // we can reorganize this
     let mut render_state = ClientRenderState { buffer: None, cursor: None, sync_open: false };
 
     // Wait for the first frame specifically: a terminal write can arrive before it (a plugin

@@ -200,7 +200,8 @@ impl Editor {
 }
 
 /// The leading whitespace auto-indent put in at an editor's cursors, on lines only dedenting has
-/// touched since: emptied when its insert session ends or a typed edit lands on another line.
+/// touched since: emptied when its insert session ends or a typed or auto-indenting edit lands on
+/// another line.
 #[derive(Debug, Default)]
 pub(crate) struct AutoIndent {
     /// The buffer epoch the spans are measured at; the record is void at any other.

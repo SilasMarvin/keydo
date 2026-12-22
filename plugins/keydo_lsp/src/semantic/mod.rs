@@ -25,6 +25,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
+use keydo_core::runtime::GlobalRuntime;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
@@ -33,11 +34,11 @@ use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
 
 use crate::LspPlugin;
+use crate::config::tokens::Legend;
+use crate::config::tokens::Scope;
+use crate::config::tokens::TokenRules;
 use crate::semantic::decode::Outcome;
 use crate::semantic::decode::outcome_of;
-use crate::semantic::rules::Legend;
-use crate::semantic::rules::Scope;
-use crate::semantic::rules::TokenRules;
 use crate::servers::Answer;
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::TokensOffer;
@@ -45,7 +46,6 @@ use crate::wire::capabilities::TokensRequest;
 use crate::wire::position;
 
 pub mod decode;
-pub mod rules;
 
 const TOKEN_PRIORITY: i32 = 100;
 
@@ -147,7 +147,7 @@ impl TokenState {
 }
 
 /// Every token in a buffer, from the one server drawing it.
-pub struct Tokens;
+pub(crate) struct Tokens;
 
 impl MarkNamespace for Tokens {
     const NAME: &'static str = "keydo_lsp.semantic_tokens";
@@ -167,12 +167,18 @@ impl MarkNamespace for Tokens {
 
 impl LspPlugin {
     /// Reads what `server` offers through the rules its configuration gives.
-    pub(crate) fn learn_token_offer(&mut self, server: &ServerKey, offer: Option<&TokensOffer>) {
+    pub(crate) fn learn_token_offer(
+        &mut self,
+        server: &ServerKey,
+        offer: Option<&TokensOffer>,
+        runtime: &GlobalRuntime,
+    ) {
         let Some(offer) = offer else {
             self.tokens.offers.remove(server);
             return;
         };
-        let configured = self.config.server(&server.name).map(|config| &config.semantic_tokens);
+        let configured =
+            crate::config::server(runtime, &server.name).map(|config| &config.semantic_tokens);
         let offer = match configured {
             Some(rules) => Offer::read(offer, rules),
             None => Offer::read(offer, &TokenRules::default()),

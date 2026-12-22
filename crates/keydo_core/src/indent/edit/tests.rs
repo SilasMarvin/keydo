@@ -8,16 +8,20 @@ use smallvec::SmallVec;
 
 use super::*;
 use crate::buffer::core::Buffer;
+use crate::catalog::Entry;
 use crate::config::EditorConfig;
 use crate::indent::IndentWidth;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
 use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
+use crate::syntax::config::LanguageConfig;
 use crate::test::plain;
 use crate::test::print;
 
-static LANGUAGES: LazyLock<LanguageRegistry> = LazyLock::new(LanguageRegistry::from_source_tree);
+static LANGUAGES: LazyLock<LanguageRegistry> = LazyLock::new(|| {
+    LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages load")
+});
 
 /// `text` without the `|`s, and a cursor where each was, the first primary.
 fn cursors(text: &str) -> (String, Selection) {

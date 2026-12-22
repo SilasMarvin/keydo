@@ -175,7 +175,7 @@ impl DiskCheck {
 /// Blocks while the buffer saves, so must not be called from async code.
 pub fn check_disk(buffer: &SharedBuffer) -> Result<Option<DiskCheck>, FileReadError> {
     let saving = buffer.read().saving();
-    let _saving = saving.blocking_lock();
+    let _saving = saving.lock();
     let Some(basis) = Basis::of(&buffer.read()) else { return Ok(None) };
     let gone = |basis: Basis| {
         let change = basis.existed.then_some(DiskChange::Missing);

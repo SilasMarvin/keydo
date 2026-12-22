@@ -18,9 +18,6 @@
 //! plugins' action names, with `align_*`/`scroll_*` added there for
 //! operations that move the viewport instead of the cursor.
 
-// TODO: As more movement types are added and more variations are added for those movement types
-// split them into their own modules like vertical
-
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 use ropey::iter::Chars;

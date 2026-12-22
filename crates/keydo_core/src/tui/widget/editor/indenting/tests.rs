@@ -18,7 +18,7 @@ const WINDOW: crate::window::WindowId = 3;
 
 fn runtime() -> &'static GlobalRuntime {
     static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
-    RUNTIME.get_or_init(GlobalRuntime::from_source_tree)
+    RUNTIME.get_or_init(|| GlobalRuntime::built_in().expect("the built-in runtime loads"))
 }
 
 /// An editor over `text`, cursors written `|`, in `language`; `None`, after saying so, when the
@@ -218,6 +218,16 @@ fn typing_elsewhere_empties_a_line_left_behind_in_the_typing_step() {
     assert_ne!(revision(&editor), entered, "a step of its own, with the typing");
     assert!(editor.undo(runtime()));
     assert_eq!(show(&editor), "|fn a() {\n    \n}\n");
+}
+
+#[test]
+fn leaving_after_moving_along_the_line_empties_it() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    let line = "fn a() {\n".len();
+    editor.set_selection(Selection::point(line + 2));
+    assert!(leave(&mut editor));
+    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
 }
 
 #[test]

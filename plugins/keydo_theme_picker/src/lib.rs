@@ -27,7 +27,7 @@ use keydo_core::plugin::deps::ratatui::layout::Size;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::theme;
+use keydo_core::theme::Theme;
 use keydo_core::tui::popup;
 use keydo_core::tui::popup::PROMPT_Z;
 use keydo_picker::ColumnSpec;
@@ -110,6 +110,14 @@ impl ThemePickerPlugin {
             return Ok(());
         }
         let current = ctx.config().theme.name.clone();
+        let mut names: Vec<_> = ctx
+            .runtime()
+            .catalog::<Theme>()
+            .into_iter()
+            .flat_map(|themes| themes.iter())
+            .map(|theme| theme.name().to_owned())
+            .collect();
+        names.sort();
         let trial =
             ThemeTrial::new(ctx.dispatch().clone(), current.clone(), Arc::clone(&self.open));
         let config = PickerConfig {
@@ -126,7 +134,7 @@ impl ThemePickerPlugin {
 
         let (mut widget, _injector) =
             ThemePicker::with_state(config, None, None, ctx.dispatch().clone(), trial);
-        widget.replace_items(items(theme::names(), &current), |item| item.name.clone());
+        widget.replace_items(items(names, &current), |item| item.name.clone());
         widget.select(|item| item.current);
         widget.set_placement(Box::new(place));
 

@@ -1027,21 +1027,28 @@ mod test {
     }
 
     #[test]
-    fn coalesce_breaks_on_delete() {
+    fn typing_continues_a_revision_that_deletes() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from("ab"), selection: Selection::point(1) };
+        let t = Instant::now();
+
+        commit_change(&mut history, &mut state, (0, 1, None), t, Join::New);
+        assert_eq!(history.current_revision().index(), 1);
+        commit_change(&mut history, &mut state, (0, 0, Some("X".into())), t, Join::Typing);
+        assert_eq!(history.current_revision().index(), 1);
+        assert_eq!("Xb", state.doc);
+    }
+
+    #[test]
+    fn typing_that_deletes_starts_a_revision() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from("ab"), selection: Selection::point(2) };
         let t = Instant::now();
 
-        let del = Transaction::change(&state.doc, vec![(0, 1, None)].into_iter());
-        history.commit_at(&del, &state.doc, None, Vec::new(), Join::New, t);
-        del.apply(&mut state.doc);
-        state.selection = Selection::point(1);
-        assert_eq!(history.current_revision().index(), 1);
-        assert_eq!("b", state.doc);
-
-        commit_change(&mut history, &mut state, (1, 1, Some("X".into())), t, Join::Typing);
+        commit_change(&mut history, &mut state, (2, 2, Some("c".into())), t, Join::New);
+        commit_change(&mut history, &mut state, (0, 1, None), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 2);
-        assert_eq!("bX", state.doc);
+        assert_eq!("bc", state.doc);
     }
 
     #[test]

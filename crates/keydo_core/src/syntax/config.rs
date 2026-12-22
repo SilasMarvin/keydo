@@ -1,115 +1,209 @@
-use regex_cursor::engines::meta;
-use serde::Deserialize;
+//! What a language is: the files it claims, its grammar and queries, and its editor settings.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use anyhow::bail;
+
+use crate::catalog::Catalog;
+use crate::catalog::Catalogs;
+use crate::catalog::Entry;
 use crate::indent::IndentLayer;
 use crate::syntax::EditorConfigOverride;
 
-fn deserialize_regex<'de, D>(deserializer: D) -> Result<Option<meta::Regex>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer)?
-        .map(|buf| meta::Regex::new(&buf).map_err(serde::de::Error::custom))
-        .transpose()
-}
+mod bundled;
 
-#[derive(Debug, Deserialize)]
+/// A language's definition.
+///
+/// ```
+/// use keydo_core::syntax::config::Grammar;
+/// use keydo_core::syntax::config::LanguageConfig;
+///
+/// let mut zig = LanguageConfig::new("zig");
+/// zig.file_types = vec!["zig".into(), "zon".into()];
+/// zig.grammar = Some(Grammar::git(
+///     "zig",
+///     "https://github.com/tree-sitter-grammars/tree-sitter-zig",
+///     "6479aa13f32f701c383083d8b28360ebd682fb7d",
+/// ));
+/// // In a real project, `include_str!("../queries/zig/highlights.scm").into()`.
+/// zig.queries.highlights = "(comment) @comment".into();
+/// zig.language_servers = vec!["zls".into()];
+/// ```
+#[derive(Clone, Debug)]
 #[non_exhaustive]
-pub struct Configuration {
-    #[serde(default)]
-    pub language: Vec<LanguageConfiguration>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[non_exhaustive]
-pub struct LanguageConfiguration {
-    pub name: String,
-    #[serde(default)]
-    pub grammar: Option<String>,
-    pub scope: String,
-    #[serde(default)]
+pub struct LanguageConfig {
+    pub(crate) name: String,
+    /// The parser. Without one the language is drawn as plain text.
+    pub grammar: Option<Grammar>,
+    /// The files in this language. Of two languages claiming one, the later in the catalog wins.
     pub file_types: Vec<FileType>,
-    #[serde(default)]
+    /// The interpreters whose scripts are in this language, such as `python`.
     pub shebangs: Vec<String>,
-
-    #[serde(default, skip_serializing, deserialize_with = "deserialize_regex")]
-    pub(crate) injection_regex: Option<meta::Regex>,
-
-    #[serde(default)]
+    /// Matches the names other languages embed this one by, beyond its own name.
+    pub injection_regex: Option<String>,
+    pub queries: Queries,
     pub editor: EditorConfigOverride,
-
-    /// How the language indents, part by part, where the file's `.editorconfig` and text say
-    /// nothing: `indent = { style = "spaces", width = 2, tab_width = 2 }`, every key optional.
-    #[serde(default)]
-    pub(crate) indent: IndentLayer,
-
-    /// Tokens that start a line comment.
-    #[serde(default)]
+    /// How it indents, part by part, where a file's `.editorconfig` and text say nothing.
+    pub indent: IndentLayer,
+    /// The tokens that start a line comment, for continuing and joining comment lines.
     pub comment_tokens: Vec<String>,
+    /// The servers to run for it, by name, the preferred first. A language server plugin reads
+    /// them; without one they do nothing.
+    pub language_servers: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
+impl LanguageConfig {
+    /// A language that claims no files yet.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            grammar: None,
+            file_types: Vec::new(),
+            shebangs: Vec::new(),
+            injection_regex: None,
+            queries: Queries::default(),
+            editor: EditorConfigOverride::default(),
+            indent: IndentLayer::default(),
+            comment_tokens: Vec::new(),
+            language_servers: Vec::new(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Entry for LanguageConfig {
+    const KIND: &'static str = "language";
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn bundled() -> Vec<Self> {
+        bundled::languages()
+    }
+
+    fn validate(catalog: &Catalog<Self>, _all: &Catalogs) -> anyhow::Result<()> {
+        // Grammars are installed by name, so two sources under one would overwrite each other.
+        let mut sources = HashMap::new();
+        for language in catalog.iter() {
+            let Some(grammar) = &language.grammar else { continue };
+            let (first, source) =
+                sources.entry(&grammar.name).or_insert((&language.name, &grammar.source));
+            if *source != &grammar.source {
+                bail!(
+                    "{first} and {} build the grammar '{}' from different sources",
+                    language.name,
+                    grammar.name
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The files a language claims.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileType {
+    /// A file extension, without its dot.
     Extension(String),
-    Glob { glob: String },
+    /// A pattern over the whole path, tried before any extension.
+    Glob(String),
+}
+
+/// An extension.
+impl From<&str> for FileType {
+    fn from(extension: &str) -> Self {
+        Self::Extension(extension.to_owned())
+    }
+}
+
+/// A Tree-sitter parser, and where `kdc --grammar` gets its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Grammar {
+    /// Names the installed library, and the parser function in it.
+    pub name: String,
+    pub source: GrammarSource,
+}
+
+impl Grammar {
+    /// A grammar in the git repository at `remote`, at the commit whose full hash is `revision`.
+    pub fn git(
+        name: impl Into<String>,
+        remote: impl Into<String>,
+        revision: impl Into<String>,
+    ) -> Self {
+        let source =
+            GrammarSource::Git { remote: remote.into(), revision: revision.into(), subpath: None };
+        Self { name: name.into(), source }
+    }
+
+    /// A grammar whose source is already on disk at `path`.
+    pub fn local(name: impl Into<String>, path: impl Into<String>) -> Self {
+        Self { name: name.into(), source: GrammarSource::Local { path: path.into() } }
+    }
+
+    /// Finds a git grammar in `directory` of its repository. A local one already names its own.
+    #[must_use]
+    pub fn subpath(mut self, directory: impl Into<String>) -> Self {
+        if let GrammarSource::Git { subpath, .. } = &mut self.source {
+            *subpath = Some(directory.into());
+        }
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrammarSource {
+    Local { path: String },
+    Git { remote: String, revision: String, subpath: Option<String> },
+}
+
+/// A language's Tree-sitter queries. An empty one is off.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Queries {
+    pub highlights: Query,
+    /// Finds the other languages embedded in this one.
+    pub injections: Query,
+    /// Tells a file's own names apart, for `highlights` to use.
+    pub locals: Query,
+    /// Computes the indentation of new and reindented lines.
+    pub indents: Query,
+}
+
+/// The text of a Tree-sitter query, compiled when a file first needs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Query(Cow<'static, str>);
+
+impl Query {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Adds `patterns` after the ones here. Where two highlight the same text, the later wins.
+    pub fn append(&mut self, patterns: &str) {
+        let text = self.0.to_mut();
+        text.push('\n');
+        text.push_str(patterns);
+    }
+}
+
+impl From<&'static str> for Query {
+    fn from(text: &'static str) -> Self {
+        Self(Cow::Borrowed(text))
+    }
+}
+
+impl From<String> for Query {
+    fn from(text: String) -> Self {
+        Self(Cow::Owned(text))
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::indent::IndentWidth;
-    use crate::indent::Indentation;
-    use crate::indent::TabWidth;
-
-    #[test]
-    fn the_built_in_languages_file_deserializes() {
-        // Plugins add their own keys here; serde must keep ignoring them.
-        let config: Configuration = keydo_loader::config::default_lang_config()
-            .try_into()
-            .expect("runtime/languages.toml matches Configuration");
-        assert!(
-            config.language.iter().any(|language| language.name == "rust"),
-            "rust should be among the built-in languages"
-        );
-    }
-
-    #[test]
-    fn the_built_in_languages_say_how_they_indent() {
-        let config: Configuration =
-            keydo_loader::config::default_lang_config().try_into().expect("valid");
-        let editor = Indentation::tabs(TabWidth::new(8).expect("1 to 16"));
-        let indent = |name: &str| {
-            let language = config.language.iter().find(|language| language.name == name);
-            language.map(|language| language.indent.over(editor))
-        };
-        // The tab width is left to the editor.
-        let spaces = |width| {
-            let spaces = Indentation::spaces(IndentWidth::new(width).expect("1 to 16"));
-            Some(spaces.with_tab_width(editor.tab_width()))
-        };
-        assert_eq!(indent("rust"), spaces(4));
-        assert_eq!(indent("python"), spaces(4));
-        assert_eq!(indent("markdown"), spaces(2));
-        assert_eq!(indent("lean"), spaces(2));
-    }
-
-    #[test]
-    fn an_indent_with_an_unknown_key_is_an_error() {
-        let value: toml::Value = toml::from_str(
-            "[[language]]\nname = \"x\"\nscope = \"source.x\"\n\
-             indent = { tab_width = 4, unit = \"    \" }\n",
-        )
-        .expect("valid toml");
-        let config: Result<Configuration, _> = value.try_into();
-        assert!(config.is_err(), "`unit` is not how keydo spells an indent");
-    }
-
-    #[test]
-    fn a_language_missing_a_required_key_is_an_error() {
-        let value: toml::Value =
-            toml::from_str("[[language]]\nname = \"zig\"\n").expect("valid toml");
-        let config: Result<Configuration, _> = value.try_into();
-        assert!(config.is_err(), "a language with no scope should not deserialize");
-    }
-}
+mod tests;

@@ -40,6 +40,7 @@ use tokio::sync::mpsc;
 
 use crate::apply::EditRequested;
 use crate::apply::ResolvedEdit;
+use crate::config::ServerConfig;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishedDiagnostics;
@@ -58,7 +59,6 @@ use crate::servers::Notice;
 use crate::servers::OnAnswer;
 use crate::servers::Outbound;
 use crate::servers::RequestFailed;
-use crate::servers::config::ServerConfig;
 use crate::servers::status::Activity;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
@@ -786,7 +786,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::semantic::rules::TokenRules;
     use crate::servers::Answer;
     use crate::wire::jsonrpc::RequestId;
 
@@ -854,13 +853,8 @@ mod tests {
 
     /// A session and the ends a fake server holds, with nothing driving it.
     fn session_for(name: &str, root: &str, options: Option<Value>) -> (Session, Harness) {
-        let config = ServerConfig {
-            command: name.to_string(),
-            args: Vec::new(),
-            config: options.map(|options| toml::Value::try_from(options).expect("toml settings")),
-            roots: Vec::new(),
-            semantic_tokens: TokenRules::default(),
-        };
+        let mut config = ServerConfig::new(name, name);
+        config.settings = options.unwrap_or_default();
         let (outgoing, from_session) = mpsc::unbounded_channel();
         let (to_session, incoming) = mpsc::unbounded_channel();
         let (notices_tx, notices) = mpsc::unbounded_channel();

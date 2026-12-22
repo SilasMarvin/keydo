@@ -18,7 +18,6 @@ use std::ops::Range;
 
 use parking_lot::RwLock;
 use ratatui::style::Style;
-use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Tendril;
@@ -87,8 +86,7 @@ pub struct RangeHighlight {
 
 /// How a [`ScopeHighlight`] meets the syntax highlight beneath it, judged by the innermost
 /// grammar capture's scope name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeMerge {
     /// Drawn unless the innermost capture is the scope or one beneath it, which says as much and
     /// more.
@@ -694,15 +692,15 @@ mod tests {
         use super::super::*;
 
         fn theme() -> Theme {
-            let toml = r##"
-                "variable" = "#000001"
-                "variable.parameter" = "#000002"
-                "keyword" = { fg = "#000003", modifiers = ["bold"] }
-                "keyword.control.import" = "#000004"
-                "type" = "#000005"
-                "type.builtin" = "#000006"
-            "##;
-            Theme::from_toml(toml::from_str(toml).expect("valid toml")).0
+            let fg = |color| Style::new().fg(Color::from_u32(color));
+            Theme::new("test").with([
+                ("variable", fg(1)),
+                ("variable.parameter", fg(2)),
+                ("keyword", fg(3).bold()),
+                ("keyword.control.import", fg(4)),
+                ("type", fg(5)),
+                ("type.builtin", fg(6)),
+            ])
         }
 
         fn id(name: &str) -> ScopeId {

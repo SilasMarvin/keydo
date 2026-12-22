@@ -211,6 +211,7 @@ pub mod runtime {
     use crate::buffer::events::BufferRetargeted;
     use crate::buffer::events::ModifiedChange;
     use crate::buffer::store::BufferHandle;
+    use crate::catalog::Catalogs;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
@@ -248,7 +249,7 @@ pub mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::settings::SettingChange;
-    use crate::theme::BASE16_DEFAULT;
+    use crate::theme::BASE16;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::editor::Editor;
@@ -287,12 +288,20 @@ pub mod runtime {
         env_and_writer(editor).0
     }
 
-    /// [`env`], opening panes through `multiplexer`.
+    /// [`env()`], opening panes through `multiplexer`.
     pub fn env_with_multiplexer(
         editor: EditorConfig,
         multiplexer: Arc<dyn Multiplexer>,
     ) -> RuntimeEnv {
         env_parts(config(editor, multiplexer)).0
+    }
+
+    /// [`env()`], on `catalogs` rather than what Keydo bundles. A plugin's own `setup` does not
+    /// reach the catalogs of a runtime, so a test adds what the plugin would.
+    pub fn env_with_catalogs(editor: EditorConfig, catalogs: Catalogs) -> RuntimeEnv {
+        let config = config(editor, Arc::new(RecordingMultiplexer::default()));
+        let runtime = GlobalRuntime::new(&config.theme, catalogs).expect("runtime");
+        env_on(config, Arc::new(runtime)).0
     }
 
     fn config(editor: EditorConfig, multiplexer: Arc<dyn Multiplexer>) -> Arc<GlobalConfig> {
@@ -301,7 +310,7 @@ pub mod runtime {
             editor,
             leader: default_leader_sequence(),
             multiplexer,
-            theme: ThemeConfig::new(BASE16_DEFAULT),
+            theme: ThemeConfig::new(BASE16),
         })
     }
 
@@ -322,7 +331,7 @@ pub mod runtime {
         viewing(editor, |ctx| read(ctx.without_window()))
     }
 
-    /// [`env`], and the writer that changes its config, as the runner holds it.
+    /// [`env()`], and the writer that changes its config, as the runner holds it.
     pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
         env_parts(config(editor, Arc::new(RecordingMultiplexer::default())))
     }
@@ -330,7 +339,14 @@ pub mod runtime {
     fn env_parts(config: Arc<GlobalConfig>) -> (RuntimeEnv, LiveConfigWriter) {
         static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
         let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
-        let (live_config, writer) = LiveConfig::new(config, Arc::clone(runtime));
+        env_on(config, Arc::clone(runtime))
+    }
+
+    fn env_on(
+        config: Arc<GlobalConfig>,
+        runtime: Arc<GlobalRuntime>,
+    ) -> (RuntimeEnv, LiveConfigWriter) {
+        let (live_config, writer) = LiveConfig::new(config, runtime);
         let env = RuntimeEnv::new(RuntimeParts {
             buffers: Arc::default(),
             live_config,
@@ -496,10 +512,12 @@ pub mod runtime {
             actions.register_linked().expect("the widget actions register");
             let mut keymaps = KeymapRegistry::default();
             let configured = env.live_config.load();
+            let mut catalogs = Catalogs::new();
             let registrar = PluginRegistrar::<P>::new(
                 configured.config.as_ref(),
                 &mut actions,
                 &mut keymaps,
+                &mut catalogs,
                 Arc::clone(&env.gutters),
                 Arc::clone(&env.decorations),
                 Arc::clone(&env.layouts),

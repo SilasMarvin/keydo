@@ -1,25 +1,47 @@
+use std::fs;
+use std::io;
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::path::PathBuf;
 
 use keydo_core::action::request::ActionRequest;
 use serde::Deserialize;
 use serde::Serialize;
 
-#[cfg(unix)]
-fn socket_base_name() -> String {
-    format!("keydo-{}", unsafe { libc::geteuid() })
-}
-
-#[cfg(not(unix))]
-fn socket_base_name() -> String {
-    "keydo".to_string()
+fn user_id() -> libc::uid_t {
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    unsafe { libc::geteuid() }
 }
 
 pub fn get_socket_path(server_id: u64) -> PathBuf {
     // Include the user tag in the filename to avoid cross-user socket collisions in shared temp.
     let mut path = std::env::temp_dir();
-    let prefix = socket_base_name();
-    path.push(format!("{prefix}-{server_id}.sock"));
+    path.push(format!("keydo-{}-{server_id}.sock", user_id()));
     path
+}
+
+/// Only remove the socket observed before connecting or immediately after binding.
+#[doc(hidden)]
+pub fn remove_socket(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
+    if !expected.file_type().is_socket() || expected.uid() != user_id() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("Refusing to remove {}", path.display()),
+        ));
+    }
+    let current = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if current.file_type().is_socket()
+        && current.dev() == expected.dev()
+        && current.ino() == expected.ino()
+    {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,4 +98,30 @@ pub trait KeydoClient {
     async fn render(render: RenderResult);
     async fn exit();
     async fn write_terminal(bytes: Vec<u8>);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn cleanup_leaves_regular_files_and_replacement_listeners_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("server.sock");
+        fs::write(&path, "keep").unwrap();
+        assert!(remove_socket(&path, &fs::symlink_metadata(&path).unwrap()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+        fs::remove_file(&path).unwrap();
+
+        let _first = UnixListener::bind(&path).unwrap();
+        let original = fs::symlink_metadata(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let _second = UnixListener::bind(&path).unwrap();
+        remove_socket(&path, &original).unwrap();
+        let current = fs::symlink_metadata(&path).unwrap();
+        remove_socket(&path, &current).unwrap();
+        assert!(!path.exists());
+    }
 }

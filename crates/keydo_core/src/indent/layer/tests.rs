@@ -72,16 +72,8 @@ fn spaces_without_a_width_over_tabs_take_the_tab_width() {
 }
 
 #[test]
-fn a_language_indent_reads_from_toml() {
-    let layer: IndentLayer =
-        toml::from_str("style = \"spaces\"\nwidth = 2\ntab_width = 8\n").expect("valid");
-    assert_eq!(layer.over(editor()), Indentation::spaces(width(2)).with_tab_width(tab(8)));
-    let layer: IndentLayer = toml::from_str("style = \"tabs\"\n").expect("valid");
-    assert_eq!(layer.over(editor()), Indentation::tabs(tab(4)));
-
-    for bad in ["width = 0", "width = 17", "tab_width = -1", "style = \"mixed\"", "unit = \"  \""] {
-        assert!(toml::from_str::<IndentLayer>(bad).is_err(), "{bad} should not read");
-    }
-    let err = toml::from_str::<IndentLayer>("width = 0").unwrap_err().to_string();
-    assert!(err.contains("an indent width is 1 to 16 columns, not 0"), "{err}");
+fn a_width_reads_from_one_to_sixteen() {
+    assert_eq!(serde_json::from_str::<IndentWidth>("2").expect("valid"), width(2));
+    let err = serde_json::from_str::<TabWidth>("17").unwrap_err().to_string();
+    assert!(err.contains("a tab width is 1 to 16 columns, not 17"), "{err}");
 }

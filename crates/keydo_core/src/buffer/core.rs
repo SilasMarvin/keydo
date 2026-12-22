@@ -11,6 +11,7 @@ use std::sync::Arc;
 use encoding_rs as encoding;
 use memchr::memchr;
 use memchr::memchr_iter;
+use parking_lot::Mutex;
 use ropey::Rope;
 use ropey::RopeBuilder;
 use snafu::ResultExt;
@@ -46,7 +47,7 @@ use crate::selection::Selection;
 use crate::syntax::Language;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
-use crate::syntax::config::LanguageConfiguration;
+use crate::syntax::config::LanguageConfig;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 use crate::window::WindowId;
@@ -122,7 +123,6 @@ pub struct Buffer {
     pub(crate) rope: Rope,
     pub(crate) line_ending: LineEnding,
     pub(crate) exists: bool,
-    // TODO: Move saved_stamp to be under BufferSource::File ?
     /// The file as it stood when the buffer last loaded or saved it.
     pub(crate) saved_stamp: Option<FileStamp>,
     pub(crate) encoding: &'static encoding::Encoding,
@@ -139,7 +139,7 @@ pub struct Buffer {
     lifetime: BufferLifetime,
     /// Held across a save; holds the ticket of the newest save written, so an older one is
     /// skipped.
-    saving: Arc<tokio::sync::Mutex<u64>>,
+    saving: Arc<Mutex<u64>>,
     /// The ticket of the newest save asked for.
     save_ticket: u64,
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
@@ -170,7 +170,7 @@ impl Extensible for Buffer {
 #[non_exhaustive]
 pub struct LanguageState {
     pub language: Language,
-    pub config: Arc<LanguageConfiguration>,
+    pub config: Arc<LanguageConfig>,
     pub syntax: Option<Syntax>,
 }
 
@@ -484,7 +484,7 @@ impl Buffer {
         matches!(self.source, BufferSource::File { load: FileLoad::Complete, .. })
     }
 
-    pub(crate) fn saving(&self) -> Arc<tokio::sync::Mutex<u64>> {
+    pub(crate) fn saving(&self) -> Arc<Mutex<u64>> {
         Arc::clone(&self.saving)
     }
 
@@ -813,15 +813,7 @@ pub(crate) struct EncodingInfo {
     pub(crate) has_bom: bool,
 }
 
-/// Reads the first chunk from a Reader into the given buffer
-/// and detects the encoding.
-///
-/// By default, the encoding of the text is auto-detected by
-/// `encoding_rs` for_bom, and if it fails, from `chardetng`
-/// crate which requires sample data from the reader.
-/// As a manual override to this auto-detection is possible, the
-/// same data is read into `buf` to ensure symmetry in the upcoming
-/// loop.
+/// Keep the sample for decoding. An incomplete UTF-8 sequence at EOF can be a legacy character.
 fn read_and_detect_encoding<R: Read + ?Sized>(
     reader: &mut R,
     encoding_override: Option<&'static encoding::Encoding>,
@@ -829,14 +821,21 @@ fn read_and_detect_encoding<R: Read + ?Sized>(
     max_bytes: Option<usize>,
 ) -> Result<(EncodingInfo, encoding::Decoder, usize), io::Error> {
     let read_limit = max_bytes.map(|limit| limit.min(buf.len())).unwrap_or(buf.len());
-    let read = reader.read(&mut buf[..read_limit])?;
-    let is_empty = read == 0;
+    let mut read = 0;
+    while read < read_limit {
+        match reader.read(&mut buf[read..read_limit]) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
     let (encoding, has_bom) = encoding_override
         .map(|enc| (enc, false))
-        .or_else(|| encoding::Encoding::for_bom(buf).map(|(enc, _)| (enc, true)))
+        .or_else(|| encoding::Encoding::for_bom(&buf[..read]).map(|(enc, _)| (enc, true)))
         .unwrap_or_else(|| {
             let mut detector = chardetng::EncodingDetector::new();
-            detector.feed(buf, is_empty);
+            detector.feed(&buf[..read], read < read_limit);
             (detector.guess(None, true), false)
         });
     Ok((EncodingInfo { encoding, has_bom }, encoding.new_decoder(), read))
@@ -855,7 +854,6 @@ pub(crate) fn from_reader<R: Read + ?Sized>(
 
     let (info, mut decoder, read) =
         read_and_detect_encoding(reader, encoding_override, &mut buf, None)?;
-    let binary = memchr(0, &buf[..read]).is_some();
     let mut slice = &buf[..read];
     let mut is_empty = read == 0;
 
@@ -865,12 +863,21 @@ pub(crate) fn from_reader<R: Read + ?Sized>(
         let mut total_read = 0usize;
 
         loop {
-            let (result, read, written, ..) = decoder.decode_to_str(
+            let (result, read, written, invalid) = decoder.decode_to_str(
                 &slice[total_read..],
                 &mut buf_str[total_written..],
                 is_empty,
             );
 
+            if memchr(0, &buf_str.as_bytes()[total_written..total_written + written]).is_some() {
+                return Ok((Rope::new(), info, true));
+            }
+            if invalid {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Invalid {} input", info.encoding.name()),
+                ));
+            }
             total_read += read;
             total_written += written;
             match result {
@@ -894,7 +901,7 @@ pub(crate) fn from_reader<R: Read + ?Sized>(
         is_empty = read == 0;
     }
 
-    Ok((builder.finish(), info, binary))
+    Ok((builder.finish(), info, false))
 }
 
 /// Decodes a stream of bytes into UTF-8, returning only the requested line range.
@@ -912,9 +919,6 @@ fn from_reader_line_range<R: Read + ?Sized>(
 
     let (info, mut decoder, read) =
         read_and_detect_encoding(reader, encoding_override, &mut buf, max_bytes)?;
-    if memchr(0, &buf[..read]).is_some() {
-        return Ok((Rope::new(), info, false, true));
-    }
     let mut slice = &buf[..read];
     let mut is_empty = read == 0;
     let mut current_line = 0usize;
@@ -933,6 +937,9 @@ fn from_reader_line_range<R: Read + ?Sized>(
                 is_empty,
             );
 
+            if memchr(0, &buf_str.as_bytes()[total_written..total_written + written]).is_some() {
+                return Ok((Rope::new(), info, false, true));
+            }
             total_read += read;
             total_written += written;
             match result {
@@ -993,9 +1000,6 @@ fn from_reader_line_range<R: Read + ?Sized>(
         if let Some(limit) = remaining.as_mut() {
             *limit = limit.saturating_sub(read);
         }
-        if memchr(0, &buf[..read]).is_some() {
-            return Ok((Rope::new(), info, false, true));
-        }
         slice = &buf[..read];
         is_empty = read == 0;
     }
@@ -1036,6 +1040,7 @@ fn append_line_range_segment(
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::io::Write;
 
     use ropey::Rope;
@@ -1048,10 +1053,13 @@ mod tests {
     use super::EditRejected;
     use super::FileLoad;
     use super::FileReadError;
+    use super::from_reader;
+    use crate::catalog::Entry;
     use crate::config::EditorConfig;
     use crate::indent::IndentStyle;
     use crate::mark::MarkNamespace;
     use crate::syntax::LanguageRegistry;
+    use crate::syntax::config::LanguageConfig;
     use crate::transaction::ChangeSet;
     use crate::transaction::Transaction;
 
@@ -1218,6 +1226,22 @@ mod tests {
                 assert!(truncated);
             }
             _ => panic!("expected file partial load"),
+        }
+    }
+
+    #[test]
+    fn encoding_detection_honours_the_end_of_a_short_file() {
+        let (text, _, binary) = from_reader(&mut &b"caf\xe9"[..], None).unwrap();
+        assert!(!binary);
+        assert_eq!(text, "café");
+    }
+
+    #[test]
+    fn malformed_bom_tagged_text_is_rejected_before_editing() {
+        for mut bytes in [&b"\xef\xbb\xbf\xff"[..], &b"\xff\xfe\x41"[..]] {
+            assert!(
+                matches!(from_reader(&mut bytes, None), Err(err) if err.kind() == ErrorKind::InvalidData)
+            );
         }
     }
 
@@ -1400,8 +1424,7 @@ mod tests {
     }
 
     fn built_in_languages() -> LanguageRegistry {
-        let config = keydo_loader::config::default_lang_config().try_into().expect("valid");
-        LanguageRegistry::new(config).expect("built-in languages load")
+        LanguageRegistry::new(LanguageConfig::bundled()).expect("built-in languages load")
     }
 
     fn rust_file(text: &str) -> tempfile::NamedTempFile {

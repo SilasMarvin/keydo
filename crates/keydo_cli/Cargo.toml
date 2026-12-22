@@ -1,36 +1,37 @@
 [package]
 name = "keydo_cli"
+description = "The kdc terminal client and setup tool for Keydo"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
 
 [[bin]]
 name = "kdc"
 path = "src/main.rs"
 
 [dependencies]
-keydo_server_common = { path = "../keydo_server_common" }
-keydo_core = { path = "../keydo_core" }
-keydo_loader = { path = "../keydo_loader", features = ["grammar-tools"] }
-keydo_core_actions = { path = "../../plugins/keydo_core_actions" }
+keydo_server_common.workspace = true
+keydo_core.workspace = true
+keydo_loader.workspace = true
+keydo_core_actions.workspace = true
 
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
 tokio-util.workspace = true
 tokio-serde.workspace = true
 snafu.workspace = true
-anyhow.workspace = true
 futures.workspace = true
-toml.workspace = true
 crossterm.workspace = true
 clap.workspace = true
-rand.workspace = true
+tempfile.workspace = true
 ratatui.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-libc = "0.2.177"
+libc.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+toml.workspace = true

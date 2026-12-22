@@ -159,7 +159,7 @@ impl JumpListPlugin {
         };
         let (mut widget, _injector): (JumpListPicker, _) =
             PickerWidget::new(config, None, None, ctx.dispatch().clone());
-        widget.replace_items(items(&jumps, current, ctx.buffers(), ctx.active_root()), |item| {
+        widget.replace_items(items(&jumps, current, ctx.buffers(), ctx.origin_root()), |item| {
             item.id
         });
         widget.open::<JumpListMode>(ctx);

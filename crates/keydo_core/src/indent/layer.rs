@@ -1,7 +1,6 @@
 //! What each source says about a buffer's indentation, and how their answers combine.
 
 use ropey::Rope;
-use serde::Deserialize;
 
 use super::IndentStyle;
 use super::IndentWidth;
@@ -11,9 +10,8 @@ use super::auto_detect_indent_style;
 use crate::editorconfig::EditorConfigProperties;
 
 /// Whether levels are made of tabs or of spaces, apart from how wide.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum IndentKind {
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum IndentKind {
     Tabs,
     Spaces,
 }
@@ -21,16 +19,22 @@ pub(crate) enum IndentKind {
 /// What one source says about a buffer's indentation, each part on its own; `None` where it says
 /// nothing. The width of a level of spaces says nothing about levels of tabs.
 ///
-/// A language's `indent = { style = "spaces", width = 2, tab_width = 2 }` reads into one.
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IndentLayer {
-    #[serde(default, rename = "style")]
-    pub(crate) kind: Option<IndentKind>,
-    #[serde(default, rename = "width")]
-    pub(crate) indent_width: Option<IndentWidth>,
-    #[serde(default)]
-    pub(crate) tab_width: Option<TabWidth>,
+/// ```
+/// use keydo_core::indent::IndentKind;
+/// use keydo_core::indent::IndentLayer;
+/// use keydo_core::indent::IndentWidth;
+///
+/// let mut indent = IndentLayer::default();
+/// indent.kind = Some(IndentKind::Spaces);
+/// indent.indent_width = IndentWidth::new(2);
+/// ```
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IndentLayer {
+    pub kind: Option<IndentKind>,
+    /// The columns a level of spaces takes.
+    pub indent_width: Option<IndentWidth>,
+    pub tab_width: Option<TabWidth>,
 }
 
 impl IndentLayer {

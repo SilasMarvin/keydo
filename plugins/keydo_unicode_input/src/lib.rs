@@ -98,7 +98,8 @@ impl UnicodeInputPlugin {
     }
 
     fn applies_to(&self, buffer: &Buffer) -> bool {
-        buffer.language().is_some_and(|language| self.languages.contains(&language.config.name))
+        let Some(language) = buffer.language() else { return false };
+        self.languages.iter().any(|name| name == language.config.name())
     }
 
     fn on_buffer_edited(

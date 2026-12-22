@@ -1,7 +1,7 @@
 //! Lean beyond what any language server gives: the goals at the cursor, which lines the server
 //! is still checking, and restarting a file whose imports changed.
 //!
-//! All of it comes from the server named `lean` in `languages.toml`, through `keydo_lsp`.
+//! All of it comes from the server named [`LEAN`](keydo_lsp::config::LEAN), through `keydo_lsp`.
 
 pub mod goal;
 pub mod progress;
@@ -34,7 +34,7 @@ use crate::goal::GoalPanel;
 use crate::progress::ProgressGutter;
 
 pub struct LeanPlugin {
-    /// The server's name in `languages.toml`.
+    /// The server's name in its definition.
     server: String,
     /// The language whose buffers this plugin serves.
     language: String,
@@ -63,7 +63,7 @@ impl LeanPlugin {
         }
     }
 
-    /// Asks the server named `name` in `languages.toml`.
+    /// Asks the server defined as `name`.
     pub fn server(mut self, name: impl Into<String>) -> Self {
         self.server = name.into();
         self
@@ -104,7 +104,7 @@ impl LeanPlugin {
     fn is_lean<S: CtxScope>(&self, buffer_id: BufferId, ctx: Ctx<'_, S>) -> bool {
         ctx.buffers().get(buffer_id).is_some_and(|buffer| {
             let buffer = buffer.read();
-            buffer.language().is_some_and(|language| language.config.name == self.language)
+            buffer.language().is_some_and(|language| language.config.name() == self.language)
         })
     }
 }

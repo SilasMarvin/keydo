@@ -1,16 +1,19 @@
 [package]
 name = "keydo_snippet"
-edition = "2024"
-version = "0.0.1"
-license = "MPL-2.0"
+description = "Snippet expansion and tab stops for Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-anyhow = "1.0.100"
-keydo_core = { path = "../../crates/keydo_core" }
-keydo_stdx = { path = "../../crates/keydo_stdx" }
+anyhow.workspace = true
+keydo_core.workspace = true
+keydo_stdx.workspace = true
 
-ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
-smallvec = "1.15.1"
+ropey.workspace = true
+smallvec.workspace = true
 
 [dev-dependencies]
-keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
+keydo_core = { workspace = true, features = ["test-support"] }

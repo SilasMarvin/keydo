@@ -14,6 +14,9 @@ use snafu::location;
 use crate::action::Action;
 use crate::action::ActionId;
 use crate::action::registry::ActionRegistryBuilder;
+use crate::catalog::Catalog;
+use crate::catalog::Catalogs;
+use crate::catalog::Entry;
 use crate::config::GlobalConfig;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
@@ -56,6 +59,7 @@ pub struct PluginRegistrar<'a, P> {
     config: &'a GlobalConfig,
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
+    catalogs: &'a mut Catalogs,
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
     layouts: Arc<GlobalLayoutRegistry>,
@@ -122,6 +126,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
+        catalogs: &'a mut Catalogs,
         gutters: Arc<GlobalGutterRegistry>,
         decorations: Arc<GlobalDecorationRegistry>,
         layouts: Arc<GlobalLayoutRegistry>,
@@ -130,6 +135,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             config,
             actions,
             keymaps,
+            catalogs,
             gutters,
             decorations,
             layouts,
@@ -144,6 +150,15 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         self.keymaps
+    }
+
+    /// The themes, languages or other definitions of type `T`, to add to or edit.
+    ///
+    /// Later plugins and the user edit them too, so read the outcome from
+    /// [`GlobalRuntime::catalog`](crate::runtime::GlobalRuntime::catalog) once running. A plugin
+    /// that owns a kind calls this in `setup` so that the kind is there to read.
+    pub fn catalog_mut<E: Entry>(&mut self) -> &mut Catalog<E> {
+        self.catalogs.catalog_mut()
     }
 
     pub fn register_gutter<R>(&mut self, renderer: R)
@@ -172,11 +187,17 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         crate::action::registration::register_plugin(self.actions, &mut self.action_handlers)
     }
 
-    /// Listens for an event, with the context of its scope: no window for a global event, its
-    /// window for one in a window.
+    /// Listens for an event in its own scope. Only window events give the handler a window.
     ///
-    /// ```ignore
-    /// registrar.on::<BufferOpened>().call(Self::on_buffer_opened);
+    /// ```
+    /// use keydo_core::buffer::events::BufferOpened;
+    /// # use keydo_core::plugin::{Plugin, registrar::PluginRegistrar};
+    /// # fn listen<P: Plugin>(registrar: &mut PluginRegistrar<'_, P>) {
+    /// registrar.on::<BufferOpened>().call(|_plugin, id, _ctx| {
+    ///     tracing::debug!(?id, "Buffer opened");
+    ///     Ok(())
+    /// });
+    /// # }
     /// ```
     pub fn on<'r, E: Event>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }

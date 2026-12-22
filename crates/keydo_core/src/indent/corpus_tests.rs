@@ -23,9 +23,11 @@ use super::IndentContext;
 use super::IndentHeuristic;
 use super::TabWidth;
 use crate::buffer::core::Buffer;
+use crate::catalog::Entry;
 use crate::config::EditorConfig;
 use crate::syntax::Language;
 use crate::syntax::LanguageRegistry;
+use crate::syntax::config::LanguageConfig;
 
 const TAB_WIDTH: usize = 4;
 
@@ -254,7 +256,8 @@ fn check_file(
 
 #[test]
 fn the_indent_corpus_indents_as_written() {
-    let languages = LanguageRegistry::from_source_tree();
+    let languages =
+        LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages load");
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/indent");
     let mut paths: Vec<_> = std::fs::read_dir(&corpus)
         .expect("the corpus directory reads")

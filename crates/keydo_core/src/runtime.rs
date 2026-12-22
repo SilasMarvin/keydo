@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
-use snafu::ResultExt;
 use snafu::Snafu;
 
-use crate::config::GlobalConfig;
+use crate::catalog::Catalog;
+use crate::catalog::CatalogError;
+use crate::catalog::Catalogs;
+use crate::catalog::Entry;
 use crate::config::ThemeConfig;
-use crate::syntax;
+use crate::syntax::LanguageRegistry;
 use crate::syntax::LanguageRegistryError;
-use crate::syntax::config::Configuration;
+use crate::syntax::config::LanguageConfig;
+use crate::theme::BASE16;
 use crate::theme::Theme;
-use crate::theme::ThemeManager;
-use crate::theme::ThemeManagerError;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
@@ -18,10 +19,7 @@ use crate::theme::ThemeManagerError;
 pub enum GlobalRuntimeError {
     #[snafu(transparent)]
     #[non_exhaustive]
-    ThemeManager {
-        #[snafu(source(from(ThemeManagerError, Box::new)))]
-        source: Box<ThemeManagerError>,
-    },
+    Catalog { source: CatalogError },
 
     #[snafu(transparent)]
     #[non_exhaustive]
@@ -29,71 +27,62 @@ pub enum GlobalRuntimeError {
         #[snafu(source(from(LanguageRegistryError, Box::new)))]
         source: Box<LanguageRegistryError>,
     },
-
-    #[snafu(display("languages.toml does not match the language schema"))]
-    #[non_exhaustive]
-    LanguageConfig {
-        #[snafu(source(from(toml::de::Error, Box::new)))]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
 }
 
 pub type GlobalRuntimeResult<T> = std::result::Result<T, GlobalRuntimeError>;
 
 pub struct GlobalRuntime {
-    theme_manager: ThemeManager,
-    /// Shared by every runtime [`Self::reconfigured`] makes, so grammars and queries load once.
-    languages: Arc<syntax::LanguageRegistry>,
+    theme: Arc<Theme>,
+    /// Shared by every runtime [`Self::with_theme`] makes, so grammars and queries load once.
+    languages: Arc<LanguageRegistry>,
+    catalogs: Arc<Catalogs>,
 }
 
 impl GlobalRuntime {
-    pub fn new(config: &GlobalConfig) -> GlobalRuntimeResult<Self> {
-        let languages =
-            keydo_loader::config::user_lang_config().context(syntax::UserLangConfigSnafu)?;
-        Self::from_parts(ThemeManager::new(&config.theme)?, languages)
+    /// Validates `catalogs` and freezes them, drawing in the one of their themes `theme` names.
+    pub fn new(theme: &ThemeConfig, catalogs: Catalogs) -> GlobalRuntimeResult<Self> {
+        catalogs.validate()?;
+        let languages = catalogs.catalog::<LanguageConfig>().into_iter().flat_map(Catalog::iter);
+        let languages = LanguageRegistry::new(languages.cloned())?;
+        Ok(Self {
+            theme: named(&catalogs, theme)?,
+            languages: Arc::new(languages),
+            catalogs: Arc::new(catalogs),
+        })
     }
 
     /// Keydo's own languages and the base16 theme, rather than the user's.
     pub fn built_in() -> GlobalRuntimeResult<Self> {
-        Self::from_parts(ThemeManager::base16(), keydo_loader::config::default_lang_config())
-    }
-
-    fn from_parts(
-        theme_manager: ThemeManager,
-        languages: toml::Value,
-    ) -> GlobalRuntimeResult<Self> {
-        let config: Configuration = languages.try_into().context(LanguageConfigSnafu)?;
-        let languages = syntax::LanguageRegistry::new(config)?;
-        Ok(Self { theme_manager, languages: Arc::new(languages) })
+        Self::new(&ThemeConfig::new(BASE16), Catalogs::new())
     }
 
     /// This runtime with `theme` in place of its own, sharing its languages.
     #[must_use = "the theme is only in the returned runtime"]
     pub fn with_theme(&self, theme: &ThemeConfig) -> GlobalRuntimeResult<Self> {
-        let theme_manager = ThemeManager::new(theme)?;
-        Ok(Self { theme_manager, languages: Arc::clone(&self.languages) })
-    }
-
-    pub fn theme_manager(&self) -> &ThemeManager {
-        &self.theme_manager
+        Ok(Self {
+            theme: named(&self.catalogs, theme)?,
+            languages: Arc::clone(&self.languages),
+            catalogs: Arc::clone(&self.catalogs),
+        })
     }
 
     pub fn theme(&self) -> &Arc<Theme> {
-        self.theme_manager.theme()
+        &self.theme
     }
 
-    pub fn languages(&self) -> &syntax::LanguageRegistry {
+    pub fn languages(&self) -> &LanguageRegistry {
         &self.languages
     }
 
-    /// [`Self::built_in`] with [`syntax::LanguageRegistry::from_source_tree`]'s languages.
-    #[cfg(test)]
-    pub(crate) fn from_source_tree() -> Self {
-        Self {
-            theme_manager: ThemeManager::base16(),
-            languages: Arc::new(syntax::LanguageRegistry::from_source_tree()),
-        }
+    /// Every `T` this editor was built with, or `None` when nothing in it called for the kind.
+    pub fn catalog<T: Entry>(&self) -> Option<&Catalog<T>> {
+        self.catalogs.catalog()
     }
+}
+
+fn named(catalogs: &Catalogs, theme: &ThemeConfig) -> Result<Arc<Theme>, CatalogError> {
+    let themes = catalogs.catalog::<Theme>().expect("every `Catalogs` holds the themes");
+    themes.get(&theme.name).map(|theme| Arc::new(theme.clone()))
 }
 
 #[cfg(test)]

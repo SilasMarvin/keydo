@@ -140,11 +140,14 @@ mod with_grammars {
 
     use super::*;
     use crate::buffer::core::Buffer;
+    use crate::catalog::Entry;
     use crate::syntax::LanguageRegistry;
+    use crate::syntax::config::LanguageConfig;
     use crate::transaction::Transaction;
 
-    static LANGUAGES: LazyLock<LanguageRegistry> =
-        LazyLock::new(LanguageRegistry::from_source_tree);
+    static LANGUAGES: LazyLock<LanguageRegistry> = LazyLock::new(|| {
+        LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages load")
+    });
 
     /// A buffer of `text` in `language` with its syntax tree, or `None`, after saying so, when the
     /// language's grammar isn't built.

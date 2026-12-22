@@ -4,6 +4,9 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use keydo_core::action::registry::ActionRegistryBuilder;
+use keydo_core::catalog::Catalog;
+use keydo_core::catalog::Catalogs;
+use keydo_core::catalog::Entry;
 use keydo_core::config::GlobalConfig;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
@@ -19,6 +22,7 @@ use keydo_core::plugin::requires::Typed;
 use keydo_core::plugin::requires::Unchecked;
 use keydo_core::plugin::wrapper::PluginWrapper;
 use keydo_core::plugin::wrapper::RunnablePlugin;
+use keydo_core::runtime::GlobalRuntime;
 use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
@@ -78,6 +82,7 @@ struct Parts {
     /// Why the widget and attachment actions did not register, reported by `build`.
     linked: Option<anyhow::Error>,
     keymaps: KeymapRegistry,
+    catalogs: Catalogs,
     logging: keydo_core::server::LoggingInfo,
     splash_factory: Option<crate::SplashFactory>,
     gutters: Arc<GlobalGutterRegistry>,
@@ -100,6 +105,7 @@ impl KeydoBuilder {
             actions,
             linked,
             keymaps,
+            catalogs: Catalogs::new(),
             logging,
             splash_factory: None,
             gutters: Arc::new(GlobalGutterRegistry::new()),
@@ -127,6 +133,7 @@ impl<T: Tracking> KeydoBuilder<T> {
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
+    /// - [`Error::Runtime`] if a catalog is invalid, or has no theme by the configured name.
     pub fn build<Indices>(self) -> Result<Keydo, Error>
     where
         T: Complete<Indices>,
@@ -156,9 +163,12 @@ impl<T: Tracking> KeydoBuilder<T> {
             |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
         )?;
 
+        let runtime = GlobalRuntime::new(&parts.config.theme, parts.catalogs)?;
+
         Ok(Keydo {
             plugins,
             config: parts.config,
+            runtime: Arc::new(runtime),
             actions: Arc::new(actions),
             keymaps: Arc::new(parts.keymaps),
             logging: parts.logging,
@@ -171,6 +181,26 @@ impl<T: Tracking> KeydoBuilder<T> {
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         &mut self.parts.keymaps
+    }
+
+    /// The themes, languages or other definitions of type `T`, to add to or edit.
+    ///
+    /// ```
+    /// # use keydo_core::plugin::deps::ratatui::style::Color;
+    /// # use keydo_core::syntax::config::LanguageConfig;
+    /// # use keydo_core::theme::{NOCTIS_BORDO, Theme};
+    /// # fn edit(mut builder: keydo::builder::KeydoBuilder) -> Result<(), keydo::Error> {
+    /// let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
+    /// theme.set("keyword", Color::from_u32(0xf7ab72));
+    /// builder.catalog_mut::<LanguageConfig>().remove("lean")?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// An edit applies at once, so make it after adding the plugins it builds on. See
+    /// [`keydo_core::catalog`].
+    pub fn catalog_mut<E: Entry>(&mut self) -> &mut Catalog<E> {
+        self.parts.catalogs.catalog_mut()
     }
 
     /// Each plugin type may be added at most once; a second call with the same `P` returns
@@ -188,6 +218,7 @@ impl<T: Tracking> KeydoBuilder<T> {
             parts.config.as_ref(),
             &mut parts.actions,
             &mut parts.keymaps,
+            &mut parts.catalogs,
             Arc::clone(&parts.gutters),
             Arc::clone(&parts.decorations),
             Arc::clone(&parts.layouts),
@@ -217,8 +248,10 @@ mod tests {
     use keydo_core::action::Action;
     use keydo_core::action::PluginTarget;
     use keydo_core::config::GlobalConfig;
+    use keydo_core::config::ThemeConfig;
     use keydo_core::plugin::Plugin;
     use keydo_core::test::runtime::RecordingMultiplexer;
+    use keydo_core::theme::Theme;
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
     use crate::Error;
@@ -298,6 +331,18 @@ mod tests {
             Arc::new(NoopEditorMovementFactory),
             Arc::new(RecordingMultiplexer::default()),
         )
+    }
+
+    #[test]
+    fn a_configured_theme_that_does_not_exist_does_not_build() {
+        let mut config = test_config();
+        config.theme = ThemeConfig::new("mine");
+        let builder = Keydo::builder(config.clone(), LoggingConfig::from_env());
+        assert!(matches!(builder.build(), Err(Error::Runtime { .. })));
+
+        let mut builder = Keydo::builder(config, LoggingConfig::from_env());
+        builder.catalog_mut().add(Theme::new("mine")).expect("a new name");
+        assert!(builder.build().is_ok());
     }
 
     #[test]

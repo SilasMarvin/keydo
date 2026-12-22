@@ -28,16 +28,16 @@ fn indexed_colors_stay_in_the_terminal_palette() {
 #[test]
 fn themes_with_only_a_header_can_still_shade_the_logo() {
     let mut theme = Theme::default();
-    theme.set("ui.splash.header".into(), Style::default().fg(Color::Magenta));
-    theme.set("ui.selection.primary".into(), Style::default().bg(Color::DarkGray));
-    theme.set("ui.text.focus".into(), Style::default().fg(Color::White));
+    theme.set("ui.splash.header", Style::default().fg(Color::Magenta));
+    theme.set("ui.selection.primary", Style::default().bg(Color::DarkGray));
+    theme.set("ui.text.focus", Style::default().fg(Color::White));
     let tones = Tones::from_theme(&theme);
     assert_eq!(tones.shadow, Color::DarkGray);
     assert_eq!(tones.face, Color::Magenta);
     assert_eq!(tones.highlight, Color::White);
 
-    theme.set("ui.splash.shadow".into(), Style::default().fg(Color::Blue));
-    theme.set("ui.splash.highlight".into(), Style::default().fg(Color::Cyan));
+    theme.set("ui.splash.shadow", Style::default().fg(Color::Blue));
+    theme.set("ui.splash.highlight", Style::default().fg(Color::Cyan));
     let tones = Tones::from_theme(&theme);
     assert_eq!(tones.shadow, Color::Blue);
     assert_eq!(tones.highlight, Color::Cyan);
