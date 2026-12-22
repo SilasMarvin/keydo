@@ -158,10 +158,10 @@ impl History {
             }
         };
         if fold {
-            self.fold_into_current(transaction, original_doc, selections, salvage);
             if join == Join::Typing {
                 self.revisions[self.current].timestamp = timestamp;
             }
+            self.fold_into_current(transaction, original_doc, selections, salvage);
             return RevisionId(self.current);
         }
 
@@ -228,8 +228,14 @@ impl History {
     fn retract_current(&mut self) {
         let retracted = self.current;
         let parent = self.revisions[retracted].parent;
-        let sibling = (1..retracted).rev().find(|&index| self.revisions[index].parent == parent);
-        self.revisions[parent.0].last_child = sibling.map(RevisionId);
+        if self.revisions[parent.0].last_child == Some(RevisionId(retracted)) {
+            // A retracted revision changes nothing, so it is never a redo target.
+            let sibling = (1..retracted).rev().find(|&index| {
+                let revision = &self.revisions[index];
+                revision.parent == parent && !revision.transaction.changes().is_empty()
+            });
+            self.revisions[parent.0].last_child = sibling.map(RevisionId);
+        }
         self.current = parent.0;
     }
 
@@ -938,6 +944,52 @@ mod test {
 
         assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, t0), typed);
         assert!(history.redo_salvage(typed).is_empty(), "captured against the old inversion");
+    }
+
+    /// Inserts `text` at `at` as `TYPIST`, then amends it away.
+    fn type_and_take_back(history: &mut History, doc: &mut Rope, at: usize, text: &str) {
+        let t = Instant::now();
+        type_into(history, doc, at, text, Join::New, t);
+        let len = text.chars().count();
+        let txn = Transaction::change(doc, [(at, at + len, None)].into_iter());
+        let selections = RevisionSelections {
+            window: TYPIST,
+            before: Selection::point(at + len),
+            after: Selection::point(at),
+        };
+        history.commit_at(&txn, doc, Some(selections), Vec::new(), Join::Amend, t);
+        txn.apply(doc);
+    }
+
+    #[test]
+    fn an_amendment_that_cancels_its_revision_retracts_it() {
+        let mut history = History::default();
+        let mut doc = Rope::from("x");
+        type_and_take_back(&mut history, &mut doc, 1, "a");
+        type_and_take_back(&mut history, &mut doc, 1, "b");
+
+        assert_eq!(history.current_revision(), RevisionId::ROOT);
+        assert!(!history.is_modified());
+        assert!(!history.commit_redo(), "nothing retracted is redone");
+        assert_eq!(doc, "x");
+    }
+
+    #[test]
+    fn retracting_after_an_undo_keeps_the_undone_revision_to_redo() {
+        let mut history = History::default();
+        let mut doc = Rope::from("x");
+        let kept = type_into(&mut history, &mut doc, 1, "k", Join::New, Instant::now());
+        let undo = history.peek_undo().expect("undoes").clone();
+        assert!(history.commit_undo());
+        undo.apply(&mut doc);
+        type_and_take_back(&mut history, &mut doc, 1, "a");
+
+        assert_eq!(history.current_revision(), RevisionId::ROOT);
+        let redo = history.peek_redo().expect("redoes the kept revision").clone();
+        assert!(history.commit_redo());
+        redo.apply(&mut doc);
+        assert_eq!(history.current_revision(), kept);
+        assert_eq!(doc, "xk");
     }
 
     #[test]
