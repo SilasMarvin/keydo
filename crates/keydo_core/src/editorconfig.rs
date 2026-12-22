@@ -22,6 +22,9 @@ use crate::line_ending::LineEnding;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EditorConfigProperties {
     pub(crate) indent: IndentSettings,
+    /// `indent_size = tab` with no `tab_width`: a level of spaces is as wide as a tab is drawn,
+    /// whichever source gives the tab width.
+    pub(crate) indent_size_is_tab_width: bool,
     pub(crate) line_ending: Option<LineEnding>,
     pub(crate) encoding: Option<&'static Encoding>,
 }
@@ -98,7 +101,8 @@ impl EditorConfigProperties {
             _ => None,
         });
 
-        Self { indent, line_ending, encoding }
+        let indent_size_is_tab_width = size == Some("tab") && tab_width.is_none();
+        Self { indent, indent_size_is_tab_width, line_ending, encoding }
     }
 }
 

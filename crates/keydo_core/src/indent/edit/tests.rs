@@ -589,3 +589,29 @@ fn joining_onto_a_last_line_of_blanks_drops_them() {
     let Some(joined) = join("// #[a|]#\n// ", 1, false, Some("rust")) else { return };
     assert_eq!(joined, "// #[a|]#");
 }
+
+#[test]
+fn joining_in_a_code_block_drops_the_blocks_comment_token() {
+    let Some(joined) = join("```rust\n#[// a|]#\n// b\n```\n", 1, false, Some("markdown")) else {
+        return;
+    };
+    assert_eq!(joined, "```rust\n#[// a|]# b\n```\n");
+}
+
+#[test]
+fn opening_a_line_in_a_block_quote_continues_it() {
+    check(Some("markdown"), "> > a|\nb\n", "> > a\n> > |\nb\n", open_below);
+    check(Some("markdown"), "x\n> a|\n", "x\n> |\n> a\n", open_above);
+}
+
+#[test]
+fn a_block_quote_is_not_continued_with_continue_comments_off() {
+    let editor = EditorConfig { continue_comments: false, ..EditorConfig::default() };
+    check_with(&editor, Some("markdown"), "> a|\n", "> a\n|\n", enter);
+}
+
+#[test]
+fn quote_markers_keep_their_indentation_and_tabs() {
+    check(Some("markdown"), "  >\t> a|\n", "  >\t> a\n  >\t> |\n", enter);
+    check(Some("markdown"), ">|\n", ">\n> |\n", enter);
+}

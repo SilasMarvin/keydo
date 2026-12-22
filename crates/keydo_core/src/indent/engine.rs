@@ -14,7 +14,6 @@ use tree_house::tree_sitter::Node;
 use super::IndentContext;
 use super::Indentation;
 use super::query::IndentQuery;
-use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 
 /// The indentation computed for a line: `align`'s whitespace, then
@@ -481,36 +480,21 @@ fn opaque_hit(start: u32, end: u32, byte_pos: u32, text: RopeSlice) -> bool {
         && text.byte_to_line(start as usize) < text.byte_to_line(byte_pos as usize)
 }
 
-/// The indent query and tree for `byte_pos`, and whether they are an injected language's: those
-/// of [`Syntax::indent_layer`], or the document's when that layer's language has no indent query.
-fn layer_at<'q, 't>(
-    query: &'q IndentQuery,
-    syntax: &'t Syntax,
-    languages: &'q LanguageRegistry,
-    byte_pos: u32,
-) -> (&'q IndentQuery, Node<'t>, bool) {
-    let layer = syntax.indent_layer(byte_pos);
-    let injected = (layer != syntax.root_layer())
-        .then(|| languages.indent_query(syntax.layer_language(layer)).zip(syntax.layer_tree(layer)))
-        .flatten();
-    match injected {
-        Some((query, tree)) => (query, tree.root_node(), true),
-        None => (query, syntax.tree().root_node(), false),
-    }
+/// The indent query for a position and the tree it runs over, from
+/// [`IndentContext::indent_tree_at`].
+pub(super) struct IndentTree<'a> {
+    pub(super) syntax: &'a Syntax,
+    pub(super) query: &'a IndentQuery,
+    pub(super) root: Node<'a>,
+    /// An injected language's tree, which starts at column 0 wherever the host placed it.
+    pub(super) injected: bool,
 }
 
 /// Whether `byte_pos` is inside an `@opaque` node, like a string or block comment, that began on
 /// an earlier line, so its leading whitespace is content.
 #[cfg(test)]
-pub(super) fn is_opaque_interior(
-    query: &IndentQuery,
-    syntax: &Syntax,
-    languages: &LanguageRegistry,
-    text: RopeSlice,
-    byte_pos: u32,
-) -> bool {
-    let (query, root, _) = layer_at(query, syntax, languages, byte_pos);
-    query_indents(query, &root, text, byte_pos..byte_pos + 1, None)
+pub(super) fn is_opaque_interior(tree: &IndentTree, text: RopeSlice, byte_pos: u32) -> bool {
+    query_indents(tree.query, &tree.root, text, byte_pos..byte_pos + 1, None)
         .opaque_ranges
         .iter()
         .any(|range| opaque_hit(range.start, range.end, byte_pos, text))
@@ -520,22 +504,21 @@ pub(super) fn is_opaque_interior(
 ///
 /// For [`Target::Existing`], `pos` is in the first node on `line`, and the result is what that
 /// line should have. For [`Target::NewLine`], it is what a line would have if the text after
-/// `pos` moved onto a new line below.
+/// `pos` moved onto a new line below. Returned with the indent query that computed it; `None`
+/// without one.
 pub(super) fn treesitter_indent_for_pos<'a>(
     context: &IndentContext<'a>,
-    query: &IndentQuery,
-    syntax: &Syntax,
     line: usize,
     pos: usize,
     target: Target,
-) -> Option<ComputedIndent<'a>> {
-    let (languages, indentation, text) = (context.languages, &context.indentation, context.text);
+) -> Option<(ComputedIndent<'a>, &'a IndentQuery)> {
+    let (indentation, text) = (&context.indentation, context.text);
     let new_line = target == Target::NewLine;
     let mut byte_pos = text.char_to_byte(pos) as u32;
     if new_line && text.get_byte(byte_pos as usize) == Some(b'\r') {
         byte_pos += 1;
     }
-    let (query, root, injected) = layer_at(query, syntax, languages, byte_pos);
+    let IndentTree { syntax, query, root, injected } = context.indent_tree_at(byte_pos)?;
 
     let contained =
         containment_accounting(query, &root, text, indentation, line, byte_pos, new_line)?;
@@ -543,17 +526,16 @@ pub(super) fn treesitter_indent_for_pos<'a>(
         let line_slice = text.line(line);
         let first =
             line_slice.first_non_whitespace_char().unwrap_or_else(|| line_slice.len_chars());
-        return Some(ComputedIndent {
-            align: Some(line_slice.slice(..first)),
-            ..Default::default()
-        });
+        let indent =
+            ComputedIndent { align: Some(line_slice.slice(..first)), ..Default::default() };
+        return Some((indent, query));
     };
     // An injection's tree starts at column 0; shift it to where the host placed the block. An
     // alignment is already measured in the host's text.
     if injected && result.align.is_none() {
         result.align = Some(injection_base(syntax, text, byte_pos));
     }
-    Some(result)
+    Some((result, query))
 }
 
 /// The level of a line is the number of `@indent` scopes containing it, scopes opening on the
@@ -715,18 +697,11 @@ fn injection_base<'a>(syntax: &Syntax, text: RopeSlice<'a>, byte_pos: u32) -> Ro
 /// Whether the token at `byte_pos`, first on its line, is captured `@outdent` or
 /// `@outdent.always`, like a closing bracket or an `else`.
 #[cfg(test)]
-pub(super) fn is_outdent_token_at(
-    query: &IndentQuery,
-    syntax: &Syntax,
-    languages: &LanguageRegistry,
-    text: RopeSlice,
-    byte_pos: u32,
-) -> bool {
-    let (query, root, _) = layer_at(query, syntax, languages, byte_pos);
-    let Some(mut node) = node_at(&root, byte_pos) else {
+pub(super) fn is_outdent_token_at(tree: &IndentTree, text: RopeSlice, byte_pos: u32) -> bool {
+    let Some(mut node) = node_at(&tree.root, byte_pos) else {
         return false;
     };
-    let result = query_indents(query, &root, text, byte_pos..byte_pos + 1, None);
+    let result = query_indents(tree.query, &tree.root, text, byte_pos..byte_pos + 1, None);
     // The capture may be on the token or on a node it opens, like `(access_specifier) @outdent`.
     loop {
         if result.indent_captures.get(&node.id()).is_some_and(|caps| {

@@ -235,6 +235,23 @@ fn leaving_after_moving_along_the_line_empties_it() {
 }
 
 #[test]
+fn an_editor_a_jump_puts_in_place_empties_the_line_the_old_one_indented() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    assert!(!settle(&mut editor, INSERT));
+    let mut jumped = Editor::new(
+        editor.document.buffer.clone(),
+        NoopEditorMovementFactory.create(),
+        Arc::default(),
+        WINDOW,
+    );
+    jumped.take_over(&mut editor);
+    drop(editor);
+    assert!(settle(&mut jumped, NORMAL));
+    assert_eq!(jumped.document.buffer.read().rope.to_string(), "fn a() {\n\n}\n");
+}
+
+#[test]
 fn typing_on_after_emptying_a_line_left_behind_is_one_undo_step() {
     let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
     input(&mut editor, TextIntent::Enter);
@@ -642,4 +659,18 @@ fn join_selections_is_one_undo_step() {
     assert_eq!(show(&editor), "/// |abc def\n");
     assert!(editor.undo(runtime()));
     assert_eq!(revision(&editor), before);
+}
+
+#[test]
+fn enter_in_a_block_quote_continues_it() {
+    let Some(mut editor) = editor(Some("markdown"), "> > a|\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    assert_eq!(show(&editor), "> > a\n> > |\n");
+}
+
+#[test]
+fn enter_between_quote_markers_keeps_the_depth() {
+    let Some(mut editor) = editor(Some("markdown"), "> |> a\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    assert_eq!(show(&editor), ">\n> |> a\n");
 }

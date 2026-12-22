@@ -62,7 +62,6 @@ impl EditorMovement for NoopEditorMovement {
 pub struct Editor {
     pub(crate) document: Document,
     pub(crate) movement: Box<dyn EditorMovement>,
-    coalesce_state: Option<CoalesceState>,
     /// The window this editor is in, named on every edit it applies.
     window: WindowId,
     /// A selection the next text typed replaces, while it is still the selection.
@@ -72,16 +71,6 @@ pub struct Editor {
     /// Leading whitespace auto-indent put in at this editor's cursors, emptied when the editor
     /// settles in another mode or a typed or auto-indenting edit lands on another line.
     pub(crate) auto_indent: AutoIndent,
-}
-
-/// Cursor state at the end of the most recent edit whose intent was coalescable.
-///
-/// Used to detect whether the next coalescable edit is a continuation (cursor
-/// still in the same position) or a fresh typing session (cursor moved on).
-#[derive(Clone)]
-struct CoalesceState {
-    epoch: u64,
-    last_coalesced_selection: Selection,
 }
 
 impl Editor {
@@ -108,7 +97,6 @@ impl Editor {
         Self {
             document: DocumentBuilder::new(buffer, layouts).build(),
             movement,
-            coalesce_state: None,
             window,
             replacing: None,
             settled: None,
@@ -130,7 +118,6 @@ impl Editor {
         Self {
             document,
             movement,
-            coalesce_state: None,
             window,
             replacing: None,
             settled: None,
@@ -138,8 +125,16 @@ impl Editor {
         }
     }
 
+    /// Takes over what `previous`, the editor this one replaces on the same buffer, as a jump
+    /// within it does, still owes the buffer: its untouched auto-indentation, so the session that
+    /// put it in still empties it.
+    pub(crate) fn take_over(&mut self, previous: &mut Editor) {
+        self.auto_indent = std::mem::take(&mut previous.auto_indent);
+    }
+
     pub fn set_selection(&mut self, selection: Selection) {
-        self.coalesce_state = None;
+        // A motion ends the typing, even one that comes back to where the typing left off.
+        self.document.buffer.write().history.end_typing(self.window);
         self.replacing = None;
         self.document.set_selection(selection);
     }
@@ -172,9 +167,6 @@ impl Editor {
 
     /// Re-establish `mode`'s selection invariants, delegating the rule to the
     /// movement provider. Idempotent, and a no-op for modes that declare none.
-    ///
-    /// Writes through `Document` rather than [`Self::set_selection`] so that
-    /// normalizing is inert -- it must not break an in-progress typing coalesce.
     pub fn normalize_selection(&mut self, mode: &ModeId) {
         let normalized = {
             let buffer_guard = self.document.buffer.read();
@@ -200,22 +192,10 @@ impl Editor {
     /// empty, or it does not fit the rope.
     pub fn apply_prepared_edit(&mut self, edit: &PreparedEdit, runtime: &GlobalRuntime) -> bool {
         let txn = &edit.transaction;
-        let coalesce_intent = edit.history_coalescing && txn.changes().has_no_deletes();
-        let same_as_last = self.coalesce_state.as_ref().is_some_and(|state| {
-            state.epoch == self.document.buffer.read().history.mutation_epoch()
-                && state.last_coalesced_selection == *self.document.selection()
-        });
-        let join = if coalesce_intent && same_as_last { Join::Typing } else { Join::New };
-        let Some(epoch) =
-            self.commit_edit(txn, edit.base_epoch, edit.typed_in, join, edit.auto_indents, runtime)
-        else {
-            return false;
-        };
-        self.coalesce_state = coalesce_intent.then(|| CoalesceState {
-            epoch,
-            last_coalesced_selection: self.document.selection().clone(),
-        });
-        true
+        let typing = edit.history_coalescing && txn.changes().has_no_deletes();
+        let join = if typing { Join::Typing } else { Join::New };
+        self.commit_edit(txn, edit.base_epoch, edit.typed_in, join, edit.auto_indents, runtime)
+            .is_some()
     }
 
     /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
@@ -230,11 +210,7 @@ impl Editor {
         auto_indents: bool,
         runtime: &GlobalRuntime,
     ) -> bool {
-        let applied = self.commit_edit(txn, base_epoch, None, Join::Amend, auto_indents, runtime);
-        if applied.is_some() {
-            self.coalesce_state = None;
-        }
-        applied.is_some()
+        self.commit_edit(txn, base_epoch, None, Join::Amend, auto_indents, runtime).is_some()
     }
 
     /// Commits `txn`, measured at `base_epoch`, placed as `join` says, and carries the selection,
@@ -297,7 +273,6 @@ impl Editor {
             Some((window, own)) if window == self.window => own,
             _ => selection.clone().map(&step.changes),
         };
-        self.coalesce_state = None;
         true
     }
 
@@ -311,7 +286,6 @@ impl Editor {
             Some((window, own)) if window == self.window => own,
             _ => selection.clone().map(&step.changes),
         };
-        self.coalesce_state = None;
         true
     }
 
@@ -465,6 +439,37 @@ mod tests {
     }
 
     crate::register_mode!(LeftInsert);
+
+    #[test]
+    fn a_jump_within_the_buffer_keeps_the_auto_indentation_to_empty() {
+        let env = runtime::env(EditorConfig::default());
+        let configured = env.live_config.load();
+        let languages = configured.runtime.languages();
+        let rust = languages.language_for_name("rust").expect("a built-in language");
+        let text = Buffer::builder()
+            .from_rope("jumps", Rope::from_str("fn a() {}\nfn b() {}\n"))
+            .with_language(rust)
+            .with_languages(languages)
+            .build()
+            .expect("a memory buffer builds");
+        drop(configured);
+        if text.language().and_then(|state| state.syntax.as_ref()).is_none() {
+            crate::indent::skip_without_grammar("rust");
+            return;
+        }
+        let mut stage = Stage::new(env, text, Arc::new(Recorder::default()));
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(8)));
+        stage.input(TextIntent::Enter);
+        let before = stage.main::<Editor>();
+        let handle = stage.buffer().clone();
+        stage.handle(|ctx| ctx.set_active_buffer_with_selection(handle, Selection::point(0)));
+        let jumped = stage.main::<Editor>();
+        assert_ne!(before.id(), jumped.id(), "the jump made a fresh editor");
+        stage.handle(|ctx| ctx.set_mode::<LeftInsert>(jumped));
+        let rope =
+            stage.act(|editor: &mut Editor, _| editor.document.buffer.read().rope.to_string());
+        assert_eq!(rope, "fn a() {\n\n}\nfn b() {}\n");
+    }
 
     #[test]
     fn leaving_the_mode_empties_an_auto_indented_line_before_announcing_the_move() {
@@ -1351,6 +1356,29 @@ mod tests {
             editor.document.selection().primary().cursor(rope(&editor).slice(..)),
             5,
             "where the cursor was before this editor's own edit"
+        );
+    }
+
+    #[test]
+    fn a_motion_back_to_where_typing_stopped_still_ends_it() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+        for (at, ch) in [(0, "a"), (1, "b")] {
+            let txn = insert_txn(&rope(&editor), &Selection::point(at), ch);
+            let edit =
+                PreparedEdit::new(txn, editor.document.buffer.read().history.mutation_epoch())
+                    .allow_history_coalescing(true);
+            assert!(editor.apply_prepared_edit(&edit, test_runtime()));
+            if at == 0 {
+                editor.set_selection(Selection::point(0));
+                editor.set_selection(Selection::point(1));
+            }
+        }
+        assert_eq!(rope(&editor).to_string(), "ab");
+        assert_eq!(
+            editor.document.buffer.read().history.current_revision().index(),
+            2,
+            "two typing runs, two undo steps"
         );
     }
 
