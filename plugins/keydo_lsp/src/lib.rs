@@ -104,6 +104,7 @@ use crate::servers::Notice;
 use crate::servers::OnAnswer;
 use crate::servers::RequestFailed;
 use crate::servers::Servers;
+use crate::servers::StartError;
 use crate::servers::status;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
@@ -228,7 +229,9 @@ pub struct LspPlugin {
     signature_asked_at: HashMap<WindowId, (BufferId, u64, usize)>,
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
-    /// Servers already reported as unable to start, so one missing binary is said once.
+    /// The servers each open buffer would have if any of them were installed.
+    not_installed: HashMap<BufferId, Vec<String>>,
+    /// Servers already reported as unable to start, so each is said once.
     reported_start_failures: HashSet<ServerKey>,
     /// The servers ready as of the last status change, so each change into ready is noticed once.
     ready: HashSet<ServerKey>,
@@ -400,6 +403,7 @@ impl LspPlugin {
         let editor_root = editor_root.canonicalize().unwrap_or(editor_root);
         let uri = uri::from_path(&path);
         let mut started = Vec::new();
+        let mut not_installed = Vec::new();
         for server in configured {
             let name = server.name().to_owned();
             let attached = ServerKey { name, root: server.root_for(&path, &editor_root) };
@@ -413,10 +417,18 @@ impl LspPlugin {
                     self.reannounce(&attached, ctx.buffers());
                 }
                 Ok(false) => {}
+                // Told when the user asks for something: a language can name servers nobody has.
+                Err(StartError::NotInstalled { command }) => {
+                    tracing::info!(server = %attached.name, "not started: {command} is not installed");
+                    not_installed.push(if command == attached.name {
+                        command
+                    } else {
+                        format!("{} ({command})", attached.name)
+                    });
+                    continue;
+                }
                 Err(err) => {
                     tracing::error!(server = %attached.name, "could not start: {err}");
-                    // Most often the binary is not installed, which otherwise looks like a
-                    // language server that silently does nothing.
                     if self.reported_start_failures.insert(attached.clone()) {
                         ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
                             format!("{} could not start: {err}", attached.name),
@@ -439,6 +451,9 @@ impl LspPlugin {
             started.push(attached);
         }
         if started.is_empty() {
+            if !not_installed.is_empty() {
+                self.not_installed.insert(*buffer_id, not_installed);
+            }
             return Ok(());
         }
 
@@ -460,6 +475,7 @@ impl LspPlugin {
     /// Tells the servers a file is gone once the last buffer holding it closes.
     fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> anyhow::Result<()> {
         self.edited_by.remove(buffer_id);
+        self.not_installed.remove(buffer_id);
         self.forget_tokens(*buffer_id);
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
@@ -729,7 +745,7 @@ impl LspPlugin {
         // `ask_all`: a question that cannot be asked still replaces the last.
         self.withdraw(|asked, asked_by| asked == feature && *asked_by == window_id);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Err(anyhow::anyhow!("No language server is watching this file"));
+            return Err(anyhow::anyhow!(self.why_unwatched(buffer_id)));
         };
         let servers: Vec<ServerKey> = tracked.servers.clone();
         let asked: Vec<ServerKey> = servers
@@ -768,7 +784,7 @@ impl LspPlugin {
         // Before anything that can fail: a question that cannot be asked still replaces the last.
         self.supersede(feature, window_id);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Err(anyhow::anyhow!("No language server is watching this file"));
+            return Err(anyhow::anyhow!(self.why_unwatched(buffer_id)));
         };
         let servers: Vec<ServerKey> = tracked.servers.clone();
         let asked: Vec<ServerKey> = servers
@@ -830,6 +846,22 @@ impl LspPlugin {
         }
         self.gathers.remove(&(feature, window_id));
         true
+    }
+
+    /// Why there is no server to ask about `buffer_id`.
+    fn why_unwatched(&self, buffer_id: BufferId) -> String {
+        match self.not_installed.get(&buffer_id) {
+            Some(servers) => {
+                format!("This file's language servers are not installed: {}", servers.join(", "))
+            }
+            None => "No language server is watching this file".to_string(),
+        }
+    }
+
+    /// Tells the user why what they asked of `buffer_id` has no server to answer it.
+    pub(crate) fn say_unwatched(&self, buffer_id: BufferId, dispatch: &DispatchBus) {
+        dispatch
+            .dispatch_event::<UserNotification>(Notification::error(self.why_unwatched(buffer_id)));
     }
 
     /// Why nothing was asked: a server that has not finished starting has not said what it does,
@@ -1718,6 +1750,12 @@ mod sync_tests {
             self.recorder.take_actions()
         }
 
+        /// What the user has been told since last asked.
+        fn told(&self) -> Vec<String> {
+            let told = self.recorder.take_events::<UserNotification>();
+            told.into_iter().map(|notification| notification.message).collect()
+        }
+
         fn notices(&mut self) -> Vec<Notice> {
             tests::notices(&mut self.received)
         }
@@ -1763,6 +1801,73 @@ mod sync_tests {
             })
             .collect();
         assert_eq!(announced, ["rustreact"; 3], "opened, reopened and renamed");
+    }
+
+    /// A Rust file whose language names `servers`, none of which is installed.
+    fn serving_with(servers: &[&str]) -> Serving {
+        Serving::with_catalogs("fn main() {}\n", |catalogs| {
+            for name in ["absent", "missing"] {
+                let command = format!("keydo-no-such-{name}");
+                catalogs.catalog_mut().set(ServerConfig::new(name, command));
+            }
+            let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").expect("bundled");
+            rust.language_servers = servers.iter().map(ToString::to_string).collect();
+        })
+    }
+
+    #[tokio::test]
+    async fn servers_that_are_not_installed_are_named_only_when_something_is_asked() {
+        let mut serving = serving_with(&["absent", "missing"]);
+        let buffer_id = serving.buffer_id();
+
+        serving.deliver::<BufferOpened>(buffer_id);
+        serving.edit(&[(0, 0, "// top\n")]);
+        serving.deliver::<BufferSaved>(buffer_id);
+        assert_eq!(serving.told(), Vec::<String>::new());
+
+        let plugin = serving.plugged.plugin();
+        assert!(!plugin.tracked.contains_key(&buffer_id));
+        serving.stage.handle(|ctx| plugin.goto_definition(&(), ctx)).expect("handled");
+        serving.stage.handle(|ctx| plugin.workspace_symbols(&(), ctx)).expect("handled");
+        let named = "This file's language servers are not installed: \
+                     absent (keydo-no-such-absent), missing (keydo-no-such-missing)";
+        assert_eq!(serving.told(), [named, named]);
+
+        serving.deliver::<BufferClosed>(buffer_id);
+        assert!(serving.plugged.plugin().not_installed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_installed_servers_of_a_language_run_without_the_rest() {
+        let mut serving = serving_with(&["absent", "fake", "missing"]);
+        let buffer_id = serving.buffer_id();
+
+        serving.deliver::<BufferOpened>(buffer_id);
+
+        assert_eq!(serving.notices().len(), 1, "opened on the one that runs");
+        assert_eq!(serving.told(), Vec::<String>::new());
+        let plugin = serving.plugged.plugin();
+        assert_eq!(plugin.tracked[&buffer_id].servers, [serving.server.clone()]);
+        assert!(plugin.not_installed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_there_and_cannot_start_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let command = dir.path().join("not-executable");
+        fs::write(&command, "").expect("write");
+        let mut serving = Serving::with_catalogs("fn main() {}\n", |catalogs| {
+            let command = command.to_str().expect("utf-8");
+            catalogs.catalog_mut().set(ServerConfig::new("broken", command));
+            let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").expect("bundled");
+            rust.language_servers = vec!["broken".into()];
+        });
+
+        serving.deliver::<BufferOpened>(serving.buffer_id());
+
+        let told = serving.told();
+        let [message] = told.as_slice() else { panic!("told once: {told:?}") };
+        assert!(message.starts_with("broken could not start"), "{message}");
     }
 
     #[tokio::test]

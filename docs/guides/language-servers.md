@@ -22,7 +22,8 @@ python.language_servers = vec!["pyright".into()];
 ```
 
 - **`command`**, the second argument of `new`, is the binary, found on your `PATH`. It has to be
-  installed separately; the editor never downloads one.
+  installed separately; the editor never downloads one. A language can name several servers and
+  only the installed ones run.
 - **`args`** are passed as given. Most servers need a flag to speak over stdin and stdout.
 - **`roots`** lists project markers in priority order. For each marker Keydo searches
   upward from the file’s directory. For Rust, an ancestor’s `Cargo.lock` takes priority
@@ -107,7 +108,11 @@ A server that answers only for ranges of a document is asked for the whole docum
 
 ## Troubleshooting
 
-The LSP plugin sends notifications when a server fails to start or a request arrives
+A server whose command is not installed is noted in the log. If none of a file's servers is
+installed, asking for something they would answer names them. Install one, then close the file and
+open it again.
+
+The LSP plugin sends notifications when an installed server fails to start or a request arrives
 before initialization finishes. The starter and the example display them through
 `NotificationToastPlugin`.
 Keydo gives the server 30 seconds to answer `initialize`. Indexing may continue
