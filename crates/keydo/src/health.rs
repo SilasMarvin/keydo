@@ -28,7 +28,7 @@ fn inspect(runtime: &GlobalRuntime, language: &LanguageConfig) -> Row {
     };
     let source = match grammars::inspect_source(grammar) {
         Ok(status) => {
-            problems.extend(status.problem());
+            problems.extend(status.problem(language.name()));
             status.label()
         }
         Err(err) => {

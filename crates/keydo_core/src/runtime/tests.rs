@@ -74,6 +74,8 @@ fn the_longest_pattern_wins_over_a_shorter_one_and_any_extension() {
     for (path, name) in [
         ("/work/a.yaml", "yaml"),
         ("/work/.github/workflows/ci.yaml", "github-action"),
+        ("/work/nginx.conf", "nginx"),
+        ("/work/src/main/resources/nginx.conf", "hocon"),
         ("/work/Cargo.lock", "toml"),
         ("/work/Makefile", "make"),
         ("/work/tsconfig.json", "jsonc"),

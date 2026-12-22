@@ -40,6 +40,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 "97288e585b0bd44199720280d067fa35bacd81ff",
             )),
             file_types: extensions(&["hs", "hs-boot", "hsc"]),
+            shebangs: strings(&["runhaskell", "stack"]),
             injection_regex: Some("hs|haskell".into()),
             queries: Queries {
                 highlights: query!(highlights: "haskell"),
@@ -58,7 +59,6 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 "8ad7bd1b1595f4cc1a4ccc775d4a3c460f43a596",
             )),
             file_types: extensions(&["lhs"]),
-            shebangs: strings(&["runhaskell", "stack"]),
             injection_regex: Some("lhs".into()),
             queries: Queries {
                 highlights: query!(highlights: "haskell-literate"),

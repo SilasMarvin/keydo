@@ -14,15 +14,13 @@ use crate::config::ServerConfig;
 
 // The outermost marker comes first, so a package opens in its monorepo.
 const JAVASCRIPT: &[&str] = &[
-    "package-lock.json",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-    "bun.lock",
+    "{package-lock.json,yarn.lock,pnpm-lock.yaml,bun.lock,bun.lockb}",
     "tsconfig.json",
     "jsconfig.json",
     "package.json",
 ];
-const PYTHON: &[&str] = &["poetry.lock", "pyproject.toml", "setup.py", "pyrightconfig.json"];
+const PYTHON: &[&str] =
+    &["{uv.lock,poetry.lock}", "pyrightconfig.json", "pyproject.toml", "setup.py"];
 
 pub(super) fn servers() -> Vec<ServerConfig> {
     vec![
@@ -63,7 +61,10 @@ pub(super) fn servers() -> Vec<ServerConfig> {
             ..server("astro-ls", "astro-ls", &["--stdio"], &[])
         },
         server("awk-language-server", "awk-language-server", &[], &[]),
-        server("basedpyright", "basedpyright-langserver", &["--stdio"], PYTHON),
+        ServerConfig {
+            settings: json!({}),
+            ..server("basedpyright", "basedpyright-langserver", &["--stdio"], PYTHON)
+        },
         server("bash-language-server", "bash-language-server", &["start"], &[]),
         server("bass", "bass", &["--lsp"], &[]),
         server("beancount-language-server", "beancount-language-server", &[], &[]),
@@ -215,19 +216,22 @@ pub(super) fn servers() -> Vec<ServerConfig> {
         server("hyprls", "hyprls", &[], &["hyprland.conf"]),
         server("hyuga", "hyuga", &[], &["pyproject.toml"]),
         server("idris2-lsp", "idris2-lsp", &[], &[]),
-        server("intelephense", "intelephense", &["--stdio"], &["composer.json", "index.php"]),
+        server(
+            "intelephense",
+            "intelephense",
+            &["--stdio"],
+            &["composer.lock", ".git", "composer.json", "index.php"],
+        ),
         server(
             "jdtls",
             "jdtls",
             &[],
             &[
-                "mvnw",
-                "gradlew",
-                "settings.gradle",
-                "settings.gradle.kts",
+                "{mvnw,gradlew}",
+                "{settings.gradle,settings.gradle.kts}",
+                ".git",
                 "pom.xml",
-                "build.gradle",
-                "build.gradle.kts",
+                "{build.gradle,build.gradle.kts}",
             ],
         ),
         server("jedi", "jedi-language-server", &[], PYTHON),
@@ -331,10 +335,11 @@ pub(super) fn servers() -> Vec<ServerConfig> {
                 &[
                     "build.sbt",
                     "build.sc",
-                    "build.gradle",
-                    "build.gradle.kts",
-                    "pom.xml",
                     ".scala-build",
+                    "{settings.gradle,settings.gradle.kts}",
+                    ".git",
+                    "pom.xml",
+                    "{build.gradle,build.gradle.kts}",
                 ],
             )
         },
@@ -396,11 +401,21 @@ pub(super) fn servers() -> Vec<ServerConfig> {
             "pylsp",
             "pylsp",
             &[],
-            &["poetry.lock", "pyproject.toml", "setup.py", "pyrightconfig.json", "Snakefile"],
+            &[
+                "{uv.lock,poetry.lock}",
+                "pyrightconfig.json",
+                "pyproject.toml",
+                "setup.py",
+                "workflow/",
+                "Snakefile",
+            ],
         ),
         server("pylyzer", "pylyzer", &["--server"], PYTHON),
         server("pyrefly", "pyrefly", &["lsp"], PYTHON),
-        server("pyright", "pyright-langserver", &["--stdio"], PYTHON),
+        ServerConfig {
+            settings: json!({}),
+            ..server("pyright", "pyright-langserver", &["--stdio"], PYTHON)
+        },
         server("pytest-language-server", "pytest-language-server", &[], &[]),
         server("qmlls", "qmlls", &[], &[]),
         server("quint-language-server", "quint-language-server", &["--stdio"], &[]),
@@ -416,7 +431,7 @@ pub(super) fn servers() -> Vec<ServerConfig> {
         server("ripple-lsp", "ripple-language-server", &["--stdio"], &["package.json"]),
         server("robotcode", "robotcode", &["language-server", "--stdio"], &[]),
         server("robotframework_ls", "robotframework_ls", &[], &[]),
-        server("ron-lsp", "ron-lsp", &[], &["Cargo.toml"]),
+        server("ron-lsp", "ron-lsp", &[], &["Cargo.lock", "Cargo.toml"]),
         server(
             "roslyn-language-server",
             "roslyn-language-server",
@@ -518,7 +533,7 @@ pub(super) fn servers() -> Vec<ServerConfig> {
         ),
         server("systemd-lsp", "systemd-lsp", &[], &[]),
         server("tailwindcss-ls", "tailwindcss-language-server", &["--stdio"], &[]),
-        server("taplo", "taplo", &["lsp", "stdio"], &[]),
+        ServerConfig { settings: json!({}), ..server("taplo", "taplo", &["lsp", "stdio"], &[]) },
         server("teal-language-server", "teal-language-server", &[], &["tlconfig.lua"]),
         server("templ", "templ", &["lsp"], &["go.work", "go.mod"]),
         server("termux-language-server", "termux-language-server", &[], &[]),

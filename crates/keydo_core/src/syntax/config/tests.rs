@@ -80,6 +80,7 @@ fn one_grammar_from_two_sources_is_an_error() {
 fn adapted_queries_and_themes_keep_their_notices() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for notice in [
+        "queries/d/LICENSE",
         "queries/lean/LICENSE",
         "queries/python/LICENSE",
         "queries/rust/LICENSE",

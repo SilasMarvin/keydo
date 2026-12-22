@@ -63,7 +63,7 @@ pub enum GrammarToolsError {
     },
 
     #[snafu(display(
-        "Failed to read grammar directory {path:?}. Did you use 'kdc --grammar --fetch'?"
+        "Failed to read grammar directory {path:?}. Fetch it with `kdc --grammar --fetch LANGUAGE`"
     ))]
     ReadGrammarDir {
         path: PathBuf,
@@ -72,7 +72,9 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Directory {path:?} is empty. Did you use 'kdc --grammar --fetch'?"))]
+    #[snafu(display(
+        "Directory {path:?} is empty. Fetch it with `kdc --grammar --fetch LANGUAGE`"
+    ))]
     EmptyGrammarDir {
         path: PathBuf,
         #[snafu(implicit)]
@@ -330,10 +332,14 @@ impl SourceStatus {
         }
     }
 
-    /// What to do about it, if anything. A grammar never fetched is one nobody asked for.
-    pub(crate) fn problem(&self) -> Option<String> {
+    /// What to do about it, if anything. `language` uses it. A grammar never
+    /// fetched is one nobody asked for.
+    pub(crate) fn problem(&self, language: &str) -> Option<String> {
         match self {
-            SourceStatus::Stale { detail } => Some(format!("its grammar source is {detail}")),
+            SourceStatus::Stale { detail } => Some(format!(
+                "its grammar source is {detail}; run `kdc --grammar --fetch {language}`, then the \
+                 same with `--build`"
+            )),
             SourceStatus::LocalMissing { path } => {
                 Some(format!("its grammar source {} does not exist", path.display()))
             }
@@ -393,15 +399,11 @@ fn inspect_source_at(grammar: &Grammar, dir: Option<&Path>) -> Result<SourceStat
 
             if current_rev != target_rev {
                 Ok(SourceStatus::Stale {
-                    detail: format!(
-                        "on {current_rev}, expected {revision} ({target_rev}); run `kdc --grammar --fetch`"
-                    ),
+                    detail: format!("on {current_rev}, expected {revision} ({target_rev})"),
                 })
             } else if canonical_remote(&current_remote) != canonical_remote(remote) {
                 Ok(SourceStatus::Stale {
-                    detail: format!(
-                        "remote is {current_remote}, expected {remote}; run `kdc --grammar --fetch`"
-                    ),
+                    detail: format!("remote is {current_remote}, expected {remote}"),
                 })
             } else {
                 Ok(SourceStatus::Fetched { revision: target_rev, remote: current_remote })

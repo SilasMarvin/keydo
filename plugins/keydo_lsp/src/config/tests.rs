@@ -220,3 +220,25 @@ fn a_server_with_no_markers_takes_the_editor_root_as_is() {
     let fallback = Path::new("/work");
     assert_eq!(config.root_for(Path::new("/work/deep/a.rs"), fallback), fallback);
 }
+
+#[test]
+fn a_package_opens_in_the_monorepo_around_it() {
+    let runtime = bundled();
+    for (server, outer, inner, file) in [
+        ("typescript-language-server", "pnpm-lock.yaml", "package.json", "a.ts"),
+        ("ty", "uv.lock", "pyproject.toml", "a.py"),
+        ("jdtls", "settings.gradle", "build.gradle", "A.java"),
+        ("intelephense", "composer.lock", "composer.json", "a.php"),
+        ("gopls", "go.work", "go.mod", "a.go"),
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let package = dir.path().join("packages/one");
+        std::fs::create_dir_all(&package).expect("dirs");
+        std::fs::write(dir.path().join(outer), "").expect("outer marker");
+        std::fs::write(package.join(inner), "").expect("inner marker");
+
+        let server = server_named(&runtime, server);
+        let root = server.root_for(&package.join(file), Path::new("/elsewhere"));
+        assert_eq!(root, dir.path(), "{}", server.name());
+    }
+}
