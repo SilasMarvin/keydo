@@ -3,14 +3,13 @@
 //!
 //! Derived from <https://github.com/helix-editor/helix/blob/master/helix-core/src/editor_config.rs>
 
-mod glob;
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 use encoding_rs::Encoding;
-use glob::SectionGlob;
+use globset::GlobBuilder;
+use globset::GlobMatcher;
 
 use crate::indent::IndentKind;
 use crate::indent::IndentLayer;
@@ -55,13 +54,8 @@ impl EditorConfigProperties {
         let mut pairs = Pairs::new();
         for (ini, dir) in configs.into_iter().rev() {
             let relative = path.strip_prefix(dir).expect("dir is an ancestor of path");
-            let relative = relative
-                .components()
-                .map(|component| component.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
             for section in ini.sections {
-                if section.glob.is_some_and(|glob| glob.is_match(&relative)) {
+                if section.glob.is_some_and(|glob| glob.is_match(relative)) {
                     pairs.extend(section.pairs);
                 }
             }
@@ -113,7 +107,7 @@ type Pairs = HashMap<Box<str>, Box<str>>;
 #[derive(Debug)]
 struct Section {
     /// `None` for a glob that could not compile, whose pairs apply nowhere.
-    glob: Option<SectionGlob>,
+    glob: Option<GlobMatcher>,
     pairs: Pairs,
 }
 
@@ -134,12 +128,11 @@ impl Ini {
                 continue;
             }
             if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                let glob = SectionGlob::new(section);
-                if glob.is_none() {
-                    tracing::warn!(
-                        "ignoring the section [{section}] in {file:?}, whose glob does not compile"
-                    );
-                }
+                let glob = section_glob(section)
+                    .inspect_err(|err| {
+                        tracing::warn!("ignoring the section [{section}] in {file:?}: {err}");
+                    })
+                    .ok();
                 ini.sections.push(Section { glob, pairs: Pairs::new() });
             } else if let Some((key, value)) = line.split_once('=') {
                 let key = key.trim().to_lowercase().into_boxed_str();
@@ -152,6 +145,47 @@ impl Ini {
         }
         ini
     }
+}
+
+/// The matcher for a section's glob, against a path relative to its file's directory.
+fn section_glob(section: &str) -> Result<GlobMatcher, globset::Error> {
+    // globset only takes `**` whole between separators.
+    let relative = is_glob_relative(section);
+    let section = section.strip_prefix('/').unwrap_or(section);
+    let mut glob = escape_unclosed_brackets(&section.replace("**.", "**/*."));
+    if !relative {
+        glob.insert_str(0, "**/");
+    }
+    let glob = GlobBuilder::new(&glob)
+        .literal_separator(true)
+        .backslash_escape(true)
+        .empty_alternates(true)
+        .build()?;
+    Ok(glob.compile_matcher())
+}
+
+/// Whether a glob has a `/` outside brackets, which makes it relative to its file's directory.
+fn is_glob_relative(source: &str) -> bool {
+    let mut idx = 0;
+    while let Some(open) = source[idx..].find('[').map(|open| idx + open) {
+        if source[..open].contains('/') {
+            return true;
+        }
+        idx = source[open..].find(']').map_or(source.len(), |close| open + close);
+    }
+    source[idx..].contains('/')
+}
+
+/// `glob` with each `[` that no `]` closes escaped, since the spec reads it literally.
+fn escape_unclosed_brackets(glob: &str) -> String {
+    let mut escaped = String::with_capacity(glob.len());
+    for (idx, ch) in glob.char_indices() {
+        if ch == '[' && !glob[idx..].contains(']') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 #[cfg(test)]

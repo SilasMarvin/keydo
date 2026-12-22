@@ -21,7 +21,8 @@ language's.
 
 ### `.editorconfig`
 
-Keydo follows the [EditorConfig spec](https://spec.editorconfig.org/) and reads these properties:
+Keydo follows the [EditorConfig spec](https://spec.editorconfig.org/), matching section globs as
+Helix does, and reads these properties:
 
 - `indent_style`
 - `indent_size`

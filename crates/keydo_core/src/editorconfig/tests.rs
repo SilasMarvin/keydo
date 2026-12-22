@@ -30,6 +30,14 @@ const SPACES: Option<IndentKind> = Some(IndentKind::Spaces);
 const TABS: Option<IndentKind> = Some(IndentKind::Tabs);
 
 #[test]
+fn is_glob_relative_test() {
+    assert!(is_glob_relative("subdir/*.c"));
+    assert!(!is_glob_relative("*.txt"));
+    assert!(!is_glob_relative("[a/b].c"));
+    assert!(!is_glob_relative("x[a]y[b/c]"), "the slash is inside the second brackets");
+}
+
+#[test]
 fn parse_test() {
     let source = r#"
     [*]
