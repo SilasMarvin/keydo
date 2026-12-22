@@ -36,7 +36,7 @@ pub fn incremental(
     let mut old_pos = 0;
     let mut new_pos = 0;
     let mut changes = Vec::new();
-    let mut payload = 0;
+    let (mut payload, mut counted) = (0, 0);
 
     while let Some(operation) = operations.next() {
         let len = match operation {
@@ -77,7 +77,8 @@ pub fn incremental(
             }
         }
         old_pos = old_end;
-        if let Some(change) = changes.last() {
+        if let Some(change) = changes.get(counted) {
+            counted += 1;
             payload += CHANGE_OVERHEAD + change.text.len();
         }
         if payload > new.len_bytes().max(SMALL_DOCUMENT) {
@@ -300,9 +301,6 @@ mod tests {
         assert!(described.is_empty());
     }
 
-    /// `\r\n` is one line break, so there is no LSP position between the two characters. An
-    /// edit that cuts one in half cannot be described, and saying so is what makes the caller
-    /// send the whole document instead of a range that means something else.
     #[test]
     fn a_change_on_every_line_of_a_large_document_sends_the_document() {
         let before = "x = 1\n".repeat(2_000);
@@ -317,8 +315,21 @@ mod tests {
         let mut new = old.clone();
         assert!(one_line.apply(&mut new));
         assert!(incremental(&old, &new, one_line.changes()).is_some(), "one change is cheaper");
+
+        // 100 changes of about 84 bytes weigh less than the 12 KB of text, counted once each.
+        let sparse = (0..100).map(|line| (line * 120, line * 120, Some("    ".into())));
+        let sparse = Transaction::change(&old, sparse);
+        let mut new = old.clone();
+        assert!(sparse.apply(&mut new));
+        assert!(
+            incremental(&old, &new, sparse.changes()).is_some(),
+            "a sparse reindent is cheaper"
+        );
     }
 
+    /// `\r\n` is one line break, so there is no LSP position between the two characters. An
+    /// edit that cuts one in half cannot be described, and saying so is what makes the caller
+    /// send the whole document instead of a range that means something else.
     #[test]
     fn an_edit_that_cuts_a_crlf_in_half_is_not_describable() {
         let old = Rope::from_str("a\r\nb");

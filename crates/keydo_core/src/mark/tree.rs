@@ -361,7 +361,6 @@ impl<P> MarkTree<P> {
             }
         }
 
-        touched.sort_unstable_by_key(|placed| placed.range.start);
         let mut mapped: Vec<Range> = touched.iter().map(|placed| placed.range).collect();
         map_ranges(changes, mapped.iter_mut().zip(&touched).map(|(range, p)| (range, p.opts)));
         for (placed, range) in touched.into_iter().zip(mapped) {

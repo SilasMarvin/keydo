@@ -193,16 +193,22 @@ pub(crate) fn map_range(changes: &ChangeSet, mut range: Range, opts: MarkOptions
     range
 }
 
-/// Map marks' ranges through `changes`, in one pass over it when they are sorted by start.
+/// Map marks' ranges through `changes` in one pass over it.
 pub(crate) fn map_ranges<'a>(
     changes: &ChangeSet,
     ranges: impl IntoIterator<Item = (&'a mut Range, MarkOptions)>,
 ) {
     let mut ranges: Vec<_> = ranges.into_iter().collect();
-    changes.update_positions(ranges.iter_mut().flat_map(|(range, opts)| {
-        let Range { start, end } = &mut **range;
-        [(start, opts.start_assoc), (end, opts.end_assoc)]
-    }));
+    let mut endpoints: Vec<_> = ranges
+        .iter_mut()
+        .flat_map(|(range, opts)| {
+            let Range { start, end } = &mut **range;
+            [(start, opts.start_assoc), (end, opts.end_assoc)]
+        })
+        .collect();
+    // A mark spanning others puts its end before their starts; unsorted, each start rewinds.
+    endpoints.sort_unstable_by_key(|(pos, _)| **pos);
+    changes.update_positions(endpoints.into_iter());
     for (range, _) in ranges {
         range.end = range.end.max(range.start);
     }

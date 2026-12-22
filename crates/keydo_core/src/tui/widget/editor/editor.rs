@@ -163,7 +163,8 @@ impl Editor {
     /// every edit since the buffer last reached this editor, so both end aligned to its text.
     pub(crate) fn follow<'a>(&mut self, edits: impl IntoIterator<Item = &'a ChangeSet>) {
         for changes in edits {
-            self.replacing = self.replacing.take().map(|armed| armed.map(changes));
+            let armed = self.replacing.take();
+            self.replacing = armed.map(|armed| armed.clamp_to(changes.len()).map(changes));
             self.document.follow(changes);
         }
         // Mapping keeps an offset whose span was replaced, so it can land inside a grapheme.
