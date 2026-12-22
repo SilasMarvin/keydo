@@ -557,13 +557,8 @@ fn build_tree_sitter_library(src_path: &Path, grammar: Grammar) -> Result<BuildS
     let mut config = cc::Build::new();
     config.cpp(true).opt_level(3).cargo_metadata(false).host(BUILD_TARGET).target(BUILD_TARGET);
     let compiler = config.get_compiler();
-    let mut command = Command::new(compiler.path());
+    let mut command = compiler.to_command();
     command.current_dir(src_path);
-    for (key, value) in compiler.env() {
-        command.env(key, value);
-    }
-
-    command.args(compiler.args());
     // used to delay dropping the temporary object file until after the compilation is complete
     let _path_guard;
 
@@ -573,12 +568,8 @@ fn build_tree_sitter_library(src_path: &Path, grammar: Grammar) -> Result<BuildS
             if scanner_path.extension() == Some("c".as_ref()) {
                 command.arg(scanner_path);
             } else {
-                let mut cpp_command = Command::new(compiler.path());
+                let mut cpp_command = compiler.to_command();
                 cpp_command.current_dir(src_path);
-                for (key, value) in compiler.env() {
-                    cpp_command.env(key, value);
-                }
-                cpp_command.args(compiler.args());
                 let object_file =
                     library_path.with_file_name(format!("{}_scanner.obj", grammar.name));
                 cpp_command
@@ -626,12 +617,8 @@ fn build_tree_sitter_library(src_path: &Path, grammar: Grammar) -> Result<BuildS
             if scanner_path.extension() == Some("c".as_ref()) {
                 command.arg("-xc").arg("-std=c11").arg(scanner_path);
             } else {
-                let mut cpp_command = Command::new(compiler.path());
+                let mut cpp_command = compiler.to_command();
                 cpp_command.current_dir(src_path);
-                for (key, value) in compiler.env() {
-                    cpp_command.env(key, value);
-                }
-                cpp_command.args(compiler.args());
                 let object_file =
                     library_path.with_file_name(format!("{}_scanner.o", grammar.name));
 
