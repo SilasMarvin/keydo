@@ -26,7 +26,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "qml"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["qmlls"]),
             ..blank()
         },
@@ -38,8 +38,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                     enable: Some(false),
                     ..Default::default()
                 }),
-                ..spaces(8)
+                ..EditorConfigOverride::default()
             },
+            indent: spaces(8),
             ..blank()
         },
         LanguageConfig {
@@ -53,7 +54,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "markdown", "quarto"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -69,7 +70,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "quint"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["quint-language-server"]),
             ..blank()
         },

@@ -27,7 +27,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "earthfile"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["earthlyls"]),
             ..blank()
         },
@@ -44,7 +44,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["ebnf"]),
             injection_regex: Some("ebnf".into()),
             queries: Queries { highlights: query!(highlights: "ebnf"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["ebnfer"]),
             ..blank()
         },
@@ -62,7 +62,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "edoc"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -79,7 +79,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "eex"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -104,7 +104,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ejs"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -136,8 +136,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "elixir"),
                 injections: query!(injections: "elixir"),
                 locals: query!(locals: "elixir"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["elixir-ls", "expert"]),
             ..blank()
         },
@@ -154,8 +155,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "elm"),
                 injections: query!(injections: "elm"),
                 locals: query!(locals: "elm"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["elm-language-server"]),
             ..blank()
         },
@@ -173,7 +175,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "elvish"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["elvish"]),
             ..blank()
         },
@@ -191,7 +193,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "embedded-perl"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -217,7 +219,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "bash", "env"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             ..blank()
         },
         LanguageConfig {
@@ -230,7 +232,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "erb"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -247,8 +249,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "erlang"),
                 injections: query!(injections: "erlang"),
                 locals: query!(locals: "erlang"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["erlang-ls", "elp"]),
             ..blank()
         },
@@ -262,7 +265,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["gel", "esdl"]),
             injection_regex: Some("esdl".into()),
             queries: Queries { highlights: query!(highlights: "esdl"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
     ]

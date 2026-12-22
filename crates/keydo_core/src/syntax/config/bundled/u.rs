@@ -18,7 +18,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["ungram", "ungrammar"]),
             injection_regex: Some("ungrammar".into()),
             queries: Queries { highlights: query!(highlights: "ungrammar"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -35,7 +35,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "unison"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {

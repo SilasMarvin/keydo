@@ -120,6 +120,9 @@ builder.catalog_mut::<LanguageConfig>().remove("lean")?;
 [Changing languages and themes](/docs/guides/languages-and-themes.md) covers new themes and
 languages, palettes, queries, and shipping any of them in a plugin.
 
+New lines are indented from each language's tree-sitter indent query, in the style the file, its
+`.editorconfig` or its language definition uses. See [Indentation](docs/guides/indentation.md).
+
 ## Integrations and development
 
 By default, `kdc` chooses the workspace from the first file’s directory or the

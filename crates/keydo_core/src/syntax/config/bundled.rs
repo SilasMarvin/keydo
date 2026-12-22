@@ -3,6 +3,10 @@
 //! Most are ported from Helix's `languages.toml` and `runtime/queries`, as of
 //! `ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4`.
 
+use crate::indent::IndentSettings;
+use crate::indent::IndentStyle;
+use crate::indent::IndentWidth;
+use crate::indent::TabWidth;
 use crate::syntax::EditorConfigOverride;
 use crate::syntax::config::FileType;
 use crate::syntax::config::Grammar;
@@ -102,16 +106,16 @@ fn files(extensions: &[&str], globs: &[&str]) -> Vec<FileType> {
     extensions.chain(globs).collect()
 }
 
-fn spaces(width: u16) -> EditorConfigOverride {
-    EditorConfigOverride {
-        indent_with_tabs: Some(false),
-        tab_width: Some(width),
-        ..EditorConfigOverride::default()
-    }
+/// Levels of `width` spaces, leaving the tab width to the editor.
+fn spaces(width: u8) -> IndentSettings {
+    IndentStyle::Spaces(IndentWidth::new(width).expect("1 to 16")).into()
 }
 
-fn tabs(width: u16) -> EditorConfigOverride {
-    EditorConfigOverride { indent_with_tabs: Some(true), ..spaces(width) }
+/// Levels of tabs drawn `width` columns wide.
+fn tabs(width: u8) -> IndentSettings {
+    let mut tabs = IndentSettings::from(IndentStyle::Tabs);
+    tabs.tab_width = TabWidth::new(width);
+    tabs
 }
 
 fn bash_grammar() -> Grammar {
@@ -265,8 +269,11 @@ fn lean() -> LanguageConfig {
             highlights: query!(highlights: "lean"),
             injections: query!(injections: "lean"),
             locals: query!(locals: "lean"),
+            indents: query!(indents: "lean"),
         },
-        editor: EditorConfigOverride { text_width: Some(100), ..spaces(2) },
+        editor: EditorConfigOverride { text_width: Some(100), ..EditorConfigOverride::default() },
+        indent: spaces(2),
+        comment_tokens: strings(&["--"]),
         language_servers: strings(&["lean"]),
         ..blank()
     }

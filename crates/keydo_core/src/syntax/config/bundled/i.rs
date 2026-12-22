@@ -18,7 +18,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             name: "idris".into(),
             file_types: extensions(&["idr"]),
             injection_regex: Some("idr".into()),
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["idris2-lsp"]),
             ..blank()
         },
@@ -66,7 +66,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ini"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             ..blank()
         },
         LanguageConfig {
@@ -88,8 +88,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                     enable: Some(true),
                     ..Default::default()
                 }),
-                ..spaces(2)
+                ..EditorConfigOverride::default()
             },
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -105,8 +106,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "inko"),
                 injections: query!(injections: "inko"),
                 locals: query!(locals: "inko"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
     ]

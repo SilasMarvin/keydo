@@ -83,8 +83,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "bash"),
                 injections: query!(injections: "bash"),
                 locals: query!(locals: "bash"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["bash-language-server"]),
             ..blank()
         },
@@ -97,7 +98,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             injection_regex: Some("basic".into()),
             queries: Queries { highlights: query!(highlights: "basic"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -110,7 +111,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["bass"]),
             injection_regex: Some("bass".into()),
             queries: Queries { highlights: query!(highlights: "bass"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["bass"]),
             ..blank()
         },
@@ -128,7 +129,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "batch"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -141,7 +142,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["beancount", "bean"]),
             injection_regex: Some("beancount".into()),
             queries: Queries { highlights: query!(highlights: "beancount"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["beancount-language-server"]),
             ..blank()
         },
@@ -155,7 +156,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["bib"]),
             injection_regex: Some("bib".into()),
             queries: Queries { highlights: query!(highlights: "bibtex"), ..Queries::default() },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["texlab"]),
             ..blank()
         },
@@ -168,7 +169,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["bicep", "bicepparam"]),
             queries: Queries { highlights: query!(highlights: "bicep"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["bicep-langserver"]),
             ..blank()
         },
@@ -217,14 +218,14 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["blp"]),
             injection_regex: Some("blueprint".into()),
             queries: Queries { highlights: query!(highlights: "blueprint"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["blueprint-compiler"]),
             ..blank()
         },
         LanguageConfig {
             name: "bovex".into(),
             file_types: extensions(&["bovex", "bibvex"]),
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
     ]

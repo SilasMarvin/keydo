@@ -20,7 +20,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["kcl"]),
             injection_regex: Some("kcl".into()),
             queries: Queries { highlights: query!(highlights: "kcl"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["kcl-lsp"]),
             ..blank()
         },
@@ -36,6 +36,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "kconfig"),
                 injections: query!(injections: "kconfig"),
                 locals: query!(locals: "kconfig"),
+                ..Queries::default()
             },
             ..blank()
         },
@@ -65,7 +66,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["klg"]),
             injection_regex: Some("klg".into()),
             queries: Queries { highlights: query!(highlights: "klog"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -82,7 +83,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "koka"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["koka"]),
             ..blank()
         },
@@ -98,8 +99,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "kotlin"),
                 injections: query!(injections: "kotlin"),
                 locals: query!(locals: "kotlin"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["kotlin-language-server"]),
             ..blank()
         },
@@ -116,8 +118,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "koto"),
                 injections: query!(injections: "koto"),
                 locals: query!(locals: "koto"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["koto-ls"]),
             ..blank()
         },

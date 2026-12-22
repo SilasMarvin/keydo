@@ -1,6 +1,9 @@
 use std::path::Path;
 
 use super::*;
+use crate::indent::IndentWidth;
+use crate::indent::Indentation;
+use crate::indent::TabWidth;
 
 fn bundled(name: &str) -> LanguageConfig {
     LanguageConfig::bundled().into_iter().find(|language| language.name == name).expect(name)
@@ -90,5 +93,18 @@ fn adapted_queries_and_themes_keep_their_notices() {
         "licenses/noctis.LICENSE",
     ] {
         assert!(root.join(notice).is_file(), "{notice}");
+    }
+}
+
+#[test]
+fn the_bundled_languages_say_how_they_indent() {
+    let editor = Indentation::tabs(TabWidth::new(8).expect("1 to 16"));
+    // The tab width is left to the editor.
+    let spaces = |width| {
+        let spaces = Indentation::spaces(IndentWidth::new(width).expect("1 to 16"));
+        spaces.with_tab_width(editor.tab_width())
+    };
+    for (name, width) in [("rust", 4), ("python", 4), ("markdown", 2), ("lean", 2)] {
+        assert_eq!(bundled(name).indent.over(editor), spaces(width), "{name}");
     }
 }

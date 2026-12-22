@@ -12,11 +12,69 @@
 //! the way the cursor motions have.
 
 use keydo_core::extensions::Extensible;
+use keydo_core::movement::Direction;
+use keydo_core::movement::Movement;
 use keydo_core::object;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::editor_action;
+
+editor_action!(
+    MoveParentNodeEnd,
+    "keydo_helix_movement.move_parent_node_end",
+    "Move to Parent Node End",
+    "Move each cursor past the end of the syntax node it is in.",
+    "Movement",
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Forward, Movement::Move)
+);
+
+editor_action!(
+    MoveParentNodeStart,
+    "keydo_helix_movement.move_parent_node_start",
+    "Move to Parent Node Start",
+    "Move each cursor to the start of the syntax node it is in.",
+    "Movement",
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Backward, Movement::Move)
+);
+
+editor_action!(
+    ExtendParentNodeEnd,
+    "keydo_helix_movement.extend_parent_node_end",
+    "Extend to Parent Node End",
+    "Extend each selection past the end of the syntax node it is in.",
+    "Selection",
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Forward, Movement::Extend)
+);
+
+editor_action!(
+    ExtendParentNodeStart,
+    "keydo_helix_movement.extend_parent_node_start",
+    "Extend to Parent Node Start",
+    "Extend each selection to the start of the syntax node it is in.",
+    "Selection",
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Backward, Movement::Extend)
+);
+
+/// Moves every range past the end of the syntax node it is in, or to its start; extends instead
+/// with [`Movement::Extend`]. Without a syntax tree, nothing moves.
+fn move_to_node_boundary(editor: &mut Editor, direction: Direction, movement: Movement) {
+    let moved = {
+        let buffer = editor.document().buffer().read();
+        let Some(syntax) = buffer.language().and_then(|state| state.syntax.as_ref()) else {
+            return;
+        };
+        let selection = editor.document().selection().clone();
+        object::move_to_node_boundary(
+            syntax,
+            buffer.rope().slice(..),
+            selection,
+            direction,
+            movement,
+        )
+    };
+    editor.set_selection(moved);
+}
 
 /// Per-editor stack of selections grown past by [`ExpandSelection`], so
 /// [`ShrinkSelection`] can retrace the exact path back down. Stored in the

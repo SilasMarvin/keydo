@@ -26,7 +26,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "nasm"),
                 ..Queries::default()
             },
-            editor: spaces(8),
+            indent: spaces(8),
             language_servers: strings(&["asm-lsp"]),
             ..blank()
         },
@@ -43,7 +43,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "nearley"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -56,7 +56,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "yaml", "nestedtext"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -76,7 +76,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "nginx"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["nginx-language-server"]),
             ..blank()
         },
@@ -94,7 +94,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "nickel"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["nls"]),
             ..blank()
         },
@@ -112,7 +112,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "nim"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["nimlangserver"]),
             ..blank()
         },
@@ -129,8 +129,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "nix"),
                 injections: query!(injections: "nix"),
                 locals: query!(locals: "nix"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["nil", "nixd"]),
             ..blank()
         },
@@ -149,7 +150,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "nu"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["nu-lsp", "nu-lint"]),
             ..blank()
         },
@@ -163,7 +164,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "jinja", "nunjucks"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
     ]

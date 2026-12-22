@@ -4,12 +4,13 @@ use keydo_clipboard::yank_into_register;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::graphemes::prev_grapheme_boundary;
+use keydo_core::indent::LineEdge;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
-use keydo_core::movement::Movement;
 use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
 
+use super::count;
 use super::editor_action;
 use crate::EditorInsert;
 use crate::EditorNormal;
@@ -61,10 +62,11 @@ editor_action!(
     InsertAtLineStart,
     "keydo_helix_movement.insert_at_line_start",
     "Insert at Line Start",
-    "Enter insert mode at the first non-whitespace character of each selected line.",
+    "Enter insert mode at the first non-whitespace character of each selected line, indenting \
+     an empty one.",
     "Modes",
     |editor, ctx| {
-        editor.goto_first_nonwhitespace(Movement::Move);
+        editor.insert_with_indent(LineEdge::Start, &ctx.config().editor, ctx.runtime());
         set_editor_mode::<EditorInsert>(ctx);
     }
 );
@@ -73,10 +75,11 @@ editor_action!(
     AppendAtLineEnd,
     "keydo_helix_movement.append_at_line_end",
     "Append at Line End",
-    "Enter insert mode one past the last character of each selected line.",
+    "Enter insert mode one past the last character of each selected line, indenting an empty \
+     one.",
     "Modes",
     |editor, ctx| {
-        editor.goto_line_end_newline(Movement::Move);
+        editor.insert_with_indent(LineEdge::End, &ctx.config().editor, ctx.runtime());
         set_editor_mode::<EditorInsert>(ctx);
     }
 );
@@ -85,11 +88,12 @@ editor_action!(
     ChangeSelection,
     "keydo_helix_movement.change_selection",
     "Change Selection",
-    "Delete the selection into the yank register and enter insert mode.",
+    "Delete the selection into the yank register and enter insert mode, on an indented line \
+     in place of whole lines.",
     "Modes",
     |editor, ctx| {
         yank_into_register(editor, &mut ctx.global_mut());
-        editor.delete_selection(ctx.runtime());
+        editor.change_selection(&ctx.config().editor, ctx.runtime());
         set_editor_mode::<EditorInsert>(ctx);
     }
 );
@@ -98,10 +102,11 @@ editor_action!(
     ChangeSelectionNoYank,
     "keydo_helix_movement.change_selection_no_yank",
     "Change Selection Without Yanking",
-    "Delete the selection and enter insert mode, leaving the yank register untouched.",
+    "Delete the selection and enter insert mode, on an indented line in place of whole lines, \
+     leaving the yank register untouched.",
     "Modes",
     |editor, ctx| {
-        editor.delete_selection(ctx.runtime());
+        editor.change_selection(&ctx.config().editor, ctx.runtime());
         set_editor_mode::<EditorInsert>(ctx);
     }
 );
@@ -110,10 +115,11 @@ editor_action!(
     OpenBelow,
     "keydo_helix_movement.open_below",
     "Open Line Below",
-    "Insert a new line below the cursor and enter insert mode.",
+    "Open the count prefix of indented lines below each selected line and enter insert mode.",
     "Modes",
     |editor, ctx| {
-        editor.open_line_below(ctx.runtime());
+        let lines = count(ctx.read_only());
+        editor.open_line_below(lines, &ctx.config().editor, ctx.runtime());
         set_editor_mode::<EditorInsert>(ctx);
     }
 );
@@ -122,10 +128,11 @@ editor_action!(
     OpenAbove,
     "keydo_helix_movement.open_above",
     "Open Line Above",
-    "Insert a new line above the cursor and enter insert mode.",
+    "Open the count prefix of indented lines above each selected line and enter insert mode.",
     "Modes",
     |editor, ctx| {
-        editor.open_line_above(ctx.runtime());
+        let lines = count(ctx.read_only());
+        editor.open_line_above(lines, &ctx.config().editor, ctx.runtime());
         set_editor_mode::<EditorInsert>(ctx);
     }
 );

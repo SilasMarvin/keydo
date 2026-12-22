@@ -45,7 +45,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "make"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             ..blank()
         },
         LanguageConfig {
@@ -80,7 +80,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "markdown"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["marksman", "markdown-oxide", "rumdl"]),
             ..blank()
         },
@@ -93,7 +93,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "markdown", "markdown-rustdoc"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -127,8 +127,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "matlab"),
                 injections: query!(injections: "matlab"),
                 locals: query!(locals: "matlab"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -141,7 +142,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["mermaid", "mmd"]),
             injection_regex: Some("mermaid".into()),
             queries: Queries { highlights: query!(highlights: "mermaid"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -158,7 +159,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "meson"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["mesonlsp"]),
             ..blank()
         },
@@ -176,7 +177,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "metamath"),
                 ..Queries::default()
             },
-            editor: EditorConfigOverride { text_width: Some(80), ..spaces(2) },
+            editor: EditorConfigOverride {
+                text_width: Some(80),
+                ..EditorConfigOverride::default()
+            },
+            indent: spaces(2),
             language_servers: strings(&["mm-lsp-server"]),
             ..blank()
         },
@@ -184,7 +189,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             name: "mint".into(),
             file_types: extensions(&["mint"]),
             injection_regex: Some("mint".into()),
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["mint"]),
             ..blank()
         },
@@ -210,7 +215,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "toml", "miseconfig"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -227,8 +232,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "mojo"),
                 injections: query!(injections: "python", "mojo"),
                 locals: query!(locals: "python", "mojo"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["mojo-lsp-server"]),
             ..blank()
         },
@@ -245,8 +251,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "moonbit"),
                 injections: query!(injections: "moonbit"),
                 locals: query!(locals: "moonbit"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["moonbit-lsp"]),
             ..blank()
         },
@@ -260,7 +267,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["move"]),
             injection_regex: Some("move".into()),
             queries: Queries { highlights: query!(highlights: "move"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -273,7 +280,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "xml", "msbuild"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
     ]

@@ -8,6 +8,7 @@ use crate::context::Ctx;
 use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::context::Of;
+use crate::history::Join;
 use crate::history::RevisionSelections;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
@@ -22,6 +23,7 @@ use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
+use crate::tui::widget::editor::auto_indent::AutoIndent;
 use crate::tui::widget::editor::events::SelectionChange;
 use crate::tui::widget::editor::events::SelectionChanged;
 use crate::tui::widget::editor::movement::EditorMovement;
@@ -67,6 +69,9 @@ pub struct Editor {
     replacing: Option<Selection>,
     /// Where the selection was when it last settled, against which buffer.
     settled: Option<(BufferId, Selection)>,
+    /// Leading whitespace auto-indent put in at this editor's cursors, emptied when the editor
+    /// settles in another mode or a typed or auto-indenting edit lands on another line.
+    pub(crate) auto_indent: AutoIndent,
 }
 
 /// Cursor state at the end of the most recent edit whose intent was coalescable.
@@ -107,6 +112,7 @@ impl Editor {
             window,
             replacing: None,
             settled: None,
+            auto_indent: AutoIndent::default(),
         }
     }
 
@@ -121,7 +127,15 @@ impl Editor {
             .selection(selection)
             .center_on_selection()
             .build();
-        Self { document, movement, coalesce_state: None, window, replacing: None, settled: None }
+        Self {
+            document,
+            movement,
+            coalesce_state: None,
+            window,
+            replacing: None,
+            settled: None,
+            auto_indent: AutoIndent::default(),
+        }
     }
 
     pub fn set_selection(&mut self, selection: Selection) {
@@ -177,11 +191,8 @@ impl Editor {
 
     /// Applies an edit that is not the user typing: its own undo step, announced as untyped.
     pub fn apply_change(&mut self, txn: Transaction, runtime: &GlobalRuntime) -> bool {
-        let prepared = {
-            let guard = self.document.buffer.read();
-            PreparedEdit::new(txn, guard.history.mutation_epoch())
-        };
-        self.apply_prepared_edit(&prepared, runtime)
+        let epoch = self.document.buffer.read().history.mutation_epoch();
+        self.apply_prepared_edit(&PreparedEdit::new(txn, epoch), runtime)
     }
 
     /// Applies `edit` only to the buffer it was measured against: `false`, with nothing changed,
@@ -189,38 +200,91 @@ impl Editor {
     /// empty, or it does not fit the rope.
     pub fn apply_prepared_edit(&mut self, edit: &PreparedEdit, runtime: &GlobalRuntime) -> bool {
         let txn = &edit.transaction;
-        let (mut buffer, selection) = self.document.buffer_and_selection_mut();
         let coalesce_intent = edit.history_coalescing && txn.changes().has_no_deletes();
         let same_as_last = self.coalesce_state.as_ref().is_some_and(|state| {
-            state.epoch == buffer.history.mutation_epoch()
-                && state.last_coalesced_selection == *selection
+            state.epoch == self.document.buffer.read().history.mutation_epoch()
+                && state.last_coalesced_selection == *self.document.selection()
         });
-        if buffer.check(txn, edit.base_epoch).is_err() {
+        let join = if coalesce_intent && same_as_last { Join::Typing } else { Join::New };
+        let Some(epoch) =
+            self.commit_edit(txn, edit.base_epoch, edit.typed_in, join, edit.auto_indents, runtime)
+        else {
             return false;
+        };
+        self.coalesce_state = coalesce_intent.then(|| CoalesceState {
+            epoch,
+            last_coalesced_selection: self.document.selection().clone(),
+        });
+        true
+    }
+
+    /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
+    /// takes back both. The selection is mapped through `txn`, not reset to where the revision
+    /// left it. `auto_indents` says it is an auto-indenting edit. `false`, with nothing changed,
+    /// when the last revision is not this editor's to amend (see [`Join::Amend`]), or the buffer
+    /// refuses it.
+    pub(crate) fn amend_last_edit(
+        &mut self,
+        txn: &Transaction,
+        base_epoch: u64,
+        auto_indents: bool,
+        runtime: &GlobalRuntime,
+    ) -> bool {
+        let applied = self.commit_edit(txn, base_epoch, None, Join::Amend, auto_indents, runtime);
+        if applied.is_some() {
+            self.coalesce_state = None;
         }
-        let after =
-            txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
+        applied.is_some()
+    }
+
+    /// Commits `txn`, measured at `base_epoch`, placed as `join` says, and carries the selection,
+    /// the armed replacement and the record of untouched auto-indentation through it. A typed or
+    /// auto-indenting edit also empties the auto-indented lines it leaves behind. Returns the
+    /// epoch it produced, or `None`, with nothing changed, when the buffer refuses it.
+    fn commit_edit(
+        &mut self,
+        txn: &Transaction,
+        base_epoch: u64,
+        typed_in: Option<ModeId>,
+        join: Join,
+        auto_indents: bool,
+        runtime: &GlobalRuntime,
+    ) -> Option<u64> {
+        let (mut buffer, selection) = self.document.buffer_and_selection_mut();
+        // Mapping the selection through changes that do not fit would panic.
+        buffer.check(txn, base_epoch).ok()?;
+        let trimmed = if join != Join::Amend && (typed_in.is_some() || auto_indents) {
+            self.auto_indent.trimming(txn, base_epoch, &buffer.rope, selection)
+        } else {
+            None
+        };
+        let txn = trimmed.as_ref().unwrap_or(txn);
+        // An amendment carries on from where the revision left the selection.
+        let before = match join {
+            Join::Amend => {
+                if !buffer.history.can_amend(self.window) {
+                    return None;
+                }
+                buffer.history.selections(buffer.history.current_revision())?.after.clone()
+            }
+            Join::New | Join::Typing => selection.clone(),
+        };
+        let landed = |from: &Selection| {
+            txn.selection().cloned().unwrap_or_else(|| from.clone().map(txn.changes()))
+        };
         let selections = RevisionSelections {
             window: self.window,
-            before: selection.clone(),
-            after: after.clone(),
+            before: before.clone(),
+            after: landed(&before),
         };
-        let Ok(epoch) = buffer.commit(
-            txn,
-            edit.base_epoch,
-            Some(selections),
-            edit.typed_in,
-            coalesce_intent && same_as_last,
-            runtime.languages(),
-        ) else {
-            return false;
-        };
-
-        *selection = after;
+        let epoch = buffer
+            .commit(txn, base_epoch, Some(selections), typed_in, join, runtime.languages())
+            .ok()?;
+        *selection = landed(selection);
         self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
-        self.coalesce_state = coalesce_intent
-            .then(|| CoalesceState { epoch, last_coalesced_selection: selection.clone() });
-        true
+        let text = buffer.rope.slice(..);
+        self.auto_indent.carry(txn.changes(), base_epoch, text, epoch, selection, auto_indents);
+        Some(epoch)
     }
 
     /// Undo the most recent edit. Returns `false` at the history root.
@@ -288,6 +352,20 @@ impl Renderable for Editor {
         self.document.clamp_selection();
         let mode = ctx.mode();
         self.normalize_selection(&mode);
+        let ended = {
+            let buffer = self.document.buffer.read();
+            let epoch = buffer.history.mutation_epoch();
+            self.auto_indent.take_ended(mode, &buffer.rope, epoch).map(|txn| (txn, epoch))
+        };
+        if let Some((txn, epoch)) = ended {
+            // Through an op, so the next pass announces the deletion before what moved since.
+            let runtime = Arc::clone(ctx.read_only().runtime());
+            let handle = ctx.read_only().handle();
+            ctx.reach(handle, move |editor: &mut Editor| {
+                editor.amend_last_edit(&txn, epoch, false, &runtime);
+            });
+            return;
+        }
         // The view follows the cursor once nothing else moves it.
         if let Some(area) = ctx.area() {
             self.document.settle_view(area, Some(mode), ctx.in_window());
@@ -307,15 +385,17 @@ impl Focusable for Editor {
         let mode = ctx.mode();
         let outcome = {
             let buffer_guard = self.document.buffer.read();
+            let window = ctx.in_window();
             let view = EditorView {
-                rope: &buffer_guard.rope,
+                buffer: &buffer_guard,
                 selection: self.document.selection(),
-                line_ending: buffer_guard.line_ending,
+                editor: &window.config().editor,
+                languages: window.runtime().languages(),
                 epoch: buffer_guard.history.mutation_epoch(),
                 mode,
                 replaces_selection: self.replaces_selection(),
             };
-            self.movement.handle_input(input, view, mode, ctx.in_window())
+            self.movement.handle_input(input, view, mode, window)
         };
         let Some(outcome) = outcome else { return };
 
@@ -373,6 +453,76 @@ mod tests {
             .filter_map(|event| event.payload.downcast_ref::<SelectionChange>())
             .map(|change| (change.selection.clone(), change.version))
             .collect()
+    }
+
+    struct LeftInsert;
+
+    impl crate::mode::Mode for LeftInsert {
+        const ID: &'static str = "test.left_insert";
+        const TITLE: &'static str = "Left insert";
+        const DESCRIPTION: &'static str = "Not typing, in a test.";
+        type Widget = Editor;
+    }
+
+    crate::register_mode!(LeftInsert);
+
+    #[test]
+    fn leaving_the_mode_empties_an_auto_indented_line_before_announcing_the_move() {
+        let env = runtime::env(EditorConfig::default());
+        let configured = env.live_config.load();
+        let languages = configured.runtime.languages();
+        let rust = languages.language_for_name("rust").expect("a built-in language");
+        let text = Buffer::builder()
+            .from_rope("moves", Rope::from_str("fn a() {}\n"))
+            .with_language(rust)
+            .with_languages(languages)
+            .build()
+            .expect("a memory buffer builds");
+        drop(configured);
+        if text.language().and_then(|state| state.syntax.as_ref()).is_none() {
+            crate::indent::skip_without_grammar("rust");
+            return;
+        }
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = Stage::new(env, text, recorder.clone());
+        let rope = |stage: &mut Stage| {
+            stage.act(|editor: &mut Editor, _| editor.document.buffer.read().rope.to_string())
+        };
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(8)));
+        stage.input(TextIntent::Enter);
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(0)));
+        assert_eq!(rope(&mut stage), "fn a() {\n    \n}\n", "moving off keeps it");
+        let line = "fn a() {\n    ".len();
+        stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(line)));
+        recorder.take();
+
+        let editor = stage.main::<Editor>();
+        stage.handle(|ctx| {
+            ctx.reach(editor, move |editor: &mut Editor| {
+                editor.set_selection(Selection::point(line - 1));
+            });
+            ctx.set_mode::<LeftInsert>(editor);
+        });
+
+        assert_eq!(rope(&mut stage), "fn a() {\n\n}\n");
+        let events = recorder.take();
+        let edited = events
+            .iter()
+            .position(|event| event.event_type == TypeId::of::<BufferEdited>())
+            .expect("the emptying is announced");
+        let moved = events
+            .iter()
+            .position(|event| event.payload.is::<SelectionChange>())
+            .expect("the move is announced");
+        assert!(edited < moved, "the emptying is announced first");
+        let epoch = stage
+            .act(|editor: &mut Editor, _| editor.document.buffer.read().history.mutation_epoch());
+        let line_start = "fn a() {\n".len();
+        assert_eq!(
+            moves(events),
+            [(Selection::point(line_start), epoch)],
+            "against the emptied text"
+        );
     }
 
     #[test]
@@ -520,10 +670,12 @@ mod tests {
         };
         let edit = {
             let buffer = editor.document.buffer.read();
+            let config = EditorConfig::default();
             let view = EditorView {
-                rope: &buffer.rope,
+                buffer: &buffer,
                 selection: editor.document.selection(),
-                line_ending: buffer.line_ending,
+                editor: &config,
+                languages: test_runtime().languages(),
                 epoch: buffer.history.mutation_epoch(),
                 mode: ModeId::new("test.insert"),
                 replaces_selection: false,
@@ -543,15 +695,17 @@ mod tests {
     fn typed(editor: &Editor, intent: TextIntent) -> PreparedEdit {
         let buffer = editor.document.buffer.read();
         let selection = editor.document.selection();
+        let config = EditorConfig::default();
         let view = EditorView {
-            rope: &buffer.rope,
+            buffer: &buffer,
             selection,
-            line_ending: buffer.line_ending,
+            editor: &config,
+            languages: test_runtime().languages(),
             epoch: buffer.history.mutation_epoch(),
             mode: ModeId::new("test.insert"),
             replaces_selection: editor.replaces_selection(),
         };
-        let insert = view.insert_config(&EditorConfig::default());
+        let insert = view.insert_config();
         let txn = intent.to_transaction(&buffer.rope, selection, insert).expect("an edit");
         view.prepare(txn, &intent)
     }

@@ -1148,7 +1148,7 @@ fn a_layout_that_follows_the_cursor_is_told_as_the_move_leaves_it() {
 #[test]
 fn tabs_and_wide_characters_are_told_with_the_columns_they_take() {
     let mut screen = Screen::new("\tone 中文 two\n", EditorConfig::default(), (30, 5));
-    let indent = screen.config().editor.indent_width;
+    let indent = screen.config().editor.indentation.tab_columns() as u16;
     screen.draw();
 
     let (asked, _) = asked_then_drawn(&mut screen);
@@ -1250,7 +1250,7 @@ fn an_overlay_is_drawn_in_place_of_a_grapheme_and_moves_nothing() {
 
 #[test]
 fn an_overlay_narrower_than_its_grapheme_blanks_the_columns_left_over() {
-    let config = EditorConfig { indent_width: 4, ..EditorConfig::default() };
+    let config = EditorConfig::default();
     // The tab takes columns 1 to 3 and `中` columns 6 and 7.
     let mut screen = Screen::new("x\ty 中z\n", config, (20, 3));
     screen.env().decorations().register(Box::new(Overlaid(vec![(1, "a"), (4, "b")])));

@@ -110,6 +110,8 @@ rust.queries.highlights.append("(macro_invocation) @function.macro");
 rust.queries.injections = include_str!("../queries/rust/injections.scm").into();
 ```
 
+A language's `indents` query computes new lines' indentation; see [Indentation](indentation.md).
+
 While working on a query, read it when the editor starts instead of building it in. Then a
 restart of the workspace server is enough to see a change.
 

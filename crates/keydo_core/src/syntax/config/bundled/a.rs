@@ -22,8 +22,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ada"),
                 injections: query!(injections: "ada"),
                 locals: query!(locals: "ada"),
+                ..Queries::default()
             },
-            editor: spaces(3),
+            indent: spaces(3),
             language_servers: strings(&["ada-language-server"]),
             ..blank()
         },
@@ -37,7 +38,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["adl"]),
             injection_regex: Some("adl".into()),
             queries: Queries { highlights: query!(highlights: "adl"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -50,7 +51,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["agda"]),
             injection_regex: Some("agda".into()),
             queries: Queries { highlights: query!(highlights: "agda"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -63,7 +64,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["alloy"]),
             injection_regex: Some("alloy".into()),
             queries: Queries { highlights: query!(highlights: "alloy"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -79,7 +80,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "amber"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["amber-lsp"]),
             ..blank()
         },
@@ -97,7 +98,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "html", "astro"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["astro-ls"]),
             ..blank()
         },
@@ -114,8 +115,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "awk"),
                 injections: query!(injections: "awk"),
                 locals: query!(locals: "awk"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["awk-language-server"]),
             ..blank()
         },

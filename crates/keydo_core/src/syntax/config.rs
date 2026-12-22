@@ -10,6 +10,7 @@ use regex::Regex;
 use crate::catalog::Catalog;
 use crate::catalog::Catalogs;
 use crate::catalog::Entry;
+use crate::indent::IndentSettings;
 use crate::syntax::EditorConfigOverride;
 
 mod bundled;
@@ -45,6 +46,10 @@ pub struct LanguageConfig {
     pub injection_regex: Option<String>,
     pub queries: Queries,
     pub editor: EditorConfigOverride,
+    /// How it indents, part by part, where a file's `.editorconfig` and text say nothing.
+    pub indent: IndentSettings,
+    /// The tokens that start a line comment, for continuing and joining comment lines.
+    pub comment_tokens: Vec<String>,
     /// What language servers call it, when that is not its name: `typescriptreact` for `tsx`.
     pub language_id: Option<String>,
     /// The servers to run for it, by name, the preferred first. A language server plugin reads
@@ -63,6 +68,8 @@ impl LanguageConfig {
             injection_regex: None,
             queries: Queries::default(),
             editor: EditorConfigOverride::default(),
+            indent: IndentSettings::default(),
+            comment_tokens: Vec::new(),
             language_id: None,
             language_servers: Vec::new(),
         }
@@ -171,6 +178,8 @@ pub struct Queries {
     pub injections: Query,
     /// Tells a file's own names apart, for `highlights` to use.
     pub locals: Query,
+    /// Computes the indentation of new and reindented lines.
+    pub indents: Query,
 }
 
 impl Queries {

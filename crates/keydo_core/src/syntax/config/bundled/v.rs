@@ -28,7 +28,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "v"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["vlang-language-server"]),
             ..blank()
         },
@@ -45,8 +45,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "vala"),
                 injections: query!(injections: "vala"),
                 locals: query!(locals: "vala"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vala-language-server"]),
             ..blank()
         },
@@ -60,7 +61,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["varlink"]),
             injection_regex: Some("varlink".into()),
             queries: Queries { highlights: query!(highlights: "varlink"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["varlink-language-server"]),
             ..blank()
         },
@@ -77,7 +78,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "vento"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -93,8 +94,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "verilog"),
                 injections: query!(injections: "verilog"),
                 locals: query!(locals: "verilog"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["verible-verilog-ls"]),
             ..blank()
         },
@@ -112,7 +114,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "vhdl"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vhdl_ls"]),
             ..blank()
         },
@@ -125,7 +127,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["tape"]),
             queries: Queries { highlights: query!(highlights: "vhs"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -142,7 +144,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "vim"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             ..blank()
         },
         LanguageConfig {
@@ -159,7 +161,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "vue"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vuels"]),
             ..blank()
         },

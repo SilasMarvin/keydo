@@ -30,8 +30,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "r"),
                 injections: query!(injections: "r"),
                 locals: query!(locals: "r"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["r"]),
             ..blank()
         },
@@ -45,7 +46,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "scheme", "racket"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["racket"]),
             ..blank()
         },
@@ -92,7 +93,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "rescript"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["rescript-language-server"]),
             ..blank()
         },
@@ -111,8 +112,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ripple"),
                 injections: query!(injections: "ripple"),
                 locals: query!(locals: "ripple"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["ripple-lsp"]),
             ..blank()
         },
@@ -127,7 +129,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "markdown", "rmarkdown"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["r"]),
             ..blank()
         },
@@ -142,7 +144,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("robot".into()),
             language_id: Some("robotframework".into()),
             queries: Queries { highlights: query!(highlights: "robot"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["robotcode", "robotframework_ls"]),
             ..blank()
         },
@@ -176,7 +178,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ron"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["ron-lsp"]),
             ..blank()
         },
@@ -204,7 +206,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "rshtml"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&[
                 "rshtml-analyzer",
                 "vscode-html-language-server",
@@ -271,8 +273,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ruby"),
                 injections: query!(injections: "ruby"),
                 locals: query!(locals: "ruby"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["ruby-lsp", "solargraph"]),
             ..blank()
         },
@@ -286,8 +289,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "rust"),
                 injections: query!(injections: "rust"),
                 locals: query!(locals: "rust"),
+                indents: query!(indents: "rust"),
             },
-            editor: spaces(4),
+            indent: spaces(4),
+            comment_tokens: strings(&["//", "///", "//!"]),
             language_servers: strings(&["rust-analyzer"]),
             ..blank()
         },
@@ -312,6 +317,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "rust", "rust-format-args-macro"),
                 injections: query!(injections: "rust", "rust-format-args-macro"),
                 locals: query!(locals: "rust", "rust-format-args-macro"),
+                ..Queries::default()
             },
             ..blank()
         },

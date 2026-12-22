@@ -98,6 +98,7 @@ pub trait RopeSliceExt<'a>: sealed::Sealed + Sized {
     fn ends_with(self, text: &str) -> bool;
     fn starts_with(self, text: &str) -> bool;
     fn first_non_whitespace_char(self) -> Option<usize>;
+    fn last_non_whitespace_char(self) -> Option<usize>;
     /// Finds the closest byte index not exceeding `byte_idx` which lies on a character boundary.
     ///
     /// If `byte_idx` already lies on a character boundary then it is returned as-is. When
@@ -373,6 +374,13 @@ impl<'a> RopeSliceExt<'a> for RopeSlice<'a> {
 
     fn first_non_whitespace_char(self) -> Option<usize> {
         self.chars().position(|ch| !ch.is_whitespace())
+    }
+
+    fn last_non_whitespace_char(self) -> Option<usize> {
+        self.chars_at(self.len_chars())
+            .reversed()
+            .position(|ch| !ch.is_whitespace())
+            .map(|pos| self.len_chars() - pos - 1)
     }
 
     // These three are adapted from std:

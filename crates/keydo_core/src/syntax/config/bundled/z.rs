@@ -21,8 +21,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             highlights: query!(highlights: "zig"),
             injections: query!(injections: "zig"),
             locals: query!(locals: "zig"),
+            ..Queries::default()
         },
-        editor: spaces(4),
+        indent: spaces(4),
         language_servers: strings(&["zls"]),
         ..blank()
     }]

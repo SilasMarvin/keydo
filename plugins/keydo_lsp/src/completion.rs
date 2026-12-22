@@ -21,6 +21,7 @@ use gen_lsp_types::CompletionRequest;
 use gen_lsp_types::CompletionResolveRequest;
 use gen_lsp_types::Documentation;
 use gen_lsp_types::InsertTextFormat;
+use gen_lsp_types::InsertTextMode;
 use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::Position;
 use gen_lsp_types::Range;
@@ -37,6 +38,7 @@ use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
+use keydo_core::indent::Indentation;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
@@ -47,6 +49,7 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use keydo_core::window::handle::ActiveHandle;
 use keydo_core::window::handle::Handle;
+use keydo_snippet::session::Indenting;
 use nucleo::Config;
 use nucleo::Matcher;
 use nucleo::Utf32Str;
@@ -217,6 +220,9 @@ pub(crate) struct Item {
     pub additional: Vec<TextEdit>,
     /// The server left `additional` out, to send when the item is resolved.
     pub edits_left_out: bool,
+    /// How `text`'s later lines are indented: like the line it goes in on unless the server
+    /// says `asIs`.
+    pub indenting: Indenting,
     /// What it is, in the server's prose, shown beside the list while it is chosen.
     pub documentation: Option<String>,
     /// The item as sent, handed back to `completionItem/resolve` for what the server left out.
@@ -273,6 +279,7 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         label_details,
         preselect,
         additional_text_edits,
+        insert_text_mode,
         ..
     } = sent;
     // An `InsertReplaceEdit`'s `replace` spans the whole word.
@@ -300,6 +307,11 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         range,
         additional: additional_text_edits.unwrap_or_default(),
         edits_left_out,
+        // The client's default, as in VS Code, is to adjust.
+        indenting: match insert_text_mode {
+            Some(InsertTextMode::AsIs) => Indenting::AsIs,
+            _ => Indenting::Adjusted,
+        },
         documentation,
         resolve,
         preselect: preselect.unwrap_or(false),
@@ -443,8 +455,16 @@ pub(crate) fn typed_prefix(before: &str) -> String {
 ///
 /// A stale answer (`!fresh`) replaces up to the cursor, from the item's own start when it is on
 /// the name's line and not after it, else from the name's; only additional edits ending before
-/// that are kept.
-pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool) -> Vec<TextEdit> {
+/// that are kept. Unless the item goes in as is, each of its lines after the first is indented by
+/// `indent`, the cursor line's, then its own in the buffer's `indentation`; a snippet's lines are
+/// indented as it expands.
+pub(crate) fn edits_for(
+    item: &Item,
+    name: Range,
+    fresh: bool,
+    indent: &str,
+    indentation: Indentation,
+) -> Vec<TextEdit> {
     let key = |at: Position| (at.line, at.character);
     let range = match item.range {
         Some(range) if fresh => range,
@@ -458,8 +478,32 @@ pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool) -> Vec<TextEdit> 
     let untouched = |edit: &&TextEdit| key(edit.range.end) <= key(range.start);
     let mut edits: Vec<TextEdit> =
         item.additional.iter().filter(|edit| fresh || untouched(edit)).cloned().collect();
-    edits.push(TextEdit { range, new_text: item.text.clone() });
+    // A snippet is adjusted as it expands.
+    let new_text = if item.indenting == Indenting::Adjusted && !item.snippet {
+        adjust_indentation(&item.text, indent, indentation)
+    } else {
+        item.text.clone()
+    };
+    edits.push(TextEdit { range, new_text });
     edits
+}
+
+/// `text` with each line after the first indented by `indent` and then its own leading whitespace
+/// rewritten in `indentation`'s style.
+fn adjust_indentation(text: &str, indent: &str, indentation: Indentation) -> String {
+    let mut adjusted = String::with_capacity(text.len());
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx == 0 {
+            adjusted.push_str(line);
+            continue;
+        }
+        let (leading, rest) = indentation.reindent_leading(indent, line);
+        adjusted.push('\n');
+        adjusted.push_str(indent);
+        adjusted.push_str(&leading);
+        adjusted.push_str(rest);
+    }
+    adjusted
 }
 
 /// Where `previous`, by server and label, sits in `items`, or the top when it is gone.
@@ -974,6 +1018,7 @@ impl LspPlugin {
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
             snippet: false,
+            as_is: false,
         });
         Ok(())
     }
@@ -1000,12 +1045,20 @@ impl LspPlugin {
         }
         let Some(at) = self.selected(now.buffer_id, ctx.read_only()) else { return Ok(None) };
         let Some(buffer_arc) = ctx.buffers().get(now.buffer_id) else { return Ok(None) };
-        let name = {
+        let (name, indent, indentation) = {
             let buffer = buffer_arc.read();
+            let text = buffer.rope().slice(..);
             let start = at.offset.saturating_sub(typed.chars().count());
-            Range { start: char_to_position(buffer.rope().slice(..), start), end: at.position }
+            let line_start = text.line_to_char(text.char_to_line(at.offset));
+            let indent: String = text
+                .slice(line_start..at.offset)
+                .chars()
+                .take_while(|ch| matches!(ch, ' ' | '\t'))
+                .collect();
+            let indentation = buffer.indentation(&ctx.config().editor);
+            (Range { start: char_to_position(text, start), end: at.position }, indent, indentation)
         };
-        let edits = edits_for(item, name, now == asked);
+        let edits = edits_for(item, name, now == asked, &indent, indentation);
         let name_start = edits.last().map(|edit| edit.range.start);
         // One transaction through the editor, so it is undone as one.
         ctx.dispatch_action_here::<apply::ApplyEdits>(apply::ApplyEditsArgs {
@@ -1013,6 +1066,7 @@ impl LspPlugin {
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
             snippet: item.snippet,
+            as_is: item.indenting == Indenting::AsIs,
         });
         Ok(name_start)
     }
@@ -1064,6 +1118,8 @@ fn open_list(ctx: Ctx<'_, InWindow>) -> Option<Handle<panel::CompletionPanel>> {
 mod tests {
     use keydo_core::buffer::events::BufferEdit;
     use keydo_core::buffer::events::BufferOpened;
+    use keydo_core::indent::IndentWidth;
+    use keydo_core::indent::TabWidth;
     use keydo_core::selection::Selection;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::popup::PopupFrame;
@@ -1076,6 +1132,8 @@ mod tests {
     use crate::servers::Outbound;
     use crate::sync_tests::Serving;
     use crate::tests;
+
+    const SPACES: Indentation = Indentation::spaces(IndentWidth::new(4).expect("1 to 16"));
 
     fn completing_server() -> crate::servers::status::ServerKey {
         crate::servers::status::ServerKey {
@@ -1186,6 +1244,7 @@ mod tests {
                 TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() },
             ],
             edits_left_out: false,
+            indenting: Indenting::AsIs,
             documentation: None,
             resolve: None,
             preselect: false,
@@ -1194,7 +1253,7 @@ mod tests {
 
     #[test]
     fn a_fresh_item_goes_where_the_server_said_with_everything_it_brings() {
-        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 7)), true);
+        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 7)), true, "", SPACES);
 
         assert_eq!(edits.len(), 3);
         assert_eq!(edits[2].range, range(at(3, 4), at(3, 7)));
@@ -1203,7 +1262,7 @@ mod tests {
     #[test]
     fn an_item_the_buffer_has_moved_past_replaces_the_name_as_typed_now() {
         // `prin` typed since the answer: the server's 4..7 would leave the `n` behind.
-        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 8)), false);
+        let edits = edits_for(&println_item(), range(at(3, 4), at(3, 8)), false, "", SPACES);
 
         let texts: Vec<&str> = edits.iter().map(|edit| edit.new_text.as_str()).collect();
         assert_eq!(texts, ["use io;\n", "println"], "an edit after the name may have moved");
@@ -1215,17 +1274,58 @@ mod tests {
         // A postfix `x.match` item covers `x.` as well as the typed `ma`.
         let item = Item { range: Some(range(at(3, 0), at(3, 4))), ..println_item() };
 
-        let edits = edits_for(&item, range(at(3, 2), at(3, 5)), false);
+        let edits = edits_for(&item, range(at(3, 2), at(3, 5)), false, "", SPACES);
 
         assert_eq!(edits.last().expect("the item").range, range(at(3, 0), at(3, 5)));
         assert_eq!(edits.len(), 2, "the `use` above survives, the edit after the name does not");
     }
 
     #[test]
+    fn items_are_adjusted_unless_the_server_says_as_is() {
+        let result = json!([
+            { "label": "plain" },
+            { "label": "adjusted", "insertTextMode": 2 },
+            { "label": "as is", "insertTextMode": 1 },
+        ]);
+        let adjusts: Vec<(String, bool)> = items_of(result, &offering_server(), false)
+            .into_iter()
+            .map(|item| (item.label, item.indenting == Indenting::Adjusted))
+            .collect();
+        assert_eq!(
+            adjusts,
+            [("adjusted".into(), true), ("as is".into(), false), ("plain".into(), true)]
+        );
+    }
+
+    #[test]
+    fn an_item_asking_to_adjust_indentation_takes_the_lines_indentation() {
+        let text = "match x {\n    _ => {}\n}".to_string();
+        let adjusted =
+            Item { text: text.clone(), indenting: Indenting::Adjusted, ..println_item() };
+        let as_is = Item { text: text.clone(), ..println_item() };
+
+        let new_text = |item: &Item| {
+            edits_for(item, range(at(3, 4), at(3, 7)), true, "\t  ", SPACES).pop().unwrap().new_text
+        };
+        assert_eq!(new_text(&adjusted), "match x {\n\t      _ => {}\n\t  }");
+        let tabs = Indentation::tabs(TabWidth::new(4).unwrap());
+        let tabbed = edits_for(&adjusted, range(at(3, 4), at(3, 7)), true, "\t", tabs);
+        assert_eq!(
+            tabbed.last().unwrap().new_text,
+            "match x {\n\t\t_ => {}\n\t}",
+            "its own indentation in the buffer's style"
+        );
+        assert_eq!(new_text(&as_is), text, "as is when the server says so");
+    }
+
+    #[test]
     fn an_item_with_no_range_replaces_the_name() {
         let item = Item { range: None, ..println_item() };
 
-        assert_eq!(edits_for(&item, range(at(3, 4), at(3, 7)), true)[2].range.start, at(3, 4));
+        assert_eq!(
+            edits_for(&item, range(at(3, 4), at(3, 7)), true, "", SPACES)[2].range.start,
+            at(3, 4)
+        );
     }
 
     #[test]
@@ -1429,6 +1529,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
+                indenting: Indenting::AsIs,
                 documentation: None,
                 resolve: None,
                 preselect: false,
@@ -1666,6 +1767,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
+                indenting: Indenting::AsIs,
                 documentation: None,
                 resolve: Some(Arc::new(sent(label))),
                 preselect: false,
@@ -1822,6 +1924,7 @@ mod tests {
                 snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
+                indenting: Indenting::AsIs,
                 documentation: Some(documentation.into()),
                 resolve: None,
                 preselect: false,
@@ -2554,6 +2657,8 @@ pub mod panel {
     #[cfg(test)]
     mod tests {
 
+        use keydo_snippet::session::Indenting;
+
         use super::*;
         use crate::completion::Landing;
         use crate::completion::landing;
@@ -2614,6 +2719,7 @@ pub mod panel {
                     snippet: false,
                     additional: Vec::new(),
                     edits_left_out: false,
+                    indenting: Indenting::AsIs,
                     documentation: None,
                     resolve: None,
                     preselect: false,

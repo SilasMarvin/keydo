@@ -26,7 +26,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "latex"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["texlab"]),
             ..blank()
         },
@@ -44,7 +44,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ld"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -74,7 +74,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ledger"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -91,7 +91,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "less"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-css-language-server"]),
             ..blank()
         },
@@ -108,8 +108,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "llvm"),
                 injections: query!(injections: "llvm"),
                 locals: query!(locals: "llvm"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -125,7 +126,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "llvm-mir"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -137,7 +138,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "yaml", "llvm-mir-yaml"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -176,8 +177,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "lua"),
                 injections: query!(injections: "lua"),
                 locals: query!(locals: "lua"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["lua-language-server"]),
             ..blank()
         },
@@ -219,8 +221,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "luau"),
                 injections: query!(injections: "luau"),
                 locals: query!(locals: "luau"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["luau"]),
             ..blank()
         },

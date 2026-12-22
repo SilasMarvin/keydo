@@ -1,11 +1,15 @@
+use ropey::Rope;
+
+use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
 use crate::context::Ctx;
 use crate::context::InWindow;
+use crate::indent::IndentContext;
 use crate::input::TextInsertConfig;
 use crate::input::TextIntent;
-use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
 use crate::selection::Selection;
+use crate::syntax::LanguageRegistry;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
@@ -20,13 +24,22 @@ pub struct PreparedEdit {
     pub(crate) history_coalescing: bool,
     /// The mode the user typed this text in, for text they typed. Set by [`EditorView::prepare`].
     pub(crate) typed_in: Option<ModeId>,
+    /// The edit auto-indents the lines it leaves cursors on, like Enter. Set by
+    /// [`EditorView::prepare`].
+    pub(crate) auto_indents: bool,
 }
 
 impl PreparedEdit {
     /// An edit of `transaction`, measured against the buffer at `base_epoch`, that is not typed
     /// text: its own undo step.
     pub fn new(transaction: Transaction, base_epoch: u64) -> Self {
-        Self { transaction, base_epoch, history_coalescing: false, typed_in: None }
+        Self {
+            transaction,
+            base_epoch,
+            history_coalescing: false,
+            typed_in: None,
+            auto_indents: false,
+        }
     }
 
     /// Mark this edit as eligible to merge into the previous history entry's
@@ -84,10 +97,12 @@ pub trait EditorMovementFactory: Send + Sync + 'static {
     fn default_mode(&self) -> ModeId;
 }
 
+/// What a movement sees of the editor it handles input for, and the edits it can prepare there.
 pub struct EditorView<'a> {
-    pub rope: &'a ropey::Rope,
-    pub selection: &'a Selection,
-    pub line_ending: LineEnding,
+    pub(crate) buffer: &'a Buffer,
+    pub(crate) selection: &'a Selection,
+    pub(crate) editor: &'a EditorConfig,
+    pub(crate) languages: &'a LanguageRegistry,
     pub(crate) epoch: u64,
     /// The mode the editor is handling input in.
     pub(crate) mode: ModeId,
@@ -96,20 +111,48 @@ pub struct EditorView<'a> {
 }
 
 impl<'a> EditorView<'a> {
-    /// How text goes in here under `editor`, replacing the selection when it is armed to be.
-    pub fn insert_config(&self, editor: &EditorConfig) -> TextInsertConfig {
-        TextInsertConfig { replace_selection: self.replaces_selection, ..editor.into() }
+    /// The buffer's text.
+    pub fn rope(&self) -> &'a Rope {
+        &self.buffer.rope
     }
 
-    /// Stamp `txn`, which carries out `intent`, with this view's epoch for staleness detection; the
-    /// intent decides whether it joins the previous undo step and whether it counts as typed in
-    /// this view's mode.
-    ///
-    /// This is the only way to construct a `PreparedEdit` from outside the crate.
+    /// The editor's selection.
+    pub fn selection(&self) -> &'a Selection {
+        self.selection
+    }
+
+    /// How text goes in here: with the buffer's line ending and indentation, replacing the
+    /// selection when it is armed to be.
+    pub fn insert_config(&self) -> TextInsertConfig {
+        TextInsertConfig::new(self.buffer.line_ending, self.buffer.indentation(self.editor))
+            .replacing_selection(self.replaces_selection)
+    }
+
+    /// The edit `intent` makes here, or `None` when it changes nothing. Enter indents the new
+    /// line, continues a line comment and splits a bracket pair; Tab indents to the next level;
+    /// Backspace in leading whitespace deletes back to the previous indent stop.
+    pub fn edit(&self, intent: &TextIntent) -> Option<PreparedEdit> {
+        let indent = IndentContext::new(self.buffer, self.languages, self.editor);
+        let replace = self.replaces_selection;
+        let txn = match intent {
+            TextIntent::Enter => Some(indent.insert_newline(self.selection, replace)),
+            TextIntent::Tab if !replace => Some(indent.insert_tab(self.selection, 1)),
+            TextIntent::Backspace if !replace => indent.delete_char_backward(self.selection),
+            _ => intent.to_transaction(self.rope(), self.selection, self.insert_config()),
+        }?;
+        Some(self.prepare(txn, intent))
+    }
+
+    /// Stamp `txn`, which carries out `intent`, with this view's epoch for staleness detection. The
+    /// intent decides whether it joins the previous undo step, whether it counts as typed in this
+    /// view's mode, and, for [`TextIntent::Enter`], whether whitespace it inserted alone on a
+    /// cursor's line is auto-indentation, emptied if still unused when the mode changes or a
+    /// typed or auto-indenting edit lands elsewhere.
     pub fn prepare(&self, txn: Transaction, intent: &TextIntent) -> PreparedEdit {
         let mut edit = PreparedEdit::new(txn, self.epoch)
             .allow_history_coalescing(intent.coalesces_with_history());
         edit.typed_in = intent.is_typed_text().then_some(self.mode);
+        edit.auto_indents = matches!(intent, TextIntent::Enter);
         edit
     }
 }

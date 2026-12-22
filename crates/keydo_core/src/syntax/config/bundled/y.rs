@@ -36,7 +36,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "yaml"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["yaml-language-server", "ansible-language-server"]),
             ..blank()
         },
@@ -52,8 +52,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "yara"),
                 injections: query!(injections: "yara"),
                 locals: query!(locals: "yara"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["yls"]),
             ..blank()
         },
@@ -71,7 +72,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "yuck"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
     ]

@@ -19,12 +19,12 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 | Standard ML queries via Helix | Matthew Fluet | MIT, in [the file](crates/keydo_core/queries/sml/highlights.scm) |
 | Snakemake queries via Helix | [tree-sitter-snakemake](https://github.com/osthomas/tree-sitter-snakemake) | [MIT](crates/keydo_core/queries/snakemake/LICENSE) |
 | Elvish queries via Helix | Tobias Frilling | 0BSD, in [the file](crates/keydo_core/queries/elvish/highlights.scm) |
-| Lean queries | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_core/queries/lean/LICENSE) |
+| Lean highlights, injections and locals | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_core/queries/lean/LICENSE) |
 | Noctis Bordo and Noctis Lux | Liviu Schera’s [Noctis](https://github.com/liviuschera/noctis) | [MIT](crates/keydo_core/licenses/noctis.LICENSE) |
 | Unicode input abbreviations | [vscode-lean4](plugins/keydo_unicode_input/data/README.md) | [Apache 2.0](plugins/keydo_unicode_input/data/LICENSE) |
 
 The other languages, their [queries](crates/keydo_core/queries/) and the language server
-definitions come from [Helix](https://github.com/helix-editor/helix/tree/ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4), under the MPL.
+definitions come from [Helix](https://github.com/helix-editor/helix/tree/ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4), under the MPL. The Rust and Python indent queries and their test corpora also come from Helix.
 
 The [Base16](crates/keydo_core/src/theme/base16.rs) and
 [Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt

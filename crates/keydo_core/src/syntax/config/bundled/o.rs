@@ -27,8 +27,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ocaml"),
                 injections: query!(injections: "ocaml"),
                 locals: query!(locals: "ocaml"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["ocamllsp"]),
             ..blank()
         },
@@ -48,7 +49,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ocaml-interface"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["ocamllsp"]),
             ..blank()
         },
@@ -65,7 +66,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "odin"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["ols"]),
             ..blank()
         },
@@ -83,7 +84,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ohm"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -116,8 +117,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "openscad"),
                 injections: query!(injections: "openscad"),
                 locals: query!(locals: "openscad"),
+                ..Queries::default()
             },
-            editor: tabs(2),
+            indent: tabs(2),
             language_servers: strings(&["openscad-lsp"]),
             ..blank()
         },
@@ -135,7 +137,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "org"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
     ]

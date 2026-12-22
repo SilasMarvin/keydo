@@ -6,6 +6,7 @@ use gen_lsp_types::ClientCapabilities;
 use gen_lsp_types::ClientCodeActionKindOptions;
 use gen_lsp_types::ClientCodeActionLiteralOptions;
 use gen_lsp_types::ClientCodeActionResolveOptions;
+use gen_lsp_types::ClientCompletionItemInsertTextModeOptions;
 use gen_lsp_types::ClientCompletionItemOptions;
 use gen_lsp_types::ClientCompletionItemResolveOptions;
 use gen_lsp_types::ClientInfo;
@@ -46,6 +47,7 @@ use gen_lsp_types::InlayHintClientCapabilities;
 use gen_lsp_types::InlayHintProvider;
 use gen_lsp_types::InlayHintRequest;
 use gen_lsp_types::InlayHintWorkspaceClientCapabilities;
+use gen_lsp_types::InsertTextMode;
 use gen_lsp_types::MarkupKind;
 use gen_lsp_types::ReferenceClientCapabilities;
 use gen_lsp_types::ReferencesProvider;
@@ -505,8 +507,12 @@ pub fn client(
                         "documentation".to_string(),
                     ],
                 }),
+                insert_text_mode_support: Some(ClientCompletionItemInsertTextModeOptions {
+                    value_set: vec![InsertTextMode::AsIs, InsertTextMode::AdjustIndentation],
+                }),
                 ..Default::default()
             }),
+            insert_text_mode: Some(InsertTextMode::AdjustIndentation),
             context_support: Some(false),
             ..Default::default()
         }),
@@ -676,6 +682,19 @@ mod tests {
             ["properties"];
 
         assert_eq!(resolvable, &json!(["additionalTextEdits", "documentation"]));
+    }
+
+    #[test]
+    fn the_client_says_it_adjusts_an_items_indentation() {
+        let sent = serde_json::to_value(client(Path::new("/work"), None, TokenNames::default()))
+            .expect("serializes");
+        let text_document = &sent["capabilities"]["textDocument"];
+
+        assert_eq!(
+            text_document["completion"]["completionItem"]["insertTextModeSupport"],
+            json!({ "valueSet": [1, 2] })
+        );
+        assert_eq!(text_document["completion"]["insertTextMode"], json!(2), "adjusting by default");
     }
 
     #[test]

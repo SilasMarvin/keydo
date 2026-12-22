@@ -26,7 +26,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "p"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -42,8 +42,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "pascal"),
                 injections: query!(injections: "pascal"),
                 locals: query!(locals: "pascal"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["pasls"]),
             ..blank()
         },
@@ -83,7 +84,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "penrose"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -106,7 +107,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "perl"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["perlnavigator"]),
             ..blank()
         },
@@ -124,7 +125,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "pest"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["pest-language-server"]),
             ..blank()
         },
@@ -145,8 +146,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "php"),
                 injections: query!(injections: "php"),
                 locals: query!(locals: "php"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["intelephense"]),
             ..blank()
         },
@@ -165,8 +167,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "php-only"),
                 injections: query!(injections: "php-only"),
                 locals: query!(locals: "php-only"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -184,7 +187,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "picat"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -229,7 +232,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "pkl"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["pkl-lsp"]),
             ..blank()
         },
@@ -270,7 +273,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "ponylang"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["pony-lsp"]),
             ..blank()
         },
@@ -289,7 +292,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "powershell"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -302,7 +305,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["prisma"]),
             injection_regex: Some("prisma".into()),
             queries: Queries { highlights: query!(highlights: "prisma"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["prisma-language-server"]),
             ..blank()
         },
@@ -339,6 +342,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "properties"),
                 injections: query!(injections: "properties"),
                 locals: query!(locals: "properties"),
+                ..Queries::default()
             },
             ..blank()
         },
@@ -356,7 +360,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "protobuf"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["buf", "pbkit", "protols"]),
             ..blank()
         },
@@ -370,7 +374,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["pv"]),
             injection_regex: Some("proverif".into()),
             queries: Queries { highlights: query!(highlights: "proverif"), ..Queries::default() },
-            editor: spaces(8),
+            indent: spaces(8),
             ..blank()
         },
         LanguageConfig {
@@ -387,7 +391,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "prql"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -400,7 +404,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["ptx"]),
             injection_regex: Some("ptx".into()),
             queries: Queries { highlights: query!(highlights: "ptx"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -416,7 +420,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "pug"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -432,8 +436,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "puppet"),
                 injections: query!(injections: "puppet"),
                 locals: query!(locals: "puppet"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["puppet-languageserver"]),
             ..blank()
         },
@@ -450,8 +455,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "purescript"),
                 injections: query!(injections: "purescript"),
                 locals: query!(locals: "purescript"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["purescript-language-server"]),
             ..blank()
         },
@@ -475,8 +481,10 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "python"),
                 injections: query!(injections: "python"),
                 locals: query!(locals: "python"),
+                indents: query!(indents: "python"),
             },
-            editor: spaces(4),
+            indent: spaces(4),
+            comment_tokens: strings(&["#"]),
             language_servers: strings(&["ty", "ruff", "jedi", "pylsp", "zuban"]),
             ..blank()
         },

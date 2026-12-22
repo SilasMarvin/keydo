@@ -28,8 +28,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "hare"),
                 injections: query!(injections: "hare"),
                 locals: query!(locals: "hare"),
+                ..Queries::default()
             },
-            editor: tabs(8),
+            indent: tabs(8),
             ..blank()
         },
         LanguageConfig {
@@ -46,8 +47,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "haskell"),
                 injections: query!(injections: "haskell"),
                 locals: query!(locals: "haskell"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["haskell-language-server"]),
             ..blank()
         },
@@ -65,7 +67,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "haskell-literate"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["haskell-language-server"]),
             ..blank()
         },
@@ -81,7 +83,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "haskell-persistent"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -97,8 +99,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "haxe"),
                 injections: query!(injections: "haxe"),
                 locals: query!(locals: "haxe"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -112,7 +115,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "hcl"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["terraform-ls"]),
             ..blank()
         },
@@ -130,7 +133,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "hdl"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["hdls"]),
             ..blank()
         },
@@ -148,7 +151,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "heex"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["elixir-ls", "expert"]),
             ..blank()
         },
@@ -179,7 +182,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 &["**/src/*/resources/**/*.conf", "*scalafmt*.conf", "*scalafix*.conf"],
             ),
             queries: Queries { highlights: query!(highlights: "hocon"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -192,7 +195,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["hoon"]),
             injection_regex: Some("hoon".into()),
             queries: Queries { highlights: query!(highlights: "hoon"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -219,7 +222,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "html"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-html-language-server", "superhtml"]),
             ..blank()
         },
@@ -253,7 +256,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "hurl"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -264,7 +267,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "scheme", "hy"),
                 ..Queries::default()
             },
-            editor: spaces(1),
+            indent: spaces(1),
             language_servers: strings(&["hyuga"]),
             ..blank()
         },

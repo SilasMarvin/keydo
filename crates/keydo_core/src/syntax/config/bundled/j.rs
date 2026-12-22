@@ -30,7 +30,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "janet"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -46,8 +46,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "java"),
                 injections: query!(injections: "java"),
                 locals: query!(locals: "java"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["jdtls"]),
             ..blank()
         },
@@ -64,8 +65,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_javascript", "javascript"),
                 injections: query!(injections: "ecma", "javascript"),
                 locals: query!(locals: "_javascript", "ecma", "javascript"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["typescript-language-server"]),
             ..blank()
         },
@@ -79,7 +81,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "jinja"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -92,7 +94,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "jjconfig"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -109,7 +111,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "jjdescription"),
                 ..Queries::default()
             },
-            editor: EditorConfigOverride { text_width: Some(72), ..spaces(4) },
+            editor: EditorConfigOverride {
+                text_width: Some(72),
+                ..EditorConfigOverride::default()
+            },
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -147,8 +153,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "jq"),
                 injections: query!(injections: "jq"),
                 locals: query!(locals: "jq"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["jq-lsp"]),
             ..blank()
         },
@@ -166,7 +173,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "jsdoc"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -226,7 +233,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "json"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-json-language-server"]),
             ..blank()
         },
@@ -240,7 +247,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "json", "json-ld"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-json-language-server"]),
             ..blank()
         },
@@ -258,7 +265,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "json5"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -280,7 +287,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "json", "jsonc"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-json-language-server"]),
             ..blank()
         },
@@ -297,7 +304,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "jsonnet"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["jsonnet-language-server"]),
             ..blank()
         },
@@ -311,8 +318,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_javascript", "_jsx", "jsx"),
                 injections: query!(injections: "ecma", "jsx"),
                 locals: query!(locals: "_javascript", "ecma", "jsx"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["typescript-language-server"]),
             ..blank()
         },
@@ -330,8 +338,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "julia"),
                 injections: query!(injections: "julia"),
                 locals: query!(locals: "julia"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["julia"]),
             ..blank()
         },
@@ -348,8 +357,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "just"),
                 injections: query!(injections: "just"),
                 locals: query!(locals: "just"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["just-lsp"]),
             ..blank()
         },

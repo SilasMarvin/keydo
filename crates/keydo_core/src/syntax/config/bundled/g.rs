@@ -30,7 +30,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "gas"),
                 ..Queries::default()
             },
-            editor: spaces(8),
+            indent: spaces(8),
             language_servers: strings(&["asm-lsp"]),
             ..blank()
         },
@@ -48,7 +48,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "gdscript"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["godot"]),
             ..blank()
         },
@@ -72,7 +72,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["feature"]),
             queries: Queries { highlights: query!(highlights: "gherkin"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -88,7 +88,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ghostty"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["ghostty-ls"]),
             ..blank()
         },
@@ -117,7 +117,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "git-cliff-config"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -130,7 +130,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "git-commit"),
                 ..Queries::default()
             },
-            editor: EditorConfigOverride { text_width: Some(72), ..spaces(4) },
+            editor: EditorConfigOverride {
+                text_width: Some(72),
+                ..EditorConfigOverride::default()
+            },
+            indent: spaces(4),
             language_servers: strings(&["commit-lsp"]),
             ..blank()
         },
@@ -160,7 +164,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "git-config"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             ..blank()
         },
         LanguageConfig {
@@ -197,7 +201,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             grammar: Some(gitcommit_grammar()),
             file_types: files(&[], &["NOTES_EDITMSG", "EDIT_DESCRIPTION"]),
             queries: Queries { highlights: query!(highlights: "git-notes"), ..Queries::default() },
-            editor: EditorConfigOverride { text_width: Some(72), ..spaces(4) },
+            editor: EditorConfigOverride {
+                text_width: Some(72),
+                ..EditorConfigOverride::default()
+            },
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -214,7 +222,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "git-rebase"),
                 ..Queries::default()
             },
-            editor: tabs(2),
+            indent: tabs(2),
             ..blank()
         },
         LanguageConfig {
@@ -226,7 +234,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "yaml", "github-action"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&[
                 "actions-language-server",
                 "yaml-language-server",
@@ -244,7 +252,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "gitlab-ci"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["yaml-language-server", "gitlab-ci-ls"]),
             ..blank()
         },
@@ -260,8 +268,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_javascript", "_gjs", "gjs"),
                 injections: query!(injections: "_gjs", "ecma", "gjs"),
                 locals: query!(locals: "_javascript", "ecma", "gjs"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-eslint-language-server", "ember-language-server"]),
             ..blank()
         },
@@ -278,8 +287,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "gleam"),
                 injections: query!(injections: "gleam"),
                 locals: query!(locals: "gleam"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["gleam"]),
             ..blank()
         },
@@ -313,8 +323,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "c", "glsl"),
                 injections: query!(injections: "c", "glsl"),
                 locals: query!(locals: "c", "glsl"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["glsl_analyzer", "glsld"]),
             ..blank()
         },
@@ -332,7 +343,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "gn"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -345,7 +356,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["gnuplot", "plot", "plt"]),
             injection_regex: Some("gnuplot".into()),
             queries: Queries { highlights: query!(highlights: "gnuplot"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -361,8 +372,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "go"),
                 injections: query!(injections: "go"),
                 locals: query!(locals: "go"),
+                ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["gopls", "golangci-lint-lsp"]),
             ..blank()
         },
@@ -394,7 +406,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "godot-resource"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             ..blank()
         },
         LanguageConfig {
@@ -411,7 +423,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "gomod"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["gopls"]),
             ..blank()
         },
@@ -424,8 +436,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "gotmpl"),
                 injections: query!(injections: "gotmpl"),
                 locals: query!(locals: "gotmpl"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["gopls"]),
             ..blank()
         },
@@ -443,7 +456,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "gowork"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["gopls"]),
             ..blank()
         },
@@ -457,7 +470,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["gpr"]),
             injection_regex: Some("gpr".into()),
             queries: Queries { highlights: query!(highlights: "gpr"), ..Queries::default() },
-            editor: spaces(3),
+            indent: spaces(3),
             language_servers: strings(&["ada-gpr-language-server"]),
             ..blank()
         },
@@ -475,7 +488,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "graphql"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["graphql-language-service"]),
             ..blank()
         },
@@ -493,7 +506,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "gren"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -512,8 +525,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "groovy"),
                 injections: query!(injections: "groovy"),
                 locals: query!(locals: "groovy"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -528,8 +542,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_typescript", "_gjs", "gts"),
                 injections: query!(injections: "_gjs", "ecma", "gts"),
                 locals: query!(locals: "_typescript", "ecma", "gts"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-eslint-language-server", "ember-language-server"]),
             ..blank()
         },

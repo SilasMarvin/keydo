@@ -27,7 +27,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "t32"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -44,7 +44,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "tablegen"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -60,8 +60,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "tact"),
                 injections: query!(injections: "tact"),
                 locals: query!(locals: "tact"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -78,7 +79,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "task"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -92,7 +93,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             shebangs: strings(&["tclsh", "tclish", "jimsh", "wish"]),
             injection_regex: Some("tcl".into()),
             queries: Queries { highlights: query!(highlights: "tcl"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -125,7 +126,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "go", "templ"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["templ"]),
             ..blank()
         },
@@ -141,8 +142,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "tera"),
                 injections: query!(injections: "tera"),
                 locals: query!(locals: "tera"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -154,7 +156,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["txtpb", "textpb", "textproto"]),
             queries: Queries { highlights: query!(highlights: "textproto"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -167,7 +169,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "hcl", "tfvars"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["terraform-ls"]),
             ..blank()
         },
@@ -183,8 +185,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "thrift"),
                 injections: query!(injections: "thrift"),
                 locals: query!(locals: "thrift"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -197,7 +200,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "tilt"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["tilt"]),
             ..blank()
         },
@@ -215,7 +218,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "tlaplus"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -246,7 +249,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "tolk"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -275,7 +278,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "toml"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["taplo", "tombi"]),
             ..blank()
         },
@@ -289,7 +292,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["tql"]),
             injection_regex: Some("tql".into()),
             queries: Queries { highlights: query!(highlights: "tql"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -317,7 +320,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "tsq"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["ts_query_ls"]),
             ..blank()
         },
@@ -338,8 +341,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_typescript", "_jsx", "tsx"),
                 injections: query!(injections: "ecma", "tsx"),
                 locals: query!(locals: "_typescript", "ecma", "tsx"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["typescript-language-server"]),
             ..blank()
         },
@@ -357,7 +361,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "twig"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -377,8 +381,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ecma", "_typescript", "typescript"),
                 injections: query!(injections: "ecma", "typescript"),
                 locals: query!(locals: "_typescript", "ecma", "typescript"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["typescript-language-server"]),
             ..blank()
         },
@@ -396,7 +401,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "typespec"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["typespec"]),
             ..blank()
         },
@@ -414,7 +419,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "typst"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["tinymist"]),
             ..blank()
         },

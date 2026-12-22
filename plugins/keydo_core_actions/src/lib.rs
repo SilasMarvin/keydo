@@ -1,4 +1,5 @@
 mod buffers;
+pub mod indent;
 mod redo;
 mod refresh;
 mod save;

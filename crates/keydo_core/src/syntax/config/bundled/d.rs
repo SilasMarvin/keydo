@@ -27,8 +27,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "d"),
                 injections: query!(injections: "d"),
                 locals: query!(locals: "d"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["serve-d"]),
             ..blank()
         },
@@ -44,8 +45,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "dart"),
                 injections: query!(injections: "dart"),
                 locals: query!(locals: "dart"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["dart"]),
             ..blank()
         },
@@ -59,7 +61,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["dbml"]),
             injection_regex: Some("dbml".into()),
             queries: Queries { highlights: query!(highlights: "dbml"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -99,7 +101,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["dts", "dtsi"]),
             injection_regex: Some("(dtsi?|devicetree|fdt)".into()),
             queries: Queries { highlights: query!(highlights: "devicetree"), ..Queries::default() },
-            editor: tabs(4),
+            indent: tabs(4),
             language_servers: strings(&["dts-lsp"]),
             ..blank()
         },
@@ -117,7 +119,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "dhall"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["dhall-lsp-server"]),
             ..blank()
         },
@@ -131,7 +133,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["diff", "patch", "rej"]),
             injection_regex: Some("diff".into()),
             queries: Queries { highlights: query!(highlights: "diff"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -148,7 +150,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "djot"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -162,7 +164,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "docker-bake"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["docker-language-server"]),
             ..blank()
         },
@@ -179,7 +181,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "yaml", "docker-compose"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&[
                 "docker-compose-langserver",
                 "yaml-language-server",
@@ -213,7 +215,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "dockerfile"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["docker-langserver", "docker-language-server"]),
             ..blank()
         },
@@ -231,7 +233,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "dot"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["dot-language-server"]),
             ..blank()
         },
@@ -249,7 +251,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "doxyfile"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -272,7 +274,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "dtd"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -283,7 +285,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "scheme", "dune"),
                 ..Queries::default()
             },
-            editor: spaces(1),
+            indent: spaces(1),
             ..blank()
         },
         LanguageConfig {

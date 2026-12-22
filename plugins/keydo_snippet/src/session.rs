@@ -16,6 +16,7 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::history::RevisionId;
+use keydo_core::indent::Indentation;
 use keydo_core::mark::MarkId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
@@ -30,6 +31,7 @@ use ropey::Rope;
 use smallvec::SmallVec;
 
 use super::Expansion;
+use super::Indent;
 use super::Snippet;
 use super::Variable;
 
@@ -205,12 +207,23 @@ impl Attachment for SnippetSession {
     }
 }
 
-/// Applies sorted `changes` as one edit, the one at `at` inserting `snippet`; false if refused.
+/// How [`insert`] indents a snippet's lines after its first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indenting {
+    /// As the snippet writes them.
+    AsIs,
+    /// Like the line it goes in on, as [`Indent::Adjusted`] says.
+    Adjusted,
+}
+
+/// Applies sorted `changes` as one edit, the one at `at` inserting `snippet`, its lines indented
+/// as `indenting` says; false if refused.
 pub fn insert(
     editor: &mut Editor,
     mut changes: Vec<Change>,
     at: usize,
     snippet: &Snippet,
+    indenting: Indenting,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> bool {
     let (transaction, expansion, landed) = {
@@ -223,7 +236,9 @@ pub fn insert(
         };
         let replaced = editor.document().selection().primary();
         let selected = buffer.rope().slice(replaced.from()..replaced.to()).to_string();
-        let expansion = expand_at(snippet, &buffer, start, &selected);
+        let indentation =
+            (indenting == Indenting::Adjusted).then(|| buffer.indentation(&ctx.config().editor));
+        let expansion = expand_at(snippet, &buffer, indentation, start, &selected);
         changes[at].2 =
             (!expansion.text.is_empty()).then(|| Tendril::from(expansion.text.as_str()));
         // Where the snippet's text starts once the changes before it are in.
@@ -293,14 +308,25 @@ fn selection(spans: impl Iterator<Item = keydo_stdx::range::Range>) -> Selection
     Selection::new(ranges, 0)
 }
 
-/// `snippet` expanded for the line `start` is on in `buffer`, with `selected` selected.
-fn expand_at(snippet: &Snippet, buffer: &Buffer, start: usize, selected: &str) -> Expansion {
+/// `snippet` expanded for the line `start` is on in `buffer`, with `selected` selected; its lines
+/// adjusted to `indentation`, or as written without one.
+fn expand_at(
+    snippet: &Snippet,
+    buffer: &Buffer,
+    indentation: Option<Indentation>,
+    start: usize,
+    selected: &str,
+) -> Expansion {
     let rope = buffer.rope();
     let line = rope.char_to_line(start);
     let indent: String =
         rope.line(line).chars().take_while(|char| *char == ' ' || *char == '\t').collect();
+    let indent = match indentation {
+        Some(indentation) => Indent::Adjusted { line_indent: &indent, indentation },
+        None => Indent::AsIs,
+    };
     let path = buffer.source().path();
-    snippet.expand(&indent, buffer.line_ending().as_str(), |name| {
+    snippet.expand(indent, buffer.line_ending().as_str(), |name| {
         variable(name, rope, path, line, selected)
     })
 }

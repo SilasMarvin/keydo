@@ -26,6 +26,7 @@ use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
 use crate::graphemes::Grapheme;
 use crate::graphemes::GraphemeStr;
+use crate::indent::Indentation;
 use crate::position::Position;
 use crate::syntax::EditorConfigOverride;
 use crate::syntax::SoftWrapConfigOverride;
@@ -177,12 +178,13 @@ impl TextFormat {
     /// call site agrees on the override.
     pub fn for_buffer(buffer: &Buffer, config: &EditorConfig, viewport_width: u16) -> Self {
         let language_config = buffer.language.as_ref().map(|state| &state.config.editor);
-        Self::from_config(config, language_config, viewport_width)
+        Self::from_config(config, language_config, buffer.indentation(config), viewport_width)
     }
 
     pub fn from_config(
         config: &EditorConfig,
         language_config: Option<&EditorConfigOverride>,
+        indentation: Indentation,
         viewport_width: u16,
     ) -> Self {
         let mut viewport_width = viewport_width.max(1);
@@ -218,10 +220,7 @@ impl TextFormat {
 
         TextFormat {
             soft_wrap: enable_soft_wrap && viewport_width > 10,
-            tab_width: language_config
-                .and_then(|config| config.tab_width)
-                .unwrap_or(config.indent_width)
-                .max(1),
+            tab_width: indentation.tab_columns() as u16,
             max_wrap: max_wrap.min(viewport_width / 4),
             max_indent_retain: max_indent_retain.min(((viewport_width as u32 * 2) / 5) as u16),
             wrap_indicator: wrap_indicator.into(),
@@ -512,6 +511,8 @@ impl<'t> Iterator for DocumentFormatter<'t> {
 #[cfg(test)]
 mod tests {
     use crate::config::EditorConfig;
+    use crate::indent::Indentation;
+    use crate::indent::TabWidth;
     use crate::syntax::EditorConfigOverride;
     use crate::syntax::SoftWrapConfigOverride;
     use crate::tui::widget::document::formatter::DocumentFormatter;
@@ -659,18 +660,17 @@ mod tests {
     #[test]
     fn from_config_applies_language_overrides() {
         let config = EditorConfig::default();
-        let fmt = TextFormat::from_config(&config, None, 80);
+        let indentation = Indentation::tabs(TabWidth::new(2).unwrap());
+        let fmt = TextFormat::from_config(&config, None, indentation, 80);
         assert!(!fmt.soft_wrap);
-        assert_eq!(fmt.tab_width, config.indent_width);
+        assert_eq!(fmt.tab_width, 2, "tabs are drawn as wide as the buffer's indentation says");
 
         let language_config = EditorConfigOverride {
-            tab_width: Some(2),
             soft_wrap: Some(SoftWrapConfigOverride { enable: Some(true), ..Default::default() }),
             ..Default::default()
         };
-        let fmt = TextFormat::from_config(&config, Some(&language_config), 80);
+        let fmt = TextFormat::from_config(&config, Some(&language_config), indentation, 80);
         assert!(fmt.soft_wrap);
-        assert_eq!(fmt.tab_width, 2);
     }
 
     /// Keep the pure vertical-motion fixture aligned with the default config.

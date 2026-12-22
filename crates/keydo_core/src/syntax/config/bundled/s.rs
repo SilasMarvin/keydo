@@ -24,7 +24,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "sage"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -39,8 +39,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "scala"),
                 injections: query!(injections: "scala"),
                 locals: query!(locals: "scala"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["metals"]),
             ..blank()
         },
@@ -65,8 +66,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "scheme"),
                 injections: query!(injections: "scheme"),
                 locals: query!(locals: "scheme"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -83,7 +85,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "scss"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["vscode-css-language-server"]),
             ..blank()
         },
@@ -97,7 +99,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["sgf"]),
             injection_regex: Some("sgf".into()),
             queries: Queries { highlights: query!(highlights: "sgf"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -130,7 +132,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "slang"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["slangd"]),
             ..blank()
         },
@@ -147,8 +149,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "slint"),
                 injections: query!(injections: "slint"),
                 locals: query!(locals: "slint"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["slint-lsp"]),
             ..blank()
         },
@@ -162,7 +165,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["sl"]),
             injection_regex: Some("sl".into()),
             queries: Queries { highlights: query!(highlights: "slisp"), ..Queries::default() },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -178,8 +181,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "smali"),
                 injections: query!(injections: "smali"),
                 locals: query!(locals: "smali"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["smalisp"]),
             ..blank()
         },
@@ -193,7 +197,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["smithy"]),
             injection_regex: Some("smithy".into()),
             queries: Queries { highlights: query!(highlights: "smithy"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["cs"]),
             ..blank()
         },
@@ -222,8 +226,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "python", "snakemake"),
                 injections: query!(injections: "python", "snakemake"),
                 locals: query!(locals: "python", "snakemake"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["pylsp"]),
             ..blank()
         },
@@ -241,7 +246,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 locals: query!(locals: "solidity"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["solc"]),
             ..blank()
         },
@@ -257,8 +262,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "sourcepawn"),
                 injections: query!(injections: "sourcepawn"),
                 locals: query!(locals: "sourcepawn"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["sourcepawn-studio"]),
             ..blank()
         },
@@ -272,7 +278,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["spade"]),
             injection_regex: Some("spade".into()),
             queries: Queries { highlights: query!(highlights: "spade"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["spade-language-server"]),
             ..blank()
         },
@@ -290,7 +296,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "spicedb"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             ..blank()
         },
         LanguageConfig {
@@ -303,7 +309,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["sql", "dsql"]),
             injection_regex: Some("sql".into()),
             queries: Queries { highlights: query!(highlights: "sql"), ..Queries::default() },
-            editor: spaces(4),
+            indent: spaces(4),
             ..blank()
         },
         LanguageConfig {
@@ -333,7 +339,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "starlark"),
                 ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["starpls", "buck2"]),
             ..blank()
         },
@@ -381,7 +387,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "styx"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["styx"]),
             ..blank()
         },
@@ -398,7 +404,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "supercollider"),
                 ..Queries::default()
             },
-            editor: tabs(4),
+            indent: tabs(4),
             ..blank()
         },
         LanguageConfig {
@@ -417,8 +423,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "svelte"),
                 injections: query!(injections: "svelte"),
                 locals: query!(locals: "svelte"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["svelteserver"]),
             ..blank()
         },
@@ -435,8 +442,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "sway"),
                 injections: query!(injections: "sway"),
                 locals: query!(locals: "sway"),
+                ..Queries::default()
             },
-            editor: spaces(4),
+            indent: spaces(4),
             language_servers: strings(&["forc"]),
             ..blank()
         },
@@ -453,8 +461,9 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "swift"),
                 injections: query!(injections: "swift"),
                 locals: query!(locals: "swift"),
+                ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["sourcekit-lsp"]),
             ..blank()
         },
@@ -505,7 +514,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "systemverilog"),
                 ..Queries::default()
             },
-            editor: spaces(2),
+            indent: spaces(2),
             language_servers: strings(&["svlangserver", "verible-verilog-ls"]),
             ..blank()
         },

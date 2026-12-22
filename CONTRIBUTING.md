@@ -10,6 +10,10 @@ mise test
 mise clippy
 ```
 
+Tests that need a Tree-sitter grammar skip when it isn't built. Once `kdc --install`,
+`kdc --grammar --fetch` and `kdc --grammar --build` have built the bundled grammars, run
+`KEYDO_REQUIRE_GRAMMARS=1 mise test` so those tests fail instead of skipping.
+
 Run `cargo test -p keydo_lsp` to test just the language server plugin.
 To try the [example editor](example_config/src/main.rs), follow the
 [checkout instructions](README.md#try-it-from-a-checkout).
