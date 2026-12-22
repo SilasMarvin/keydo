@@ -114,6 +114,8 @@ layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader f");
 
 Key sequences are written as strings like `"Ctrl+q"` or `"Leader g m s"`, where `Leader` is the key set by `leader` in `GlobalConfig`.
 
+New lines are indented from each language's tree-sitter indent query, in the style the file, its `.editorconfig` or its language uses. See [Indentation](docs/guides/indentation.md).
+
 ## Owning Your Editor
 
 Editors are the primary tool of a Software Engineer. We use them to view code, review documents, write plans, etc.

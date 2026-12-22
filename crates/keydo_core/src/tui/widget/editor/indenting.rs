@@ -1,14 +1,11 @@
 //! Edits on the editor widget that indent as they go, computed by [`IndentContext`] from the
 //! buffer's indentation and syntax tree.
 
-use unicode_segmentation::UnicodeSegmentation;
-
 use crate::config::EditorConfig;
 use crate::indent::IndentContext;
 use crate::indent::LineEdge;
 use crate::indent::Open;
 use crate::line_ending::line_end_char_index;
-use crate::line_ending::str_is_line_ending;
 use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::object;
@@ -150,26 +147,6 @@ impl Editor {
         }
     }
 
-    /// Moves every range past the end of the syntax node it is in, or to its start; extends
-    /// instead with [`Movement::Extend`]. Without a syntax tree, nothing moves.
-    pub fn move_to_node_boundary(&mut self, direction: Direction, movement: Movement) {
-        let moved = {
-            let buffer = self.document.buffer.read();
-            let Some(syntax) = buffer.language().and_then(|state| state.syntax.as_ref()) else {
-                return;
-            };
-            let selection = self.document.selection().clone();
-            object::move_to_node_boundary(
-                syntax,
-                buffer.rope.slice(..),
-                selection,
-                direction,
-                movement,
-            )
-        };
-        self.set_selection(moved);
-    }
-
     /// Gives every non-blank line the selection touches the indentation its language's indent
     /// query computes. `false` when no line changes, or the language has no indent query.
     pub fn reindent_selection(&mut self, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
@@ -203,43 +180,64 @@ impl Editor {
         txn.is_some_and(|txn| self.apply_change(txn, runtime))
     }
 
-    /// Deletes the indentation of the blank line this editor's last edit opened at the primary
-    /// cursor, when that edit did nothing else and is still the newest, without a new undo
-    /// step. For leaving insert mode, so an untouched auto-indented line is left empty.
-    pub fn restore_indent(&mut self, runtime: &GlobalRuntime) -> bool {
+    /// Deletes the whitespace before each cursor at the end of its line when the line holds
+    /// nothing else and this editor's last edit, still the newest, inserted all of it, without a
+    /// new undo step. For leaving insert mode, so an untouched auto-indented line is left empty.
+    pub fn clear_untouched_indent(&mut self, runtime: &GlobalRuntime) -> bool {
         let Some(changes) = self.own_last_edit() else { return false };
         let txn = {
             let buffer = self.document.buffer.read();
             let text = buffer.rope.slice(..);
-            let range = self.document.selection().primary();
-            let pos = range.cursor(text);
-            let line = range.cursor_line(text);
-            if pos != line_end_char_index(&text, line) || !opened_blank_line(changes.changes(), pos)
-            {
+            let mut spans: Vec<(usize, usize)> = self
+                .document
+                .selection()
+                .iter()
+                .filter_map(|range| {
+                    let pos = range.cursor(text);
+                    let line = range.cursor_line(text);
+                    let line_start = text.line_to_char(line);
+                    let untouched = line_start < pos
+                        && pos == line_end_char_index(&text, line)
+                        && text.slice(line_start..pos).chars().all(|ch| ch == ' ' || ch == '\t')
+                        && inserted_all_of(changes.changes(), line_start..pos);
+                    untouched.then_some((line_start, pos))
+                })
+                .collect();
+            spans.sort_unstable();
+            spans.dedup();
+            if spans.is_empty() {
                 return false;
             }
-            Transaction::change(&buffer.rope, [(text.line_to_char(line), pos, None)].into_iter())
+            Transaction::delete(&buffer.rope, spans.into_iter())
         };
         self.amend_last_edit(txn, runtime)
     }
 }
 
-/// Whether `changes` insert only a line ending and whitespace, ending at `pos`.
-fn opened_blank_line(changes: &[Operation], pos: usize) -> bool {
-    let (before, inserted) = match changes {
-        [Operation::Insert(inserted)] | [Operation::Insert(inserted), Operation::Retain(_)] => {
-            (0, inserted)
+/// Whether `changes` inserted every char of `span`, which is in the changed text.
+fn inserted_all_of(changes: &[Operation], span: std::ops::Range<usize>) -> bool {
+    let mut at = 0;
+    let mut covered = span.start;
+    for operation in changes {
+        match operation {
+            Operation::Retain(len) => at += len,
+            Operation::Delete(_) => {}
+            Operation::Insert(inserted) => {
+                let end = at + inserted.chars().count();
+                if at <= covered && covered < end {
+                    covered = end;
+                }
+                at = end;
+            }
         }
-        [Operation::Retain(before), Operation::Insert(inserted)]
-        | [Operation::Retain(before), Operation::Insert(inserted), Operation::Retain(_)] => {
-            (*before, inserted)
+        if covered >= span.end {
+            return true;
         }
-        _ => return false,
-    };
-    let mut graphemes = inserted.graphemes(true);
-    before + inserted.chars().count() == pos
-        && graphemes.next().is_some_and(str_is_line_ending)
-        && graphemes.all(|grapheme| grapheme.chars().all(char::is_whitespace))
+        if at > covered {
+            return false;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

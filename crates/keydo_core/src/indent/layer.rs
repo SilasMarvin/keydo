@@ -52,7 +52,7 @@ impl IndentLayer {
             IndentKind::Spaces => {
                 IndentStyle::Spaces(self.indent_width.unwrap_or(match base.style {
                     IndentStyle::Spaces(width) => width,
-                    IndentStyle::Tabs => tab_width.as_indent_width(),
+                    IndentStyle::Tabs => tab_width.to_indent_width(),
                 }))
             }
         };
@@ -98,6 +98,11 @@ impl IndentSources {
     pub(crate) fn detect(&mut self, text: &Rope, editorconfig: &EditorConfigProperties) {
         self.editorconfig = editorconfig.indent;
         self.detected = auto_detect_indent_style(text);
+    }
+
+    /// Takes in what `.editorconfig` says now, for a file that moved, keeping the rest.
+    pub(crate) fn take_editorconfig(&mut self, editorconfig: &EditorConfigProperties) {
+        self.editorconfig = editorconfig.indent;
     }
 
     /// Each part from the first source that gives it: manual, `.editorconfig`, detected,

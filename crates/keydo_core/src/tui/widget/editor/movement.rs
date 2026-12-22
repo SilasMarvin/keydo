@@ -113,11 +113,8 @@ impl<'a> EditorView<'a> {
     /// How text goes in here: with the buffer's line ending and indentation, replacing the
     /// selection when it is armed to be.
     pub fn insert_config(&self) -> TextInsertConfig {
-        TextInsertConfig {
-            line_ending: self.buffer.line_ending,
-            indentation: self.buffer.indentation(self.editor),
-            replace_selection: self.replaces_selection,
-        }
+        TextInsertConfig::new(self.buffer.line_ending, self.buffer.indentation(self.editor))
+            .replacing_selection(self.replaces_selection)
     }
 
     /// The edit `intent` makes here, or `None` when it changes nothing. Enter indents the new

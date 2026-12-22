@@ -182,6 +182,9 @@ pub(crate) struct ApplyEditsArgs {
     /// The last edit's text is a snippet, whose tabstops are filled in once it is in.
     #[arg(long)]
     pub(crate) snippet: bool,
+    /// The snippet's lines go in as written, not indented like the line it goes in on.
+    #[arg(long)]
+    pub(crate) as_is: bool,
 }
 
 impl Action for ApplyEdits {
@@ -222,11 +225,13 @@ fn stale(path: &Path) -> String {
 /// What a buffer should do with a set of edits.
 enum Planned {
     Apply(Transaction),
-    /// Applied through a snippet session, the change at `at` inserting `snippet`.
+    /// Applied through a snippet session, the change at `at` inserting `snippet`, its lines
+    /// indented like the line it goes in on unless `as_is`.
     Snippet {
         changes: Vec<keydo_core::transaction::Change>,
         at: usize,
         snippet: Snippet,
+        as_is: bool,
     },
     /// Another buffer's edits.
     NotMine,
@@ -274,7 +279,7 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
         && let Some(at) =
             changes.iter().rposition(|(from, to, _)| (*from, *to) == (range.start, range.end))
     {
-        return Planned::Snippet { changes, at, snippet };
+        return Planned::Snippet { changes, at, snippet, as_is: args.as_is };
     }
     if changes
         .iter()
@@ -334,8 +339,8 @@ fn apply_edits(
                 tracing::debug!("the editor did not take the server's edits");
             }
         }
-        Planned::Snippet { changes, at, snippet } => {
-            if !session::insert(editor, changes, at, &snippet, ctx) {
+        Planned::Snippet { changes, at, snippet, as_is } => {
+            if !session::insert(editor, changes, at, &snippet, !as_is, ctx) {
                 tracing::debug!("the editor did not take the server's snippet");
             }
         }
@@ -971,6 +976,7 @@ mod tests {
             base_epoch: 3,
             edits: serde_json::to_string(edits).expect("serializable"),
             snippet: false,
+            as_is: false,
         }
     }
 
@@ -1030,7 +1036,7 @@ mod tests {
         let base_epoch =
             stage.env().buffers().get_from_handle(stage.buffer()).read().history().mutation_epoch();
         let edits = serde_json::to_string(edits).expect("json");
-        let args = ApplyEditsArgs { buffer_id, base_epoch, edits, snippet };
+        let args = ApplyEditsArgs { buffer_id, base_epoch, edits, snippet, as_is: false };
         stage.act_on(stage.main::<Editor>(), |editor, ctx| {
             let applied = apply_edits(editor, &ClapParams::new(args), ctx);
             assert!(applied.is_ok());
@@ -1145,6 +1151,7 @@ mod tests {
             base_epoch: 3,
             edits: "not json".to_string(),
             snippet: false,
+            as_is: false,
         };
 
         let planned = plan(target(&rope, LineEnding::LF), &unreadable);

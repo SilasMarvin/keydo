@@ -143,7 +143,7 @@ Sticky `Z` group would mirror every `z` binding (`Zz`/`Zc`/`Zt`/`Zb`/`Zm`/`Zj`/`
 - [x] `Alt-s` — split_selection_on_newline — 🟢 no prompt needed
 - [x] `K` / `Alt-K` — keep/remove_selections — bound in `keydo_buffer_search` defaults
 - [ ] `Alt-o`/`Alt-i`/`Alt-p`/`Alt-n`/`Alt-a`/`Alt-I` — syntax-node selection — 🟡 blocker 6
-- [x] `Alt-e` / `Alt-b` — move_parent_node_end/start — `Editor::move_parent_node_end` over `keydo_core::object::move_parent_node_end`; `MoveParentNode{End,Start}` in normal, `ExtendParentNode{End,Start}` in select.
+- [x] `Alt-e` / `Alt-b` — move_parent_node_end/start — `keydo_core::object::move_to_node_boundary`; `MoveParentNode{End,Start}` in normal, `ExtendParentNode{End,Start}` in select.
 
 ## Mode changes (normal + select modes)
 

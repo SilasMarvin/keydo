@@ -27,7 +27,7 @@ pub(crate) fn indent_unit(
     let mut unit: Tendril = Tendril::from(indentation.levels(count.max(1)));
     if let IndentStyle::Spaces(_) = indentation.style() {
         let offset =
-            slice.line(line).first_non_whitespace_char().unwrap_or(0) % indentation.level_width();
+            slice.line(line).first_non_whitespace_char().unwrap_or(0) % indentation.level_columns();
         let trimmed = unit.split_off(offset.min(unit.len()));
         unit = trimmed;
     }
@@ -48,8 +48,8 @@ pub(crate) fn unindent_leading_chars(
         return None;
     }
 
-    let tab_width = indentation.tab_width();
-    let target = count.max(1) * indentation.level_width();
+    let tab_width = indentation.tab_columns();
+    let target = count.max(1) * indentation.level_columns();
     let mut visual_width: usize = 0;
     let mut pos: usize = 0;
     for ch in slice.line(line).chars() {

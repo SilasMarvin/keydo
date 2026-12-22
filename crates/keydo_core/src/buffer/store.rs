@@ -17,6 +17,7 @@ use super::core::BufferSource;
 use super::core::FileLoad;
 use super::events::Retarget;
 use crate::buffer::shared::SharedBuffer;
+use crate::editorconfig::EditorConfigProperties;
 
 /// What a call reads of the open buffers. Clone is an `Arc` clone, for workers and closures;
 /// the store's writes are on [`CtxMut`](crate::context::CtxMut).
@@ -113,10 +114,12 @@ impl BufferStore {
             .iter()
             .filter_map(|(id, to)| {
                 let buffer = buffers.get(id)?;
+                let editorconfig = EditorConfigProperties::find(to);
                 let mut guard = buffer.write();
                 let BufferSource::File { path, load } = &guard.source else { return None };
                 let from = path.clone();
                 guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
+                guard.indent.take_editorconfig(&editorconfig);
                 drop(guard);
                 Some((Retarget { buffer_id: *id, from, to: to.clone() }, buffer.clone()))
             })
@@ -525,6 +528,30 @@ mod tests {
 
         assert_eq!(under, expected);
         assert_eq!(store.under(Path::new("/work/src/foo.rs")), [(inside.id(), PathBuf::new())]);
+    }
+
+    #[test]
+    fn a_moved_buffer_indents_by_the_editorconfig_where_it_went() {
+        let dir = scratch("editorconfig");
+        for (sub, style) in [("tabs", "tab"), ("spaces", "space")] {
+            std::fs::create_dir_all(dir.join(sub)).expect("dir");
+            let config = format!("root = true\n[*]\nindent_style = {style}\n");
+            std::fs::write(dir.join(sub).join(".editorconfig"), config).expect("write");
+        }
+        let store = store();
+        let from = dir.join("tabs").join("x.rs");
+        std::fs::write(&from, "").expect("write");
+        let handle = store.insert(Buffer::builder().from_file(from).build().expect("builds"));
+        let style = || {
+            let buffer = store.get(handle.id()).expect("still open");
+            buffer.read().indentation(&crate::config::EditorConfig::default()).style()
+        };
+        assert_eq!(style(), crate::indent::IndentStyle::Tabs);
+
+        store.retarget(&[(handle.id(), dir.join("spaces").join("x.rs"))]);
+
+        assert!(matches!(style(), crate::indent::IndentStyle::Spaces(_)));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

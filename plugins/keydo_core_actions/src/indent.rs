@@ -91,12 +91,12 @@ register_action!(ReindentSelection, in *, reindent_selection);
 /// and `Show` only says what it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum IndentStyleChoice {
     Show,
     Auto,
     Tabs,
-    /// 1 to [`IndentWidth::MAX`] spaces.
-    Spaces(u8),
+    Spaces(IndentWidth),
 }
 
 const MAX: u8 = IndentWidth::MAX;
@@ -114,7 +114,7 @@ impl ActionParams for IndentStyleChoice {
             _ => {}
         }
         match word.parse::<u8>().ok().and_then(IndentWidth::new) {
-            Some(width) => Ok(Self::Spaces(width.get())),
+            Some(width) => Ok(Self::Spaces(width)),
             None => anyhow::bail!("Expected auto, tabs or 1 to {MAX} spaces, not `{word}`"),
         }
     }
@@ -149,10 +149,13 @@ fn set_indent_style(
         IndentStyleChoice::Show => {
             let buffer = editor.document().buffer().read();
             let indentation = buffer.indentation(&ctx.config().editor);
-            let mut message = match (indentation.style(), indentation.level_width()) {
-                (IndentStyle::Tabs, _) => "Indenting with tabs".to_owned(),
-                (_, 1) => "Indenting with 1 space".to_owned(),
-                (_, spaces) => format!("Indenting with {spaces} spaces"),
+            let mut message = match indentation.style() {
+                IndentStyle::Tabs => "Indenting with tabs".to_owned(),
+                IndentStyle::Spaces(width) if width.get() == 1 => {
+                    "Indenting with 1 space".to_owned()
+                }
+                IndentStyle::Spaces(width) => format!("Indenting with {} spaces", width.get()),
+                _ => format!("Indenting {} columns a level", indentation.level_width().get()),
             };
             if buffer.indent_override().is_some() {
                 message.push_str(" (set for this buffer)");
@@ -162,10 +165,7 @@ fn set_indent_style(
         }
         IndentStyleChoice::Auto => None,
         IndentStyleChoice::Tabs => Some(IndentStyle::Tabs),
-        IndentStyleChoice::Spaces(spaces) => match IndentWidth::new(spaces) {
-            Some(width) => Some(IndentStyle::Spaces(width)),
-            None => anyhow::bail!("An indent is 1 to {MAX} spaces, not {spaces}"),
-        },
+        IndentStyleChoice::Spaces(width) => Some(IndentStyle::Spaces(width)),
     };
     editor.document().buffer().write().set_indent_override(style);
     Ok(WidgetActionOutcome::done())

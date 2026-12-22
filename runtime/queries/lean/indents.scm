@@ -55,6 +55,13 @@
 
 ; `else`, `where` and `deriving` line up with what they continue.
 (if_then_else "else" @outdent)
+; An `else if` continues the chain rather than nesting in it.
+(if_then_else "else" (if_then_else) @outdent)
+; A proof after a signature that runs over several lines is one level in, not two.
+(def (by) @outdent)
+(theorem (by) @outdent)
+(example (by) @outdent)
+(instance (by) @outdent)
 (where_decls "where" @outdent)
 (structure "deriving" @outdent)
 

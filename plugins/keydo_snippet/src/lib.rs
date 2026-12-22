@@ -6,10 +6,8 @@ pub mod session;
 use std::collections::HashMap;
 use std::mem;
 
-use keydo_core::Tendril;
 use keydo_core::indent::Indentation;
 use keydo_stdx::range::Range;
-use ropey::RopeSlice;
 
 /// The most elements a snippet's expansion visits: mirrors of mirrors double it at every level.
 const MAX_ELEMENTS: usize = 1 << 16;
@@ -60,18 +58,27 @@ pub struct Tabstop {
     pub ranges: Vec<Range>,
 }
 
+/// How a snippet's lines after its first are indented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indent<'a> {
+    /// As the snippet writes them.
+    AsIs,
+    /// After `line`, the indentation of the line the snippet goes in on, with the snippet's own
+    /// leading whitespace in `indentation`'s style, each tab a level.
+    Adjusted { line: &'a str, indentation: Indentation },
+}
+
 impl Snippet {
     /// Reads `text` in the LSP snippet grammar; whatever does not parse goes in as text.
     pub fn parse(text: &str) -> Self {
         Self { elements: parse::snippet(text) }
     }
 
-    /// The text for a line indented by `indent` in a buffer indented with `indentation` and
-    /// ending lines with `line_ending`.
+    /// The text, its lines after the first indented as `indent` says and ended with
+    /// `line_ending`.
     pub fn expand(
         &self,
-        indent: &str,
-        indentation: Indentation,
+        indent: Indent<'_>,
         line_ending: &str,
         variable: impl Fn(&str) -> Variable,
     ) -> Expansion {
@@ -80,7 +87,6 @@ impl Snippet {
         let mut expanding = Expanding {
             placeholders,
             indent,
-            indentation,
             line_ending,
             variable: &variable,
             text: String::new(),
@@ -127,8 +133,7 @@ fn first_placeholders<'a>(elements: &'a [Element], found: &mut HashMap<u32, &'a 
 
 struct Expanding<'a, 's> {
     placeholders: HashMap<u32, &'s [Element]>,
-    indent: &'a str,
-    indentation: Indentation,
+    indent: Indent<'a>,
     line_ending: &'a str,
     variable: &'a dyn Fn(&str) -> Variable,
     text: String,
@@ -136,7 +141,8 @@ struct Expanding<'a, 's> {
     chars: usize,
     landed: Vec<(u32, Range)>,
     /// Where the line being written starts in `text`, while all it has after the line's own
-    /// indentation is whitespace; `None` on the first line, which follows the cursor.
+    /// indentation is whitespace; `None` on the first line, which follows the cursor, and when
+    /// lines go in as written.
     line_start: Option<usize>,
     /// The tabstops being filled in, so a placeholder that names its own tabstop stops there.
     filling: Vec<u32>,
@@ -185,8 +191,10 @@ impl<'s> Expanding<'_, 's> {
                 if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
             if !mem::take(&mut first) {
                 self.push_raw(self.line_ending);
-                self.push_raw(self.indent);
-                self.line_start = Some(self.text.len());
+                if let Indent::Adjusted { line, .. } = self.indent {
+                    self.push_raw(line);
+                    self.line_start = Some(self.text.len());
+                }
             }
             if let Some(line_start) = self.line_start {
                 line = self.push_indentation(line_start, line);
@@ -199,14 +207,9 @@ impl<'s> Expanding<'_, 's> {
     /// the line begun at byte `line_start`, in the buffer's style, and returns the rest. A tab
     /// is one level. Once the line has more than whitespace, its indentation is done.
     fn push_indentation<'l>(&mut self, line_start: usize, line: &'l str) -> &'l str {
-        let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
-        let levels = line[..leading].replace('\t', self.indentation.unit());
-        let spaces = levels.replace('\t', &" ".repeat(self.indentation.tab_width()));
-        let mut indent = Tendril::new();
-        let prefix = RopeSlice::from(&self.text[line_start..]);
-        self.indentation.normalize(prefix, RopeSlice::from(spaces.as_str()), &mut indent);
+        let Indent::Adjusted { indentation, .. } = self.indent else { return line };
+        let (indent, rest) = indentation.reindent_leading(&self.text[line_start..], line);
         self.push_raw(&indent);
-        let rest = &line[leading..];
         if !rest.is_empty() {
             self.line_start = None;
         }

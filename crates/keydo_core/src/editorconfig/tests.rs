@@ -2,16 +2,15 @@ use std::path::Path;
 
 use super::*;
 
-fn properties(path: impl AsRef<Path>, source: &str) -> EditorConfigProperties {
-    let path = path.as_ref();
-    let ini = source.parse::<Ini>().expect("valid globs");
-    let pairs = ini.sections.into_iter().filter(|section| section.glob.is_match(path)).fold(
-        Pairs::new(),
-        |mut pairs, section| {
+fn properties(path: &str, source: &str) -> EditorConfigProperties {
+    let ini = Ini::parse(source, Path::new(".editorconfig"));
+    let matching =
+        |section: &Section| section.glob.as_ref().is_some_and(|glob| glob.is_match(path));
+    let pairs =
+        ini.sections.into_iter().filter(matching).fold(Pairs::new(), |mut pairs, section| {
             pairs.extend(section.pairs);
             pairs
-        },
-    );
+        });
     EditorConfigProperties::from_pairs(&pairs)
 }
 
@@ -29,14 +28,6 @@ fn indent(path: &str, source: &str) -> IndentLayer {
 
 const SPACES: Option<IndentKind> = Some(IndentKind::Spaces);
 const TABS: Option<IndentKind> = Some(IndentKind::Tabs);
-
-#[test]
-fn is_glob_relative_test() {
-    assert!(is_glob_relative("subdir/*.c"));
-    assert!(!is_glob_relative("*.txt"));
-    assert!(!is_glob_relative("[a/b].c"));
-    assert!(!is_glob_relative("x[a]y[b/c]"), "the slash is inside the second brackets");
-}
 
 #[test]
 fn parse_test() {
@@ -162,6 +153,22 @@ fn the_closest_file_wins_and_a_root_file_ends_the_search() {
         EditorConfigProperties::find(&inner.join("notes.txt")).indent,
         layer(TABS, None, None)
     );
+}
+
+#[test]
+fn a_bad_section_leaves_the_rest_of_its_file_and_its_root() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).expect("create dirs");
+    std::fs::write(dir.path().join(".editorconfig"), "[*]\nindent_style = tab\n").expect("write");
+    std::fs::write(
+        project.join(".editorconfig"),
+        "root = true\n[*]\nindent_style = space\nindent_size = 2\n[{broken]\nindent_size = 8\n",
+    )
+    .expect("write");
+
+    let indent = EditorConfigProperties::find(&project.join("a.rs")).indent;
+    assert_eq!(indent, layer(SPACES, Some(2), Some(2)), "the parent file stays out");
 }
 
 #[test]

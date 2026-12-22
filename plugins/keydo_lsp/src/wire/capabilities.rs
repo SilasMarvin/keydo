@@ -32,9 +32,6 @@ use gen_lsp_types::DidChangeWatchedFilesClientCapabilities;
 use gen_lsp_types::DocumentFormattingClientCapabilities;
 use gen_lsp_types::DocumentFormattingProvider;
 use gen_lsp_types::DocumentFormattingRequest;
-use gen_lsp_types::DocumentRangeFormattingClientCapabilities;
-use gen_lsp_types::DocumentRangeFormattingProvider;
-use gen_lsp_types::DocumentRangeFormattingRequest;
 use gen_lsp_types::DocumentSymbolClientCapabilities;
 use gen_lsp_types::DocumentSymbolProvider;
 use gen_lsp_types::DocumentSymbolRequest;
@@ -134,7 +131,6 @@ pub struct Capabilities {
     pub definition: bool,
     pub references: bool,
     pub document_formatting: bool,
-    pub range_formatting: bool,
     pub rename: bool,
     pub code_action: bool,
     /// Fills in the edit for one chosen action.
@@ -195,7 +191,6 @@ impl Default for Capabilities {
             definition: false,
             references: false,
             document_formatting: false,
-            range_formatting: false,
             rename: false,
             code_action: false,
             code_action_resolve: false,
@@ -270,10 +265,6 @@ impl Capabilities {
             document_formatting: offered!(
                 capabilities.document_formatting_provider,
                 DocumentFormattingProvider
-            ),
-            range_formatting: offered!(
-                capabilities.document_range_formatting_provider,
-                DocumentRangeFormattingProvider
             ),
             rename: offered!(capabilities.rename_provider, RenameProvider),
             code_action: offered!(capabilities.code_action_provider, CodeActionProvider),
@@ -351,7 +342,6 @@ features![
     Definition => DefinitionRequest,
     References => ReferencesRequest,
     Formatting => DocumentFormattingRequest,
-    RangeFormatting => DocumentRangeFormattingRequest,
     Rename => RenameRequest,
     CodeAction => CodeActionRequest,
     DocumentSymbol => DocumentSymbolRequest,
@@ -370,7 +360,6 @@ impl Feature {
             Self::Definition => capabilities.definition,
             Self::References => capabilities.references,
             Self::Formatting => capabilities.document_formatting,
-            Self::RangeFormatting => capabilities.range_formatting,
             Self::Rename => capabilities.rename,
             Self::CodeAction => capabilities.code_action,
             Self::DocumentSymbol => capabilities.document_symbol,
@@ -389,7 +378,6 @@ impl Feature {
             Self::Definition => "goto definition",
             Self::References => "find references",
             Self::Formatting => "formatting",
-            Self::RangeFormatting => "formatting a selection",
             Self::Rename => "rename",
             Self::CodeAction => "code actions",
             Self::DocumentSymbol => "document symbols",
@@ -519,6 +507,7 @@ pub fn client(
                 }),
                 ..Default::default()
             }),
+            insert_text_mode: Some(InsertTextMode::AdjustIndentation),
             context_support: Some(false),
             ..Default::default()
         }),
@@ -548,10 +537,6 @@ pub fn client(
         references: Some(ReferenceClientCapabilities { dynamic_registration: Some(false) }),
         formatting: Some(DocumentFormattingClientCapabilities {
             dynamic_registration: Some(false),
-        }),
-        range_formatting: Some(DocumentRangeFormattingClientCapabilities {
-            dynamic_registration: Some(false),
-            ranges_support: Some(false),
         }),
         ..Default::default()
     };
@@ -695,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn the_client_says_it_adjusts_an_items_indentation_and_formats_selections() {
+    fn the_client_says_it_adjusts_an_items_indentation() {
         let sent = serde_json::to_value(client(Path::new("/work"), None, TokenNames::default()))
             .expect("serializes");
         let text_document = &sent["capabilities"]["textDocument"];
@@ -704,10 +689,7 @@ mod tests {
             text_document["completion"]["completionItem"]["insertTextModeSupport"],
             json!({ "valueSet": [1, 2] })
         );
-        assert_eq!(
-            text_document["rangeFormatting"],
-            json!({ "dynamicRegistration": false, "rangesSupport": false })
-        );
+        assert_eq!(text_document["completion"]["insertTextMode"], json!(2), "adjusting by default");
     }
 
     #[test]
@@ -786,7 +768,6 @@ mod tests {
             (Feature::Definition, "definitionProvider"),
             (Feature::References, "referencesProvider"),
             (Feature::Formatting, "documentFormattingProvider"),
-            (Feature::RangeFormatting, "documentRangeFormattingProvider"),
             (Feature::Rename, "renameProvider"),
             (Feature::CodeAction, "codeActionProvider"),
             (Feature::DocumentSymbol, "documentSymbolProvider"),
@@ -832,7 +813,6 @@ mod tests {
             (DefinitionRequest::FEATURE, Feature::Definition),
             (ReferencesRequest::FEATURE, Feature::References),
             (DocumentFormattingRequest::FEATURE, Feature::Formatting),
-            (DocumentRangeFormattingRequest::FEATURE, Feature::RangeFormatting),
             (RenameRequest::FEATURE, Feature::Rename),
             (CodeActionRequest::FEATURE, Feature::CodeAction),
             (DocumentSymbolRequest::FEATURE, Feature::DocumentSymbol),

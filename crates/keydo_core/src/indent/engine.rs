@@ -376,7 +376,9 @@ fn init_indent_query<'a, 'b>(
     let candidate_body = new_line_byte_pos
         .and(deepest_preceding.as_ref())
         .and_then(|dp| candidate_body_for_new_line(dp, byte_pos));
-    let upper = candidate_body.as_ref().map_or(byte_pos + 1, Node::end_byte);
+    let upper = candidate_body
+        .as_ref()
+        .map_or(byte_pos + 1, |body| (body.start_byte() + 1).max(byte_pos + 1));
     let query_range =
         deepest_preceding.as_ref().map_or(byte_pos..upper, |prec| prec.byte_range().end - 1..upper);
     let query_result = query_indents(query, root, text, query_range, new_line_byte_pos);
@@ -464,21 +466,20 @@ fn opaque_hit(start: u32, end: u32, byte_pos: u32, text: RopeSlice) -> bool {
         && text.byte_to_line(start as usize) < text.byte_to_line(byte_pos as usize)
 }
 
-/// The indent query and tree for `byte_pos`, and whether they are an injected language's. A
-/// same-language injection, like a Rust macro's token trees, uses the document's.
+/// The indent query and tree for `byte_pos`, and whether they are an injected language's: those
+/// of [`Syntax::indent_layer`], or the document's when that layer's language has no indent query.
 fn layer_at<'q, 't>(
     query: &'q IndentQuery,
     syntax: &'t Syntax,
     languages: &'q LanguageRegistry,
     byte_pos: u32,
 ) -> (&'q IndentQuery, Node<'t>, bool) {
-    let layer = syntax.layer_for_byte_range(byte_pos, byte_pos);
-    let injected = (layer != syntax.root_layer()
-        && syntax.layer_language(layer) != syntax.root_language())
-    .then(|| languages.indent_query(syntax.layer_language(layer)))
-    .flatten();
+    let layer = syntax.indent_layer(byte_pos);
+    let injected = (layer != syntax.root_layer())
+        .then(|| languages.indent_query(syntax.layer_language(layer)).zip(syntax.layer_tree(layer)))
+        .flatten();
     match injected {
-        Some(query) => (query, syntax.tree_for_byte_range(byte_pos, byte_pos).root_node(), true),
+        Some((query, tree)) => (query, tree.root_node(), true),
         None => (query, syntax.tree().root_node(), false),
     }
 }
@@ -663,12 +664,13 @@ fn injection_base_level(
     byte_pos: u32,
     indentation: &Indentation,
 ) -> usize {
-    let layer = syntax.layer_for_byte_range(byte_pos, byte_pos);
-    // A line whose first token is in the layer, unlike an opening `<script>` line.
+    let layer = syntax.indent_layer(byte_pos);
+    // A line whose first token is in the layer or one inside it, unlike an opening `<script>`
+    // line.
     let in_layer = |line: usize| match text.line(line).first_non_whitespace_char() {
         Some(fnw) => {
             let b = text.char_to_byte(text.line_to_char(line) + fnw) as u32;
-            syntax.layer_for_byte_range(b, b) == layer
+            syntax.layers_for_byte_range(b, b).any(|outer| outer == layer)
         }
         None => false,
     };

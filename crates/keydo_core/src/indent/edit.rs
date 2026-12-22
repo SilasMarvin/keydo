@@ -32,7 +32,8 @@ pub enum Open {
     Above,
 }
 
-/// Where [`IndentContext::insert_with_indent`] puts the cursor on a line that has text.
+/// Where [`Editor::insert_with_indent`](crate::tui::widget::editor::Editor::insert_with_indent)
+/// puts the cursor on a line that has text; an empty line gets its computed indentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineEdge {
     /// The line's first non-whitespace character.
@@ -56,6 +57,8 @@ impl<'a> IndentContext<'a> {
         // How far the changes so far move what follows them.
         let mut global_offs: isize = 0;
         let mut last_end = 0;
+        // The line a cursor in leading whitespace last broke at the start of.
+        let mut broken_line = None;
 
         for range in selection.iter() {
             let (pos, end) = if replace {
@@ -75,7 +78,10 @@ impl<'a> IndentContext<'a> {
                         let local = (from + cursor) as isize - pos as isize;
                         (local, smallvec![(from, end, Some(Tendril::from(new_text)))])
                     }
+                    // Another cursor on the line already moved it down.
+                    None if !replace && broken_line == Some(line) => (0, SmallVec::new()),
                     None => {
+                        broken_line = Some(line);
                         // Not before what an earlier range on the line replaced.
                         let at = if replace { line_start.max(last_end) } else { line_start };
                         let mut edits: SmallVec<[Change; 2]> =
@@ -86,18 +92,27 @@ impl<'a> IndentContext<'a> {
                         (self.line_ending.len_chars() as isize, edits)
                     }
                 };
+            let delta: isize = edits
+                .iter()
+                .map(|(from, to, inserted)| char_len(inserted) as isize - (to - from) as isize)
+                .sum();
 
             let shift = |at: usize, by: isize| (at as isize + by + global_offs) as usize;
+            // The anchor moves with the text around it.
+            let anchor_offs: isize = edits
+                .iter()
+                .map(|(from, to, inserted)| match range.anchor {
+                    anchor if *to <= anchor => char_len(inserted) as isize - (to - from) as isize,
+                    anchor if *from < anchor => *from as isize - anchor as isize,
+                    _ => 0,
+                })
+                .sum();
             ranges.push(if replace {
                 Range::point(shift(pos, local_offs))
-            } else if range.cursor(text) > range.anchor {
-                Range::new(shift(range.anchor, 0), shift(range.head, local_offs))
             } else {
-                Range::new(shift(range.anchor, local_offs), shift(range.head, local_offs))
+                Range::new(shift(range.anchor, anchor_offs), shift(range.head, local_offs))
             });
-            for (from, to, inserted) in &edits {
-                global_offs += char_len(inserted) as isize - (to - from) as isize;
-            }
+            global_offs += delta;
             last_end = end;
             changes.extend(edits);
         }
@@ -137,7 +152,7 @@ impl<'a> IndentContext<'a> {
     }
 
     /// One level of indentation at each range's cursor, `count` times; with spaces, the first
-    /// level only reaches the next multiple of the level width.
+    /// level only reaches the next display column that is a multiple of the level width.
     pub(crate) fn insert_tab(&self, selection: &Selection, count: usize) -> Transaction {
         let text = self.text;
         let unit = self.indentation.unit().repeat(count.max(1));
@@ -145,9 +160,11 @@ impl<'a> IndentContext<'a> {
             let cursor = range.cursor(text);
             let indent = match self.indentation.style() {
                 IndentStyle::Tabs => unit.as_str(),
-                _ => {
+                IndentStyle::Spaces(_) => {
                     let line_start = text.line_to_char(text.char_to_line(cursor));
-                    &unit[(cursor - line_start) % self.indentation.level_width()..]
+                    let tab_width = self.indentation.tab_columns();
+                    let column = super::visual_width(text.slice(line_start..cursor), tab_width);
+                    &unit[column % self.indentation.level_columns()..]
                 }
             };
             (cursor, cursor, Some(Tendril::from(indent)))
@@ -178,8 +195,8 @@ impl<'a> IndentContext<'a> {
         if text.char(pos - 1) == '\t' {
             return Some((pos - 1, pos));
         }
-        let width = super::visual_width(fragment, self.indentation.tab_width());
-        let level = self.indentation.level_width();
+        let width = super::visual_width(fragment, self.indentation.tab_columns());
+        let level = self.indentation.level_columns();
         let drop = match width % level {
             0 => level,
             drop => drop,
@@ -354,12 +371,12 @@ impl<'a> IndentContext<'a> {
             for line in start..end {
                 let from = line_end_char_index(&text, line);
                 let mut to = text.line_to_char(line + 1);
-                to = skip_while(text, to, is_blank).unwrap_or(to);
+                to = skip_while(text, to, is_blank).unwrap_or(text.len_chars());
                 let rest = text.slice(to..);
                 if let Some(token) = tokens.iter().copied().find(|token| rest.starts_with(token)) {
                     if Some(token) == current {
                         to += token.chars().count();
-                        to = skip_while(text, to, is_blank).unwrap_or(to);
+                        to = skip_while(text, to, is_blank).unwrap_or(text.len_chars());
                     } else {
                         current = Some(token);
                     }

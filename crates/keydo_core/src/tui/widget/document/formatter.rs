@@ -220,7 +220,7 @@ impl TextFormat {
 
         TextFormat {
             soft_wrap: enable_soft_wrap && viewport_width > 10,
-            tab_width: indentation.tab_width() as u16,
+            tab_width: indentation.tab_columns() as u16,
             max_wrap: max_wrap.min(viewport_width / 4),
             max_indent_retain: max_indent_retain.min(((viewport_width as u32 * 2) / 5) as u16),
             wrap_indicator: wrap_indicator.into(),

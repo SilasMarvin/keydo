@@ -31,6 +31,7 @@ use ropey::Rope;
 use smallvec::SmallVec;
 
 use super::Expansion;
+use super::Indent;
 use super::Snippet;
 use super::Variable;
 
@@ -207,11 +208,14 @@ impl Attachment for SnippetSession {
 }
 
 /// Applies sorted `changes` as one edit, the one at `at` inserting `snippet`; false if refused.
+/// With `adjust_indentation`, the snippet's lines after its first are indented as
+/// [`Indent::Adjusted`] says, else they go in as written.
 pub fn insert(
     editor: &mut Editor,
     mut changes: Vec<Change>,
     at: usize,
     snippet: &Snippet,
+    adjust_indentation: bool,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> bool {
     let (transaction, expansion, landed) = {
@@ -224,7 +228,7 @@ pub fn insert(
         };
         let replaced = editor.document().selection().primary();
         let selected = buffer.rope().slice(replaced.from()..replaced.to()).to_string();
-        let indentation = buffer.indentation(&ctx.config().editor);
+        let indentation = adjust_indentation.then(|| buffer.indentation(&ctx.config().editor));
         let expansion = expand_at(snippet, &buffer, indentation, start, &selected);
         changes[at].2 =
             (!expansion.text.is_empty()).then(|| Tendril::from(expansion.text.as_str()));
@@ -295,11 +299,12 @@ fn selection(spans: impl Iterator<Item = keydo_stdx::range::Range>) -> Selection
     Selection::new(ranges, 0)
 }
 
-/// `snippet` expanded for the line `start` is on in `buffer`, with `selected` selected.
+/// `snippet` expanded for the line `start` is on in `buffer`, with `selected` selected; its lines
+/// adjusted to `indentation`, or as written without one.
 fn expand_at(
     snippet: &Snippet,
     buffer: &Buffer,
-    indentation: Indentation,
+    indentation: Option<Indentation>,
     start: usize,
     selected: &str,
 ) -> Expansion {
@@ -307,8 +312,12 @@ fn expand_at(
     let line = rope.char_to_line(start);
     let indent: String =
         rope.line(line).chars().take_while(|char| *char == ' ' || *char == '\t').collect();
+    let indent = match indentation {
+        Some(indentation) => Indent::Adjusted { line: &indent, indentation },
+        None => Indent::AsIs,
+    };
     let path = buffer.source().path();
-    snippet.expand(&indent, indentation, buffer.line_ending().as_str(), |name| {
+    snippet.expand(indent, buffer.line_ending().as_str(), |name| {
         variable(name, rope, path, line, selected)
     })
 }

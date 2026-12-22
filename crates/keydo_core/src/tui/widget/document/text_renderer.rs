@@ -56,8 +56,8 @@ impl<'a> TextRenderer<'a> {
         viewport: Rect,
     ) -> TextRenderer<'a> {
         let WhitespaceConfig { render: ws_render, characters: ws_chars } = &config.whitespace;
-        let tab_width = indentation.tab_width();
-        let indent_width = indentation.level_width();
+        let tab_width = indentation.tab_columns();
+        let indent_width = indentation.level_columns();
 
         let tab = if ws_render.tab() == WhitespaceRenderValue::All {
             std::iter::once(ws_chars.tab)

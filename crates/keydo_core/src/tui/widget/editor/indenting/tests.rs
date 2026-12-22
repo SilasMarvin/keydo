@@ -137,7 +137,7 @@ fn leaving_an_untouched_opened_line_empties_it_without_an_undo_step() {
     editor.open_line_below(1, &config(), runtime());
     assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
     let opened = revision(&editor);
-    assert!(editor.restore_indent(runtime()));
+    assert!(editor.clear_untouched_indent(runtime()));
     assert_eq!(show(&editor), "fn a() {\n|\n}\n");
     assert_eq!(revision(&editor), opened, "the opened line's own revision");
 
@@ -152,7 +152,7 @@ fn leaving_an_untouched_opened_line_empties_it_without_an_undo_step() {
 fn leaving_an_untouched_entered_line_empties_it() {
     let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
     input(&mut editor, TextIntent::Enter);
-    assert!(editor.restore_indent(runtime()));
+    assert!(editor.clear_untouched_indent(runtime()));
     assert_eq!(show(&editor), "fn a() {\n|\n}\n");
 }
 
@@ -160,7 +160,7 @@ fn leaving_an_untouched_entered_line_empties_it() {
 fn an_opened_line_at_the_end_of_the_buffer_is_emptied_too() {
     let Some(mut editor) = editor(Some("python"), "def f():\n    |y = 1") else { return };
     editor.open_line_below(1, &config(), runtime());
-    assert!(editor.restore_indent(runtime()));
+    assert!(editor.clear_untouched_indent(runtime()));
     assert_eq!(show(&editor), "def f():\n    y = 1\n|");
 }
 
@@ -170,22 +170,48 @@ fn a_line_typed_on_or_moved_off_keeps_its_indentation() {
     editor.open_line_below(1, &config(), runtime());
     input(&mut editor, TextIntent::Insert("x".into()));
     input(&mut editor, TextIntent::Backspace);
-    assert!(!editor.restore_indent(runtime()), "the last edit is the backspace");
+    assert!(!editor.clear_untouched_indent(runtime()), "the last edit is the backspace");
     assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
 
     let Some(mut editor) = self::editor(Some("rust"), "fn a() |{\n}\n") else { return };
     editor.open_line_below(1, &config(), runtime());
     editor.set_selection(Selection::point(0));
-    assert!(!editor.restore_indent(runtime()), "the cursor left the line");
+    assert!(!editor.clear_untouched_indent(runtime()), "the cursor left the line");
 }
 
 #[test]
-fn restoring_indent_at_many_cursors_changes_nothing() {
-    let Some(mut editor) = editor(None, "  f|oo\na b|ar\n") else { return };
+fn leaving_lines_opened_at_many_cursors_empties_each() {
+    let Some(mut editor) = editor(None, "  f|oo\n    b|ar\n") else { return };
     editor.open_line_below(1, &config(), runtime());
-    let opened = show(&editor);
-    assert!(!editor.restore_indent(runtime()));
-    assert_eq!(show(&editor), opened);
+    assert_eq!(show(&editor), "  foo\n  |\n    bar\n    |\n");
+    assert!(editor.clear_untouched_indent(runtime()));
+    assert_eq!(show(&editor), "  foo\n|\n    bar\n|\n");
+}
+
+#[test]
+fn leaving_indentation_however_it_was_inserted_empties_it() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {\n|\n}\n") else { return };
+    editor.insert_with_indent(LineEdge::End, &config(), runtime());
+    assert_eq!(show(&editor), "fn a() {\n    |\n}\n");
+    assert!(editor.clear_untouched_indent(runtime()), "indentation without a line ending");
+    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
+
+    let Some(mut editor) = self::editor(Some("rust"), "fn a() {\n    b();   |\n}\n") else {
+        return;
+    };
+    input(&mut editor, TextIntent::Enter);
+    assert_eq!(show(&editor), "fn a() {\n    b();\n    |\n}\n");
+    assert!(editor.clear_untouched_indent(runtime()), "after trimming the line above");
+    assert_eq!(show(&editor), "fn a() {\n    b();\n|\n}\n");
+}
+
+#[test]
+fn indentation_the_last_edit_did_not_insert_stays() {
+    let Some(mut editor) = editor(None, "    |\nx\n") else { return };
+    input(&mut editor, TextIntent::Insert("x".into()));
+    input(&mut editor, TextIntent::Backspace);
+    assert!(!editor.clear_untouched_indent(runtime()));
+    assert_eq!(show(&editor), "    |\nx\n");
 }
 
 #[test]
@@ -207,7 +233,7 @@ fn an_edit_no_window_made_is_not_amended() {
         Transaction::change(&buffer.rope, [(0, 1, None)].into_iter())
     };
     assert!(!editor.amend_last_edit(txn, runtime()));
-    assert!(!editor.restore_indent(runtime()));
+    assert!(!editor.clear_untouched_indent(runtime()));
 }
 
 #[test]

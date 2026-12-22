@@ -3,14 +3,14 @@
 //!
 //! Derived from <https://github.com/helix-editor/helix/blob/master/helix-core/src/editor_config.rs>
 
+mod glob;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::str::FromStr;
 
 use encoding_rs::Encoding;
-use globset::GlobBuilder;
-use globset::GlobMatcher;
+use glob::SectionGlob;
 
 use crate::indent::IndentKind;
 use crate::indent::IndentLayer;
@@ -29,20 +29,21 @@ pub(crate) struct EditorConfigProperties {
 
 impl EditorConfigProperties {
     /// Reads every `.editorconfig` from `path`'s directory up to one with `root = true`. A file
-    /// that cannot be read or has a bad glob is skipped.
+    /// that cannot be read is skipped, and so is a section whose glob cannot compile.
     pub(crate) fn find(path: &Path) -> Self {
         let Ok(path) = std::path::absolute(path) else { return Self::default() };
         let mut configs = Vec::new();
         for dir in path.ancestors().skip(1) {
             let file = dir.join(".editorconfig");
-            let Ok(contents) = fs::read_to_string(&file) else { continue };
-            let ini = match contents.parse::<Ini>() {
-                Ok(ini) => ini,
+            let contents = match fs::read_to_string(&file) {
+                Ok(contents) => contents,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    tracing::warn!("ignoring {file:?} because a glob failed to compile: {err}");
+                    tracing::warn!("ignoring {file:?}, which could not be read: {err}");
                     continue;
                 }
             };
+            let ini = Ini::parse(&contents, &file);
             let is_root = ini.pairs.get("root").map(AsRef::as_ref) == Some("true");
             configs.push((ini, dir));
             if is_root {
@@ -54,8 +55,13 @@ impl EditorConfigProperties {
         let mut pairs = Pairs::new();
         for (ini, dir) in configs.into_iter().rev() {
             let relative = path.strip_prefix(dir).expect("dir is an ancestor of path");
+            let relative = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             for section in ini.sections {
-                if section.glob.is_match(relative) {
+                if section.glob.is_some_and(|glob| glob.is_match(&relative)) {
                     pairs.extend(section.pairs);
                 }
             }
@@ -68,7 +74,7 @@ impl EditorConfigProperties {
         let tab_width = columns("tab_width").and_then(TabWidth::new);
         let size = pairs.get("indent_size").map(AsRef::as_ref);
         let indent_width = match size {
-            Some("tab") => tab_width.map(TabWidth::as_indent_width),
+            Some("tab") => tab_width.map(TabWidth::to_indent_width),
             _ => columns("indent_size").and_then(IndentWidth::new),
         };
         let kind = pairs.get("indent_style").and_then(|value| match value.as_ref() {
@@ -81,7 +87,7 @@ impl EditorConfigProperties {
             indent_width,
             // The spec defaults `tab_width` to a numeric `indent_size`.
             tab_width: tab_width
-                .or(indent_width.filter(|_| size != Some("tab")).map(IndentWidth::as_tab_width)),
+                .or(indent_width.filter(|_| size != Some("tab")).map(IndentWidth::to_tab_width)),
         };
         let line_ending = pairs.get("end_of_line").and_then(|value| match value.as_ref() {
             "lf" => Some(LineEnding::LF),
@@ -106,7 +112,8 @@ type Pairs = HashMap<Box<str>, Box<str>>;
 
 #[derive(Debug)]
 struct Section {
-    glob: GlobMatcher,
+    /// `None` for a glob that could not compile, whose pairs apply nowhere.
+    glob: Option<SectionGlob>,
     pairs: Pairs,
 }
 
@@ -117,29 +124,23 @@ struct Ini {
     sections: Vec<Section>,
 }
 
-impl FromStr for Ini {
-    type Err = globset::Error;
-
-    fn from_str(source: &str) -> Result<Self, Self::Err> {
+impl Ini {
+    /// Reads `source`, the contents of `file`. Keys and values are lowercase; globs keep their
+    /// case.
+    fn parse(source: &str, file: &Path) -> Self {
         let mut ini = Ini::default();
         for line in source.lines().map(str::trim) {
             if line.is_empty() || line.starts_with([';', '#']) {
                 continue;
             }
             if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                // globset only takes `**` whole between separators.
-                let relative = is_glob_relative(section);
-                let section = section.strip_prefix('/').unwrap_or(section);
-                let mut glob = escape_unclosed_brackets(&section.replace("**.", "**/*."));
-                if !relative {
-                    glob.insert_str(0, "**/");
+                let glob = SectionGlob::new(section);
+                if glob.is_none() {
+                    tracing::warn!(
+                        "ignoring the section [{section}] in {file:?}: too large a glob"
+                    );
                 }
-                let glob = GlobBuilder::new(&glob)
-                    .literal_separator(true)
-                    .backslash_escape(true)
-                    .empty_alternates(true)
-                    .build()?;
-                ini.sections.push(Section { glob: glob.compile_matcher(), pairs: Pairs::new() });
+                ini.sections.push(Section { glob, pairs: Pairs::new() });
             } else if let Some((key, value)) = line.split_once('=') {
                 let key = key.trim().to_lowercase().into_boxed_str();
                 let value = value.trim().to_lowercase().into_boxed_str();
@@ -149,32 +150,8 @@ impl FromStr for Ini {
                 };
             }
         }
-        Ok(ini)
+        ini
     }
-}
-
-/// Whether a glob has a `/` outside brackets, which makes it relative to its file's directory.
-fn is_glob_relative(source: &str) -> bool {
-    let mut idx = 0;
-    while let Some(open) = source[idx..].find('[').map(|open| idx + open) {
-        if source[..open].contains('/') {
-            return true;
-        }
-        idx = source[open..].find(']').map_or(source.len(), |close| open + close);
-    }
-    source[idx..].contains('/')
-}
-
-/// `glob` with each `[` that no `]` closes escaped, since the spec reads it literally.
-fn escape_unclosed_brackets(glob: &str) -> String {
-    let mut escaped = String::with_capacity(glob.len());
-    for (idx, ch) in glob.char_indices() {
-        if ch == '[' && !glob[idx..].contains(']') {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ editor_action!(
     "Move to Parent Node End",
     "Move each cursor past the end of the syntax node it is in.",
     "Movement",
-    |editor, _ctx| editor.move_to_node_boundary(Direction::Forward, Movement::Move)
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Forward, Movement::Move)
 );
 
 editor_action!(
@@ -35,7 +35,7 @@ editor_action!(
     "Move to Parent Node Start",
     "Move each cursor to the start of the syntax node it is in.",
     "Movement",
-    |editor, _ctx| editor.move_to_node_boundary(Direction::Backward, Movement::Move)
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Backward, Movement::Move)
 );
 
 editor_action!(
@@ -44,7 +44,7 @@ editor_action!(
     "Extend to Parent Node End",
     "Extend each selection past the end of the syntax node it is in.",
     "Selection",
-    |editor, _ctx| editor.move_to_node_boundary(Direction::Forward, Movement::Extend)
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Forward, Movement::Extend)
 );
 
 editor_action!(
@@ -53,8 +53,28 @@ editor_action!(
     "Extend to Parent Node Start",
     "Extend each selection to the start of the syntax node it is in.",
     "Selection",
-    |editor, _ctx| editor.move_to_node_boundary(Direction::Backward, Movement::Extend)
+    |editor, _ctx| move_to_node_boundary(editor, Direction::Backward, Movement::Extend)
 );
+
+/// Moves every range past the end of the syntax node it is in, or to its start; extends instead
+/// with [`Movement::Extend`]. Without a syntax tree, nothing moves.
+fn move_to_node_boundary(editor: &mut Editor, direction: Direction, movement: Movement) {
+    let moved = {
+        let buffer = editor.document().buffer().read();
+        let Some(syntax) = buffer.language().and_then(|state| state.syntax.as_ref()) else {
+            return;
+        };
+        let selection = editor.document().selection().clone();
+        object::move_to_node_boundary(
+            syntax,
+            buffer.rope().slice(..),
+            selection,
+            direction,
+            movement,
+        )
+    };
+    editor.set_selection(moved);
+}
 
 /// Per-editor stack of selections grown past by [`ExpandSelection`], so
 /// [`ShrinkSelection`] can retrace the exact path back down. Stored in the

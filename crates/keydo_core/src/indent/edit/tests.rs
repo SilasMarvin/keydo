@@ -9,6 +9,9 @@ use smallvec::SmallVec;
 use super::*;
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
+use crate::indent::IndentWidth;
+use crate::indent::Indentation;
+use crate::indent::TabWidth;
 use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
 use crate::test::plain;
@@ -492,4 +495,67 @@ fn enter_in_a_code_block_indents_by_the_blocks_language() {
         "# Code\n\n```rust\nfn a() {\n  |\n}\n```\n",
         enter,
     );
+}
+
+/// What `edit` does to `before`, cursors written `|`, in a plain buffer indenting with `style`.
+fn in_style(
+    style: IndentStyle,
+    editor: &EditorConfig,
+    before: &str,
+    edit: impl FnOnce(&IndentContext, &Selection) -> Option<Transaction>,
+) -> String {
+    let (text, selection) = cursors(before);
+    let mut buffer = buffer(None, &text).expect("a plain buffer");
+    buffer.set_indent_override(Some(style));
+    let context = IndentContext::new(&buffer, &LANGUAGES, editor);
+    let mut rope = buffer.rope().clone();
+    let Some(txn) = edit(&context, &selection) else { return show(&rope, &selection) };
+    assert!(txn.apply(&mut rope), "the edit fits");
+    let after = txn.selection().cloned().unwrap_or_else(|| selection.map(txn.changes()));
+    show(&rope, &after)
+}
+
+#[test]
+fn insert_tab_counts_display_columns() {
+    let four = IndentStyle::spaces(4);
+    let spaces = Indentation::spaces(IndentWidth::new(4).expect("1 to 16"));
+    let mut editor = EditorConfig { indentation: spaces, ..EditorConfig::default() };
+    assert_eq!(in_style(four, &editor, "\t|x\n", tab), "\t    |x\n");
+    assert_eq!(in_style(four, &editor, "日本|x\n", tab), "日本    |x\n");
+    editor.indentation = editor.indentation.with_tab_width(TabWidth::new(3).expect("1 to 16"));
+    assert_eq!(in_style(four, &editor, "\t|x\n", tab), "\t |x\n");
+}
+
+#[test]
+fn enter_without_an_indent_query_keeps_the_width_of_the_line_above() {
+    let editor = EditorConfig::default();
+    assert_eq!(
+        in_style(IndentStyle::spaces(4), &editor, "      foo|", enter),
+        "      foo\n      |"
+    );
+    assert_eq!(in_style(IndentStyle::Tabs, &editor, "\t  foo|", enter), "\t  foo\n\t  |");
+}
+
+#[test]
+fn enter_from_two_cursors_in_one_lines_indentation_moves_it_down_once() {
+    check(None, "  |  |x\n", "\n  |  |x\n", enter);
+}
+
+#[test]
+fn enter_keeps_a_backward_ranges_anchor_on_its_char() {
+    let Some(buffer) = buffer(Some("rust"), "fn a() { f(); }\n") else { return };
+    let context = IndentContext::new(&buffer, &LANGUAGES, &EditorConfig::default());
+    let mut rope = buffer.rope().clone();
+    let txn = context.insert_newline(&Selection::single(12, 11), false);
+    assert!(txn.apply(&mut rope));
+    let range = txn.selection().expect("a selection").primary();
+    assert_eq!(rope.char(range.anchor - 1), ')', "in {rope:?}");
+    assert_eq!(rope.to_string(), "fn a() { f(\n    \n); }\n");
+}
+
+#[test]
+fn joining_onto_a_last_line_of_blanks_drops_them() {
+    assert_eq!(join("#[a|]#\n   ", 1, false, None).unwrap(), "#[a|]#");
+    let Some(joined) = join("// #[a|]#\n// ", 1, false, Some("rust")) else { return };
+    assert_eq!(joined, "// #[a|]#");
 }

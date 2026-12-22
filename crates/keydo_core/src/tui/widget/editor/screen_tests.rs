@@ -1148,7 +1148,7 @@ fn a_layout_that_follows_the_cursor_is_told_as_the_move_leaves_it() {
 #[test]
 fn tabs_and_wide_characters_are_told_with_the_columns_they_take() {
     let mut screen = Screen::new("\tone 中文 two\n", EditorConfig::default(), (30, 5));
-    let indent = screen.config().editor.indentation.tab_width() as u16;
+    let indent = screen.config().editor.indentation.tab_columns() as u16;
     screen.draw();
 
     let (asked, _) = asked_then_drawn(&mut screen);

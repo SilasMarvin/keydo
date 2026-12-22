@@ -167,6 +167,18 @@ def isOdd : Nat → Bool
   | n + 1 => isEven n
 end
 
+def elseIf (n : Nat) : Nat :=
+  if n = 0 then
+    0
+  else if n = 1 then
+    1
+  else
+    2
+
+theorem longSig (a b : Nat)
+  (h : a = b) : b = a := by
+  exact h.symm
+
 -- A term continued on the next line gets no indentation of its own: in a bullet or an
 -- alternative the grammar can't tell a continued application from the next tactic.
 -- exact foo

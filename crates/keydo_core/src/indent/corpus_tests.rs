@@ -39,26 +39,29 @@ struct Caret {
     file_line: usize,
 }
 
-/// Reads a caret line into its column, indent and `eof`.
-fn parse_caret(line: &str) -> Option<(usize, usize, bool)> {
+/// Reads a caret line into its column, indent and `eof`: `None` for a line that isn't one, and an
+/// error for one that tries to be, so a mistyped caret fails instead of becoming a comment.
+fn parse_caret(line: &str) -> Option<Result<(usize, usize, bool), String>> {
     let col = line.find('^')?;
-    if line[..col].bytes().any(|b| b.is_ascii_alphanumeric()) {
+    let leader = line[..col].trim();
+    if leader.is_empty() || leader.bytes().any(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
     // Words without an alphanumeric are the comment's closing token.
     let mut words = line[col + 1..]
         .split_whitespace()
         .filter(|word| word.bytes().any(|b| b.is_ascii_alphanumeric()));
-    let indent = words.next()?.parse().ok()?;
+    let malformed = || Err(format!("a caret is `^ <columns>` or `^ <columns> eof`, not {line:?}"));
+    let Some(Ok(indent)) = words.next().map(str::parse) else { return Some(malformed()) };
     let eof = match words.next() {
         None => false,
         Some("eof") => true,
-        Some(_) => return None,
+        Some(_) => return Some(malformed()),
     };
     if words.next().is_some() {
-        return None;
+        return Some(malformed());
     }
-    Some((columns(&line[..col]), indent, eof))
+    Some(Ok((columns(&line[..col]), indent, eof)))
 }
 
 fn columns(text: &str) -> usize {
@@ -141,7 +144,8 @@ fn check_file(
     let contents = std::fs::read_to_string(path).expect("the corpus file reads");
     for (file_line, line) in contents.split_inclusive('\n').enumerate() {
         match parse_caret(line) {
-            Some((col, indent, eof)) => {
+            Some(Err(err)) => panic!("{file}:{}: {err}", file_line + 1),
+            Some(Ok((col, indent, eof))) => {
                 let line = file_lines.len().checked_sub(1).unwrap_or_else(|| {
                     panic!("{file}:{}: a caret needs a line above", file_line + 1)
                 });

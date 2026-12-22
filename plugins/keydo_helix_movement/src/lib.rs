@@ -169,6 +169,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
     use keydo_core_actions::indent::InsertTab;
+    use keydo_core_actions::indent::ReindentSelection;
     use keydo_core_actions::indent::SmartTab;
     use keydo_flash::actions::ExtendToWord;
     use keydo_flash::actions::JumpToWord;
@@ -183,7 +184,6 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_lsp::completion::NextCompletion;
     use keydo_lsp::completion::PrevCompletion;
     use keydo_lsp::format::Format;
-    use keydo_lsp::format::FormatSelections;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
     use keydo_lsp::hover::HoverPopup;
@@ -339,7 +339,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     // Indent / unindent.
     layer.bind::<EditorNormal>().action::<IndentSelection>().keys(">");
     layer.bind::<EditorNormal>().action::<UnindentSelection>().keys("<");
-    layer.bind::<EditorNormal>().action::<FormatSelections>().keys("=");
+    layer.bind::<EditorNormal>().action::<ReindentSelection>().keys("=");
     layer.bind::<EditorNormal>().action::<JoinSelections>().keys("J");
     layer.bind::<EditorNormal>().action::<JoinSelectionsSpace>().keys("Alt+J");
 
@@ -495,7 +495,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<DecrementNumber>().keys("Ctrl+x");
     layer.bind::<EditorSelect>().action::<IndentSelection>().keys(">");
     layer.bind::<EditorSelect>().action::<UnindentSelection>().keys("<");
-    layer.bind::<EditorSelect>().action::<FormatSelections>().keys("=");
+    layer.bind::<EditorSelect>().action::<ReindentSelection>().keys("=");
     layer.bind::<EditorSelect>().action::<JoinSelections>().keys("J");
     layer.bind::<EditorSelect>().action::<JoinSelectionsSpace>().keys("Alt+J");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");

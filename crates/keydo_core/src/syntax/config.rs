@@ -83,7 +83,11 @@ mod tests {
             let language = config.language.iter().find(|language| language.name == name);
             language.map(|language| language.indent.over(editor))
         };
-        let spaces = |width| Some(Indentation::spaces(IndentWidth::new(width).expect("1 to 16")));
+        // The tab width is left to the editor.
+        let spaces = |width| {
+            let spaces = Indentation::spaces(IndentWidth::new(width).expect("1 to 16"));
+            Some(spaces.with_tab_width(editor.tab_width()))
+        };
         assert_eq!(indent("rust"), spaces(4));
         assert_eq!(indent("python"), spaces(4));
         assert_eq!(indent("markdown"), spaces(2));

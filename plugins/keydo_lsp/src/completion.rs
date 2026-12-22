@@ -27,7 +27,6 @@ use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::Tendril;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
@@ -220,8 +219,8 @@ pub(crate) struct Item {
     pub additional: Vec<TextEdit>,
     /// The server left `additional` out, to send when the item is resolved.
     pub edits_left_out: bool,
-    /// `text`'s later lines take the indentation of the line it goes in on; a snippet's always
-    /// do.
+    /// `text`'s later lines take the indentation of the line it goes in on, as they do unless
+    /// the server says `asIs`.
     pub adjust_indentation: bool,
     /// What it is, in the server's prose, shown beside the list while it is chosen.
     pub documentation: Option<String>,
@@ -307,7 +306,8 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         range,
         additional: additional_text_edits.unwrap_or_default(),
         edits_left_out,
-        adjust_indentation: insert_text_mode == Some(InsertTextMode::AdjustIndentation),
+        // The client's default, as in VS Code, is to adjust.
+        adjust_indentation: insert_text_mode != Some(InsertTextMode::AsIs),
         documentation,
         resolve,
         preselect: preselect.unwrap_or(false),
@@ -451,8 +451,9 @@ pub(crate) fn typed_prefix(before: &str) -> String {
 ///
 /// A stale answer (`!fresh`) replaces up to the cursor, from the item's own start when it is on
 /// the name's line and not after it, else from the name's; only additional edits ending before
-/// that are kept. An item that asks to adjust its indentation has each of its lines after the
-/// first indented by `indent`, the cursor line's, then its own in the buffer's `indentation`.
+/// that are kept. Unless the item goes in as is, each of its lines after the first is indented by
+/// `indent`, the cursor line's, then its own in the buffer's `indentation`; a snippet's lines are
+/// indented as it expands.
 pub(crate) fn edits_for(
     item: &Item,
     name: Range,
@@ -473,6 +474,7 @@ pub(crate) fn edits_for(
     let untouched = |edit: &&TextEdit| key(edit.range.end) <= key(range.start);
     let mut edits: Vec<TextEdit> =
         item.additional.iter().filter(|edit| fresh || untouched(edit)).cloned().collect();
+    // A snippet is adjusted as it expands.
     let new_text = if item.adjust_indentation && !item.snippet {
         adjust_indentation(&item.text, indent, indentation)
     } else {
@@ -491,13 +493,11 @@ fn adjust_indentation(text: &str, indent: &str, indentation: Indentation) -> Str
             adjusted.push_str(line);
             continue;
         }
-        let mut leading = Tendril::from(indent);
-        let replaced =
-            indentation.normalize(RopeSlice::from(indent), RopeSlice::from(line), &mut leading);
+        let (leading, rest) = indentation.reindent_leading(indent, line);
         adjusted.push('\n');
+        adjusted.push_str(indent);
         adjusted.push_str(&leading);
-        adjusted
-            .push_str(&line[line.char_indices().nth(replaced).map_or(line.len(), |(at, _)| at)..]);
+        adjusted.push_str(rest);
     }
     adjusted
 }
@@ -1014,6 +1014,7 @@ impl LspPlugin {
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
             snippet: false,
+            as_is: false,
         });
         Ok(())
     }
@@ -1061,6 +1062,7 @@ impl LspPlugin {
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
             snippet: item.snippet,
+            as_is: !item.adjust_indentation,
         });
         Ok(name_start)
     }
@@ -1275,6 +1277,23 @@ mod tests {
     }
 
     #[test]
+    fn items_are_adjusted_unless_the_server_says_as_is() {
+        let result = json!([
+            { "label": "plain" },
+            { "label": "adjusted", "insertTextMode": 2 },
+            { "label": "as is", "insertTextMode": 1 },
+        ]);
+        let adjusts: Vec<(String, bool)> = items_of(result, &offering_server(), false)
+            .into_iter()
+            .map(|item| (item.label, item.adjust_indentation))
+            .collect();
+        assert_eq!(
+            adjusts,
+            [("adjusted".into(), true), ("as is".into(), false), ("plain".into(), true)]
+        );
+    }
+
+    #[test]
     fn an_item_asking_to_adjust_indentation_takes_the_lines_indentation() {
         let text = "match x {\n    _ => {}\n}".to_string();
         let adjusted = Item { text: text.clone(), adjust_indentation: true, ..println_item() };
@@ -1291,7 +1310,7 @@ mod tests {
             "match x {\n\t\t_ => {}\n\t}",
             "its own indentation in the buffer's style"
         );
-        assert_eq!(new_text(&as_is), text, "as is by default");
+        assert_eq!(new_text(&as_is), text, "as is when the server says so");
     }
 
     #[test]

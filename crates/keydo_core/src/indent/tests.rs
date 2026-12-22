@@ -18,7 +18,7 @@ fn widths_are_one_to_sixteen_columns() {
     assert_eq!(TabWidth::new(0), None);
     assert_eq!(TabWidth::new(17), None);
     let widest = Indentation::spaces(IndentWidth::new(16).expect("1 to 16"));
-    assert_eq!(widest.unit().len(), widest.level_width());
+    assert_eq!(widest.unit().len(), widest.level_columns());
 }
 
 #[test]
@@ -166,6 +166,16 @@ mod with_grammars {
     }
 
     #[test]
+    fn rust_in_markdown_reindents_to_itself_through_its_macros() {
+        let text =
+            "```rust\nfn main() {\n  let v = vec![\n    1,\n  ];\n  foo(\n    a,\n  );\n}\n```\n";
+        let Some(buffer) = buffer("markdown", text) else { return };
+        let lines = buffer.rope().len_lines();
+        let changes = context(&buffer, IndentHeuristic::default()).reindent(0..lines);
+        assert!(changes.is_empty(), "reindenting changed {changes:?}");
+    }
+
+    #[test]
     fn test_treesitter_format_reindents_messy_rust() {
         let messy = "fn foo() {\nlet x = 1;\n      if x > 0 {\n   x + 1\n} else {\n            x - 1\n   }\n}\n";
         let expected = "fn foo() {\n    let x = 1;\n    if x > 0 {\n        x + 1\n    } else {\n        x - 1\n    }\n}\n";
@@ -198,11 +208,7 @@ mod with_grammars {
         let end_of_if = "fn a() {\n  if b {".chars().count();
 
         let indent = |heuristic| context(&buffer, heuristic).indent_for_new_line(1, end_of_if, 1);
-        assert_eq!(
-            indent(IndentHeuristic::Simple),
-            "",
-            "the line's whole levels, of which it has none"
-        );
+        assert_eq!(indent(IndentHeuristic::Simple), "  ", "the line's own indentation");
         assert_eq!(indent(IndentHeuristic::TreeSitter), "        ", "two levels of four");
         assert_eq!(indent(IndentHeuristic::Hybrid), "      ", "one level deeper than the `if`");
     }

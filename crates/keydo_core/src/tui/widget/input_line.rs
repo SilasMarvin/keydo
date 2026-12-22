@@ -50,11 +50,7 @@ impl InputLine {
 
     /// Applies `input` to the line; true if the text or cursor changed.
     pub fn edit(&mut self, input: &TerminalInput, editor: &EditorConfig) -> bool {
-        let insert = TextInsertConfig {
-            line_ending: NATIVE_LINE_ENDING,
-            indentation: editor.indentation,
-            replace_selection: false,
-        };
+        let insert = TextInsertConfig::new(NATIVE_LINE_ENDING, editor.indentation);
         self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, insert))
     }
 

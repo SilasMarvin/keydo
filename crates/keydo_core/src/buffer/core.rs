@@ -1468,7 +1468,7 @@ mod tests {
             crate::indent::Indentation::tabs(crate::indent::TabWidth::new(8).expect("1 to 16"));
         let editor = EditorConfig { indentation: tabs, ..EditorConfig::default() };
         let indentation = buffer.indentation(&editor);
-        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::spaces(4), 4));
+        assert_eq!((indentation.style(), indentation.tab_columns()), (IndentStyle::spaces(4), 8));
     }
 
     #[test]
@@ -1512,7 +1512,7 @@ mod tests {
         let mut buffer = Buffer::builder().from_file(path.clone()).build().expect("build");
         let editor = EditorConfig::default();
         let indentation = buffer.indentation(&editor);
-        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::spaces(2), 2));
+        assert_eq!((indentation.style(), indentation.tab_columns()), (IndentStyle::spaces(2), 2));
         assert_eq!(buffer.line_ending(), crate::line_ending::LineEnding::Crlf);
 
         std::fs::write(dir.path().join(".editorconfig"), "root = true\n").expect("write");
@@ -1536,6 +1536,11 @@ mod tests {
             Buffer::builder().from_file(path).with_languages(&languages).build().expect("build");
 
         let indentation = buffer.indentation(&EditorConfig::default());
-        assert_eq!((indentation.style(), indentation.tab_width()), (IndentStyle::spaces(2), 2));
+        let tab_width = EditorConfig::default().indentation.tab_columns();
+        assert_eq!(
+            (indentation.style(), indentation.tab_columns()),
+            (IndentStyle::spaces(2), tab_width),
+            "the tab width is the editor's, which no language sets"
+        );
     }
 }

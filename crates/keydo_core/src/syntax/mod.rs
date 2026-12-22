@@ -47,7 +47,7 @@ use crate::transaction::Operation;
 ///
 /// Fields mirror [`crate::config::EditorConfig`]; use `None` to inherit the global value.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct EditorConfigOverride {
     /// Override `EditorConfig::text_width`.
@@ -189,9 +189,26 @@ impl Syntax {
         self.inner.tree()
     }
 
-    /// The tree of the smallest layer that includes `start..=end`.
-    pub(crate) fn tree_for_byte_range(&self, start: u32, end: u32) -> &Tree {
-        self.inner.tree_for_byte_range(start, end)
+    /// The layer whose tree indents `byte`: the smallest that includes it, or the outermost of
+    /// the layers around it in that one's language, since a same-language injection like a Rust
+    /// macro's token trees has no tree worth indenting by.
+    pub(crate) fn indent_layer(&self, byte: u32) -> Layer {
+        let layers: Vec<Layer> = self.layers_for_byte_range(byte, byte).collect();
+        let mut layers = layers.into_iter().rev();
+        let mut layer = layers.next().expect("the root layer includes every byte");
+        let language = self.layer_language(layer);
+        for outer in layers {
+            if self.layer_language(outer) != language {
+                break;
+            }
+            layer = outer;
+        }
+        layer
+    }
+
+    /// `layer`'s own tree, which a layer that has not been parsed lacks.
+    pub(crate) fn layer_tree(&self, layer: Layer) -> Option<&Tree> {
+        self.inner.layer(layer).tree()
     }
 
     /// Whether a layer at `byte_pos` highlights it as `@comment` or `@comment.*`; `None` when no

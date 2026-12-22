@@ -26,7 +26,10 @@ use crate::term::KeyModifiers;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
+/// How text goes into a buffer: its line ending for Enter, its indentation for Tab, and whether
+/// typing replaces each selected range.
 #[derive(Debug, Copy, Clone)]
+#[non_exhaustive]
 pub struct TextInsertConfig {
     /// Line ending to insert for Enter.
     pub line_ending: LineEnding,
@@ -34,6 +37,19 @@ pub struct TextInsertConfig {
     pub indentation: Indentation,
     /// Typing replaces each selected range and a deletion deletes them, instead of at cursors.
     pub replace_selection: bool,
+}
+
+impl TextInsertConfig {
+    /// Text that goes in at cursors.
+    pub fn new(line_ending: LineEnding, indentation: Indentation) -> Self {
+        Self { line_ending, indentation, replace_selection: false }
+    }
+
+    /// The same, replacing each selected range when `replace` is set.
+    pub fn replacing_selection(mut self, replace: bool) -> Self {
+        self.replace_selection = replace;
+        self
+    }
 }
 
 /// Apply a transaction and update the selection accordingly.
@@ -298,11 +314,7 @@ mod tests {
 
     impl From<&EditorConfig> for TextInsertConfig {
         fn from(config: &EditorConfig) -> Self {
-            Self {
-                line_ending: NATIVE_LINE_ENDING,
-                indentation: config.indentation,
-                replace_selection: false,
-            }
+            Self::new(NATIVE_LINE_ENDING, config.indentation)
         }
     }
 

@@ -35,8 +35,8 @@ fn an_indent_style_reads_tabs_or_a_number_of_spaces() {
     for tabs in ["tabs", "t", "0"] {
         assert_eq!(parse(&[tabs]).unwrap(), IndentStyleChoice::Tabs);
     }
-    assert_eq!(parse(&["2"]).unwrap(), IndentStyleChoice::Spaces(2));
-    assert_eq!(parse(&["16"]).unwrap(), IndentStyleChoice::Spaces(16));
+    assert_eq!(parse(&["2"]).unwrap(), IndentStyleChoice::Spaces(IndentWidth::new(2).unwrap()));
+    assert_eq!(parse(&["16"]).unwrap(), IndentStyleChoice::Spaces(IndentWidth::new(16).unwrap()));
     assert_eq!(parse(&["auto"]).unwrap(), IndentStyleChoice::Auto);
     assert!(parse(&["17"]).is_err());
     assert!(parse(&["spaces"]).is_err());

@@ -12,7 +12,7 @@ use std::num::NonZeroU8;
 use std::ops::Range;
 
 pub use edit::LineEdge;
-pub use edit::Open;
+pub(crate) use edit::Open;
 use keydo_stdx::rope::RopeSliceExt;
 pub(crate) use layer::IndentKind;
 pub(crate) use layer::IndentLayer;
@@ -20,6 +20,7 @@ pub(crate) use layer::IndentSources;
 use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
+use serde::Serialize;
 
 use crate::Tendril;
 use crate::buffer::core::Buffer;
@@ -41,6 +42,7 @@ macro_rules! columns {
         pub struct $name(NonZeroU8);
 
         impl $name {
+            /// The most columns there can be.
             pub const MAX: u8 = 16;
 
             /// `None` unless `columns` is 1 to [`Self::MAX`].
@@ -51,25 +53,28 @@ macro_rules! columns {
                 }
             }
 
+            /// The columns, 1 to [`Self::MAX`].
             pub const fn get(self) -> u8 {
                 self.0.get()
             }
         }
 
-        impl TryFrom<i64> for $name {
-            type Error = String;
-
-            fn try_from(columns: i64) -> Result<Self, Self::Error> {
-                u8::try_from(columns).ok().and_then(Self::new).ok_or_else(|| {
-                    format!(concat!($what, " is 1 to {} columns, not {}"), Self::MAX, columns)
-                })
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_u8(self.get())
             }
         }
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 let columns = i64::deserialize(deserializer)?;
-                Self::try_from(columns).map_err(serde::de::Error::custom)
+                u8::try_from(columns).ok().and_then(Self::new).ok_or_else(|| {
+                    serde::de::Error::custom(format_args!(
+                        concat!($what, " is 1 to {} columns, not {}"),
+                        Self::MAX,
+                        columns
+                    ))
+                })
             }
         }
     };
@@ -88,14 +93,14 @@ columns!(
 
 impl IndentWidth {
     /// A tab width as wide, for a level of spaces as wide as a tab.
-    pub const fn as_tab_width(self) -> TabWidth {
+    pub const fn to_tab_width(self) -> TabWidth {
         TabWidth(self.0)
     }
 }
 
 impl TabWidth {
     /// An indent width as wide, for a level of tabs counted in columns.
-    pub const fn as_indent_width(self) -> IndentWidth {
+    pub const fn to_indent_width(self) -> IndentWidth {
         IndentWidth(self.0)
     }
 }
@@ -130,7 +135,7 @@ impl IndentStyle {
 /// support, for want of an indent query, falls back to [`Self::Simple`].
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub enum IndentHeuristic {
-    /// As many levels as the line the cursor is on has whole.
+    /// The indentation of the line the cursor is on.
     Simple,
     /// The level the language's indent query computes for the new line.
     TreeSitter,
@@ -156,7 +161,7 @@ impl Indentation {
 
     /// Levels of `width` spaces, with tabs drawn as wide as a level.
     pub const fn spaces(width: IndentWidth) -> Self {
-        Self::new(IndentStyle::Spaces(width), width.as_tab_width())
+        Self::new(IndentStyle::Spaces(width), width.to_tab_width())
     }
 
     /// Levels of one tab, each `tab_width` columns wide.
@@ -173,16 +178,24 @@ impl Indentation {
     }
 
     /// The columns a tab advances to the next multiple of.
-    pub fn tab_width(&self) -> usize {
+    pub const fn tab_width(&self) -> TabWidth {
+        self.tab_width
+    }
+
+    /// The columns one level of indentation takes: a tab's with tabs.
+    pub const fn level_width(&self) -> IndentWidth {
+        match self.style {
+            IndentStyle::Tabs => self.tab_width.to_indent_width(),
+            IndentStyle::Spaces(width) => width,
+        }
+    }
+
+    pub(crate) fn tab_columns(&self) -> usize {
         usize::from(self.tab_width.get())
     }
 
-    /// The columns one level of indentation takes.
-    pub fn level_width(&self) -> usize {
-        match self.style {
-            IndentStyle::Tabs => self.tab_width(),
-            IndentStyle::Spaces(width) => usize::from(width.get()),
-        }
+    pub(crate) fn level_columns(&self) -> usize {
+        usize::from(self.level_width().get())
     }
 
     /// One level of indentation.
@@ -199,14 +212,27 @@ impl Indentation {
     }
 
     /// The whole levels `line`'s leading whitespace makes up.
-    pub fn level_of(&self, line: RopeSlice) -> usize {
-        leading_width(line, self.tab_width()) / self.level_width()
+    pub(crate) fn level_of(&self, line: RopeSlice) -> usize {
+        leading_width(line, self.tab_columns()) / self.level_columns()
+    }
+
+    /// `line`, a line of text inserted after `prefix` on its row, split into its leading
+    /// whitespace rewritten in this style and the rest. Each leading tab is one level and each
+    /// space one column, as a snippet or a completion means them, so the text keeps its shape in
+    /// the buffer's indentation.
+    pub fn reindent_leading<'l>(&self, prefix: &str, line: &'l str) -> (String, &'l str) {
+        let rest = line.trim_start_matches([' ', '\t']);
+        let level = &INDENTS[..self.level_columns()];
+        let columns = line[..line.len() - rest.len()].replace('\t', level);
+        let mut leading = Tendril::new();
+        self.normalize(RopeSlice::from(prefix), RopeSlice::from(columns.as_str()), &mut leading);
+        (leading.to_string(), rest)
     }
 
     /// Pushes `line`'s leading whitespace onto `dst` rewritten in this style, keeping its width
     /// when it follows `prefix` on the same row. Returns how many chars of `line` it replaced.
-    pub fn normalize(&self, prefix: RopeSlice, line: RopeSlice, dst: &mut Tendril) -> usize {
-        let tab_width = self.tab_width();
+    pub(crate) fn normalize(&self, prefix: RopeSlice, line: RopeSlice, dst: &mut Tendril) -> usize {
+        let tab_width = self.tab_columns();
         let offset = visual_width(prefix, tab_width);
         let mut len = 0;
         let mut original_len = 0;
@@ -227,15 +253,15 @@ impl Indentation {
     }
 
     /// `base` with `levels` levels added, or removed when negative, never below no indentation.
-    pub fn add_levels(&self, mut base: String, levels: isize) -> String {
+    pub(crate) fn add_levels(&self, mut base: String, levels: isize) -> String {
         if levels >= 0 {
             base.push_str(&self.levels(levels.unsigned_abs()));
             return base;
         }
         // A tab's width depends on where it starts, so the cut is found walking forward.
-        let tab_width = self.tab_width();
+        let tab_width = self.tab_columns();
         let target = visual_width(RopeSlice::from(base.as_str()), tab_width)
-            .saturating_sub(levels.unsigned_abs() * self.level_width());
+            .saturating_sub(levels.unsigned_abs() * self.level_columns());
         let mut col = 0;
         let mut end = base.len();
         for (byte, ch) in base.char_indices() {
@@ -298,7 +324,8 @@ impl<'a> IndentContext<'a> {
 
     /// The indentation for a new line made by breaking `line` at `pos`, the text after `pos`
     /// moving down with it. Without an indent query for the buffer's language, or with
-    /// [`IndentHeuristic::Simple`], it is `fallback_line`'s indentation.
+    /// [`IndentHeuristic::Simple`], it is `fallback_line`'s indentation, as wide, in the buffer's
+    /// style.
     ///
     /// Enter passes the cursor's line and position for both. `o` passes the line's end. `O` passes
     /// the end of the line above and the cursor's line as `fallback_line`; on the first line, `0`
@@ -329,11 +356,14 @@ impl<'a> IndentContext<'a> {
             }
             return indent.to_string(&self.indentation);
         }
-        self.indentation.levels(self.indentation.level_of(self.text.line(fallback_line)))
+        let mut indent = Tendril::new();
+        self.indentation.normalize(RopeSlice::from(""), self.text.line(fallback_line), &mut indent);
+        indent.to_string()
     }
 
     /// `indent` shifted from the actual indentation of one of the few non-blank lines at or above
-    /// `line` that aligns the same way, so code indented its own way keeps its indentation.
+    /// `line` that aligns the same way, so code indented its own way keeps its indentation. Lines
+    /// another indent query indents, like a Markdown fence above Rust, are passed over.
     fn relative_to_line_above(
         &self,
         syntax: &Syntax,
@@ -347,6 +377,10 @@ impl<'a> IndentContext<'a> {
             .filter_map(|line_idx| {
                 let first = self.text.line(line_idx).first_non_whitespace_char()?;
                 Some((line_idx, first))
+            })
+            .filter(|&(line_idx, first)| {
+                let pos = self.text.line_to_char(line_idx) + first;
+                self.query_at(pos).is_some_and(|(_, other)| std::ptr::eq(other, query))
             })
             .take(MAX_ATTEMPTS)
             .find_map(|(line_idx, first)| {
@@ -444,7 +478,7 @@ impl<'a> IndentContext<'a> {
     fn query_at(&self, pos: usize) -> Option<(&'a Syntax, &'a query::IndentQuery)> {
         let syntax = self.syntax?;
         let byte = self.text.char_to_byte(pos) as u32;
-        let language = syntax.layer_language(syntax.layer_for_byte_range(byte, byte));
+        let language = syntax.layer_language(syntax.indent_layer(byte));
         let query = self.languages.indent_query(language);
         Some((syntax, query.or_else(|| self.languages.indent_query(syntax.root_language()))?))
     }
