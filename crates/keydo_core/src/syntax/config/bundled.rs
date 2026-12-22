@@ -1,91 +1,273 @@
-//! The languages every editor starts with.
+//! The languages every editor starts with, by first letter.
+//!
+//! Most are ported from Helix's `languages.toml` and `runtime/queries`, as of
+//! `ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4`.
 
+use crate::syntax::EditorConfigOverride;
+use crate::syntax::config::FileType;
 use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
+use crate::syntax::config::Queries;
 
+mod a;
+mod b;
+mod c;
+mod d;
+mod e;
+mod f;
+mod g;
+mod h;
+mod i;
+mod j;
+mod k;
+mod l;
+mod m;
+mod n;
+mod o;
+mod p;
+mod q;
+mod r;
+mod s;
+mod t;
+mod u;
+mod v;
+mod w;
+mod x;
+mod y;
+mod z;
+
+/// One kind of query from each of these directories, in order: what a language builds on comes
+/// before its own.
 macro_rules! query {
-    ($path:literal) => {
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/queries/", $path)).into()
+    ($kind:ident: $($language:literal),+) => {
+        concat!($(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"), "/queries/", $language, "/", stringify!($kind), ".scm"
+            )),
+            "\n",
+        )+)
+        .into()
     };
 }
+use query;
 
 pub(super) fn languages() -> Vec<LanguageConfig> {
-    vec![rust(), python(), markdown(), markdown_inline(), lean()]
+    [
+        a::languages(),
+        b::languages(),
+        c::languages(),
+        d::languages(),
+        e::languages(),
+        f::languages(),
+        g::languages(),
+        h::languages(),
+        i::languages(),
+        j::languages(),
+        k::languages(),
+        l::languages(),
+        m::languages(),
+        n::languages(),
+        o::languages(),
+        p::languages(),
+        q::languages(),
+        r::languages(),
+        s::languages(),
+        t::languages(),
+        u::languages(),
+        v::languages(),
+        w::languages(),
+        x::languages(),
+        y::languages(),
+        z::languages(),
+    ]
+    .concat()
 }
 
-fn rust() -> LanguageConfig {
-    let mut rust = LanguageConfig::new("rust");
-    rust.file_types = vec!["rs".into()];
-    rust.shebangs = vec!["rust".into()];
-    rust.grammar = Some(Grammar::git(
-        "rust",
-        "https://github.com/tree-sitter/tree-sitter-rust",
-        "261b20226c04ef601adbdf185a800512a5f66291",
-    ));
-    rust.queries.highlights = query!("rust/highlights.scm");
-    rust.queries.injections = query!("rust/injections.scm");
-    rust.queries.locals = query!("rust/locals.scm");
-    rust.language_servers = vec!["rust-analyzer".into()];
-    rust
+/// A language to fill in.
+fn blank() -> LanguageConfig {
+    LanguageConfig::new("")
 }
 
-fn python() -> LanguageConfig {
-    let mut python = LanguageConfig::new("python");
-    python.file_types = vec!["py".into(), "pyi".into()];
-    python.shebangs = vec!["python".into()];
-    python.grammar = Some(Grammar::git(
-        "python",
-        "https://github.com/tree-sitter/tree-sitter-python",
-        "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
-    ));
-    python.queries.highlights = query!("python/highlights.scm");
-    python
+fn strings(all: &[&str]) -> Vec<String> {
+    all.iter().map(ToString::to_string).collect()
 }
 
-/// Markdown's block and inline grammars share a repository.
-fn markdown_grammar(name: &str, directory: &str) -> Grammar {
+fn extensions(extensions: &[&str]) -> Vec<FileType> {
+    files(extensions, &[])
+}
+
+fn files(extensions: &[&str], globs: &[&str]) -> Vec<FileType> {
+    let extensions = extensions.iter().map(|extension| FileType::from(*extension));
+    let globs = globs.iter().map(|glob| FileType::Glob(glob.to_string()));
+    extensions.chain(globs).collect()
+}
+
+fn spaces(width: u16) -> EditorConfigOverride {
+    EditorConfigOverride {
+        indent_with_tabs: Some(false),
+        tab_width: Some(width),
+        ..EditorConfigOverride::default()
+    }
+}
+
+fn tabs(width: u16) -> EditorConfigOverride {
+    EditorConfigOverride { indent_with_tabs: Some(true), ..spaces(width) }
+}
+
+fn bash_grammar() -> Grammar {
     Grammar::git(
-        name,
+        "bash",
+        "https://github.com/tree-sitter/tree-sitter-bash",
+        "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
+    )
+}
+
+fn embedded_template_grammar() -> Grammar {
+    Grammar::git(
+        "embedded-template",
+        "https://github.com/tree-sitter/tree-sitter-embedded-template",
+        "c70c1de07dedd532089c0c90835c8ed9fa694f5c",
+    )
+}
+
+fn gitcommit_grammar() -> Grammar {
+    Grammar::git(
+        "gitcommit",
+        "https://github.com/gbprod/tree-sitter-gitcommit",
+        "49715a9e6f19ce3d33b875aacdd6ad8ddaee0ffe",
+    )
+}
+
+fn gotmpl_grammar() -> Grammar {
+    Grammar::git(
+        "gotmpl",
+        "https://github.com/ngalaiko/tree-sitter-go-template",
+        "aa71f63de226c5592dfbfc1f29949522d7c95fac",
+    )
+}
+
+fn hcl_grammar() -> Grammar {
+    Grammar::git(
+        "hcl",
+        "https://github.com/tree-sitter-grammars/tree-sitter-hcl",
+        "64ad62785d442eb4d45df3a1764962dafd5bc98b",
+    )
+}
+
+fn html_grammar() -> Grammar {
+    Grammar::git(
+        "html",
+        "https://github.com/tree-sitter/tree-sitter-html",
+        "73a3947324f6efddf9e17c0ea58d454843590cc0",
+    )
+}
+
+fn ini_grammar() -> Grammar {
+    Grammar::git(
+        "ini",
+        "https://github.com/justinmk/tree-sitter-ini",
+        "e4018b5176132b4f3c5d6e61cea383f42288d0f5",
+    )
+}
+
+fn javascript_grammar() -> Grammar {
+    Grammar::git(
+        "javascript",
+        "https://github.com/tree-sitter/tree-sitter-javascript",
+        "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+    )
+}
+
+fn jinja2_grammar() -> Grammar {
+    Grammar::git(
+        "jinja2",
+        "https://github.com/varpeti/tree-sitter-jinja2",
+        "a533cd3c33aea6acb0f9bf9a56f35dcfe6a8eb53",
+    )
+}
+
+fn json_grammar() -> Grammar {
+    Grammar::git(
+        "json",
+        "https://github.com/tree-sitter/tree-sitter-json",
+        "001c28d7a29832b06b0e831ec77845553c89b56d",
+    )
+}
+
+fn markdown_grammar() -> Grammar {
+    Grammar::git(
+        "markdown",
         "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
         "f969cd3ae3f9fbd4e43205431d0ae286014c05b5",
     )
-    .subpath(directory)
+    .subpath("tree-sitter-markdown")
 }
 
-fn markdown() -> LanguageConfig {
-    let mut markdown = LanguageConfig::new("markdown");
-    markdown.file_types =
-        ["md", "markdown", "mkd", "mkdn", "mdwn", "mdown"].map(Into::into).to_vec();
-    markdown.injection_regex = Some("md|markdown".into());
-    markdown.grammar = Some(markdown_grammar("markdown", "tree-sitter-markdown"));
-    markdown.queries.highlights = query!("markdown/highlights.scm");
-    markdown.queries.injections = query!("markdown/injections.scm");
-    markdown
+fn python_grammar() -> Grammar {
+    Grammar::git(
+        "python",
+        "https://github.com/tree-sitter/tree-sitter-python",
+        "293fdc02038ee2bf0e2e206711b69c90ac0d413f",
+    )
 }
 
-fn markdown_inline() -> LanguageConfig {
-    let mut inline = LanguageConfig::new("markdown_inline");
-    inline.injection_regex = Some(r"markdown\.inline".into());
-    inline.grammar = Some(markdown_grammar("markdown_inline", "tree-sitter-markdown-inline"));
-    inline.queries.highlights = query!("markdown_inline/highlights.scm");
-    inline.queries.injections = query!("markdown_inline/injections.scm");
-    inline
+fn rust_grammar() -> Grammar {
+    Grammar::git(
+        "rust",
+        "https://github.com/tree-sitter/tree-sitter-rust",
+        "77a3747266f4d621d0757825e6b11edcbf991ca5",
+    )
 }
 
+fn scheme_grammar() -> Grammar {
+    Grammar::git(
+        "scheme",
+        "https://github.com/6cdh/tree-sitter-scheme",
+        "c6cb7c7d7a04b3f5d999c28e2e9c0c31b2d50ece",
+    )
+}
+
+fn toml_grammar() -> Grammar {
+    Grammar::git(
+        "toml",
+        "https://github.com/tree-sitter-grammars/tree-sitter-toml",
+        "64b56832c2cffe41758f28e05c756a3a98d16f41",
+    )
+}
+
+fn xml_grammar() -> Grammar {
+    Grammar::git(
+        "xml",
+        "https://github.com/RenjiSann/tree-sitter-xml",
+        "48a7c2b6fb9d515577e115e6788937e837815651",
+    )
+}
+
+fn yaml_grammar() -> Grammar {
+    Grammar::git(
+        "yaml",
+        "https://github.com/ikatyang/tree-sitter-yaml",
+        "0e36bed171768908f331ff7dff9d956bae016efb",
+    )
+}
+
+/// Keydo's own, for the queries and grammar `keydo_lean` is written against.
 fn lean() -> LanguageConfig {
-    let mut lean = LanguageConfig::new("lean");
-    lean.file_types = vec!["lean".into()];
-    lean.grammar = Some(Grammar::git(
-        "lean",
-        "https://github.com/Julian/tree-sitter-lean",
-        "0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94",
-    ));
-    lean.queries.highlights = query!("lean/highlights.scm");
-    lean.queries.injections = query!("lean/injections.scm");
-    lean.queries.locals = query!("lean/locals.scm");
-    lean.editor.tab_width = Some(2);
-    lean.editor.indent_with_tabs = Some(false);
-    lean.editor.text_width = Some(100);
-    lean.language_servers = vec!["lean".into()];
-    lean
+    LanguageConfig {
+        name: "lean".into(),
+        grammar: Some(Grammar::git(
+            "lean",
+            "https://github.com/Julian/tree-sitter-lean",
+            "0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94",
+        )),
+        file_types: extensions(&["lean"]),
+        queries: Queries {
+            highlights: query!(highlights: "lean"),
+            injections: query!(injections: "lean"),
+            locals: query!(locals: "lean"),
+        },
+        editor: EditorConfigOverride { text_width: Some(100), ..spaces(2) },
+        language_servers: strings(&["lean"]),
+        ..blank()
+    }
 }

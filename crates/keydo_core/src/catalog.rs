@@ -63,7 +63,7 @@ pub enum CatalogError {
     #[non_exhaustive]
     Taken { kind: &'static str, name: String },
 
-    #[snafu(display("There is no {kind} named '{name}' (known: {})", known.join(", ")))]
+    #[snafu(display("There is no {kind} named '{name}'{}", suggest(name, known)))]
     #[non_exhaustive]
     Unknown { kind: &'static str, name: String, known: Vec<String> },
 
@@ -74,6 +74,23 @@ pub enum CatalogError {
         #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+}
+
+/// The names `name` may have meant: all of a short list, or the closest in a long one.
+fn suggest(name: &str, known: &[String]) -> String {
+    const ALL: usize = 10;
+    const CLOSE: f64 = 0.8;
+    if known.len() <= ALL {
+        return format!(" (known: {})", known.join(", "));
+    }
+    let closest = known
+        .iter()
+        .map(|other| (strsim::jaro_winkler(name, other), other))
+        .max_by(|(a, _), (b, _)| a.total_cmp(b));
+    match closest {
+        Some((score, other)) if score >= CLOSE => format!("; did you mean '{other}'?"),
+        _ => String::new(),
+    }
 }
 
 /// Every definition of one kind, by name. See the [module docs](self).

@@ -29,6 +29,8 @@ fn grammar_and_health_jobs_go_to_the_installed_editor() {
     for (args, asked) in [
         (&["--grammar", "--fetch"] as &[_], "--fetch-grammars"),
         (&["--grammar", "--build"], "--build-grammars"),
+        (&["--grammar", "--fetch", "rust", "lean"], "--fetch-grammars rust lean"),
+        (&["--grammar", "--build", "rust", "lean"], "--build-grammars rust lean"),
         (&["--health"], "--health"),
     ] {
         let output = kdc(bin.path(), args);

@@ -61,8 +61,8 @@ Setup (create your editor, interactively):\n\
 Install (build and install your editor):\n\
 {tab}kdc --install --config <PATH>\n\n\
 Grammar (fetch/build tree-sitter grammars):\n\
-{tab}kdc --grammar --fetch\n\
-{tab}kdc --grammar --build\n\n\
+{tab}kdc --grammar --fetch [LANGUAGE]...\n\
+{tab}kdc --grammar --build [LANGUAGE]...\n\n\
 Runtime (print runtime directories):\n\
 {tab}kdc --runtime\n\n\
 Health (run diagnostics):\n\
@@ -112,11 +112,11 @@ struct Args {
     #[arg(long, value_name = "CONFIG")]
     config: Option<PathBuf>,
 
-    #[arg(long)]
-    fetch: bool,
+    #[arg(long, value_name = "LANGUAGE", num_args = 0..)]
+    fetch: Option<Vec<String>>,
 
-    #[arg(long)]
-    build: bool,
+    #[arg(long, value_name = "LANGUAGE", num_args = 0..)]
+    build: Option<Vec<String>>,
 
     #[arg(short, long)]
     window: Option<u64>,
@@ -124,7 +124,7 @@ struct Args {
 
 impl Args {
     fn examples() -> &'static str {
-        "Examples:\n  kdc file.txt\n  kdc --setup\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build\n  kdc --runtime\n  kdc --health\n  kdc --action \"keydo_core_actions.open_file Cargo.toml\" --server 1 --window 2\n"
+        "Examples:\n  kdc file.txt\n  kdc --setup\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch rust python\n  kdc --grammar --build rust python\n  kdc --runtime\n  kdc --health\n  kdc --action \"keydo_core_actions.open_file Cargo.toml\" --server 1 --window 2\n"
     }
 }
 
@@ -153,10 +153,10 @@ async fn main() -> Result<(), Error> {
             Ok(install::install(config)?)
         }
         CommandMode::Grammar => {
-            if args.fetch {
-                Ok(editor::fetch_grammars()?)
+            if let Some(languages) = &args.fetch {
+                Ok(editor::fetch_grammars(languages)?)
             } else {
-                Ok(editor::build_grammars()?)
+                Ok(editor::build_grammars(args.build.as_deref().unwrap_or_default())?)
             }
         }
         CommandMode::Runtime => {
@@ -264,7 +264,7 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
     }
 
     ensure!(
-        mode == CommandMode::Grammar || (!args.fetch && !args.build),
+        mode == CommandMode::Grammar || (args.fetch.is_none() && args.build.is_none()),
         ParseSnafu { message: "--fetch/--build require --grammar.".to_string() }
     );
     ensure!(
@@ -304,11 +304,11 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         }
         CommandMode::Grammar => {
             ensure!(
-                args.fetch || args.build,
+                args.fetch.is_some() || args.build.is_some(),
                 ParseSnafu { message: "--grammar requires --fetch or --build.".to_string() }
             );
             ensure!(
-                !(args.fetch && args.build),
+                args.fetch.is_none() || args.build.is_none(),
                 ParseSnafu { message: "--fetch and --build are mutually exclusive.".to_string() }
             );
             ensure!(

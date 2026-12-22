@@ -435,6 +435,7 @@ impl LspPlugin {
         };
         let (buffer_id, at) = Self::selected_in(editor);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
+            self.say_unwatched(buffer_id, ctx.dispatch());
             return Ok(());
         };
         let params = HoverParams {

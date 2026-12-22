@@ -1,7 +1,13 @@
 //! What `kdc --health` prints: whether each language's grammar is built and its queries compile.
 
 use std::fmt::Write as _;
+use std::iter;
+use std::num::NonZero;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::thread;
 
+use keydo_core::catalog::Catalog;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::config::LanguageConfig;
 
@@ -22,7 +28,7 @@ fn inspect(runtime: &GlobalRuntime, language: &LanguageConfig) -> Row {
     };
     let source = match grammars::inspect_source(grammar) {
         Ok(status) => {
-            problems.extend(status.problem());
+            problems.extend(status.problem(language.name()));
             status.label()
         }
         Err(err) => {
@@ -32,10 +38,7 @@ fn inspect(runtime: &GlobalRuntime, language: &LanguageConfig) -> Row {
     };
     let grammar = match keydo_loader::grammar::get_language(&grammar.name) {
         Ok(Some(_)) => "LOADED",
-        Ok(None) => {
-            problems.push("its grammar is not built; run `kdc --grammar --build`".into());
-            "MISSING"
-        }
+        Ok(None) => "MISSING",
         Err(err) => {
             problems.push(err.to_string());
             "ERROR"
@@ -63,17 +66,27 @@ fn inspect(runtime: &GlobalRuntime, language: &LanguageConfig) -> Row {
 }
 
 pub(crate) fn report(runtime: &GlobalRuntime) -> String {
-    let mut table = format!("{:<20} {:<10} {:<10} queries\n", "language", "source", "grammar");
-    let _ = writeln!(table, "{:-<20} {:-<10} {:-<10} {:-<10}", "", "", "", "");
+    let mut table = format!("{:<22} {:<10} {:<10} queries\n", "language", "source", "grammar");
+    let _ = writeln!(table, "{:-<22} {:-<10} {:-<10} {:-<10}", "", "", "", "");
     let mut problems = String::new();
-    for language in runtime.catalog::<LanguageConfig>().into_iter().flat_map(|all| all.iter()) {
+    let mut unbuilt = 0;
+    let languages: Vec<_> =
+        runtime.catalog::<LanguageConfig>().into_iter().flat_map(Catalog::iter).collect();
+    for (language, row) in languages.iter().zip(inspect_all(runtime, &languages)) {
         let name = language.name();
-        let row = inspect(runtime, language);
         let _ =
-            writeln!(table, "{name:<20} {:<10} {:<10} {}", row.source, row.grammar, row.queries);
+            writeln!(table, "{name:<22} {:<10} {:<10} {}", row.source, row.grammar, row.queries);
+        unbuilt += usize::from(row.grammar == "MISSING");
         for problem in row.problems {
             let _ = writeln!(problems, "  {name}: {problem}");
         }
+    }
+    if unbuilt > 0 {
+        let _ = writeln!(
+            table,
+            "\n{unbuilt} languages are drawn as plain text until their grammars are built. For the \
+             ones you use, run\n  kdc --grammar --fetch LANGUAGE...\n  kdc --grammar --build LANGUAGE..."
+        );
     }
     if problems.is_empty() {
         return table;
@@ -86,6 +99,25 @@ pub(crate) fn report(runtime: &GlobalRuntime) -> String {
         let _ = writeln!(table, "  {:>2}. {} ({state})", index + 1, dir.display());
     }
     table
+}
+
+/// A row for each of `languages`, in order. Compiling the queries of hundreds takes a while, so
+/// every core takes a share.
+fn inspect_all(runtime: &GlobalRuntime, languages: &[&LanguageConfig]) -> Vec<Row> {
+    let threads = thread::available_parallelism().map_or(1, NonZero::get);
+    let next = AtomicUsize::new(0);
+    let mut rows: Vec<(usize, Row)> = thread::scope(|scope| {
+        let work = || {
+            let taken = iter::repeat_with(|| next.fetch_add(1, Ordering::Relaxed));
+            taken
+                .map_while(|at| Some((at, inspect(runtime, languages.get(at)?))))
+                .collect::<Vec<_>>()
+        };
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().flat_map(|worker| worker.join().expect("inspecting")).collect()
+    });
+    rows.sort_by_key(|(at, _)| *at);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 #[cfg(test)]
