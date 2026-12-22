@@ -44,7 +44,7 @@ fn editor(language: Option<&str>, text: &str) -> Option<Editor> {
     }
     let buffer = builder.build().expect("a memory buffer builds");
     if let Some(language) = language
-        && buffer.language().and_then(|state| state.syntax.as_ref()).is_none()
+        && buffer.syntax().is_none()
     {
         skip_without_grammar(language);
         return None;

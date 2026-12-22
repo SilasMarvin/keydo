@@ -227,7 +227,8 @@ impl Laid<'_> {
             syntax.highlighter(doc, loader, range)
         });
 
-        let mut text_renderer = TextRenderer::new(
+        buf.set_style(self.gutter_area, theme.get(ui::GUTTER));
+        let text_renderer = TextRenderer::new(
             buf,
             theme,
             &self.ctx.config().editor,
@@ -235,7 +236,6 @@ impl Laid<'_> {
             crate::position::Position::new(view.vertical_offset, view.horizontal_offset),
             text_area,
         );
-        let gutter_style = theme.get(ui::GUTTER);
         let gutter = GutterPaint {
             ctx: self.ctx.without_window(),
             doc: self.view_of(),
@@ -246,7 +246,6 @@ impl Laid<'_> {
             top_row: view.vertical_offset,
             cursorline: self.shows_cursorline().then(|| theme.get(ui::GUTTER_SELECTED)),
         };
-        text_renderer.set_style_abs(self.gutter_area, gutter_style);
         self.document.render_text(
             text_renderer,
             doc,

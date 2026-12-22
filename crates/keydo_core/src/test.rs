@@ -601,6 +601,11 @@ pub mod runtime {
             self.settle();
         }
 
+        /// Gives the window's terminal focus, or takes it away.
+        pub fn set_active(&mut self, active: bool) {
+            self.window.set_active(active);
+        }
+
         pub fn buffer(&self) -> &BufferHandle {
             &self.buffer
         }

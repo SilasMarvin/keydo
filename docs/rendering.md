@@ -144,6 +144,8 @@ in the window, itself included.
 
 ### 0.4) Floating widgets
 
+Each is drawn on a blank of its own, filled with `ui.popup`.
+
 `Floatable::place(&self, ctx) -> Option<Rect>` says where a floating widget goes: one rectangle, or
 `None` to hide it. Floats are placed in z order, each with a `Ctx` made inside the layout pass:
 `ctx.placed()` lists the docked and main widgets and the floats placed before it, `ctx.area_of`

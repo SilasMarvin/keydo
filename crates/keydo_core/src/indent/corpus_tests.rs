@@ -102,7 +102,7 @@ impl Corpus<'_> {
             .with_languages(self.languages)
             .build()
             .expect("a memory buffer builds");
-        buffer.language().and_then(|state| state.syntax.as_ref())?;
+        buffer.syntax()?;
         let indent = self.languages.language(self.language).config().indent;
         buffer.set_indent_override(Some(indent.over(self.editor.indentation).style()));
         Some(buffer)

@@ -90,7 +90,8 @@ impl<'a> TextRenderer<'a> {
             " ".to_owned()
         };
 
-        let text_style = theme.get(ui::TEXT);
+        // Without its background, which would cover the background the line is given.
+        let text_style = Style { bg: None, ..theme.get(ui::TEXT) };
 
         TextRenderer {
             surface,
@@ -294,7 +295,7 @@ impl<'a> TextRenderer<'a> {
     }
 
     /// Patches `style` onto `area` of the frame, wherever the text is.
-    pub fn set_style_abs(&mut self, area: Rect, style: Style) {
+    pub(super) fn set_style_abs(&mut self, area: Rect, style: Style) {
         self.surface.set_style(area, style);
     }
 

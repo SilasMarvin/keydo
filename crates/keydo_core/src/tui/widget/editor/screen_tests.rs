@@ -1618,8 +1618,8 @@ const BRACKET: Color = Color::Rgb(4, 0, 0);
 const FILL: Color = Color::Rgb(5, 0, 0);
 const CURRENT: Color = Color::Rgb(6, 0, 0);
 
-/// [`Screen::new`] in a theme that gives each mark of the cursor's place a background of its own.
-fn cursor_marked(text: &str, config: EditorConfig, size: (u16, u16)) -> Screen {
+/// A runtime whose theme gives each mark of the cursor's place a background of its own.
+fn cursor_marking(config: EditorConfig) -> RuntimeEnv {
     let theme = Theme::new(TERMINAL).with([
         (ui::CURSORLINE, Style::new().bg(LINE)),
         (ui::CURSOR_MATCH, Style::new().bg(BRACKET)),
@@ -1628,7 +1628,11 @@ fn cursor_marked(text: &str, config: EditorConfig, size: (u16, u16)) -> Screen {
     ]);
     let mut catalogs = Catalogs::new();
     catalogs.catalog_mut().set(theme);
-    Screen::on(runtime::env_with_catalogs(config, catalogs), text, size)
+    runtime::env_with_catalogs(config, catalogs)
+}
+
+fn cursor_marked(text: &str, config: EditorConfig, size: (u16, u16)) -> Screen {
+    Screen::on(cursor_marking(config), text, size)
 }
 
 /// A gutter two columns wide that draws one mark, on no background, beside each line.
@@ -1722,4 +1726,32 @@ fn a_document_that_takes_no_keys_shows_no_cursor_line_or_match() {
     });
 
     assert!(buf.content.iter().all(|cell| ![LINE, BRACKET].contains(&cell.bg)));
+}
+
+#[test]
+fn a_bracket_in_a_string_is_neither_marked_nor_jumped_to() {
+    let env = cursor_marking(EditorConfig::default());
+    let configured = env.live_config().load();
+    let languages = configured.runtime.languages();
+    let text = Buffer::builder()
+        .from_rope("strings", Rope::from_str("fn f() { g(\")\") }\n"))
+        .with_language(languages.language_for_name("rust").expect("a built-in language"))
+        .with_languages(languages)
+        .build()
+        .expect("a memory buffer builds");
+    if text.syntax().is_none() {
+        crate::indent::skip_without_grammar("rust");
+        return;
+    }
+    drop(configured);
+    let mut stage = Stage::new(env, text, Arc::new(NoopDispatchSink));
+    stage.resize(24, 2);
+    stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(10)));
+
+    let (cells, _) = stage.draw_cells();
+    let marked: Vec<u16> = (0..24).filter(|&x| cells[(x, 0)].bg == BRACKET).collect();
+    assert_eq!(marked, [14]);
+    stage.act(|editor: &mut Editor, _| editor.goto_matching_bracket(Movement::Move));
+    let cursor = stage.act(|editor: &mut Editor, _| editor.document.selection().primary().head);
+    assert_eq!(cursor, 14);
 }

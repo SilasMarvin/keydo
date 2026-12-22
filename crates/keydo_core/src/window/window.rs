@@ -66,6 +66,7 @@ use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::term::TerminalInputEvent;
+use crate::theme::ui;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
@@ -1713,13 +1714,14 @@ impl Window {
         let pass = Pass { main: layout.main, placed: &layout.placed, cursor: &cursor };
         let at = WindowAt { window: self, pass: Some(pass) };
         // Widgets draw over the theme's background, so a theme colours the whole window.
-        let background = rt.call.configured.runtime.theme().base();
-        buffer.set_style(layout.full, background);
+        let theme = rt.call.configured.runtime.theme();
+        buffer.set_style(layout.full, theme.base());
+        let popup = theme.surface(ui::POPUP);
         for placed in &layout.placed {
             // A floating widget draws over what is beneath it, on a blank of its own.
             if placed.floating {
                 Clear.render(placed.area, buffer);
-                buffer.set_style(placed.area, background);
+                buffer.set_style(placed.area, popup);
             }
             self.render_one(placed.id, placed.area, buffer, rt, at);
         }
@@ -1808,7 +1810,6 @@ mod tests {
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
     use crate::theme::NOCTIS_BORDO;
-    use crate::theme::ui;
     use crate::tui::widget::Floatable;
     use crate::tui::widget::FloatingFocusEntry;
     use crate::tui::widget::FloatingRenderOnlyEntry;
@@ -2528,7 +2529,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_and_its_floats_are_drawn_on_the_theme_background() {
+    fn the_window_is_drawn_on_the_theme_background_and_its_floats_on_the_popup_one() {
         let mut window = window_with_editor_main("text\n");
         mount_floating(&mut window);
         let env = crate::test::runtime::env(EditorConfig::default());
@@ -2537,6 +2538,7 @@ mod tests {
         let runtime = GlobalRuntime::built_in().expect("runtime");
         let runtime = runtime.with_theme(&after.theme).expect("loads");
         let background = runtime.theme().get(ui::BACKGROUND).bg.expect("noctis_bordo sets one");
+        let popup = runtime.theme().get(ui::POPUP).bg.expect("and one for popups");
         let (live_config, _writer) = LiveConfig::new(Arc::new(after), Arc::new(runtime));
         let env = env.with_live_config(live_config);
         let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
@@ -2546,7 +2548,7 @@ mod tests {
         CtxFactory::new(&env, &dispatch, &NoWindows).draw(&mut window, &mut buffer);
 
         assert_eq!(buffer[(area.width - 1, area.height - 1)].bg, background, "past the text");
-        assert_eq!(buffer[(3, 0)].bg, background, "inside the float");
+        assert_eq!(buffer[(3, 0)].bg, popup, "inside the float");
     }
 
     #[test]

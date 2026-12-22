@@ -40,6 +40,7 @@ use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
 use keydo_status_line::accent_style;
+use keydo_status_line::accent_text_style;
 use keydo_status_line::bar_style;
 use keydo_status_line::cursor_readout;
 use keydo_status_line::file_name_text;
@@ -115,7 +116,6 @@ const POSITION_WIDTH: usize = 6;
 /// A status line with Powerline separators and Nerd Font icons.
 fn status_line() -> StatusLinePlugin {
     StatusLinePlugin::new()
-        .background(bar_style)
         .left(mode())
         .left(file())
         .center(pending_keys())
@@ -185,9 +185,7 @@ fn diagnostics() -> Segment {
 fn git_branch() -> Segment {
     Segment::new(|ctx| {
         let branch = keydo_git::branch_text(ctx)?;
-        // The accent's background is the bar's own in an inactive window.
-        let accent = ctx.is_window_active().then(|| accent_style(ctx).bg).flatten();
-        let style = Style { fg: accent, ..Style::default() };
+        let style = accent_text_style(ctx);
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     })
 }

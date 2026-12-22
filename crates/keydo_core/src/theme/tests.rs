@@ -76,6 +76,24 @@ fn a_surface_covers_what_is_beneath_whatever_its_key_leaves_out() {
     assert_eq!(theme.surface(ui::MENU), fg(Color::White).bg(Color::Blue), "as other popups");
 }
 
+/// How far apart two colors are in the channel they differ most in.
+fn distance(a: Color, b: Color) -> u8 {
+    let (Color::Rgb(ar, ag, ab), Color::Rgb(br, bg, bb)) = (a, b) else { return u8::MAX };
+    ar.abs_diff(br).max(ag.abs_diff(bg)).max(ab.abs_diff(bb))
+}
+
+#[test]
+fn what_is_marked_on_the_cursors_line_stands_out_from_it() {
+    for theme in Theme::bundled() {
+        let name = theme.name();
+        let Some(line) = theme.get(ui::CURSORLINE).bg else { continue };
+        for key in [ui::SELECTION, ui::SELECTION_PRIMARY, ui::CURSOR_MATCH] {
+            let Some(mark) = theme.get(key).bg else { continue };
+            assert!(distance(mark, line) >= 9, "{name} {key:?}: {mark} on {line}");
+        }
+    }
+}
+
 #[test]
 fn a_mode_is_styled_by_its_title_in_any_case() {
     let mut theme = Theme::default();

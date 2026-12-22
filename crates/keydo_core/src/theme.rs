@@ -251,8 +251,8 @@ impl Theme {
         Style { fg: self.get(ui::TEXT).fg, bg: self.get(ui::BACKGROUND).bg, ..Style::new() }
     }
 
-    /// What is drawn over a surface of its own, such as [`ui::POPUP`]: `key` over
-    /// [`base`](Self::base), so it covers what is beneath whatever `key` leaves out.
+    /// The style that fills a surface such as [`ui::POPUP`]: `key` over [`base`](Self::base), so
+    /// nothing beneath shows through.
     pub fn surface(&self, key: StyleKey) -> Style {
         self.base().patch(self.get(key))
     }

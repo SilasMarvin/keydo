@@ -12,6 +12,15 @@ let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multipl
 
 Detection checks `ZELLIJ`, `TMUX` and `REX_BLOCK` in that order. Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it. Outside all three, opening a pane fails with an error. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
 
+## Focus
+
+Keydo dims the status line, and looks for files changed on disk, when your terminal says that focus
+moved. tmux passes that on only if you ask it to in `tmux.conf`:
+
+```tmux
+set -g focus-events on
+```
+
 ## Using another multiplexer
 
 Implement `Multiplexer`. `open_pane` gets the pane's mode and a bash script to run, and must return once the pane is requested without waiting for the script to exit:

@@ -13,6 +13,7 @@ use ropey::RopeSlice;
 use smallvec::SmallVec;
 
 use crate::Tendril;
+use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
 use crate::context::Ctx;
 use crate::context::InWindow;
@@ -49,10 +50,17 @@ impl Editor {
     where
         F: FnMut(RopeSlice<'_>, Range) -> Range,
     {
-        let buffer_guard = self.document.buffer.read();
-        let doc = buffer_guard.rope.slice(..);
-        let selection = self.document.selection().clone().transform(|range| f(doc, range));
-        drop(buffer_guard);
+        self.transform_selection_in_buffer(|buffer, range| f(buffer.rope.slice(..), range));
+    }
+
+    /// [`transform_selection`](Self::transform_selection), by more of the buffer than its text.
+    fn transform_selection_in_buffer<F>(&mut self, mut f: F)
+    where
+        F: FnMut(&Buffer, Range) -> Range,
+    {
+        let buffer = self.document.buffer.read();
+        let selection = self.document.selection().clone().transform(|range| f(&buffer, range));
+        drop(buffer);
         self.set_selection(selection);
     }
 
@@ -246,16 +254,10 @@ impl Editor {
 
     /// Move every cursor to the bracket matching the one under it.
     pub fn goto_matching_bracket(&mut self, behaviour: Movement) {
-        let buffer = self.document.buffer.read();
-        let doc = buffer.rope.slice(..);
-        let syntax = buffer.syntax();
-        let selection = self
-            .document
-            .selection()
-            .clone()
-            .transform(|range| movement::goto_matching_bracket(doc, syntax, range, behaviour));
-        drop(buffer);
-        self.set_selection(selection);
+        self.transform_selection_in_buffer(|buffer, range| {
+            let doc = buffer.rope.slice(..);
+            movement::goto_matching_bracket(doc, buffer.syntax(), range, behaviour)
+        });
     }
 
     /// Move every cursor to the `count`th next occurrence of `ch`, landing on it.

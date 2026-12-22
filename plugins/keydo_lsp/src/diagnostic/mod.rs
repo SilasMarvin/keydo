@@ -161,7 +161,7 @@ impl Diagnostic {
 
     /// The styles marking the text this is about. A hint or information that only says the code is
     /// unnecessary or deprecated is not underlined too.
-    pub fn marks(&self) -> impl Iterator<Item = StyleKey> + use<> {
+    pub fn text_style_keys(&self) -> impl Iterator<Item = StyleKey> + use<> {
         let tagged = self.unnecessary || self.deprecated;
         let underlined = !tagged || self.severity <= Severity::Warning;
         [
@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn a_hint_that_only_tags_the_code_is_drawn_as_the_tag_alone() {
-        let marks = |severity: u8, tags: &[u8]| {
+        let keys = |severity: u8, tags: &[u8]| {
             let diagnostic = wire(serde_json::json!({
                 "range": { "start": { "line": 0, "character": 0 },
                            "end": { "line": 0, "character": 1 } },
@@ -771,13 +771,13 @@ mod tests {
                 "message": "unused",
             }));
             let shown = Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("x")));
-            shown.marks().collect::<Vec<_>>()
+            shown.text_style_keys().collect::<Vec<_>>()
         };
 
-        assert_eq!(marks(4, &[]), [ui::DIAGNOSTIC_HINT]);
-        assert_eq!(marks(4, &[1]), [ui::DIAGNOSTIC_UNNECESSARY]);
-        assert_eq!(marks(3, &[1, 2]), [ui::DIAGNOSTIC_UNNECESSARY, ui::DIAGNOSTIC_DEPRECATED]);
-        assert_eq!(marks(2, &[2]), [ui::DIAGNOSTIC_WARNING, ui::DIAGNOSTIC_DEPRECATED]);
+        assert_eq!(keys(4, &[]), [ui::DIAGNOSTIC_HINT]);
+        assert_eq!(keys(4, &[1]), [ui::DIAGNOSTIC_UNNECESSARY]);
+        assert_eq!(keys(3, &[1, 2]), [ui::DIAGNOSTIC_UNNECESSARY, ui::DIAGNOSTIC_DEPRECATED]);
+        assert_eq!(keys(2, &[2]), [ui::DIAGNOSTIC_WARNING, ui::DIAGNOSTIC_DEPRECATED]);
     }
 
     #[test]

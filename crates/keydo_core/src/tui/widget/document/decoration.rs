@@ -232,7 +232,7 @@ pub struct LoweredDecorations {
 
 impl LoweredDecorations {
     /// Runs providers into `sink`, after what the host put there, and lowers the result.
-    pub fn collect(
+    pub(crate) fn collect(
         registry: &GlobalDecorationRegistry,
         ctx: Ctx<'_, Global>,
         doc: DocumentView<'_>,

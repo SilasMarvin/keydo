@@ -58,6 +58,7 @@ use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
 use keydo_status_line::accent_style;
+use keydo_status_line::accent_text_style;
 use keydo_status_line::bar_style;
 use keydo_status_line::cursor_readout;
 use keydo_status_line::file_name_text;
@@ -276,11 +277,7 @@ fn fancy_status_line() -> StatusLinePlugin {
     // own, so it reads as part of the black bar rather than a separate segment.
     let git_block = Segment::new(|ctx| {
         let branch = keydo_git::branch_text(ctx)?;
-        // Same trick as `separator`: carry the accent's background as foreground.
-        // If the theme sets none, or the window is inactive and the accent is the
-        // bar itself, `fg` stays unset and the text inherits the bar.
-        let accent = ctx.is_window_active().then(|| accent_style(ctx).bg).flatten();
-        let style = Style { fg: accent, ..Style::default() };
+        let style = accent_text_style(ctx);
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
@@ -337,7 +334,6 @@ fn fancy_status_line() -> StatusLinePlugin {
     });
 
     StatusLinePlugin::new()
-        .background(bar_style)
         .left(mode_block)
         .left(file_block)
         .center(keys)

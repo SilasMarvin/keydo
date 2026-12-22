@@ -127,7 +127,6 @@ impl Renderable for ToastWidget {
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Double)
-                .style(ctx.runtime().theme().surface(ui::POPUP))
                 .title(title)
                 .border_style(level_style)
                 .title_style(level_style.bold());

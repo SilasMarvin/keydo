@@ -12,8 +12,8 @@ pub(super) fn theme() -> Theme {
         .with([
             (ui::MENU_SELECTED, Style::new().reversed()),
             (ui::GUTTER, Style::new().bg(Color::Black)),
-            (ui::LINENR, Style::new().fg(Color::Gray).bg(Color::Black)),
-            (ui::LINENR_SELECTED, Style::new().fg(Color::White).bg(Color::Black).bold()),
+            (ui::LINENR, Style::new().fg(Color::Gray)),
+            (ui::LINENR_SELECTED, Style::new().fg(Color::White).bold()),
             (ui::SELECTION, Style::new().fg(Color::Black).bg(Color::Blue)),
             (ui::SELECTION_PRIMARY, Style::new().fg(Color::White).bg(Color::Blue)),
             (ui::TEXT_MUTED, Style::new().fg(Color::DarkGray)),

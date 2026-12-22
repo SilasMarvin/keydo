@@ -32,7 +32,8 @@ pub const BACKGROUND: StyleKey = StyleKey::new("ui.background", Style::new());
 /// What floats over the text: popups, notifications and progress. Its style goes over
 /// [`BACKGROUND`] and [`TEXT`], so left out it looks like them.
 pub const POPUP: StyleKey = StyleKey::new("ui.popup", Style::new());
-/// A popup that is a list to choose from beside the text, such as completion.
+/// A popup that is a list to choose from beside the text, such as completion. A theme that sets
+/// this sets all of it: nothing is taken from [`POPUP`].
 pub const MENU: StyleKey = StyleKey::like("ui.menu", &POPUP);
 /// Text nothing else styles.
 pub const TEXT: StyleKey = StyleKey::new("ui.text", Style::new());

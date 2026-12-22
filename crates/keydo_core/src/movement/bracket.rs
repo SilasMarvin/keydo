@@ -54,8 +54,12 @@ pub(crate) fn matching_bracket(
 }
 
 fn node_at<'a>(text: RopeSlice, syntax: &'a Syntax, pos: usize) -> Option<Node<'a>> {
+    // An empty range, as a bracket ending an injection would otherwise be looked up outside it.
     let start = text.char_to_byte(pos);
-    syntax.node_for_byte_range(start..start + text.char(pos).len_utf8())
+    let node = syntax.node_for_byte_range(start..start)?;
+    // A token alone in its node, as each is among a comment's words, is that node's text.
+    let alone = |parent: &Node<'_>| is_token(&node) && parent.child_count() == 1;
+    Some(node.parent().filter(alone).unwrap_or(node))
 }
 
 /// Whether `node` is spelled out in the grammar, as punctuation is and a string's text is not.
@@ -71,7 +75,8 @@ fn pair_among_siblings(
     pos: usize,
 ) -> Option<usize> {
     let mut opened = Vec::new();
-    for token in node.parent()?.children().take(SEARCH_LIMIT).filter(is_token) {
+    let siblings = node.parent()?.children().take(SEARCH_LIMIT);
+    for token in siblings.filter(|node| is_token(node) && node.kind().contains([open, close])) {
         let start = text.try_byte_to_char(token.start_byte() as usize).ok()?;
         let end = text.try_byte_to_char(token.end_byte() as usize).ok()?;
         for (at, ch) in (start..end).zip(text.chars_at(start)) {
@@ -187,6 +192,15 @@ mod tests {
     fn brackets_beside_each_other_match_in_turn() {
         assert_pairs("macro_rules! m { ¦(a¦) => {}; (b) => {}; }");
         assert_pairs("macro_rules! m { (a) => {}; ¦(b¦) => {}; }");
+    }
+
+    #[test]
+    fn a_bracket_that_ends_a_comment_or_macro_matches() {
+        assert_pairs("// see ¦(foo¦)\nfn f() {}");
+        assert_pairs("// a Vec¦<u8¦>\nfn f() {}");
+        assert_pairs("fn f() { println!¦(\"{}\", a[1]¦) }");
+        assert_pairs("fn f() { g¦(a¦)(b) }");
+        assert_pairs("fn f() { g(a)¦(b¦) }");
     }
 
     #[test]

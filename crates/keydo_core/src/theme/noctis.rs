@@ -3,7 +3,8 @@
 //! Author: Liviu Schera. License: MIT (see `licenses/noctis.LICENSE`).
 //!
 //! Syntax colors follow the upstream palettes in `src/colors.mjs` and the scope groups in
-//! `src/syntax.mjs`. Translucent VS Code colors are pre-blended over the editor background.
+//! `src/syntax.mjs`. Translucent VS Code colors are pre-blended over the editor background, or over
+//! the cursor's line where they would vanish on it: the matching bracket, and Lux's selection.
 
 use ratatui::style::Color;
 use ratatui::style::Style;
@@ -67,7 +68,7 @@ impl Noctis {
             bg_dark: Color::from_u32(0x2c2528),
             bg_line: Color::from_u32(0x3f2f34),
             bg_popup: Color::from_u32(0x3e2e33),
-            bg_bracket: Color::from_u32(0x403438),
+            bg_bracket: Color::from_u32(0x4b383e),
             fg: Color::from_u32(0xcbbec2),
             fg_bright: Color::from_u32(0xddd5d7),
             comment: Color::from_u32(0x8b747c),
@@ -113,7 +114,7 @@ impl Noctis {
             bg_dark: Color::from_u32(0xf0e9d6),
             bg_line: Color::from_u32(0xdaeeee),
             bg_popup: Color::from_u32(0xf2edde),
-            bg_bracket: Color::from_u32(0xdeece4),
+            bg_bracket: Color::from_u32(0xbfe3e6),
             fg: Color::from_u32(0x005661),
             fg_bright: Color::from_u32(0x004d57),
             comment: Color::from_u32(0x8ca6a6),
@@ -132,7 +133,7 @@ impl Noctis {
             linenr_active: Color::from_u32(0x0099ad),
             bracket: Color::from_u32(0x0099ad),
             statusline_fg: Color::from_u32(0x0099ad),
-            selection: Color::from_u32(0xd8eeec),
+            selection: Color::from_u32(0xc5e8ed),
             selection_primary: Color::from_u32(0xb1dad8),
             whitespace: Color::from_u32(0xded3cf),
             indent_guide: Color::from_u32(0xe1d7d2),

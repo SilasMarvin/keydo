@@ -894,10 +894,15 @@ impl ServerRunner {
         if let CrosstermEvent::FocusGained = term_event {
             self.buffer_watcher.sweep();
         }
-        if let CrosstermEvent::FocusGained | CrosstermEvent::FocusLost = term_event
+        let active = match term_event {
+            CrosstermEvent::FocusGained => Some(true),
+            CrosstermEvent::FocusLost => Some(false),
+            _ => None,
+        };
+        if let Some(active) = active
             && let Some(state) = self.windows.get_mut(&window_id)
         {
-            state.window.set_active(matches!(term_event, CrosstermEvent::FocusGained));
+            state.window.set_active(active);
         }
         if let CrosstermEvent::Resize(width, height) = term_event {
             let window_state =
