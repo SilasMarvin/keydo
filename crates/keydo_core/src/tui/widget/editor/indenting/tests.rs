@@ -221,6 +221,20 @@ fn leaving_an_empty_line_indented_by_append_empties_it() {
 }
 
 #[test]
+fn leaving_append_untouched_on_an_empty_line_leaves_no_undo_step() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {\n|\n}\n") else { return };
+    let saved = editor.document.buffer.write().history.seal_current();
+    editor.document.buffer.write().history.mark_saved(saved);
+
+    editor.insert_with_indent(LineEdge::End, &config(), runtime());
+    assert!(editor.clear_untouched_indent(runtime()));
+    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
+    assert_eq!(revision(&editor), saved);
+    assert!(!editor.document.buffer.read().history.is_modified());
+    assert!(!editor.undo(runtime()), "nothing to undo");
+}
+
+#[test]
 fn whitespace_typed_on_an_empty_line_stays() {
     let Some(mut editor) = editor(None, "a\n|\nb\n") else { return };
     input(&mut editor, TextIntent::Insert("    ".into()));
@@ -296,21 +310,27 @@ fn leaving_after_a_save_keeps_the_buffer_saved() {
 }
 
 #[test]
-fn leaving_a_dedented_line_empties_it() {
+fn indentation_typed_on_then_dedented_stays() {
     let Some(mut editor) = editor(Some("python"), "def f():\n    x = 1|") else { return };
     input(&mut editor, TextIntent::Enter);
     assert_eq!(show(&editor), "def f():\n    x = 1\n    |");
     input(&mut editor, TextIntent::Insert("  ".into()));
     input(&mut editor, TextIntent::Backspace);
-    assert!(!editor.clear_untouched_indent(runtime()), "typed on before dedenting");
+    assert!(!editor.clear_untouched_indent(runtime()));
+}
 
-    let Some(mut editor) = self::editor(Some("python"), "def f():\n    x = 1|") else { return };
+#[test]
+fn a_line_dedented_to_nothing_is_left_alone() {
+    let Some(mut editor) = editor(Some("python"), "def f():\n    x = 1|") else { return };
     input(&mut editor, TextIntent::Enter);
     input(&mut editor, TextIntent::Backspace);
     assert_eq!(show(&editor), "def f():\n    x = 1\n|");
-    assert!(!editor.clear_untouched_indent(runtime()), "nothing left");
+    assert!(!editor.clear_untouched_indent(runtime()));
+}
 
-    let Some(mut editor) = self::editor(Some("rust"), "fn a() {\n    if b {|\n    }\n}\n") else {
+#[test]
+fn leaving_a_dedented_line_empties_it() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {\n    if b {|\n    }\n}\n") else {
         return;
     };
     input(&mut editor, TextIntent::Enter);
@@ -325,16 +345,9 @@ fn leaving_a_dedented_line_empties_it() {
 fn indentation_left_behind_by_the_cursor_stays() {
     let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
     input(&mut editor, TextIntent::Enter);
-    let entered = editor.document.selection().clone();
     editor.set_selection(Selection::point(0));
     input(&mut editor, TextIntent::Insert("x".into()));
-    let typed = Transaction::change(
-        &Rope::from("fn a() {\n    \n}\n"),
-        [(0, 0, Some("x".into()))].into_iter(),
-    );
-    editor.set_selection(entered.map(typed.changes()));
-    assert_eq!(show(&editor), "xfn a() {\n    |\n}\n");
-    assert!(!editor.clear_untouched_indent(runtime()));
+    assert!(editor.auto_indent.spans.is_empty(), "no cursor is left on the line");
 }
 
 #[test]
@@ -359,25 +372,27 @@ fn leaving_a_changed_line_untouched_empties_it() {
     assert_eq!(editor.document.buffer.read().rope.to_string(), "fn a() {\n    b();\n}\n");
 }
 
-/// Inserts `text` at `at` as an edit no window made, which the editor follows.
-fn edit_from_elsewhere(editor: &mut Editor, at: usize, text: &str) {
-    let change = {
-        let mut buffer = editor.document.buffer.write();
-        let epoch = buffer.history.mutation_epoch();
-        let change = Transaction::change(&buffer.rope, [(at, at, Some(text.into()))].into_iter());
-        buffer.apply(change.changes(), epoch, runtime().languages()).expect("applies");
-        change
-    };
-    editor.follow(change.changes());
-}
-
 #[test]
 fn indentation_kept_through_an_edit_from_elsewhere_stays() {
     let Some(mut editor) = editor(Some("rust"), "fn a() |{\n}\n") else { return };
     editor.open_line_below(1, &config(), runtime());
-    edit_from_elsewhere(&mut editor, 0, "x");
-    assert!(!editor.clear_untouched_indent(runtime()), "the last edit is not this editor's");
-    assert_eq!(show(&editor), "xfn a() {\n    |\n}\n");
+    let change = {
+        let mut buffer = editor.document.buffer.write();
+        let epoch = buffer.history.mutation_epoch();
+        let change = Transaction::change(&buffer.rope, [(0, 0, Some("x".into()))].into_iter());
+        buffer.apply(change.changes(), epoch, runtime().languages()).expect("applies");
+        change
+    };
+    editor.follow(change.changes());
+    let own = {
+        let buffer = editor.document.buffer.read();
+        Transaction::change(&buffer.rope, [(0, 0, Some("z".into()))].into_iter())
+    };
+    assert!(editor.apply_change(own, runtime()));
+
+    assert!(editor.auto_indent.spans.is_empty(), "measured before the other edit");
+    assert!(!editor.clear_untouched_indent(runtime()));
+    assert_eq!(show(&editor), "zxfn a() {\n    |\n}\n");
 }
 
 #[test]
@@ -393,14 +408,14 @@ fn undoing_an_amended_edit_brings_back_marks_the_amendment_deleted() {
     input(&mut editor, TextIntent::Insert("x".into()));
     let cd = keydo_stdx::range::Range { start: 3, end: 5 };
     let mark = editor.document.buffer.write().marks.get_mut::<Spans>().insert(cd, ());
-    let txn = {
+    let (txn, epoch) = {
         let buffer = editor.document.buffer.read();
         (
             Transaction::change(&buffer.rope, [(3, 5, None)].into_iter()),
             buffer.history.mutation_epoch(),
         )
     };
-    assert!(editor.amend_last_edit(&txn.0, txn.1, false, runtime()));
+    assert!(editor.amend_last_edit(&txn, epoch, false, runtime()));
 
     assert!(editor.undo(runtime()));
     let buffer = editor.document.buffer.read();

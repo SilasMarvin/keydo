@@ -206,14 +206,16 @@ impl Editor {
             let buffer = self.document.buffer.read();
             let text = buffer.rope.slice(..);
             let epoch = buffer.history.mutation_epoch();
-            let selection = self.document.selection();
+            if record.epoch != epoch {
+                return false;
+            }
+            let cursors = cursors(self.document.selection(), text);
             let mut spans: Vec<(usize, usize)> = record
                 .spans
                 .into_iter()
                 .filter(|&(start, end)| {
-                    record.epoch == epoch
-                        && is_whole_line(text, start, end)
-                        && selection.iter().any(|range| range.cursor(text) == end)
+                    is_whole_line(text, start, end)
+                        && cursors.contains(&end)
                         && is_blank(text.slice(start..end))
                 })
                 .collect();
@@ -237,28 +239,29 @@ pub(crate) struct AutoIndent {
 }
 
 impl AutoIndent {
-    /// Carries the record through this editor's edit of `changes`, which left `text` at `epoch`
-    /// and `selection` on it. A span shrinks with deletions inside it, and is dropped when any
+    /// Carries the record through this editor's edit of `changes`, measured at `base_epoch`,
+    /// which left `text` at `epoch` and `selection` on it. A record measured at another epoch is
+    /// dropped first. A span shrinks with deletions inside it, and is dropped when any
     /// other change reaches inside it, when it no longer spans its whole line, or when no cursor
     /// is left on its line. With `auto_indents`, adds each cursor's line holding only whitespace
     /// the edit put in.
     pub(crate) fn carry(
         &mut self,
         changes: &ChangeSet,
+        base_epoch: u64,
         text: RopeSlice,
         epoch: u64,
         selection: &Selection,
         auto_indents: bool,
     ) {
+        if self.epoch != base_epoch {
+            self.spans.clear();
+        }
+        self.epoch = epoch;
         if self.spans.is_empty() && !auto_indents {
-            self.epoch = epoch;
             return;
         }
-        let cursors: SmallVec<[usize; 1]> = selection
-            .iter()
-            .filter(|range| range.to() <= text.len_chars())
-            .map(|range| range.cursor(text))
-            .collect();
+        let cursors = cursors(selection, text);
         let lines: SmallVec<[usize; 1]> =
             cursors.iter().map(|&cursor| text.char_to_line(cursor)).collect();
         self.spans.retain(|&mut (start, end)| {
@@ -289,8 +292,16 @@ impl AutoIndent {
                 }
             }
         }
-        self.epoch = epoch;
     }
+}
+
+/// Where each of `selection`'s cursors is, leaving out any range past the end of `text`.
+fn cursors(selection: &Selection, text: RopeSlice) -> SmallVec<[usize; 1]> {
+    selection
+        .iter()
+        .filter(|range| range.to() <= text.len_chars())
+        .map(|range| range.cursor(text))
+        .collect()
 }
 
 /// Whether `start..end` is a whole line of `text` short of its line ending, and not empty.

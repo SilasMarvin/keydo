@@ -117,18 +117,11 @@ pub(crate) enum Join {
     /// A revision of its own.
     New,
     /// Into the current revision when typing may continue it: the same window made it no more
-    /// than `within` ago, nothing came after it, no save took it, and neither edit deletes.
+    /// than a typing pause ago, nothing came after it, no save took it, and neither edit deletes.
     /// Otherwise a revision of its own.
-    Coalesce { within: Duration },
-    /// Into the current revision, which [`History::foldable`] allows.
+    Typing,
+    /// Into the current revision, which the caller has checked [`History::can_amend`] allows.
     Amend,
-}
-
-impl Join {
-    /// [`Join::Coalesce`] for typing.
-    pub(crate) const fn typing() -> Self {
-        Self::Coalesce { within: TYPING_PAUSE }
-    }
 }
 
 impl History {
@@ -145,7 +138,7 @@ impl History {
         self.commit_at(transaction, original_doc, selections, salvage, join, Instant::now())
     }
 
-    pub(crate) fn commit_at(
+    fn commit_at(
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
@@ -156,20 +149,17 @@ impl History {
     ) -> RevisionId {
         let fold = match join {
             Join::New => false,
-            Join::Coalesce { within } => {
-                self.can_coalesce(transaction, selections.as_ref(), timestamp, within)
-            }
+            Join::Typing => self.can_coalesce(transaction, selections.as_ref(), timestamp),
             Join::Amend => {
-                debug_assert!(
-                    selections.as_ref().is_some_and(|own| self.foldable(own.window, &own.before)),
-                    "an amendment needs a revision it may fold into"
-                );
-                true
+                let foldable =
+                    selections.as_ref().is_some_and(|own| self.can_amend(own.window, &own.before));
+                debug_assert!(foldable, "an amendment needs a revision it may fold into");
+                foldable
             }
         };
         if fold {
             self.fold_into_current(transaction, original_doc, selections, salvage);
-            if matches!(join, Join::Coalesce { .. }) {
+            if join == Join::Typing {
                 self.revisions[self.current].timestamp = timestamp;
             }
             return RevisionId(self.current);
@@ -226,7 +216,21 @@ impl History {
         }
         // Captured against the old inversion's text; the new one maps marks back instead.
         current.mark_salvage.redo.clear();
+        if current.transaction.changes().is_empty() {
+            self.retract_current();
+        }
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+    }
+
+    /// Steps back from the current revision, a leaf that changes nothing, so the history stands
+    /// as if it was never made. The revision stays in the list, off the redo path, so no id is
+    /// reused.
+    fn retract_current(&mut self) {
+        let retracted = self.current;
+        let parent = self.revisions[retracted].parent;
+        let sibling = (1..retracted).rev().find(|&index| self.revisions[index].parent == parent);
+        self.revisions[parent.0].last_child = sibling.map(RevisionId);
+        self.current = parent.0;
     }
 
     fn can_coalesce(
@@ -234,12 +238,11 @@ impl History {
         transaction: &Transaction,
         selections: Option<&RevisionSelections>,
         timestamp: Instant,
-        within: Duration,
     ) -> bool {
         let last = &self.revisions[self.current];
         let Some(window) = selections.map(|own| own.window) else { return false };
         self.owned_by(window)
-            && timestamp.saturating_duration_since(last.timestamp) <= within
+            && timestamp.saturating_duration_since(last.timestamp) <= TYPING_PAUSE
             && last.transaction.changes().has_no_deletes()
             && transaction.changes().has_no_deletes()
     }
@@ -256,7 +259,7 @@ impl History {
 
     /// Whether [`Join::Amend`] may fold an edit by `window`, whose selection is `selection`, into
     /// the current revision: `window` owns it and left its selection there.
-    pub(crate) fn foldable(&self, window: WindowId, selection: &Selection) -> bool {
+    pub(crate) fn can_amend(&self, window: WindowId, selection: &Selection) -> bool {
         self.owned_by(window)
             && self.revisions[self.current]
                 .selections
@@ -573,6 +576,7 @@ impl std::str::FromStr for UndoKind {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::mark::MarkId;
 
     const TYPIST: WindowId = 1;
 
@@ -805,8 +809,7 @@ mod test {
         state: &mut State,
         change: crate::transaction::Change,
         instant: Instant,
-        window: std::time::Duration,
-        history_coalescing: bool,
+        join: Join,
     ) -> RevisionId {
         let txn = Transaction::change(&state.doc, vec![change].into_iter());
         let post = Selection::point(
@@ -821,14 +824,8 @@ mod test {
             before: state.selection.clone(),
             after: post.clone(),
         };
-        let revision = history.commit_at(
-            &txn,
-            &state.doc,
-            Some(selections),
-            Vec::new(),
-            if history_coalescing { Join::Coalesce { within: window } } else { Join::New },
-            instant,
-        );
+        let revision =
+            history.commit_at(&txn, &state.doc, Some(selections), Vec::new(), join, instant);
         txn.apply(&mut state.doc);
         state.selection = post;
         revision
@@ -837,7 +834,6 @@ mod test {
     #[test]
     fn coalesce_breaks_between_windows() {
         let mut history = History::default();
-        let window = std::time::Duration::from_secs(1);
         let t0 = Instant::now();
         let doc = Rope::from("");
         let txn = Transaction::change(&doc, [(0, 0, Some("a".into()))].into_iter());
@@ -846,25 +842,11 @@ mod test {
             before: Selection::point(0),
             after: Selection::point(1),
         };
-        history.commit_at(
-            &txn,
-            &doc,
-            Some(by(TYPIST)),
-            Vec::new(),
-            Join::Coalesce { within: window },
-            t0,
-        );
+        history.commit_at(&txn, &doc, Some(by(TYPIST)), Vec::new(), Join::Typing, t0);
         let doc = Rope::from("a");
         let txn = Transaction::change(&doc, [(1, 1, Some("b".into()))].into_iter());
 
-        history.commit_at(
-            &txn,
-            &doc,
-            Some(by(TYPIST + 1)),
-            Vec::new(),
-            Join::Coalesce { within: window },
-            t0,
-        );
+        history.commit_at(&txn, &doc, Some(by(TYPIST + 1)), Vec::new(), Join::Typing, t0);
 
         assert_eq!(history.current_revision().index(), 2, "a revision each");
     }
@@ -872,7 +854,6 @@ mod test {
     #[test]
     fn a_coalesced_revision_undoes_to_where_its_first_edit_started() {
         let mut history = History::default();
-        let window = std::time::Duration::from_secs(1);
         let t0 = Instant::now();
         let mut doc = Rope::from("");
         let mut type_at = |history: &mut History, at: usize, text: &str, instant: Instant| {
@@ -882,14 +863,7 @@ mod test {
                 before: Selection::point(at),
                 after: Selection::point(at + 1),
             };
-            history.commit_at(
-                &txn,
-                &doc,
-                Some(selections),
-                Vec::new(),
-                Join::Coalesce { within: window },
-                instant,
-            );
+            history.commit_at(&txn, &doc, Some(selections), Vec::new(), Join::Typing, instant);
             txn.apply(&mut doc);
         };
 
@@ -928,12 +902,12 @@ mod test {
         let mut doc = Rope::new();
         let t0 = Instant::now();
         let later = t0 + std::time::Duration::from_millis(100);
-        let typed = type_into(&mut history, &mut doc, 0, "a", Join::typing(), t0);
+        let typed = type_into(&mut history, &mut doc, 0, "a", Join::Typing, t0);
 
-        assert!(history.foldable(TYPIST, &Selection::point(1)));
+        assert!(history.can_amend(TYPIST, &Selection::point(1)));
         assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Amend, later), typed);
         assert_eq!(history.revisions[typed.0].timestamp, t0, "an amendment keeps the time");
-        assert_eq!(type_into(&mut history, &mut doc, 2, "c", Join::typing(), later), typed);
+        assert_eq!(type_into(&mut history, &mut doc, 2, "c", Join::Typing, later), typed);
         assert_eq!(history.revisions[typed.0].timestamp, later, "typing moves it");
         assert_eq!(doc, "abc");
     }
@@ -943,11 +917,11 @@ mod test {
         let mut history = History::default();
         let mut doc = Rope::new();
         let t0 = Instant::now();
-        let typed = type_into(&mut history, &mut doc, 0, "a", Join::typing(), t0);
+        let typed = type_into(&mut history, &mut doc, 0, "a", Join::Typing, t0);
         history.seal_current();
 
-        assert!(!history.foldable(TYPIST, &Selection::point(1)));
-        assert_ne!(type_into(&mut history, &mut doc, 1, "b", Join::typing(), t0), typed);
+        assert!(!history.can_amend(TYPIST, &Selection::point(1)));
+        assert_ne!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, t0), typed);
     }
 
     #[test]
@@ -955,17 +929,14 @@ mod test {
         let mut history = History::default();
         let mut doc = Rope::new();
         let t0 = Instant::now();
-        let typed = type_into(&mut history, &mut doc, 0, "a", Join::typing(), t0);
+        let typed = type_into(&mut history, &mut doc, 0, "a", Join::Typing, t0);
         history.commit_undo();
         history.commit_redo();
-        let entry = SalvageEntry {
-            id: crate::mark::MarkId::next(),
-            range: Range { start: 0, end: 0 },
-            generation: 0,
-        };
+        let entry =
+            SalvageEntry { id: MarkId::next(), range: Range { start: 0, end: 0 }, generation: 0 };
         history.set_redo_salvage(typed, vec![entry]);
 
-        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::typing(), t0), typed);
+        assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, t0), typed);
         assert!(history.redo_salvage(typed).is_empty(), "captured against the old inversion");
     }
 
@@ -975,24 +946,21 @@ mod test {
         let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
 
         let t0 = Instant::now();
-        let window = std::time::Duration::from_secs(1);
 
-        commit_change(&mut history, &mut state, (0, 0, Some("h".into())), t0, window, true);
+        commit_change(&mut history, &mut state, (0, 0, Some("h".into())), t0, Join::Typing);
         commit_change(
             &mut history,
             &mut state,
             (1, 1, Some("i".into())),
             t0 + std::time::Duration::from_millis(100),
-            window,
-            true,
+            Join::Typing,
         );
         commit_change(
             &mut history,
             &mut state,
             (2, 2, Some("!".into())),
             t0 + std::time::Duration::from_millis(200),
-            window,
-            true,
+            Join::Typing,
         );
         assert_eq!("hi!", state.doc);
         assert_eq!(history.current_revision().index(), 1);
@@ -1007,14 +975,13 @@ mod test {
     fn coalesce_breaks_when_parent_disallows_it() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let window = std::time::Duration::from_secs(1);
         let t = Instant::now();
 
-        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 1);
 
         state.selection = Selection::point(0);
-        commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, window, false);
+        commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, Join::New);
         assert_eq!(history.current_revision().index(), 2);
         assert_eq!("ba", state.doc);
     }
@@ -1023,7 +990,6 @@ mod test {
     fn coalesce_breaks_on_delete() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from("ab"), selection: Selection::point(2) };
-        let window = std::time::Duration::from_secs(1);
         let t = Instant::now();
 
         let del = Transaction::change(&state.doc, vec![(0, 1, None)].into_iter());
@@ -1033,7 +999,7 @@ mod test {
         assert_eq!(history.current_revision().index(), 1);
         assert_eq!("b", state.doc);
 
-        commit_change(&mut history, &mut state, (1, 1, Some("X".into())), t, window, true);
+        commit_change(&mut history, &mut state, (1, 1, Some("X".into())), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 2);
         assert_eq!("bX", state.doc);
     }
@@ -1042,10 +1008,9 @@ mod test {
     fn coalesce_breaks_after_window() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let window = std::time::Duration::from_millis(50);
         let t = Instant::now();
 
-        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 1);
 
         state.selection = Selection::point(1);
@@ -1053,9 +1018,8 @@ mod test {
             &mut history,
             &mut state,
             (1, 1, Some("b".into())),
-            t + std::time::Duration::from_millis(500),
-            window,
-            true,
+            t + TYPING_PAUSE + std::time::Duration::from_millis(1),
+            Join::Typing,
         );
         assert_eq!(history.current_revision().index(), 2);
         assert_eq!("ab", state.doc);
@@ -1065,16 +1029,15 @@ mod test {
     fn undoing_back_to_the_saved_revision_leaves_the_buffer_unmodified() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let window = std::time::Duration::ZERO;
         let t = Instant::now();
         assert!(!history.is_modified(), "a fresh history matches what was loaded");
 
-        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, false);
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, Join::New);
         let saved = history.seal_current();
         history.mark_saved(saved);
         assert!(!history.is_modified());
 
-        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, window, false);
+        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, Join::New);
         assert!(history.is_modified());
 
         history.commit_undo();
@@ -1087,13 +1050,12 @@ mod test {
     fn typing_after_a_save_starts_a_new_revision() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let window = std::time::Duration::from_secs(1);
         let t = Instant::now();
 
-        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, Join::Typing);
         let saved = history.seal_current();
         history.mark_saved(saved);
-        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, window, true);
+        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, Join::Typing);
 
         assert_eq!(history.current_revision().index(), 2);
         assert!(history.is_modified());
@@ -1103,12 +1065,11 @@ mod test {
     fn an_edit_made_while_a_save_runs_leaves_the_buffer_modified() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let window = std::time::Duration::from_secs(1);
         let t = Instant::now();
 
-        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, Join::Typing);
         let saving = history.seal_current();
-        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, window, true);
+        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, Join::Typing);
         history.mark_saved(saving);
 
         assert!(history.is_modified());
@@ -1118,17 +1079,16 @@ mod test {
     fn coalesce_breaks_in_middle_of_redo_chain() {
         let mut history = History::default();
         let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let window = std::time::Duration::from_secs(1);
         let t = Instant::now();
 
-        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 1);
 
         history.commit_undo();
         assert_eq!(history.current_revision().index(), 0);
 
         state.selection = Selection::point(0);
-        commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, window, true);
+        commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, Join::Typing);
         assert_eq!(history.current_revision().index(), 2);
     }
 }

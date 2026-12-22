@@ -167,7 +167,6 @@ impl Editor {
     /// Moves the selection, and the selection armed to replace, through an edit made elsewhere.
     pub(crate) fn follow(&mut self, changes: &ChangeSet) {
         self.replacing = self.replacing.take().map(|armed| armed.map(changes));
-        self.auto_indent = AutoIndent::default();
         self.document.follow(changes);
     }
 
@@ -206,7 +205,7 @@ impl Editor {
             state.epoch == self.document.buffer.read().history.mutation_epoch()
                 && state.last_coalesced_selection == *self.document.selection()
         });
-        let join = if coalesce_intent && same_as_last { Join::typing() } else { Join::New };
+        let join = if coalesce_intent && same_as_last { Join::Typing } else { Join::New };
         let Some(epoch) =
             self.commit_edit(txn, edit.base_epoch, edit.typed_in, join, edit.auto_indents, runtime)
         else {
@@ -221,8 +220,8 @@ impl Editor {
 
     /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
     /// takes back both. `auto_indents` says it is an auto-indenting edit. `false`, with nothing
-    /// changed, unless [`Buffer::foldable`](crate::buffer::core::Buffer::foldable) allows it, or
-    /// when the buffer refuses it.
+    /// changed, when the last revision is not this editor's to amend (see [`Join::Amend`]), or the
+    /// buffer refuses it.
     pub(crate) fn amend_last_edit(
         &mut self,
         txn: &Transaction,
@@ -240,7 +239,7 @@ impl Editor {
     /// Commits `txn`, measured at `base_epoch`, placed as `join` says, and carries the selection,
     /// the armed replacement and the record of untouched auto-indentation through it. Returns
     /// the epoch it produced, or `None`, with nothing changed, when the buffer refuses it.
-    pub(crate) fn commit_edit(
+    fn commit_edit(
         &mut self,
         txn: &Transaction,
         base_epoch: u64,
@@ -264,13 +263,8 @@ impl Editor {
             .ok()?;
         *selection = after;
         self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
-        self.auto_indent.carry(
-            txn.changes(),
-            buffer.rope.slice(..),
-            epoch,
-            selection,
-            auto_indents,
-        );
+        let text = buffer.rope.slice(..);
+        self.auto_indent.carry(txn.changes(), base_epoch, text, epoch, selection, auto_indents);
         Some(epoch)
     }
 
@@ -285,7 +279,6 @@ impl Editor {
             _ => selection.clone().map(&step.changes),
         };
         self.coalesce_state = None;
-        self.auto_indent = AutoIndent::default();
         true
     }
 
@@ -300,7 +293,6 @@ impl Editor {
             _ => selection.clone().map(&step.changes),
         };
         self.coalesce_state = None;
-        self.auto_indent = AutoIndent::default();
         true
     }
 

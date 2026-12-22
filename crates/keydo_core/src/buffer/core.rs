@@ -566,7 +566,7 @@ impl Buffer {
     /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history placed as
     /// `join` says, with the selections of the window that made them, and records the edit.
     /// Returns the epoch the edit produced. Ignores `txn.selection()`. [`Join::Amend`] is refused,
-    /// changing nothing, unless [`Self::foldable`] allows it for `selections`.
+    /// changing nothing, unless the last revision is `selections`' window's to amend.
     pub(crate) fn commit(
         &mut self,
         txn: &Transaction,
@@ -578,7 +578,9 @@ impl Buffer {
     ) -> Result<u64, EditRejected> {
         self.check(txn, base_epoch)?;
         if join == Join::Amend {
-            let own = selections.as_ref().is_some_and(|own| self.foldable(own.window, &own.before));
+            let own = selections
+                .as_ref()
+                .is_some_and(|own| self.history.can_amend(own.window, &own.before));
             ensure!(own, NotAmendableSnafu);
         }
         let pre_edit_rope = self.rope.clone();
@@ -587,13 +589,6 @@ impl Buffer {
         self.history.commit(txn, &pre_edit_rope, selections, salvage, join);
         self.record_edit(txn.changes().clone(), window, typed_in);
         Ok(self.history.mutation_epoch())
-    }
-
-    /// Whether an edit by `window`, whose selection is `selection`, may join the last revision
-    /// with [`Join::Amend`]: `window` made it, it is the newest, no save took it, and `selection`
-    /// is where it left that window's selection.
-    pub(crate) fn foldable(&self, window: WindowId, selection: &Selection) -> bool {
-        self.history.foldable(window, selection)
     }
 
     /// Whether `txn`, measured at `base_epoch`, would be accepted by [`Self::commit`].
