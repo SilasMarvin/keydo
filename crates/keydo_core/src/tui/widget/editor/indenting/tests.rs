@@ -100,15 +100,18 @@ const NORMAL: ModeId = ModeId::new("test.normal");
 
 /// Settles the editor in `mode`; whether that ended an insert session's auto-indentation.
 fn settle(editor: &mut Editor, mode: ModeId) -> bool {
-    editor
-        .take_ended_auto_indent(mode)
-        .is_some_and(|(txn, epoch)| editor.amend_last_edit(&txn, epoch, false, runtime()))
+    let ended = {
+        let buffer = editor.document.buffer.read();
+        let epoch = buffer.history.mutation_epoch();
+        editor.auto_indent.take_ended(mode, &buffer.rope, epoch).map(|txn| (txn, epoch))
+    };
+    ended.is_some_and(|(txn, epoch)| editor.amend_last_edit(&txn, epoch, false, runtime()))
 }
 
-/// Settles the editor in insert mode, then leaves it; whether auto-indentation was cleared.
+/// Settles the editor in the typing mode, then in another; whether that emptied auto-indentation.
 fn leave(editor: &mut Editor) -> bool {
-    let moved_off = settle(editor, INSERT);
-    settle(editor, NORMAL) || moved_off
+    assert!(!settle(editor, INSERT), "settling in the typing mode ends nothing");
+    settle(editor, NORMAL)
 }
 
 fn config() -> EditorConfig {
@@ -203,7 +206,7 @@ fn moving_off_a_line_and_back_keeps_its_indentation() {
 }
 
 #[test]
-fn typing_elsewhere_empties_a_line_left_behind_in_the_same_step() {
+fn typing_elsewhere_empties_a_line_left_behind_in_the_typing_step() {
     let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
     input(&mut editor, TextIntent::Enter);
     editor.set_selection(Selection::point(0));
@@ -215,6 +218,39 @@ fn typing_elsewhere_empties_a_line_left_behind_in_the_same_step() {
     assert_ne!(revision(&editor), entered, "a step of its own, with the typing");
     assert!(editor.undo(runtime()));
     assert_eq!(show(&editor), "|fn a() {\n    \n}\n");
+}
+
+#[test]
+fn typing_on_after_emptying_a_line_left_behind_is_one_undo_step() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    editor.set_selection(Selection::point(0));
+    for ch in ["a", "b", "c"] {
+        input(&mut editor, TextIntent::Insert(ch.into()));
+    }
+    assert_eq!(show(&editor), "abc|fn a() {\n\n}\n");
+    assert!(editor.undo(runtime()));
+    assert_eq!(show(&editor), "|fn a() {\n    \n}\n");
+}
+
+#[test]
+fn opening_a_line_elsewhere_empties_a_line_left_behind() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    editor.set_selection(Selection::point(0));
+    editor.open_line_above(1, &config(), runtime());
+    assert_eq!(show(&editor), "|\nfn a() {\n\n}\n");
+}
+
+#[test]
+fn typing_elsewhere_after_a_save_empties_a_line_left_behind_in_a_new_step() {
+    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
+    input(&mut editor, TextIntent::Enter);
+    let saved = editor.document.buffer.write().history.seal_current();
+    editor.set_selection(Selection::point(0));
+    input(&mut editor, TextIntent::Insert("x".into()));
+    assert_eq!(show(&editor), "x|fn a() {\n\n}\n");
+    assert_ne!(revision(&editor), saved);
 }
 
 #[test]
@@ -231,7 +267,7 @@ fn an_edit_that_is_not_typed_leaves_a_line_left_behind() {
 }
 
 #[test]
-fn collapsing_cursors_keeps_the_lines_they_left() {
+fn collapsing_cursors_keeps_the_lines_they_left_until_leaving() {
     let Some(mut editor) = editor(Some("rust"), "fn a() |{\n}\n") else { return };
     editor.open_line_below(3, &config(), runtime());
     let first = editor.document.selection().primary().head;
@@ -335,17 +371,6 @@ fn leaving_after_entering_twice_empties_the_last_line() {
     input(&mut editor, TextIntent::Enter);
     assert!(leave(&mut editor));
     assert_eq!(show(&editor), "fn a() {\n\n|\n}\n");
-}
-
-#[test]
-fn leaving_after_moving_along_the_line_empties_it() {
-    let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
-    input(&mut editor, TextIntent::Enter);
-    let line = "fn a() {\n".len();
-    editor.set_selection(Selection::point(line + 2));
-    assert!(!settle(&mut editor, INSERT));
-    assert!(settle(&mut editor, NORMAL));
-    assert_eq!(show(&editor), "fn a() {\n|\n}\n");
 }
 
 #[test]

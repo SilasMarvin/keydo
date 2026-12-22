@@ -112,4 +112,5 @@ These live in `keydo_core_actions`:
 A line that holds only the indentation Enter, `o`, `O`, `A`, `I` or `c` put in, which you have
 only deleted from since, is emptied when you leave the mode you were typing in, joining your last
 undo step, or when you type somewhere else, in that edit's undo step. Moving off the line and
-back keeps it. After a save or another window's edit, the indentation stays.
+back keeps it. Leaving the mode right after a save keeps it, so the buffer stays saved; after
+another window's edit it always stays.

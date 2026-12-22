@@ -146,7 +146,8 @@ impl<'a> EditorView<'a> {
     /// Stamp `txn`, which carries out `intent`, with this view's epoch for staleness detection. The
     /// intent decides whether it joins the previous undo step, whether it counts as typed in this
     /// view's mode, and, for [`TextIntent::Enter`], whether whitespace it inserted alone on a
-    /// cursor's line is auto-indentation, emptied if its line is left unused.
+    /// cursor's line is auto-indentation, emptied if still unused when the mode changes or an
+    /// edit lands elsewhere.
     pub fn prepare(&self, txn: Transaction, intent: &TextIntent) -> PreparedEdit {
         let mut edit = PreparedEdit::new(txn, self.epoch)
             .allow_history_coalescing(intent.coalesces_with_history());

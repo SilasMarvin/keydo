@@ -116,9 +116,9 @@ const TYPING_PAUSE: Duration = Duration::from_millis(700);
 pub(crate) enum Join {
     /// A revision of its own.
     New,
-    /// Into the current revision when typing may continue it: the same window made it no more
-    /// than a typing pause ago, nothing came after it, no save took it, and neither edit deletes.
-    /// Otherwise a revision of its own.
+    /// Into the current revision, which the caller has typed and may continue typing: the same
+    /// window made it no more than a typing pause ago, nothing came after it, no save took it,
+    /// and this edit does not delete. Otherwise a revision of its own.
     Typing,
     /// Into the current revision, which the caller has checked [`History::can_amend`] allows.
     Amend,
@@ -151,9 +151,9 @@ impl History {
             Join::New => false,
             Join::Typing => self.can_coalesce(transaction, selections.as_ref(), timestamp),
             Join::Amend => {
-                let foldable = selections.as_ref().is_some_and(|own| self.can_amend(own.window));
-                debug_assert!(foldable, "an amendment needs a revision it may fold into");
-                foldable
+                let amendable = selections.as_ref().is_some_and(|own| self.can_amend(own.window));
+                debug_assert!(amendable, "an amendment needs a revision it may fold into");
+                amendable
             }
         };
         if fold {
@@ -248,7 +248,6 @@ impl History {
         let Some(window) = selections.map(|own| own.window) else { return false };
         self.can_amend(window)
             && timestamp.saturating_duration_since(last.timestamp) <= TYPING_PAUSE
-            && last.transaction.changes().has_no_deletes()
             && transaction.changes().has_no_deletes()
     }
 

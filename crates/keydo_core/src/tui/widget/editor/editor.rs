@@ -69,8 +69,8 @@ pub struct Editor {
     replacing: Option<Selection>,
     /// Where the selection was when it last settled, against which buffer.
     settled: Option<(BufferId, Selection)>,
-    /// Leading whitespace auto-indent put in at this editor's cursors, emptied as the editor
-    /// settles once the line's insert session ends.
+    /// Leading whitespace auto-indent put in at this editor's cursors, emptied when the editor
+    /// settles in another mode or a typed edit lands on another line.
     pub(crate) auto_indent: AutoIndent,
 }
 
@@ -220,9 +220,9 @@ impl Editor {
 
     /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
     /// takes back both. The selection is mapped through `txn`, not reset to where the revision
-    /// left it. `auto_indents` says it is an
-    /// auto-indenting edit. `false`, with nothing changed, when the last revision is not this
-    /// editor's to amend (see [`Join::Amend`]), or the buffer refuses it.
+    /// left it. `auto_indents` says it is an auto-indenting edit. `false`, with nothing changed,
+    /// when the last revision is not this editor's to amend (see [`Join::Amend`]), or the buffer
+    /// refuses it.
     pub(crate) fn amend_last_edit(
         &mut self,
         txn: &Transaction,
@@ -253,9 +253,11 @@ impl Editor {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
         // Mapping the selection through changes that do not fit would panic.
         buffer.check(txn, base_epoch).ok()?;
-        let trimmed = (join != Join::Amend && (typed_in.is_some() || auto_indents))
-            .then(|| self.auto_indent.trimming(txn, base_epoch, &buffer.rope, selection))
-            .flatten();
+        let trimmed = if join != Join::Amend && (typed_in.is_some() || auto_indents) {
+            self.auto_indent.trimming(txn, base_epoch, &buffer.rope, selection)
+        } else {
+            None
+        };
         let txn = trimmed.as_ref().unwrap_or(txn);
         // An amendment carries on from where the revision left the selection; commit checks the
         // revision is this editor's.
@@ -348,7 +350,12 @@ impl Renderable for Editor {
         self.document.clamp_selection();
         let mode = ctx.mode();
         self.normalize_selection(&mode);
-        if let Some((txn, epoch)) = self.take_ended_auto_indent(mode) {
+        let ended = {
+            let buffer = self.document.buffer.read();
+            let epoch = buffer.history.mutation_epoch();
+            self.auto_indent.take_ended(mode, &buffer.rope, epoch).map(|txn| (txn, epoch))
+        };
+        if let Some((txn, epoch)) = ended {
             // Through an op, so the next pass announces the deletion before what moved since.
             let runtime = Arc::clone(ctx.read_only().runtime());
             let handle = ctx.read_only().handle();

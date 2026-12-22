@@ -197,33 +197,10 @@ impl Editor {
         });
         edit.is_some_and(|edit| self.apply_indent_edit(edit, false, runtime))
     }
-
-    /// Takes the auto-indentation whose insert session has ended now the editor settles in
-    /// `mode`, one other than the mode it first settled in after the newest span went in. Returns
-    /// its deletion and the epoch it is measured at, for [`Self::amend_last_edit`].
-    pub(crate) fn take_ended_auto_indent(&mut self, mode: ModeId) -> Option<(Transaction, u64)> {
-        let buffer = self.document.buffer.read();
-        let epoch = buffer.history.mutation_epoch();
-        let record = &mut self.auto_indent;
-        if record.epoch != epoch {
-            record.spans.clear();
-        }
-        if record.spans.is_empty() || *record.session_mode.get_or_insert(mode) == mode {
-            return None;
-        }
-        let text = buffer.rope.slice(..);
-        let mut ended = std::mem::take(&mut record.spans);
-        ended.retain(|&mut (start, end)| {
-            is_whole_line(text, start, end) && is_blank(text.slice(start..end))
-        });
-        ended.sort_unstable();
-        ended.dedup();
-        (!ended.is_empty()).then(|| (Transaction::delete(&buffer.rope, ended.into_iter()), epoch))
-    }
 }
 
 /// The leading whitespace auto-indent put in at an editor's cursors, on lines only dedenting has
-/// touched since: what ending the insert session clears.
+/// touched since: emptied when its insert session ends or a typed edit lands on another line.
 #[derive(Debug, Default)]
 pub(crate) struct AutoIndent {
     /// The buffer epoch the spans are measured at; the record is void at any other.
@@ -238,9 +215,9 @@ pub(crate) struct AutoIndent {
 impl AutoIndent {
     /// Carries the record through this editor's edit of `changes`, measured at `base_epoch`,
     /// which left `text` at `epoch` and `selection` on it. A record measured at another epoch is
-    /// dropped first. A span shrinks with deletions inside it, and is dropped when any
-    /// other change reaches inside it or when it no longer spans its whole line. With
-    /// `auto_indents`, adds each cursor's line holding only whitespace the edit put in.
+    /// dropped first. A span shrinks with deletions inside it, and is dropped when any other
+    /// change reaches inside it or when it no longer spans its whole line. With `auto_indents`,
+    /// adds each cursor's line holding only whitespace the edit put in.
     pub(crate) fn carry(
         &mut self,
         changes: &ChangeSet,
@@ -265,8 +242,7 @@ impl AutoIndent {
         if auto_indents {
             for end in cursors(selection, text) {
                 let start = text.line_to_char(text.char_to_line(end));
-                if is_whole_line(text, start, end)
-                    && is_blank(text.slice(start..end))
+                if is_blank_line(text, (start, end))
                     && inserted_all_of(changes.changes(), start..end)
                     && !self.spans.contains(&(start, end))
                 {
@@ -276,9 +252,25 @@ impl AutoIndent {
             }
         }
     }
-}
 
-impl AutoIndent {
+    /// Takes the spans whose insert session ends as the editor settles in `mode` over `rope` at
+    /// `epoch`: all of them, once `mode` is not the one first settled in after the newest went
+    /// in. Returns their deletion.
+    pub(crate) fn take_ended(
+        &mut self,
+        mode: ModeId,
+        rope: &Rope,
+        epoch: u64,
+    ) -> Option<Transaction> {
+        if self.epoch != epoch {
+            self.spans.clear();
+        }
+        if self.spans.is_empty() || *self.session_mode.get_or_insert(mode) == mode {
+            return None;
+        }
+        deletion(rope, std::mem::take(&mut self.spans))
+    }
+
     /// `txn`, measured at `base_epoch` against `rope`, with the deletion of each span it leaves
     /// alone on a line no cursor of `selection` is on: an edit elsewhere ends those spans' insert
     /// sessions. `None` when it ends none.
@@ -300,23 +292,14 @@ impl AutoIndent {
             return None;
         }
         let changes = txn.changes();
-        let edited_text = edited.slice(..);
-        let mut ended: SmallVec<[(usize, usize); 1]> = self
+        let ended = self
             .spans
             .iter()
             .filter(|&&(start, _)| !lines.contains(&text.char_to_line(start)))
             .filter(|&&span| !reaches_inside(changes, span))
             .map(|&span| map_span(changes, span))
-            .filter(|&(start, end)| {
-                is_whole_line(edited_text, start, end) && is_blank(edited_text.slice(start..end))
-            })
             .collect();
-        if ended.is_empty() {
-            return None;
-        }
-        ended.sort_unstable();
-        ended.dedup();
-        let trim = Transaction::delete(&edited, ended.into_iter());
+        let trim = deletion(&edited, ended)?;
         let selection = txn.selection().map(|selection| selection.clone().map(trim.changes()));
         let trimmed = Transaction::from(changes.clone().compose(trim.changes().clone()));
         Some(match selection {
@@ -324,6 +307,15 @@ impl AutoIndent {
             None => trimmed,
         })
     }
+}
+
+/// The deletion of each of `spans` still a blank line of `rope`; `None` when none is.
+fn deletion(rope: &Rope, mut spans: SmallVec<[(usize, usize); 1]>) -> Option<Transaction> {
+    let text = rope.slice(..);
+    spans.retain(|span| is_blank_line(text, *span));
+    spans.sort_unstable();
+    spans.dedup();
+    (!spans.is_empty()).then(|| Transaction::delete(rope, spans.into_iter()))
 }
 
 /// Whether a change other than a deletion inside `span` reaches inside it.
@@ -357,8 +349,10 @@ fn is_whole_line(text: RopeSlice, start: usize, end: usize) -> bool {
     start < end && text.line_to_char(line) == start && line_end_char_index(&text, line) == end
 }
 
-fn is_blank(text: RopeSlice) -> bool {
-    text.chars().all(|ch| ch == ' ' || ch == '\t')
+/// Whether `span` is a whole, non-empty line of `text` holding only spaces and tabs.
+fn is_blank_line(text: RopeSlice, (start, end): (usize, usize)) -> bool {
+    is_whole_line(text, start, end)
+        && text.slice(start..end).chars().all(|ch| ch == ' ' || ch == '\t')
 }
 
 /// Whether `changes` inserted every char of `span`, which is in the changed text.
