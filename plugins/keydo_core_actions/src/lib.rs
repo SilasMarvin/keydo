@@ -18,6 +18,7 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 pub use redo::Redo;
 pub use refresh::RefreshAll;
 pub use refresh::RefreshBuffer;
+pub use save::FormatBuffer;
 pub use save::SaveAll;
 pub use save::SaveAs;
 pub use save::SaveAsArgs;

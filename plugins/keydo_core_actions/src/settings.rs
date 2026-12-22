@@ -271,5 +271,25 @@ impl SettingAction for SetContinueComments {
 
 register_action!(SetContinueComments, set::<SetContinueComments>);
 
+pub struct SetFormatOnSave;
+
+impl Action for SetFormatOnSave {
+    const ID: &'static str = "keydo_core_actions.set_format_on_save";
+    const TITLE: &'static str = "Set Format On Save";
+    const DESCRIPTION: &'static str =
+        "Run the language's formatter before each save, where the language does not say.";
+    const CATEGORY: &'static str = CATEGORY;
+    type Params = Switch;
+    type Target = PluginTarget<CoreActionsPlugin>;
+}
+
+impl SettingAction for SetFormatOnSave {
+    fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
+        switch.apply(&mut config.editor.format.on_save)
+    }
+}
+
+register_action!(SetFormatOnSave, set::<SetFormatOnSave>);
+
 #[cfg(test)]
 mod tests;

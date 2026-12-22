@@ -57,6 +57,16 @@ fn toggling_a_flag_flips_it_each_time() {
 }
 
 #[test]
+fn format_on_save_toggles_the_editor_setting() {
+    let mut config = config();
+    assert!(!config.editor.format.on_save, "off by default");
+
+    assert!(SettingChange::new::<SetFormatOnSave>(Switch::Toggle).apply(&mut config));
+    assert!(config.editor.format.on_save);
+    assert!(!SettingChange::new::<SetFormatOnSave>(Switch::On).apply(&mut config), "already on");
+}
+
+#[test]
 fn a_switch_reads_on_off_and_toggle() {
     let parse = |word| Switch::parse(&argv(&[word])).expect("parses");
 

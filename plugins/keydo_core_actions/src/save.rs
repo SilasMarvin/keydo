@@ -16,6 +16,7 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::context::Windowed;
+use keydo_core::formatting;
 use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 use serde::Deserialize;
@@ -119,7 +120,8 @@ pub struct SaveAll;
 impl Action for SaveAll {
     const ID: &'static str = "keydo_core_actions.save_all";
     const TITLE: &'static str = "Save All";
-    const DESCRIPTION: &'static str = "Save every open file with unsaved changes.";
+    const DESCRIPTION: &'static str =
+        "Save every open file with unsaved changes, and report them in one notification.";
     const CATEGORY: &'static str = "Core";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
@@ -149,15 +151,38 @@ fn save_all(
     _payload: &(),
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let buffers = ctx.buffers().values();
-    for buffer in buffers {
-        let unsaved = {
+    let unsaved = ctx
+        .buffers()
+        .values()
+        .into_iter()
+        .filter(|buffer| {
             let guard = buffer.read();
-            guard.holds_whole_file() && guard.is_modified()
-        };
-        if unsaved {
-            save::request_save(&buffer, None, ctx);
-        }
-    }
+            guard.source().path().is_some() && guard.holds_whole_file() && guard.is_modified()
+        })
+        .collect();
+    save::request_save_all(unsaved, ctx);
     Ok(())
+}
+
+pub struct FormatBuffer;
+
+impl Action for FormatBuffer {
+    const ID: &'static str = "keydo_core_actions.format_buffer";
+    const TITLE: &'static str = "Format Buffer";
+    const DESCRIPTION: &'static str =
+        "Format the focused editor's buffer with its language's formatter, without saving.";
+    const CATEGORY: &'static str = "Core";
+    type Params = ();
+    type Target = WidgetTarget<Editor>;
+}
+
+register_action!(FormatBuffer, in *, format_buffer);
+
+fn format_buffer(
+    editor: &mut Editor,
+    _: &(),
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    formatting::request_format(editor, ctx);
+    Ok(WidgetActionOutcome::done())
 }
