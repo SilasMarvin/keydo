@@ -16,25 +16,27 @@ use crate::transaction::ChangeSet;
 /// grapheme. A larger run is replaced whole, which bounds the time a pathological run can take.
 const MAX_REFINED_BYTES: usize = 16 * 1024;
 
+/// The most bytes one diff refines by grapheme in all; runs past it are replaced whole, which
+/// bounds the time a diff of many pathological runs can take.
+const REFINED_BUDGET: usize = 4 * MAX_REFINED_BYTES;
+
 /// The changes that turn `before` into `after`.
 ///
 /// Within each run of changed lines the graphemes are matched too, so text left as it was keeps
 /// its place for the cursors and marks on it. Every change starts and ends on a grapheme
 /// boundary of both texts, so none splits a CRLF pair or a grapheme cluster. A run of changed
-/// lines too large to diff quickly is replaced whole.
+/// lines too large to diff quickly, or past what one diff may spend, is replaced whole.
 pub fn changes(before: &Rope, after: &Rope) -> ChangeSet {
     let before_text = before.to_string();
     let after_text = after.to_string();
     let lines = InternedInput::new(before_text.as_str(), after_text.as_str());
-    // Myers keeps more lines in place than Histogram, which can pair a reindented block's blank
-    // and closing lines out of order.
-    let mut diff = Diff::compute(Algorithm::Myers, &lines);
+    let mut diff = Diff::compute(Algorithm::Histogram, &lines);
     diff.postprocess_lines(&lines);
 
     let before_starts = line_starts(&before_text);
     let after_starts = line_starts(&after_text);
     let mut changes = ChangeSet::with_capacity(32);
-    let mut refiner = Refiner::default();
+    let mut refiner = Refiner::new();
     let mut done = 0;
     for hunk in diff.hunks() {
         let from = before_starts[hunk.before.start as usize];
@@ -86,14 +88,24 @@ fn line_starts(text: &str) -> Vec<usize> {
 }
 
 /// Diffs runs of changed lines by grapheme, reusing its allocations from one run to the next.
-#[derive(Default)]
 struct Refiner<'a> {
     lines: InternedInput<&'a str>,
     graphemes: InternedInput<&'a str>,
     diff: Diff,
+    /// Bytes left of [`REFINED_BUDGET`].
+    budget: usize,
 }
 
 impl<'a> Refiner<'a> {
+    fn new() -> Self {
+        Self {
+            lines: InternedInput::default(),
+            graphemes: InternedInput::default(),
+            diff: Diff::default(),
+            budget: REFINED_BUDGET,
+        }
+    }
+
     /// Appends the changes that turn `before` into `after`, two runs of whole lines.
     ///
     /// Lines alike but for the whitespace around them, as a reindent leaves them, are paired
@@ -136,13 +148,15 @@ impl<'a> Refiner<'a> {
         let before_changed = &before[prefix..before.len() - suffix];
         let after_changed = &after[prefix..after.len() - suffix];
         changes.retain(char_len(&before[..prefix]));
+        let size = before_changed.len() + after_changed.len();
         if before_changed.is_empty()
             || after_changed.is_empty()
-            || before_changed.len() + after_changed.len() > MAX_REFINED_BYTES
+            || size > MAX_REFINED_BYTES.min(self.budget)
         {
             changes.insert(after_changed.into());
             changes.delete(char_len(before_changed));
         } else {
+            self.budget -= size;
             self.diff_graphemes(before_changed, after_changed, changes);
         }
         changes.retain(char_len(&before[before.len() - suffix..]));

@@ -7,6 +7,7 @@ use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::MAX_REFINED_BYTES;
+use super::REFINED_BUDGET;
 use super::changes;
 use crate::mark::MarkNamespace;
 use crate::mark::store::MarkStore;
@@ -199,6 +200,22 @@ fn a_change_past_the_cap_is_replaced_whole() {
 }
 
 #[test]
+fn runs_past_the_budget_are_replaced_whole() {
+    // Each run is under the cap; together they spend the budget part way through.
+    let inner = MAX_REFINED_BYTES / 2 - 2;
+    let runs = REFINED_BUDGET / (2 * inner + 4) + 2;
+    let text = |end: char| -> String {
+        (0..runs).map(|run| format!("keep{run}\n{end}{}{end}\n", "x".repeat(inner))).collect()
+    };
+
+    let changes = changes(&Rope::from_str(&text('a')), &Rope::from_str(&text('b')));
+
+    let sizes: Vec<_> = changes.changes_iter().map(|(from, to, _)| to - from).collect();
+    assert_eq!(sizes[..2], [1, 1], "the first run is refined");
+    assert_eq!(sizes[sizes.len() - 1], inner + 2, "the last run is replaced whole");
+}
+
+#[test]
 fn a_small_change_in_a_long_line_is_refined() {
     let text = |value: &str| format!("{{{}\"key\": {value}}}\n", "\"pad\": 0, ".repeat(10_000));
     let before = text("1");
@@ -207,4 +224,51 @@ fn a_small_change_in_a_long_line_is_refined() {
 
     let at = before.len() - 3;
     assert_eq!(changes.changes_iter().collect::<Vec<_>>(), [(at, at + 1, Some("2".into()))]);
+}
+
+#[test]
+fn every_line_of_a_reindented_file_keeps_its_cursor() {
+    let mut rng = StdRng::seed_from_u64(3);
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    for function in 0..80 {
+        lines.push((0, format!("fn f{function}() {{")));
+        for statement in 0..rng.random_range(2..8) {
+            if rng.random_bool(0.3) {
+                lines.push((1, format!("if x{statement} {{")));
+                lines.push((2, format!("call({statement});")));
+                lines.push((1, "}".into()));
+            } else {
+                lines.push((1, format!("let v{statement} = {statement};")));
+            }
+            if rng.random_bool(0.3) {
+                lines.push((0, String::new()));
+            }
+        }
+        lines.push((0, "}".into()));
+        lines.push((0, String::new()));
+    }
+    let indent = |depth: usize, line: &str, width: usize| match line.is_empty() {
+        true => 0,
+        false => depth * width,
+    };
+    let render = |width: usize| -> String {
+        let rendered = lines
+            .iter()
+            .map(|(depth, line)| format!("{}{line}\n", " ".repeat(indent(*depth, line, width))));
+        rendered.collect()
+    };
+    let (before, after) = (render(4), render(2));
+    let changes = changes(&Rope::from_str(&before), &Rope::from_str(&after));
+
+    // ASCII throughout, so byte offsets are char offsets.
+    let (mut old, mut new) = (0, 0);
+    for (depth, line) in &lines {
+        let (old_indent, new_indent) = (indent(*depth, line, 4), indent(*depth, line, 2));
+        if !line.is_empty() {
+            let mapped = cursor_after(&changes, old + old_indent);
+            assert_eq!(mapped, new + new_indent, "the cursor on {line:?} moved off it");
+        }
+        old += old_indent + line.len() + 1;
+        new += new_indent + line.len() + 1;
+    }
 }
