@@ -59,6 +59,7 @@ use serde_json::Value;
 
 use crate::LspPlugin;
 use crate::apply;
+use crate::apply::Origin;
 use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::signature::typed;
@@ -140,7 +141,7 @@ pub(crate) struct Question {
     /// The editor, in the mode the edit was typed in, that a new list opens over; `None` when
     /// the edit was not typed, which only refreshes a list already up.
     pub anchor: Option<ActiveHandle<Editor>>,
-    pub asked: Asked,
+    pub asked: Origin,
     /// Where the cursor was; an answer for anywhere else is not about what is being typed.
     pub cursor: usize,
 }
@@ -155,7 +156,7 @@ impl Event for CompletionImportsResolved {
 
 pub(crate) struct ResolvedImports {
     /// The buffer and version at the accept, which the edits were measured against.
-    pub accepted: Asked,
+    pub accepted: Origin,
     /// Where the accepted name starts; only edits that end at or before it are applied.
     pub name_start: Position,
     pub edits: Vec<TextEdit>,
@@ -174,22 +175,6 @@ pub(crate) fn extra_edits_of(result: Value) -> Result<Vec<TextEdit>, String> {
 pub(crate) fn landing_before(edits: &[TextEdit], name_start: Position) -> Vec<TextEdit> {
     let key = |at: Position| (at.line, at.character);
     edits.iter().filter(|edit| key(edit.range.end) <= key(name_start)).cloned().collect()
-}
-
-/// The buffer and version a list was asked about; its items' ranges hold only while both do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Asked {
-    pub buffer_id: BufferId,
-    pub epoch: u64,
-}
-
-impl Asked {
-    /// What the window is showing now.
-    fn now(ctx: Ctx<'_, InWindow>) -> Option<Asked> {
-        let buffer_id = ctx.active_buffer_id()?;
-        let epoch = ctx.buffers().get(buffer_id)?.read().history().mutation_epoch();
-        Some(Asked { buffer_id, epoch })
-    }
 }
 
 /// One thing that could be typed here.
@@ -703,7 +688,7 @@ impl LspPlugin {
         let anchor = typed_in.and_then(|mode| {
             ctx.focused_widget().typed::<Editor>().filter(|editor| editor.mode() == mode)
         });
-        let Some(asked) = Asked::now(ctx.read_only()) else { return };
+        let Some(asked) = Origin::active(ctx.read_only()) else { return };
         let question = Question { anchor, asked, cursor: at.offset };
         let dispatch = ctx.dispatch().clone();
         let window_id = ctx.window_id();
@@ -778,7 +763,7 @@ impl LspPlugin {
         let Some((cursor, prefix)) = name_at_cursor(ctx.read_only()) else {
             return Ok(());
         };
-        if Asked::now(ctx.read_only()) != Some(question.asked) || cursor != question.cursor {
+        if Origin::active(ctx.read_only()) != Some(question.asked) || cursor != question.cursor {
             return Ok(());
         }
         let start = cursor.saturating_sub(prefix.chars().count());
@@ -810,9 +795,9 @@ impl LspPlugin {
     }
 
     /// Takes this window's list down and withdraws its outstanding question.
-    fn close_completion(&mut self, ctx: &mut CtxMut<'_, InWindow>) {
+    pub(crate) fn close_completion(&mut self, ctx: &mut CtxMut<'_, InWindow>) {
         let window_id = ctx.window_id();
-        self.withdraw(|feature, asked_by| feature == Feature::Completion && *asked_by == window_id);
+        self.supersede(Feature::Completion, window_id);
         self.withdraw_docs(window_id);
         if let Some(list) = open_list(ctx.read_only()) {
             ctx.remove_widget(list);
@@ -834,7 +819,7 @@ impl LspPlugin {
         // Read before the list closes: the typed letters are what the item replaces.
         let typed = name_at_cursor(ctx.read_only()).map_or_else(String::new, |(_, it)| it);
         self.close_completion(ctx);
-        let accepted = Asked::now(ctx.read_only());
+        let accepted = Origin::active(ctx.read_only());
         let name_start = self.insert_completion(&item, asked, &typed, ctx)?;
         // The name goes in now; what the server left out follows when it answers, so nothing
         // typed meanwhile is lost.
@@ -911,7 +896,7 @@ impl LspPlugin {
         &mut self,
         server: &ServerKey,
         resolve: Arc<CompletionItem>,
-        accepted: Asked,
+        accepted: Origin,
         name_start: Position,
         ctx: &mut CtxMut<'_, InWindow>,
     ) {
@@ -955,8 +940,8 @@ impl LspPlugin {
         resolved: &ResolvedImports,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let Some(now) = Asked::now(ctx.read_only()) else { return Ok(()) };
-        if now.buffer_id != resolved.accepted.buffer_id {
+        let Some(now) = Origin::active(ctx.read_only()) else { return Ok(()) };
+        if !now.same_document(resolved.accepted) {
             return Ok(());
         }
         if self.edited_elsewhere(resolved.accepted, ctx.window_id()) {
@@ -970,8 +955,7 @@ impl LspPlugin {
             return Ok(());
         }
         ctx.dispatch_action_here::<apply::ApplyEdits>(apply::ApplyEditsArgs {
-            buffer_id: now.buffer_id,
-            base_epoch: now.epoch,
+            origin: now,
             edits: serde_json::to_string(&edits)?,
             snippet: false,
         });
@@ -983,13 +967,13 @@ impl LspPlugin {
     fn insert_completion(
         &mut self,
         item: &Item,
-        asked: Asked,
+        asked: Origin,
         typed: &str,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<Option<Position>> {
         let window_id = ctx.window_id();
-        let Some(now) = Asked::now(ctx.read_only()) else { return Ok(None) };
-        if now.buffer_id != asked.buffer_id || !self.tracked.contains_key(&now.buffer_id) {
+        let Some(now) = Origin::active(ctx.read_only()) else { return Ok(None) };
+        if !now.same_document(asked) || !self.tracked.contains_key(&now.buffer_id) {
             return Ok(None);
         }
         if self.edited_elsewhere(asked, window_id) {
@@ -1009,8 +993,7 @@ impl LspPlugin {
         let name_start = edits.last().map(|edit| edit.range.start);
         // One transaction through the editor, so it is undone as one.
         ctx.dispatch_action_here::<apply::ApplyEdits>(apply::ApplyEditsArgs {
-            buffer_id: now.buffer_id,
-            base_epoch: now.epoch,
+            origin: now,
             edits: serde_json::to_string(&edits)?,
             snippet: item.snippet,
         });
@@ -1024,7 +1007,7 @@ impl LspPlugin {
 
     /// Whether anything but `window_id`'s own editing changed the buffer since `asked`. The
     /// item's positions only survive this window's typing, which happens at the cursor.
-    fn edited_elsewhere(&self, asked: Asked, window_id: WindowId) -> bool {
+    fn edited_elsewhere(&self, asked: Origin, window_id: WindowId) -> bool {
         self.edited_by.get(&asked.buffer_id).is_some_and(|authors| {
             authors
                 .iter()
@@ -1068,6 +1051,7 @@ mod tests {
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::widget::editor::Editor;
+    use keydo_core::window::WindowOpened;
     use ropey::Rope;
     use serde_json::json;
 
@@ -1126,7 +1110,7 @@ mod tests {
     #[test]
     fn only_another_authors_edit_since_the_list_was_asked_for_counts_as_elsewhere() {
         let mut plugin = plugin_completing(1);
-        let asked = Asked { buffer_id: 1, epoch: 4 };
+        let asked = Origin { buffer_id: 1, source_generation: 0, epoch: 4 };
         plugin.note_author(&authored(Some(2), 4));
         plugin.note_author(&authored(None, 3));
         plugin.note_author(&authored(Some(3), 6));
@@ -1135,7 +1119,7 @@ mod tests {
         plugin.note_author(&authored(None, 7));
         assert!(plugin.edited_elsewhere(asked, 3), "a server edit since");
         assert!(
-            !plugin.edited_elsewhere(Asked { buffer_id: 2, epoch: 4 }, 3),
+            !plugin.edited_elsewhere(Origin { buffer_id: 2, ..asked }, 3),
             "another buffer's edits say nothing about this one"
         );
 
@@ -1671,7 +1655,7 @@ mod tests {
                 preselect: false,
             })
             .collect();
-        let asked = Asked { buffer_id: serving.buffer_id(), epoch: 0 };
+        let asked = serving.stage.read_only(Origin::active).unwrap();
         let bucket = panel::Bucket { server, order: 0, items: items.into(), asked };
         serving.stage.handle(|ctx| {
             let editor = ctx.focused_widget().typed::<Editor>().expect("the editor");
@@ -1766,7 +1750,7 @@ mod tests {
             ..labelled(&["push"]).remove(0)
         };
         let item = Item { server: Arc::new(serving.server.clone()), ..item };
-        let asked = Asked { buffer_id: serving.buffer_id(), epoch: 0 };
+        let asked = serving.stage.read_only(Origin::active).unwrap();
         let bucket = panel::Bucket {
             server: Arc::clone(&item.server),
             order: 0,
@@ -1788,6 +1772,32 @@ mod tests {
             .map(|args| args.snippet)
             .collect();
         assert_eq!(snippets, [true]);
+    }
+
+    #[tokio::test]
+    async fn neither_an_old_completion_nor_its_deferred_import_edits_a_new_path() {
+        let mut serving = Serving::new("fn main() {}\n");
+        let id = serving.buffer_id();
+        serving.deliver::<BufferOpened>(id);
+        serving.deliver::<WindowOpened>(());
+        listing(&mut serving, &["push"]);
+        assert!(serving.stage.read_only(open_list).is_some());
+        let asked = serving.stage.read_only(Origin::active).unwrap();
+        let item = labelled(&["push"]).remove(0);
+        let import = ResolvedImports {
+            accepted: asked,
+            name_start: at(0, 0),
+            edits: vec![TextEdit { range: range(at(0, 0), at(0, 0)), new_text: "use a;\n".into() }],
+        };
+        serving.save_as("new.rs");
+        assert!(serving.stage.read_only(open_list).is_none());
+
+        let plugin = serving.plugged.plugin();
+        serving.stage.handle(|ctx| {
+            assert!(plugin.insert_completion(&item, asked, "", ctx).unwrap().is_none());
+            plugin.on_completion_imports_resolved(&import, ctx).unwrap();
+        });
+        assert!(serving.actions().is_empty());
     }
 
     #[tokio::test]
@@ -1827,7 +1837,7 @@ mod tests {
                 preselect: false,
             })
             .collect();
-        let asked = Asked { buffer_id: serving.buffer_id(), epoch: 0 };
+        let asked = serving.stage.read_only(Origin::active).unwrap();
         let bucket = panel::Bucket { server, order: 0, items: items.into(), asked };
         serving.stage.handle(|ctx| {
             let editor = ctx.focused_widget().typed::<Editor>().expect("the editor");
@@ -1920,7 +1930,7 @@ mod tests {
                 ..labelled(&["new"]).remove(0)
             })
             .collect();
-        let asked = Asked { buffer_id: 1, epoch: 0 };
+        let asked = Origin { buffer_id: 1, source_generation: 0, epoch: 0 };
         let bucket =
             panel::Bucket { server: offering_server(), order: 0, items: overloads.into(), asked };
         let mut list = panel::CompletionPanel::new(bucket, 0, "");
@@ -2001,7 +2011,6 @@ pub mod panel {
     use keydo_core::window::handle::Handle;
     use unicode_segmentation::UnicodeSegmentation;
 
-    use super::Asked;
     use super::CompletionDocsWanted;
     use super::CompletionList;
     use super::Item;
@@ -2012,6 +2021,7 @@ pub mod panel {
     use super::matching;
     use super::reselect;
     use super::still_completing;
+    use crate::apply::Origin;
     use crate::servers::status::ServerKey;
     use crate::ui::panel::COMPLETION_Z;
 
@@ -2066,7 +2076,7 @@ pub mod panel {
         /// Everything it offered, before the typing narrows it.
         pub items: Arc<[Item]>,
         /// What the items were measured against.
-        pub asked: Asked,
+        pub asked: Origin,
     }
 
     impl CompletionPanel {
@@ -2180,7 +2190,7 @@ pub mod panel {
         }
 
         /// The chosen item, and what its server measured it against.
-        pub(crate) fn chosen(&self) -> Option<(&Item, Asked)> {
+        pub(crate) fn chosen(&self) -> Option<(&Item, Origin)> {
             let &(bucket, index) = self.rows.get(self.selected)?;
             let bucket = &self.buckets[bucket];
             Some((&bucket.items[index], bucket.asked))
@@ -2627,7 +2637,7 @@ pub mod panel {
                 server: server(order),
                 order,
                 items: items.into(),
-                asked: Asked { buffer_id: 1, epoch },
+                asked: Origin { buffer_id: 1, source_generation: 0, epoch },
             }
         }
 
@@ -3049,9 +3059,10 @@ pub mod panel {
             let mut panel = CompletionPanel::new(bucket(0, offers(0, &["load"]), 1), 4, "lo");
             panel.show(bucket(1, offers(1, &["log"]), 2), 4, "lo");
 
-            assert_eq!(panel.chosen().expect("a row").1, Asked { buffer_id: 1, epoch: 1 });
+            let first = Origin { buffer_id: 1, source_generation: 0, epoch: 1 };
+            assert_eq!(panel.chosen().expect("a row").1, first);
             panel.step(1);
-            assert_eq!(panel.chosen().expect("a row").1, Asked { buffer_id: 1, epoch: 2 });
+            assert_eq!(panel.chosen().expect("a row").1, Origin { epoch: 2, ..first });
         }
     }
 }

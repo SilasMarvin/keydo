@@ -8,6 +8,7 @@ use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::Retarget;
+use keydo_core::buffer::events::SavedFile;
 use keydo_core::config::EditorConfig;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::notification::UserNotification;
@@ -98,7 +99,10 @@ impl Fixture {
 
     fn saved_as(&self, from: Option<PathBuf>, to: PathBuf) {
         let id = self.stage.buffer().id();
-        assert_eq!(self.sink.take_events::<BufferSaved>(), [id]);
+        assert_eq!(
+            self.sink.take_events::<BufferSaved>(),
+            [SavedFile::of(&self.buffer().read()).unwrap()]
+        );
         assert_eq!(
             self.sink.take_events::<BufferRetargeted>(),
             [Retarget::new(id, from, to.clone())]
@@ -107,6 +111,16 @@ impl Fixture {
         assert!(self.buffer().read().exists());
         assert_eq!(self.stage.env().buffers().holding_file(&to), [id]);
     }
+}
+
+#[test]
+fn invalid_save_arguments_cannot_be_reinterpreted_as_a_different_save() {
+    for argv in [["two", "names"], ["--buffer-id", "abc"]] {
+        assert!(ClapParams::<SaveAsArgs>::parse(&argv.map(str::to_owned)).is_err());
+    }
+    assert!(ClapParams::<SaveBufferArgs>::parse(&["--typo".into()]).is_err());
+    let args = ClapParams::<SaveAsArgs>::parse(&["--".into(), "-file name".into()]).unwrap();
+    assert_eq!(args.path.as_deref(), Some(Path::new("-file name")));
 }
 
 #[test]
@@ -123,14 +137,16 @@ fn saving_scratch_names_the_same_buffer_and_later_saves_use_the_file() {
     assert!(f.stage.window().focused_widget().typed::<Editor>().is_some());
     f.saved_as(None, path.clone());
     assert!(f.stage.env().buffers().generation() > generation);
+    assert_eq!(buffer.read().source_generation(), 1);
     assert!(!buffer.read().is_modified());
     assert_eq!(buffer.read().language().unwrap().config.name(), "rust");
     assert_eq!(fs::read_to_string(&path).unwrap(), "fn main() {}");
     f.stage.type_text("!");
     let args = ClapParams::<SaveBufferArgs>::parse(&["--sync".into()]).unwrap();
     f.stage.act::<Editor, _>(|editor, ctx| save_buffer(editor, &args, ctx)).unwrap();
-    assert_eq!(f.sink.take_events::<BufferSaved>(), [buffer.read().id()]);
+    assert_eq!(f.sink.take_events::<BufferSaved>(), [SavedFile::of(&buffer.read()).unwrap()]);
     assert_eq!(fs::read_to_string(path).unwrap(), "fn main() {}!");
+    assert_eq!(buffer.read().source_generation(), 1);
     assert!(!buffer.read().is_modified());
 }
 
@@ -270,7 +286,7 @@ fn confirming_the_current_path_finishes_before_the_prompt_closes() {
     f.confirm();
     assert!(f.stage.window().focused_widget().typed::<Editor>().is_some());
     assert_eq!(fs::read_to_string(f.root.join("old")).unwrap(), "editoriginal");
-    assert_eq!(f.sink.take_events::<BufferSaved>(), [f.stage.buffer().id()]);
+    assert_eq!(f.sink.take_events::<BufferSaved>(), [SavedFile::of(&f.buffer().read()).unwrap()]);
     assert!(f.sink.take_events::<BufferRetargeted>().is_empty());
     assert!(!f.buffer().read().is_modified());
 }
@@ -294,6 +310,9 @@ fn aliases_of_the_original_cannot_silently_change_it() {
     let path = f.root.join("old");
     symlink(&path, f.root.join("symlink")).unwrap();
     fs::hard_link(&path, f.root.join("hardlink")).unwrap();
+    f.stage.type_text("edit");
+    assert!(f.save_as(Some("old/.")).is_err());
+    assert!(f.save_as(Some("old/")).is_err());
     assert!(f.save_as(Some("symlink")).is_err());
     assert!(f.save_as(Some("hardlink")).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
@@ -321,7 +340,8 @@ fn a_picker_can_name_another_buffer_without_changing_the_active_one() {
     f.stage.handle(|ctx| save_as(&mut CoreActionsPlugin, &args, ctx)).unwrap();
     f.paste("new.rs");
     f.confirm();
-    assert_eq!(f.sink.take_events::<BufferSaved>(), [picked.id()]);
+    let buffer = f.stage.env().buffers().get_from_handle(&picked);
+    assert_eq!(f.sink.take_events::<BufferSaved>(), [SavedFile::of(&buffer.read()).unwrap()]);
     assert_eq!(f.sink.take_events::<BufferRetargeted>()[0].buffer_id, picked.id());
     assert_eq!(f.stage.read_only(|ctx| ctx.active_buffer_id()), Some(active));
     assert_eq!(f.stage.env().buffers().holding_file(&f.root.join("new.rs")), [picked.id()]);
@@ -332,7 +352,8 @@ fn a_picker_can_name_another_buffer_without_changing_the_active_one() {
 fn a_dangling_symlink_already_held_by_a_buffer_reserves_its_destination() {
     let mut f = Fixture::new(None);
     let link = f.root.join("link");
-    symlink("absent", &link).unwrap();
+    symlink("middle", &link).unwrap();
+    symlink("absent", f.root.join("middle")).unwrap();
     let opened = Buffer::builder().from_file(link).build().unwrap();
     let _handle = f.stage.env().buffers().insert(opened);
     assert!(f.save_as(Some("absent")).unwrap_err().to_string().contains("Already open"));

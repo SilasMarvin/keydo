@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::BufferId;
+use super::core::Buffer;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::event::Event;
@@ -64,10 +65,35 @@ impl Event for BufferUnfocused {
     type Scope = InWindow;
 }
 
+/// The file written by a save, even if the buffer has since changed paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SavedFile {
+    pub buffer_id: BufferId,
+    pub path: PathBuf,
+    source_generation: u64,
+}
+
+impl SavedFile {
+    pub fn of(buffer: &Buffer) -> Option<Self> {
+        Some(Self {
+            buffer_id: buffer.id(),
+            path: buffer.source().path()?.to_owned(),
+            source_generation: buffer.source_generation(),
+        })
+    }
+
+    /// Whether the buffer still refers to the same file. Its text may have changed.
+    pub fn is_current(&self, buffer: &Buffer) -> bool {
+        self.buffer_id == buffer.id() && self.source_generation == buffer.source_generation()
+    }
+}
+
+/// A successful write. A worker's notification may arrive after a subsequent Save As.
 pub struct BufferSaved;
 
 impl Event for BufferSaved {
-    type Payload = BufferId;
+    type Payload = SavedFile;
     type Scope = Global;
 }
 

@@ -55,6 +55,7 @@ register_mode!(SaveAsMode);
 
 struct Prompt {
     buffer: BufferId,
+    source_generation: u64,
     from: Option<PathBuf>,
     base: PathBuf,
     input: InputLine,
@@ -67,11 +68,11 @@ pub(super) fn open(
     path: Option<&Path>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let (id, from) = {
+    let (id, source_generation, from) = {
         let buffer = buffer.read();
         let from = buffer.source().path();
         ensure!(from.is_none() || buffer.holds_whole_file(), "Cannot save a partial file");
-        (buffer.id(), from.map(Path::to_owned))
+        (buffer.id(), buffer.source_generation(), from.map(Path::to_owned))
     };
     let base = from.as_deref().and_then(Path::parent).unwrap_or(ctx.cwd()).to_path_buf();
     let mut input =
@@ -81,7 +82,8 @@ pub(super) fn open(
         ensure!(!text.chars().any(char::is_control), "Invalid character in filename");
         input.set_text(text);
     }
-    let mut prompt = Prompt { buffer: id, from, base, input, overwrite: None, error: None };
+    let mut prompt =
+        Prompt { buffer: id, source_generation, from, base, input, overwrite: None, error: None };
     if path.is_some() && prompt.submit(&mut ctx.global_mut())? {
         return Ok(());
     }
@@ -94,11 +96,14 @@ impl Prompt {
     fn submit(&mut self, ctx: &mut CtxMut<'_, Global>) -> anyhow::Result<bool> {
         let buffer = ctx.buffers().get(self.buffer).context("The buffer was closed")?;
         ensure!(
-            buffer.read().source().path() == self.from.as_deref(),
+            buffer.read().source_generation() == self.source_generation,
             "The buffer changed paths. Start Save As again."
         );
         let text = self.input.text();
-        ensure!(!text.is_empty() && !text.ends_with('/'), "Enter a filename");
+        ensure!(
+            !text.is_empty() && !text.ends_with('/') && !text.ends_with("/."),
+            "Enter a filename"
+        );
         let path = self.base.join(expand_tilde(Path::new(&text)));
         if self.from.as_ref() == Some(&path) {
             save::save_buffer_sync(&buffer, ctx.dispatch())?;

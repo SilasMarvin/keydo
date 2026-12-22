@@ -97,15 +97,11 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
-        let Some(buffer_id) = ctx.active_buffer_id() else {
-            return Ok(());
-        };
-        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+        let Some(origin) = Origin::active(ctx.read_only()) else {
             return Ok(());
         };
         let options = options_of(&ctx.config().editor);
-        let origin = Origin { buffer_id, epoch: buffer_arc.read().history().mutation_epoch() };
-        let Some(tracked) = self.tracked.get(&buffer_id) else {
+        let Some(tracked) = self.tracked.get(&origin.buffer_id) else {
             return Ok(());
         };
 
@@ -146,8 +142,7 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         ctx.dispatch_action_here::<ApplyEdits>(ApplyEditsArgs {
-            buffer_id: resolved.origin.buffer_id,
-            base_epoch: resolved.origin.epoch,
+            origin: resolved.origin,
             edits: serde_json::to_string(&resolved.edits)?,
             snippet: false,
         });
@@ -199,7 +194,7 @@ mod tests {
     fn delivered(result: Value) -> Arc<Delivered> {
         let sink = Arc::new(Delivered::default());
         let dispatch = DispatchBus::new(Arc::clone(&sink) as Arc<dyn DispatchSink>);
-        deliver(&dispatch, 1, Origin { buffer_id: 1, epoch: 0 }, result);
+        deliver(&dispatch, 1, Origin { buffer_id: 1, source_generation: 0, epoch: 0 }, result);
         sink
     }
 

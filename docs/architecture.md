@@ -42,9 +42,14 @@ write before the editor handles its next action. A scratch buffer still needs a
 filename. The `kdc --action` client returns as soon as the server queues a request,
 even when the action itself runs synchronously.
 
-Both paths dispatch `BufferSaved` after a successful write. Writes to a buffer
-are serialized. If a newer snapshot reaches disk first, the older queued request
-is discarded. Edits made after a snapshot stay unsaved.
+Writes to a buffer are serialized. A newer save to the same file replaces a
+queued snapshot, even if the newer write fails. Reloading the file discards any
+queued snapshot. Save As finishes a queued save to the original path before
+writing the new file. Edits made after a snapshot stay unsaved.
+
+Each successful write dispatches `BufferSaved`. Its `SavedFile` payload names
+the path written. A worker can report a save after the buffer has changed
+paths. Use `saved.is_current(&buffer)` before acting on the live buffer.
 
 The writer encodes the snapshot in a temporary file beside the destination and
 checks for external changes before replacing it. Replacement preserves Unix mode
@@ -66,7 +71,9 @@ hard links. Overwrite confirmation applies only to the file inspected when the
 prompt appeared. The destination must still be available when the user confirms.
 After writing the file, Keydo updates the shared buffer's path and keeps its ID
 and undo history. `BufferRetargeted` reports the previous path as `None` on a
-scratch buffer's first save.
+scratch buffer's first save. Each path change advances `Buffer::source_generation()`
+even when the text is unchanged. Plugins that apply edits asynchronously can
+check it alongside the buffer ID and text revision before applying a result.
 
 Closing a window neither requests a save nor waits for background writes. A
 client that exits before a write finishes can miss its notification.

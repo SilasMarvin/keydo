@@ -117,7 +117,8 @@ impl BufferStore {
                 let mut guard = buffer.write();
                 let BufferSource::File { path, load } = &guard.source else { return None };
                 let from = path.clone();
-                guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
+                let load = load.clone();
+                guard.set_file_source(to.clone(), load);
                 drop(guard);
                 Some((Retarget::new(*id, from, to.clone()), buffer.clone()))
             })
@@ -481,6 +482,20 @@ mod tests {
         assert!(!moved(), "a kept buffer stays open without a handle");
         store.remove(id).expect("removed");
         assert!(moved(), "removed");
+    }
+
+    #[test]
+    fn returning_to_the_same_path_invalidates_old_results_but_does_not_edit_text() {
+        let store = store();
+        let kept = store.insert(file("/work/foo.rs"));
+        let buffer = store.get_from_handle(&kept);
+        let epoch = buffer.read().history().mutation_epoch();
+        assert_eq!(buffer.read().source_generation(), 0);
+        store.retarget(&[(kept.id(), PathBuf::from("/work/bar.rs"))]);
+        store.retarget(&[(kept.id(), PathBuf::from("/work/foo.rs"))]);
+        assert_eq!(buffer.read().source_generation(), 2);
+        assert_eq!(buffer.read().history().mutation_epoch(), epoch);
+        assert!(store.take_retargeted().is_empty());
     }
 
     #[test]

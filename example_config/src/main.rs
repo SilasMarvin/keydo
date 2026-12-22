@@ -9,8 +9,8 @@ use keydo::LoggingConfig;
 use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferSaved;
+use keydo_core::buffer::events::SavedFile;
 use keydo_core::command::CommandExt;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::Ctx;
@@ -219,14 +219,8 @@ impl Plugin for SavedToastPlugin {
 }
 
 impl SavedToastPlugin {
-    fn on_saved(
-        &mut self,
-        buffer_id: &BufferId,
-        ctx: &mut CtxMut<'_, Global>,
-    ) -> anyhow::Result<()> {
-        let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
-        let buffer = buffer.read();
-        let Some(path) = buffer.source().path() else { return Ok(()) };
+    fn on_saved(&mut self, saved: &SavedFile, ctx: &mut CtxMut<'_, Global>) -> anyhow::Result<()> {
+        let path = &saved.path;
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let notice = Notification::info(format!("Saved {name}"));
         ctx.dispatch().dispatch_event::<UserNotification>(notice);

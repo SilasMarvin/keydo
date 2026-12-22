@@ -12,11 +12,14 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
+use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::EditRejected;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::buffer::store::canonical;
+use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
+use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::event::Event;
 use keydo_core::line_ending::LineEnding;
@@ -145,11 +148,37 @@ pub(crate) fn open_buffers(buffers: &BufferReads, path: &Path) -> Vec<BufferId> 
     buffers.holding_file(path)
 }
 
-/// The buffer a request was sent from, and the mutation epoch it was at when it went out.
-#[derive(Debug, Clone, Copy)]
+/// The document and text a request was measured against. Save As preserves the text epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Args, Serialize, Deserialize)]
 pub(crate) struct Origin {
     pub(crate) buffer_id: BufferId,
+    pub(crate) source_generation: u64,
     pub(crate) epoch: u64,
+}
+
+impl Origin {
+    pub(crate) fn of(buffer: &Buffer) -> Self {
+        Self {
+            buffer_id: buffer.id(),
+            source_generation: buffer.source_generation(),
+            epoch: buffer.history().mutation_epoch(),
+        }
+    }
+
+    pub(crate) fn active(ctx: Ctx<'_, InWindow>) -> Option<Self> {
+        let buffer = ctx.buffers().get(ctx.active_buffer_id()?)?;
+        Some(Self::of(&buffer.read()))
+    }
+
+    pub(crate) fn same_document(self, other: Self) -> bool {
+        self.buffer_id == other.buffer_id && self.source_generation == other.source_generation
+    }
+
+    pub(crate) fn still_open(self, buffers: &BufferReads) -> bool {
+        buffers
+            .get(self.buffer_id)
+            .is_some_and(|buffer| self.same_document(Self::of(&buffer.read())))
+    }
 }
 
 /// An edit to make, with the buffer it was asked from; `None` for one a server sent unasked.
@@ -173,10 +202,8 @@ pub(crate) struct ApplyEdits;
 
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct ApplyEditsArgs {
-    /// The buffer these edits belong to.
-    pub(crate) buffer_id: BufferId,
-    /// The mutation epoch the edits describe.
-    pub(crate) base_epoch: u64,
+    #[command(flatten)]
+    pub(crate) origin: Origin,
     /// The edits, as JSON: action params travel as a command line.
     pub(crate) edits: String,
     /// The last edit's text is a snippet, whose tabstops are filled in once it is in.
@@ -199,9 +226,8 @@ keydo_core::register_action!(ApplyEdits, in *, apply_edits);
 
 /// The buffer a set of edits is being offered to.
 struct Target<'a> {
-    id: BufferId,
+    origin: Origin,
     path: Option<&'a Path>,
-    epoch: u64,
     rope: &'a Rope,
     line_ending: LineEnding,
     cursor: usize,
@@ -239,10 +265,10 @@ enum Planned {
 }
 
 fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
-    if target.id != args.buffer_id {
+    if target.origin.buffer_id != args.origin.buffer_id {
         return Planned::NotMine;
     }
-    if target.epoch != args.base_epoch {
+    if target.origin != args.origin {
         tracing::debug!(
             buffer = %target.name(),
             "dropping edits: the buffer moved on since they were measured"
@@ -319,9 +345,8 @@ fn apply_edits(
         let guard = editor.document().buffer().read();
         let path = guard.source().path();
         let target = Target {
-            id: guard.id(),
+            origin: Origin::of(&guard),
             path,
-            epoch: guard.history().mutation_epoch(),
             rope: guard.rope(),
             line_ending: guard.line_ending(),
             cursor: editor.document().selection().primary().cursor(guard.rope().slice(..)),
@@ -434,6 +459,11 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, Global>,
     ) -> Result<HashMap<BufferId, u64>, String> {
         let (buffers, dispatch) = (ctx.buffers(), ctx.dispatch());
+        if resolved.origin.is_some_and(|origin| !origin.still_open(buffers)) {
+            let message = "The original document changed paths or closed. No edits were made.";
+            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
+            return Err(message.into());
+        }
         let loader = ctx.runtime().languages();
         let mut produced = HashMap::new();
         let mut failed = Vec::new();
@@ -443,8 +473,13 @@ impl LspPlugin {
         let mut pending_writes: Vec<(PathBuf, String)> = Vec::new();
         let mut blocked = Vec::new();
         for change in &changes {
-            let Change::Edits { path, edits, .. } = change else { continue };
+            let Change::Edits { path, version, edits } = change else { continue };
             if !open_buffers(buffers, path).is_empty() {
+                continue;
+            }
+            // A document version describes the editor's text, which may never have been on disk.
+            if version.is_some() {
+                blocked.push(stale(path));
                 continue;
             }
             match edited_file(path, edits) {
@@ -672,6 +707,7 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::tui::widget::document::save::SaveTarget;
     use keydo_snippet::session::SnippetSession;
 
     use super::*;
@@ -967,8 +1003,7 @@ mod tests {
 
     fn args(edits: &[TextEdit]) -> ApplyEditsArgs {
         ApplyEditsArgs {
-            buffer_id: BUFFER,
-            base_epoch: 3,
+            origin: Origin { buffer_id: BUFFER, source_generation: 0, epoch: 3 },
             edits: serde_json::to_string(edits).expect("serializable"),
             snippet: false,
         }
@@ -976,9 +1011,8 @@ mod tests {
 
     fn target(rope: &Rope, line_ending: LineEnding) -> Target<'_> {
         Target {
-            id: BUFFER,
+            origin: Origin { buffer_id: BUFFER, source_generation: 0, epoch: 3 },
             path: Some(Path::new("/w/a.rs")),
-            epoch: 3,
             rope,
             line_ending,
             cursor: 0,
@@ -1026,11 +1060,9 @@ mod tests {
 
     /// Applies `edits` like `ApplyEdits`, last a snippet if `snippet`; returns the primary range.
     fn apply_through(stage: &mut Stage, edits: &[TextEdit], snippet: bool) -> (usize, usize) {
-        let buffer_id = stage.buffer().id();
-        let base_epoch =
-            stage.env().buffers().get_from_handle(stage.buffer()).read().history().mutation_epoch();
+        let origin = stage.read_only(Origin::active).unwrap();
         let edits = serde_json::to_string(edits).expect("json");
-        let args = ApplyEditsArgs { buffer_id, base_epoch, edits, snippet };
+        let args = ApplyEditsArgs { origin, edits, snippet };
         stage.act_on(stage.main::<Editor>(), |editor, ctx| {
             let applied = apply_edits(editor, &ClapParams::new(args), ctx);
             assert!(applied.is_ok());
@@ -1109,7 +1141,7 @@ mod tests {
     fn another_buffers_edits_are_left_alone() {
         let rope = Rope::from_str("let count = 1;\n");
         let mut elsewhere = target(&rope, LineEnding::LF);
-        elsewhere.id = BUFFER + 1;
+        elsewhere.origin.buffer_id = BUFFER + 1;
 
         let planned = plan(elsewhere, &args(&[edit(0, 4, 9, "total")]));
 
@@ -1120,11 +1152,20 @@ mod tests {
     fn edits_measured_against_an_older_version_are_dropped() {
         let rope = Rope::from_str("xlet count = 1;\n");
         let mut moved_on = target(&rope, LineEnding::LF);
-        moved_on.epoch = 4;
+        moved_on.origin.epoch = 4;
 
         let planned = plan(moved_on, &args(&[edit(0, 4, 9, "total")]));
 
         assert!(matches!(planned, Planned::Stale), "the buffer is not at the version named");
+    }
+
+    #[test]
+    fn formatting_for_an_old_path_is_stale_even_with_the_same_text() {
+        let rope = Rope::from_str("fn  main() {}\n");
+        let mut moved = target(&rope, LineEnding::LF);
+        moved.origin.source_generation += 1;
+        let planned = plan(moved, &args(&[edit(0, 2, 4, " ")]));
+        assert!(matches!(planned, Planned::Stale));
     }
 
     #[test]
@@ -1140,12 +1181,7 @@ mod tests {
     #[test]
     fn edits_that_cannot_be_read_are_reported_rather_than_dropped() {
         let rope = Rope::from_str("abcdef\n");
-        let unreadable = ApplyEditsArgs {
-            buffer_id: BUFFER,
-            base_epoch: 3,
-            edits: "not json".to_string(),
-            snippet: false,
-        };
+        let unreadable = ApplyEditsArgs { edits: "not json".to_string(), ..args(&[]) };
 
         let planned = plan(target(&rope, LineEnding::LF), &unreadable);
 
@@ -1297,7 +1333,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
     use keydo_core::buffer::events::BufferRetargeted;
     use keydo_core::buffer::events::Retarget;
@@ -1413,10 +1448,11 @@ mod tests {
         std::fs::write(&good, "let count = 1;\n").expect("write");
         std::fs::write(&bad, "short\n").expect("write");
         let mut bench = Bench::new();
+        let origin = bench.stage.read_only(Origin::active).unwrap();
 
         apply(
             &mut bench,
-            Origin { buffer_id: 1, epoch: 0 },
+            origin,
             vec![
                 Change::Edits {
                     path: good.clone(),
@@ -1599,6 +1635,48 @@ mod tests {
     }
 
     #[test]
+    fn saving_as_invalidates_a_pending_rename_before_any_file_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.rs");
+        let new = dir.path().join("new.rs");
+        let other = dir.path().join("other.rs");
+        std::fs::write(&old, "let price = 1;\n").unwrap();
+        std::fs::write(&other, "let count = 2;\n").unwrap();
+        let mut bench = Bench::new();
+        let id = bench.open(&old);
+        let origin = Origin::of(&bench.buffers().get(id).unwrap().read());
+        bench.stage.handle_windowless(|ctx| {
+            SaveTarget::prepare(ctx.buffers(), id, new.clone()).unwrap().save(ctx).unwrap();
+        });
+        assert_eq!(bench.epoch(id), origin.epoch);
+
+        let changes = [&other, &old].map(|path| Change::Edits {
+            path: path.clone(),
+            version: None,
+            edits: vec![edit(0, 4, 9, "total")],
+        });
+        assert!(bench.put(Some(origin), changes.into()).is_err());
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "let price = 1;\n");
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "let count = 2;\n");
+        assert_eq!(std::fs::read_to_string(new).unwrap(), "let count = 1;\n");
+        assert_eq!(bench.text(id), "let count = 1;\n");
+    }
+
+    #[test]
+    fn a_versioned_edit_for_a_closed_document_never_falls_back_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("closed.rs");
+        std::fs::write(&path, "let price = 1;\n").unwrap();
+        let change = Change::Edits {
+            path: path.clone(),
+            version: Some(0),
+            edits: vec![edit(0, 4, 9, "total")],
+        };
+        assert!(Bench::new().put(None, vec![change]).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "let price = 1;\n");
+    }
+
+    #[test]
     fn a_version_the_server_named_is_what_the_buffer_is_held_to() {
         let path = PathBuf::from("/w/named.rs");
         let mut bench = Bench::new();
@@ -1607,7 +1685,7 @@ mod tests {
         // The buffer and the request it answers are both at epoch 0; the server named 9.
         apply(
             &mut bench,
-            Origin { buffer_id, epoch: 0 },
+            Origin { buffer_id, source_generation: 0, epoch: 0 },
             vec![Change::Edits { path, version: Some(9), edits: vec![edit(0, 4, 9, "total")] }],
         );
 
@@ -1629,7 +1707,7 @@ mod tests {
         // The buffer is at epoch 0, so it has moved on since the question went out at 9.
         apply(
             &mut bench,
-            Origin { buffer_id, epoch: 9 },
+            Origin { buffer_id, source_generation: 0, epoch: 9 },
             vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
         );
 
@@ -1651,7 +1729,7 @@ mod tests {
         // Line 40 is past the end of the text as it stands, which a stale edit can easily name.
         apply(
             &mut bench,
-            Origin { buffer_id, epoch: 9 },
+            Origin { buffer_id, source_generation: 0, epoch: 9 },
             vec![Change::Edits { path, version: None, edits: vec![edit(40, 0, 1, "x")] }],
         );
 
@@ -1665,11 +1743,12 @@ mod tests {
         let path = PathBuf::from("/w/bystander.rs");
         let mut bench = Bench::new();
         let buffer_id = bench.open(&path);
+        let asking = bench.open(Path::new("/w/asking.rs"));
 
         // Another buffer asked, and it was at epoch 9; this one is where it has always been.
         apply(
             &mut bench,
-            Origin { buffer_id: buffer_id + 1, epoch: 9 },
+            Origin { buffer_id: asking, source_generation: 0, epoch: 9 },
             vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
         );
 
@@ -1686,7 +1765,7 @@ mod tests {
 
         let produced = bench
             .put(
-                Some(Origin { buffer_id, epoch: base }),
+                Some(Origin { buffer_id, source_generation: 0, epoch: base }),
                 vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
             )
             .expect("made");

@@ -47,7 +47,10 @@ use keydo_core::buffer::events::BufferClosed;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::BufferEdited;
 use keydo_core::buffer::events::BufferOpened;
+use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::BufferSaved;
+use keydo_core::buffer::events::Retarget;
+use keydo_core::buffer::events::SavedFile;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::buffer::store::canonical;
 use keydo_core::context::Ctx;
@@ -168,6 +171,11 @@ struct Held {
 /// What one feature does with one server's answer.
 type OnResult = Box<dyn FnOnce(Value) + Send>;
 
+struct DocumentRequest<Id> {
+    buffer_id: BufferId,
+    id: Id,
+}
+
 #[derive(Default)]
 pub struct LspPlugin {
     servers: Servers,
@@ -189,7 +197,7 @@ pub struct LspPlugin {
     /// Each window's latest request id per server and feature, cancelled by that window's next
     /// ask of the feature. Signature help and completion take theirs when answered; gathered
     /// features leave theirs until then.
-    in_flight: HashMap<(ServerKey, Feature, WindowId), i64>,
+    in_flight: HashMap<(ServerKey, Feature, WindowId), DocumentRequest<i64>>,
     /// The same for inlay hints, keyed by buffer: two files can be waiting on one server.
     in_flight_hints: HashMap<(ServerKey, BufferId), i64>,
     /// Where every buffer's semantic tokens stand.
@@ -198,7 +206,7 @@ pub struct LspPlugin {
     /// the answer is still stored for the path, and folding it clears the entry.
     in_flight_diagnostics: HashMap<(ServerKey, BufferId), i64>,
     /// Each window's latest question per server and channel, asked for another plugin.
-    in_flight_asks: HashMap<(ServerKey, WindowId, String), i64>,
+    in_flight_asks: HashMap<(ServerKey, WindowId, String), DocumentRequest<i64>>,
     /// Each window's question for the documentation of the item its completion list chose.
     in_flight_documentation: HashMap<WindowId, (ServerKey, i64)>,
     /// Per buffer, the latest version each author's edits produced; `None` is an edit no window
@@ -208,7 +216,7 @@ pub struct LspPlugin {
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
     /// Each window's latest question asked of every server, per feature; only its answers are
     /// acted on.
-    gathers: HashMap<(Feature, WindowId), u64>,
+    gathers: HashMap<(Feature, WindowId), DocumentRequest<u64>>,
     /// Numbers the next question asked of every server.
     next_gather: u64,
     references: Parked<ParkedLocations>,
@@ -672,13 +680,16 @@ impl LspPlugin {
     /// Tells the servers the file was saved.
     fn on_buffer_saved(
         &mut self,
-        buffer_id: &BufferId,
+        saved: &SavedFile,
         ctx: &mut CtxMut<'_, Global>,
     ) -> anyhow::Result<()> {
+        let buffer_id = &saved.buffer_id;
+        let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
+        if !saved.is_current(&buffer.read()) {
+            return Ok(());
+        }
         if let Some(tracked) = self.tracked.get(buffer_id) {
-            let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
-            let Some(path) = buffer.read().source().path().map(canonical) else { return Ok(()) };
-            if tracked.path != path {
+            if tracked.path != canonical(&saved.path) {
                 let servers = self.close_document(buffer_id);
                 {
                     let mut buffer = buffer.write();
@@ -760,7 +771,7 @@ impl LspPlugin {
         // server's last, including one not asked this time. Keyed by window, so a second pane
         // does not take back the first pane's question. Before anything that can fail, as in
         // `ask_all`: a question that cannot be asked still replaces the last.
-        self.withdraw(|asked, asked_by| asked == feature && *asked_by == window_id);
+        self.supersede(feature, window_id);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Err(anyhow::anyhow!("No language server is watching this file"));
         };
@@ -781,7 +792,8 @@ impl LspPlugin {
         for attached in asked {
             let asked_id = self.servers.next_request_id();
             // The id stays until this window asks this feature again.
-            self.in_flight.insert((attached.clone(), feature, window_id), asked_id);
+            let request = DocumentRequest { buffer_id, id: asked_id };
+            self.in_flight.insert((attached.clone(), feature, window_id), request);
             let reply = answer(&attached, asked_id);
             self.servers.request::<R>(&attached, asked_id, &params, reply);
         }
@@ -817,7 +829,7 @@ impl LspPlugin {
 
         self.next_gather += 1;
         let id = self.next_gather;
-        self.gathers.insert((feature, window_id), id);
+        self.gathers.insert((feature, window_id), DocumentRequest { buffer_id, id });
 
         // Counted in full before anything is sent: a server that has gone replies inside
         // `request`, and must not look like the last one.
@@ -831,7 +843,8 @@ impl LspPlugin {
         let read = Arc::new(read);
         for (index, attached) in asked.into_iter().enumerate() {
             let asked_id = self.servers.next_request_id();
-            self.in_flight.insert((attached.clone(), feature, window_id), asked_id);
+            let request = DocumentRequest { buffer_id, id: asked_id };
+            self.in_flight.insert((attached.clone(), feature, window_id), request);
             let pending = Arc::clone(&pending);
             let read = Arc::clone(&read);
             let server = attached.clone();
@@ -851,14 +864,13 @@ impl LspPlugin {
     /// Takes back `window_id`'s last `feature` question, from every server, whether or not it
     /// was answered, so nothing it gathers is acted on.
     pub(crate) fn supersede(&mut self, feature: Feature, window_id: WindowId) {
-        self.withdraw(|asked, asked_by| asked == feature && *asked_by == window_id);
-        self.gathers.remove(&(feature, window_id));
+        self.withdraw(|asked, asked_by, _| asked == feature && asked_by == window_id);
     }
 
     /// Whether `id` is still `window_id`'s latest `feature` gather. Taking it answers it, so a
     /// second delivery is not acted on.
     pub(crate) fn take_gathered(&mut self, feature: Feature, window_id: WindowId, id: u64) -> bool {
-        if self.gathers.get(&(feature, window_id)) != Some(&id) {
+        if self.gathers.get(&(feature, window_id)).map(|request| request.id) != Some(id) {
             return false;
         }
         self.gathers.remove(&(feature, window_id));
@@ -937,36 +949,61 @@ impl LspPlugin {
         asked_id: i64,
     ) -> bool {
         let before = self.in_flight.len();
-        self.in_flight.retain(|(_, asked, asked_by), id| {
-            !(*asked == feature && *asked_by == window_id && *id == asked_id)
+        self.in_flight.retain(|(_, asked, asked_by), request| {
+            !(*asked == feature && *asked_by == window_id && request.id == asked_id)
         });
         self.in_flight.len() != before
     }
 
-    /// Cancels every in-flight request `asked` matches by feature and asking window.
-    fn withdraw(&mut self, asked: impl Fn(Feature, &WindowId) -> bool) {
-        let withdrawn: Vec<(ServerKey, i64)> = self
-            .in_flight
-            .iter()
-            .filter(|((_, feature, asked_by), _)| asked(*feature, asked_by))
-            .map(|((server, _, _), id)| (server.clone(), *id))
-            .collect();
-        for (server, id) in withdrawn {
-            self.servers.cancel(&server, id);
+    /// Cancels matching requests and discards any answers already gathered for them.
+    fn withdraw(&mut self, asked: impl Fn(Feature, WindowId, BufferId) -> bool) {
+        self.gathers
+            .retain(|(feature, window), request| !asked(*feature, *window, request.buffer_id));
+        let withdrawn = self.in_flight.extract_if(|(_, feature, window), request| {
+            asked(*feature, *window, request.buffer_id)
+        });
+        for ((server, _, _), request) in withdrawn {
+            self.servers.cancel(&server, request.id);
         }
-        self.in_flight.retain(|(_, feature, asked_by), _| !asked(*feature, asked_by));
+    }
+
+    fn on_buffer_retargeted(
+        &mut self,
+        moved: &Retarget,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        let buffer_id = moved.buffer_id;
+        self.withdraw(|_, _, asked| asked == buffer_id);
+        self.withdraw_asks(|_, asked| asked == buffer_id);
+        self.signature_asked_at.retain(|_, (asked, _, _)| *asked != buffer_id);
+        let windows: Vec<_> =
+            self.signature_panels.iter().map(|(&id, &panel)| (id, panel)).collect();
+        for (id, signature) in windows {
+            let Some(mut window) = ctx.window_by_id_mut(id) else { continue };
+            if window.active_buffer_id() != Some(buffer_id) {
+                continue;
+            }
+            self.close_completion(&mut window);
+            self.showing_signature.remove(&id);
+            window.reach(signature, move |panel| panel.show(None, buffer_id, None));
+            let hover =
+                window.read_all::<hover::panel::HoverPanel>().next().map(|(handle, _)| handle);
+            if let Some(hover) = hover {
+                window.remove_widget(hover);
+            }
+        }
+        Ok(())
     }
 
     /// Drops everything held for a closed window.
     fn on_window_closed(&mut self, window_id: &WindowId) -> anyhow::Result<()> {
         // Nobody is left to take the answers this window was waiting on.
-        self.withdraw(|_, asked_by| asked_by == window_id);
-        self.gathers.retain(|(_, asked_by), _| asked_by != window_id);
+        self.withdraw(|_, asked_by, _| asked_by == *window_id);
         self.signature_panels.remove(window_id);
         self.showing_signature.remove(window_id);
         self.signature_asked_at.remove(window_id);
         self.withdraw_docs(*window_id);
-        self.withdraw_asks(*window_id);
+        self.withdraw_asks(|asked_by, _| asked_by == *window_id);
         Ok(())
     }
 
@@ -1065,6 +1102,7 @@ impl Plugin for LspPlugin {
         registrar.on::<BufferOpened>().call(Self::on_buffer_opened);
         registrar.on::<BufferClosed>().call(|lsp, buffer, _| lsp.on_buffer_closed(buffer));
         registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
+        registrar.on::<BufferRetargeted>().call(Self::on_buffer_retargeted);
         registrar.on::<BufferSaved>().call(Self::on_buffer_saved);
 
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
@@ -1156,7 +1194,6 @@ mod tests {
     use gen_lsp_types::TextEdit;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
-    use keydo_core::buffer::events::BufferRetargeted;
     use keydo_core::config::EditorConfig;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
@@ -1309,7 +1346,8 @@ mod tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(key("rust-analyzer"));
         plugin.capabilities.insert(key("rust-analyzer"), Capabilities::default());
-        plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover, 1), 7);
+        let request = DocumentRequest { buffer_id: 1, id: 7 };
+        plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover, 1), request);
         track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
         track(&mut plugin, 2, "/work/b.rs", vec![key("rust-analyzer")]);
 
@@ -1635,6 +1673,7 @@ mod sync_tests {
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_core::transaction::Transaction;
+    use keydo_core::tui::widget::document::save::SaveTarget;
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -1687,6 +1726,23 @@ mod sync_tests {
 
         pub(crate) fn buffer_id(&self) -> BufferId {
             self.stage.buffer().id()
+        }
+
+        pub(crate) fn save_as(&mut self, name: &str) {
+            let id = self.buffer_id();
+            self.path = self.path.with_file_name(name);
+            self.stage.handle_windowless(|ctx| {
+                SaveTarget::prepare(ctx.buffers(), id, self.path.clone())
+                    .unwrap()
+                    .save(ctx)
+                    .unwrap();
+            });
+            self.pump();
+        }
+
+        fn saved_file(&self) -> SavedFile {
+            let buffer = self.stage.env().buffers().get_from_handle(self.stage.buffer());
+            SavedFile::of(&buffer.read()).unwrap()
         }
 
         pub(crate) fn deliver<E: Event>(&mut self, payload: E::Payload) {
@@ -1747,6 +1803,35 @@ mod sync_tests {
         fn notices(&mut self) -> Vec<Notice> {
             tests::notices(&mut self.received)
         }
+    }
+
+    #[tokio::test]
+    async fn saving_as_closes_the_hover_and_discards_a_late_answer() {
+        let mut serving = Serving::new("fn main() {}\n");
+        serving.deliver::<BufferOpened>(serving.buffer_id());
+        serving.deliver::<WindowOpened>(());
+        let plugin = serving.plugged.plugin();
+        let caps = Capabilities { hover: true, ..Capabilities::default() };
+        plugin.capabilities.insert(serving.server.clone(), caps);
+        serving.stage.handle(|ctx| plugin.hover(&(), ctx)).unwrap();
+        let Some(Outbound::Request { reply, .. }) = tests::sent(&mut serving.received).pop() else {
+            panic!("a hover request");
+        };
+        let id = serving.stage.buffer().id();
+        serving.stage.handle(|ctx| {
+            let anchor = ctx.focused_widget().typed().unwrap();
+            plugin.show_hover(anchor, "previous".into(), (id, 0), ctx);
+        });
+        let visible = |stage: &Stage| {
+            stage.read_only(|ctx| ctx.read_all::<hover::panel::HoverPanel>().next().is_some())
+        };
+        assert!(visible(&serving.stage));
+
+        serving.save_as("other.rs");
+        assert!(!visible(&serving.stage));
+        reply(Ok(json!({ "contents": "late" })));
+        serving.pump();
+        assert!(!visible(&serving.stage));
     }
 
     #[tokio::test]
@@ -1814,7 +1899,7 @@ mod sync_tests {
         serving.deliver::<BufferOpened>(serving.buffer_id());
         let _opened = serving.notices();
 
-        serving.deliver::<BufferSaved>(serving.buffer_id());
+        serving.deliver::<BufferSaved>(serving.saved_file());
 
         assert_eq!(serving.notices(), [Notice::DidSave { uri: uri::from_path(&serving.path) }]);
     }
@@ -1828,9 +1913,13 @@ mod sync_tests {
         let buffer = serving.stage.env().buffers().get(id).unwrap();
         buffer.write().marks_mut().get_mut::<Diagnostics>();
         let path = serving.path.with_file_name("new.rs");
+        let previous = serving.saved_file();
         fs::copy(&serving.path, &path).unwrap();
         serving.stage.env().buffers().retarget(&[(id, path.clone())]);
-        serving.deliver::<BufferSaved>(id);
+        serving.deliver::<BufferSaved>(previous.clone());
+        assert!(serving.notices().is_empty());
+        serving.deliver::<BufferSaved>(serving.saved_file());
+        serving.deliver::<BufferSaved>(previous);
 
         let notices = serving.notices();
         let [
@@ -1855,7 +1944,7 @@ mod sync_tests {
     #[tokio::test]
     async fn a_first_save_attaches_an_untracked_buffer_to_its_language_server() {
         let mut serving = Serving::new("fn main() {}\n");
-        serving.deliver::<BufferSaved>(serving.buffer_id());
+        serving.deliver::<BufferSaved>(serving.saved_file());
         assert!(matches!(serving.notices().as_slice(),
             [Notice::DidOpen { uri, .. }, Notice::DidSave { uri: saved }]
                 if *uri == uri::from_path(&serving.path) && uri == saved));
@@ -1909,7 +1998,7 @@ mod ask_tests {
     use super::tests::signature_question;
     use super::tests::track;
     use super::*;
-    use crate::completion::Asked;
+    use crate::apply::Origin;
     use crate::completion::Question;
     use crate::completion::trigger_of;
     use crate::servers::Outbound;
@@ -2516,8 +2605,8 @@ mod ask_tests {
 
     /// Asks for completions on behalf of window 1 as a keystroke typing `text` would.
     fn ask_completion_after(plugin: &mut LspPlugin, dispatch: &DispatchBus, text: &str) {
-        let question =
-            Question { anchor: None, asked: Asked { buffer_id: 1, epoch: 0 }, cursor: 0 };
+        let asked = Origin { buffer_id: 1, source_generation: 0, epoch: 0 };
+        let question = Question { anchor: None, asked, cursor: 0 };
         let position = Position { line: 0, character: 0 };
         plugin.ask_completion_at(dispatch, 1, 1, position, trigger_of(text), question);
     }

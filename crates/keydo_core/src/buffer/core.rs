@@ -25,6 +25,7 @@ use super::BufferId;
 use super::disk::FileReadError;
 use super::disk::FileStamp;
 use super::disk::OnDisk;
+use super::disk::QueuedSave;
 use super::disk::Reload;
 use super::events::BufferEdit;
 use crate::diff;
@@ -115,6 +116,7 @@ pub(crate) struct HistoryStep {
 pub struct Buffer {
     pub(crate) id: BufferId,
     pub(crate) source: BufferSource,
+    source_generation: u64,
     pub(crate) rope: Rope,
     pub(crate) line_ending: LineEnding,
     pub(crate) exists: bool,
@@ -131,11 +133,9 @@ pub struct Buffer {
     /// Edits applied since the last drain, awaiting broadcast as `BufferEdited` events.
     pending_edits: Vec<super::events::BufferEdit>,
     lifetime: BufferLifetime,
-    /// Held across a save; holds the ticket of the newest save written, so an older one is
-    /// skipped.
-    saving: Arc<Mutex<u64>>,
-    /// The ticket of the newest save asked for.
-    save_ticket: u64,
+    /// Serializes disk checks and writes without holding the text lock during I/O.
+    saving: Arc<Mutex<()>>,
+    pub(crate) queued_save: Option<Box<QueuedSave>>,
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
     /// this buffer.
     announced_modified: bool,
@@ -342,6 +342,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
         Ok(Buffer {
             id,
             source,
+            source_generation: 0,
             rope,
             line_ending,
             exists,
@@ -356,7 +357,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
-            save_ticket: 0,
+            queued_save: None,
             announced_modified: false,
         })
     }
@@ -379,6 +380,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
         Ok(Buffer {
             id,
             source,
+            source_generation: 0,
             rope,
             line_ending,
             exists: false,
@@ -393,7 +395,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
-            save_ticket: 0,
+            queued_save: None,
             announced_modified: false,
         })
     }
@@ -406,6 +408,12 @@ impl Buffer {
 
     pub fn source(&self) -> &BufferSource {
         &self.source
+    }
+
+    /// Changes when this buffer takes a new path, even if the text stays the same.
+    /// Compare alongside the buffer ID to discard results for a previous file.
+    pub fn source_generation(&self) -> u64 {
+        self.source_generation
     }
 
     pub fn rope(&self) -> &Rope {
@@ -456,7 +464,7 @@ impl Buffer {
         matches!(self.source, BufferSource::File { load: FileLoad::Complete, .. })
     }
 
-    pub(crate) fn saving(&self) -> Arc<Mutex<u64>> {
+    pub(crate) fn saving(&self) -> Arc<Mutex<()>> {
         Arc::clone(&self.saving)
     }
 
@@ -465,13 +473,14 @@ impl Buffer {
         if self.language.as_ref().map(|state| state.language) != language {
             self.language = language.and_then(|lang| language_state(loader, &self.rope, lang));
         }
-        self.source = BufferSource::File { path, load: FileLoad::Complete };
+        self.set_file_source(path, FileLoad::Complete);
     }
 
-    /// A ticket for a save asked for now, newer than every one before it.
-    pub(crate) fn take_save_ticket(&mut self) -> u64 {
-        self.save_ticket += 1;
-        self.save_ticket
+    pub(crate) fn set_file_source(&mut self, path: PathBuf, load: FileLoad) {
+        if self.source.path() != Some(path.as_path()) {
+            self.source_generation += 1;
+        }
+        self.source = BufferSource::File { path, load };
     }
 
     pub fn lifetime(&self) -> BufferLifetime {
@@ -505,6 +514,7 @@ impl Buffer {
         Buffer {
             id: rand::random(),
             source,
+            source_generation: 0,
             rope,
             line_ending,
             exists,
@@ -519,7 +529,7 @@ impl Buffer {
             pending_edits: Vec::new(),
             lifetime: BufferLifetime::default(),
             saving: Arc::default(),
-            save_ticket: 0,
+            queued_save: None,
             announced_modified: false,
         }
     }
@@ -729,6 +739,8 @@ impl Buffer {
         };
         let reloaded = self.history.seal_current();
         self.history.mark_saved(reloaded);
+        // A queued snapshot predates the contents and file stamp just accepted from disk.
+        self.queued_save = None;
 
         if let BufferSource::File { load, .. } = &mut self.source {
             *load = FileLoad::Complete;

@@ -343,7 +343,12 @@ impl Plugin for GitPlugin {
         registrar
             .on::<BufferFocused>()
             .call(|git, buffer_id, ctx| git.refresh(buffer_id, &mut ctx.global_mut()));
-        registrar.on::<BufferSaved>().call(Self::refresh);
+        registrar.on::<BufferSaved>().call(|git, saved, ctx| {
+            if ctx.buffers().get(saved.buffer_id).is_some_and(|b| saved.is_current(&b.read())) {
+                git.refresh(&saved.buffer_id, ctx)?;
+            }
+            Ok(())
+        });
         registrar.on::<BufferEdited>().call(Self::on_buffer_edited);
         registrar.on::<BufferRefreshed>().call(Self::on_refreshed);
         registrar.on::<BranchResolved>().call(Self::on_branch_resolved);

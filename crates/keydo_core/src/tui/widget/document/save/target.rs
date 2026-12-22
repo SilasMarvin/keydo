@@ -12,13 +12,14 @@ use super::ModifiedExternallySnafu;
 use super::MultipleLinksSnafu;
 use super::PartialFileSnafu;
 use super::SaveBufferError;
-use super::Snapshot;
 use super::SourceChangedSnafu;
 use super::WriteFileSnafu;
 use crate::buffer::BufferId;
+use crate::buffer::disk::Snapshot;
 use crate::buffer::disk::destination;
 use crate::buffer::events::BufferSaved;
 use crate::buffer::events::Retarget;
+use crate::buffer::events::SavedFile;
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferReads;
 use crate::context::CtxMut;
@@ -28,7 +29,7 @@ use crate::context::Global;
 /// approval applies only to the file the user saw.
 pub struct SaveTarget {
     handle: BufferHandle,
-    from: Option<PathBuf>,
+    source_generation: u64,
     path: PathBuf,
     resolved: PathBuf,
     original: Option<Metadata>,
@@ -43,12 +44,12 @@ impl SaveTarget {
     ) -> Result<Self, SaveBufferError> {
         let handle = buffers.lease(id).context(SourceChangedSnafu)?;
         let buffer = buffers.get_from_handle(&handle);
-        let from = {
+        let source_generation = {
             let buffer = buffer.read();
             if buffer.source.path().is_some() && !buffer.holds_whole_file() {
                 return PartialFileSnafu.fail();
             }
-            buffer.source.path().map(Path::to_owned)
+            buffer.source_generation()
         };
         let resolved = resolve(&path)?;
         let original = super::inspect(&resolved)?;
@@ -59,7 +60,7 @@ impl SaveTarget {
             // Avoid asking to overwrite a file that is already open.
             check_available(buffers, &resolved)?;
         }
-        Ok(Self { handle, from, path, resolved, original })
+        Ok(Self { handle, source_generation, path, resolved, original })
     }
 
     pub fn needs_confirmation(&self) -> bool {
@@ -69,19 +70,20 @@ impl SaveTarget {
     /// Save synchronously after any [required confirmation](Self::needs_confirmation).
     /// Changes the buffer's path and dispatches [`BufferSaved`] only after the write succeeds.
     pub fn save(self, ctx: &mut CtxMut<'_, Global>) -> Result<(), SaveBufferError> {
-        let Self { handle, from, path, resolved, original } = self;
+        let Self { handle, source_generation, path, resolved, original } = self;
         // Another pane may have opened the destination while the prompt was waiting.
         check_available(ctx.buffers(), &resolved)?;
         let buffer = ctx.buffers().get_from_handle(&handle);
         let saving = buffer.read().saving();
-        let mut newest = saving.lock();
-        let snapshot = {
+        let writing = saving.lock();
+        let (from, snapshot) = {
             let mut guard = buffer.write();
-            if guard.source.path() != from.as_deref() {
+            if guard.source_generation() != source_generation {
                 return SourceChangedSnafu.fail();
             }
-            Snapshot::take(&mut guard)
+            (guard.source.path().map(Path::to_owned), Snapshot::take(&mut guard))
         };
+        super::write_queued(&buffer);
         let file = super::stage(
             &resolved,
             original.as_ref(),
@@ -95,11 +97,12 @@ impl SaveTarget {
         let stamp = super::publish(&resolved, original, file)?;
         let mut guard = buffer.write();
         guard.adopt_file(path.clone(), ctx.runtime().languages());
-        snapshot.mark_saved(&mut guard, &mut newest, stamp);
+        snapshot.mark_saved(&mut guard, stamp);
+        let saved = SavedFile::of(&guard).context(SourceChangedSnafu)?;
         drop(guard);
-        drop(newest);
+        drop(writing);
         ctx.buffers().0.record_retarget(Retarget::new(handle.id(), from, path));
-        ctx.dispatch().dispatch_event::<BufferSaved>(handle.id());
+        ctx.dispatch().dispatch_event::<BufferSaved>(saved);
         Ok(())
     }
 }
