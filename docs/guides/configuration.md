@@ -87,9 +87,6 @@ layer
         Ok(())
     })
     .keys("j k");
-
-// Turn off a default key.
-layer.bind::<EditorNormal>().func(|_| Ok(())).keys("Ctrl+a");
 ```
 
 An action is a type exported by the plugin that provides it, and that plugin must be added. The
@@ -107,6 +104,31 @@ Separate the keys of a sequence with spaces and join modifiers with `+`, as in `
 - `Leader` stands for `config.leader`.
 
 Many terminals send `Ctrl+i` as `Tab`, `Ctrl+m` and `Ctrl+j` as `Enter`, and `Ctrl+h` as `Backspace`.
+
+### Removing default keys
+
+A plugin's default keys are in a layer named after its crate, such as `keydo_git.defaults`. Edit it
+after adding the plugin:
+
+```rust
+let git = builder.keymaps_mut().layer_mut("keydo_git.defaults")?;
+
+// Remove one binding.
+git.unbind::<EditorNormal>("Leader g d")?;
+
+// Remove every binding in one mode.
+git.clear::<EditorNormal>();
+
+// Remove every binding in every mode.
+git.clear_all();
+```
+
+`clear_all` also removes the keys inside the plugin's own widgets, such as `Enter` and `Esc` in a
+picker, so bind replacements. To free only the editor's keys, use `clear` with each editor mode.
+
+`unbind` takes the keys as the plugin wrote them, with `Leader` rather than the key it stands for.
+It fails if the layer does not bind them, and `layer_mut` fails if there is no such layer, so
+`cargo test` reports a default that was renamed.
 
 ### Which binding wins
 

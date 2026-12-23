@@ -179,6 +179,16 @@ impl<T: Tracking> KeydoBuilder<T> {
         })
     }
 
+    /// The keymap layers, to add your own or edit a plugin's.
+    ///
+    /// ```no_run
+    /// # fn edit(mut builder: keydo::builder::KeydoBuilder) -> Result<(), keydo::Error> {
+    /// builder.keymaps_mut().layer_mut("keydo_git.defaults")?.clear_all();
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Edit a plugin's layer after adding the plugin.
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         &mut self.parts.keymaps
     }
