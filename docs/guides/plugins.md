@@ -123,6 +123,20 @@ Keydo and its plugins each define events, so search the codebase for the one you
 are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
 [`window/window.rs`](../../crates/keydo_core/src/window/window.rs).
 
+## Default keys
+
+Bind default keys in `setup`:
+
+```rust
+registrar.default_keys().bind::<TodoList>().action::<CloseTodos>().keys("Esc");
+```
+
+Users can [remove](configuration.md#removing-default-keys) any of them, and their own bindings win.
+
+Bind what your own widgets need, such as `Enter` and `Esc` in a picker. Bind in the editor's modes
+only when the keys are the point of the plugin, as in `keydo_buffer_search`. Otherwise export the
+action and let the user choose its keys.
+
 ## Slow work
 
 Handlers run on the editor's only loop, so a slow one freezes every window. Clone `ctx.dispatch()`,

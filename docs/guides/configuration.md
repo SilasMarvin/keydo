@@ -87,9 +87,6 @@ layer
         Ok(())
     })
     .keys("j k");
-
-// Turn off a default key.
-layer.bind::<EditorNormal>().func(|_| Ok(())).keys("Ctrl+a");
 ```
 
 An action is a type exported by the plugin that provides it, and that plugin must be added. The
@@ -108,10 +105,35 @@ Separate the keys of a sequence with spaces and join modifiers with `+`, as in `
 
 Many terminals send `Ctrl+i` as `Tab`, `Ctrl+m` and `Ctrl+j` as `Enter`, and `Ctrl+h` as `Backspace`.
 
+### Removing default keys
+
+Take a plugin's default keys from the builder and remove what you do not want:
+
+```rust
+let git = builder.default_keys::<GitPlugin, _>();
+
+// Remove one binding.
+git.unbind::<EditorNormal>("Leader g d")?;
+
+// Remove every binding in one mode.
+git.clear::<EditorNormal>();
+
+// Remove every binding in every mode.
+git.clear_all();
+```
+
+`clear_all` also removes the keys inside the plugin's own widgets, such as `Enter` and `Esc` in a
+picker, so bind replacements. To free only the editor's keys, use `clear` with each editor mode.
+
+`unbind` takes the keys as the plugin wrote them, with `Leader` rather than the key it stands for.
+It fails when the editor is built if the plugin does not bind them, so `cargo test` reports a default
+that changed. Naming a plugin you have not added does not compile.
+
 ### Which binding wins
 
 When two layers bind the same keys in the same mode, the higher priority wins. Between equal
-priorities, the later layer wins. Movement defaults are at 0, and the starter’s layer is at 100.
+priorities, the later layer wins. Plugins’ default keys are at 0, in the order the plugins were
+added, and the starter’s layer is at 100.
 
 There is no timeout. If a sequence is the start of a longer one, Keydo waits for the next key. Bind
 `g` and it runs only after a key that does not continue `g d`, `g g` or another `g` sequence.

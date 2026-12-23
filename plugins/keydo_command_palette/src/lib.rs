@@ -19,7 +19,6 @@ use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeymapRegistry;
-use keydo_core::keymap::LayerId;
 use keydo_core::keymap::ParamsSource;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::LaunchMode;
@@ -705,8 +704,7 @@ impl Plugin for CommandPalettePlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer =
-            registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);
+        let layer = registrar.default_keys();
         layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");
         layer.bind::<CommandPaletteMode>().action::<CancelCommandPalette>().keys("Esc");
         layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Tab");

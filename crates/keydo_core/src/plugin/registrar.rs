@@ -23,6 +23,7 @@ use crate::context::EventCtx;
 use crate::context::InWindow;
 use crate::context::scope::EventSealed;
 use crate::event::Event;
+use crate::keymap::KeymapLayer;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
@@ -148,8 +149,10 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.config
     }
 
-    pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
-        self.keymaps
+    /// Where this plugin binds its default keys. An editor can remove any of them, and its own
+    /// bindings win over them.
+    pub fn default_keys(&mut self) -> &mut KeymapLayer {
+        self.keymaps.default_keys::<P>()
     }
 
     /// The themes, languages or other definitions of type `T`, to add to or edit.

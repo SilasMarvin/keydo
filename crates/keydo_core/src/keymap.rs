@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::any::type_name;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::mode::Mode;
 use crate::mode::ModeId;
+use crate::plugin::Plugin;
 use crate::term::KeyCode;
 use crate::term::KeyModifiers;
 use crate::tui::widget::Renderable;
@@ -202,6 +204,15 @@ pub enum ParseKeySequenceError {
     #[snafu(display("Invalid function key: {token}"))]
     #[non_exhaustive]
     InvalidFunctionKey { token: String },
+}
+
+/// An edit to a keymap layer named a binding that is not there.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum KeymapEditError {
+    #[snafu(display("Keymap layer '{layer}' does not bind '{keys}' in {scope}"))]
+    #[non_exhaustive]
+    NotBound { layer: LayerId, keys: KeySequence, scope: &'static str },
 }
 
 // Some control-key chords are collapsed by terminals into non-modified key codes, which makes
@@ -480,6 +491,8 @@ pub struct KeymapLayer {
     pub(crate) priority: i32,
     pub(crate) ordinal: u64,
     pub(crate) bindings: Vec<Binding>,
+    /// The plugin whose default keys these are.
+    owner: Option<TypeId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -490,6 +503,9 @@ pub enum KeymapMatch<'a> {
     Exact { invocation: &'a BindingInvocation },
     ExactAndPrefix { invocation: &'a BindingInvocation },
 }
+
+/// The priority of every plugin's default keys. Between plugins, the one added later wins.
+const DEFAULT_KEYS_PRIORITY: i32 = 0;
 
 pub struct KeymapRegistry {
     next_ordinal: u64,
@@ -505,8 +521,23 @@ impl KeymapRegistry {
     pub fn push_layer(&mut self, id: LayerId, priority: i32) -> &mut KeymapLayer {
         let ordinal = self.next_ordinal;
         self.next_ordinal = self.next_ordinal.wrapping_add(1);
-        self.layers.push(KeymapLayer { id, priority, ordinal, bindings: Vec::new() });
+        self.layers.push(KeymapLayer { id, priority, ordinal, bindings: Vec::new(), owner: None });
         self.layers.last_mut().expect("just pushed")
+    }
+
+    /// The layer of `P`'s default keys, created empty the first time.
+    #[doc(hidden)]
+    pub fn default_keys<P: Plugin>(&mut self) -> &mut KeymapLayer {
+        let owner = TypeId::of::<P>();
+        if let Some(at) = self.layers.iter().position(|layer| layer.owner == Some(owner)) {
+            return &mut self.layers[at];
+        }
+        let path = type_name::<P>();
+        let krate = path.split("::").next().unwrap_or(path);
+        let layer =
+            self.push_layer(LayerId::new(format!("{krate}.defaults")), DEFAULT_KEYS_PRIORITY);
+        layer.owner = Some(owner);
+        layer
     }
 
     pub fn layers(&self) -> &[KeymapLayer] {
@@ -695,6 +726,40 @@ impl KeymapLayer {
     pub fn bind<M: BindingScope>(&mut self) -> KeyBindingBuilder<'_, M> {
         KeyBindingBuilder { layer: self, _marker: std::marker::PhantomData }
     }
+
+    /// Removes this layer's binding of `sequence` in `M`. Other layers keep theirs.
+    ///
+    /// Write the keys as the layer does: `Leader f` does not match `Space f`, even when the leader
+    /// is `Space`.
+    pub fn unbind<M: BindingScope>(
+        &mut self,
+        sequence: impl Into<KeySequence>,
+    ) -> Result<&mut Self, KeymapEditError> {
+        let scope = M::key_scope();
+        let keys = sequence.into();
+        let before = self.bindings.len();
+        self.bindings.retain(|binding| binding.scope != scope || binding.sequence != keys);
+        if self.bindings.len() == before {
+            return NotBoundSnafu { layer: self.id.clone(), keys, scope: scope.title() }.fail();
+        }
+        Ok(self)
+    }
+
+    /// Removes every binding this layer has in `M`, if any.
+    pub fn clear<M: BindingScope>(&mut self) -> &mut Self {
+        let scope = M::key_scope();
+        self.bindings.retain(|binding| binding.scope != scope);
+        self
+    }
+
+    /// Removes every binding in this layer, in every mode.
+    ///
+    /// For a plugin with its own widget, that includes the keys that accept and close it. To free
+    /// only the editor's keys, use [`clear`](Self::clear).
+    pub fn clear_all(&mut self) -> &mut Self {
+        self.bindings.clear();
+        self
+    }
 }
 fn binding_precedence_cmp(a: &KeymapLayer, b: &KeymapLayer) -> Ordering {
     match a.priority.cmp(&b.priority) {
@@ -793,6 +858,7 @@ impl KeymapTrie {
 mod tests {
     use super::*;
     use crate::tui::widget::WidgetId;
+    use crate::tui::widget::editor::Editor;
     use crate::window::FocusId;
 
     fn chords(keys: &str) -> Vec<KeyChord> {
@@ -853,6 +919,103 @@ mod tests {
 
         assert_eq!(fires(&trie, "g"), Some(("below.g", true)));
         assert_eq!(fires(&trie, "gg"), Some(("top.gg", false)));
+    }
+
+    struct TestPlugin;
+
+    impl Plugin for TestPlugin {
+        type Requires = ();
+    }
+
+    struct OtherPlugin;
+
+    impl Plugin for OtherPlugin {
+        type Requires = ();
+    }
+
+    struct First;
+
+    impl Attachment for First {
+        const TITLE: &'static str = "First";
+        type Widget = Editor;
+    }
+
+    struct Second;
+
+    impl Attachment for Second {
+        const TITLE: &'static str = "Second";
+        type Widget = Editor;
+    }
+
+    /// `g d` and `g n` in `First`, and `g d` in `Second`.
+    fn defaults() -> KeymapRegistry {
+        let mut keymaps = KeymapRegistry::new();
+        let layer = keymaps.default_keys::<TestPlugin>();
+        layer.bind::<First>().func(|_| Ok(())).keys("g d");
+        layer.bind::<First>().func(|_| Ok(())).keys("g n");
+        layer.bind::<Second>().func(|_| Ok(())).keys("g d");
+        keymaps
+    }
+
+    fn bound<M: BindingScope>(keymaps: &KeymapRegistry) -> Vec<String> {
+        let bindings = keymaps.layers().iter().flat_map(KeymapLayer::bindings);
+        bindings
+            .filter(|binding| binding.scope == M::key_scope())
+            .map(|binding| binding.sequence.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn unbind_removes_one_binding_from_one_mode() {
+        let mut keymaps = defaults();
+        keymaps.default_keys::<TestPlugin>().unbind::<First>("g d").unwrap();
+
+        assert_eq!(bound::<First>(&keymaps), ["g n"]);
+        assert_eq!(bound::<Second>(&keymaps), ["g d"]);
+    }
+
+    #[test]
+    fn unbinding_keys_that_are_not_bound_is_an_error() {
+        let mut keymaps = defaults();
+        let layer = keymaps.default_keys::<TestPlugin>();
+
+        let error = layer.unbind::<Second>("g n").expect_err("only First binds g n");
+        assert_eq!(
+            error.to_string(),
+            "Keymap layer 'keydo_core.defaults' does not bind 'g n' in Second"
+        );
+    }
+
+    #[test]
+    fn clear_empties_one_mode_and_frees_its_prefixes() {
+        let mut keymaps = defaults();
+        keymaps.default_keys::<TestPlugin>().clear::<First>();
+        keymaps.push_layer(LayerId::new("user"), 100).bind::<First>().func(|_| Ok(())).keys("g");
+
+        let trie = keymaps.build_trie(First::key_scope());
+        assert!(matches!(trie.match_keys(&chords("g")), KeymapMatch::Exact { .. }));
+        assert_eq!(bound::<Second>(&keymaps), ["g d"]);
+    }
+
+    #[test]
+    fn clear_all_empties_every_mode_of_one_layer() {
+        let mut keymaps = defaults();
+        let other = keymaps.push_layer(LayerId::new("other"), 0);
+        other.bind::<First>().func(|_| Ok(())).keys("x");
+        keymaps.default_keys::<TestPlugin>().clear_all();
+
+        assert_eq!(bound::<First>(&keymaps), ["x"]);
+        assert!(bound::<Second>(&keymaps).is_empty());
+    }
+
+    #[test]
+    fn each_plugin_has_one_layer_of_default_keys() {
+        let mut keymaps = defaults();
+        keymaps.default_keys::<OtherPlugin>().bind::<First>().func(|_| Ok(())).keys("x");
+
+        assert_eq!(keymaps.default_keys::<TestPlugin>().bindings().len(), 3);
+        assert_eq!(keymaps.default_keys::<OtherPlugin>().bindings().len(), 1);
+        assert_eq!(keymaps.layers().len(), 2);
     }
 
     #[test]

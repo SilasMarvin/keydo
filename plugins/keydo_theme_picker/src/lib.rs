@@ -16,7 +16,6 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
-use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -161,8 +160,7 @@ impl Plugin for ThemePickerPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer =
-            registrar.keymaps_mut().push_layer(LayerId::new("keydo_theme_picker.defaults"), 10);
+        let layer = registrar.default_keys();
         layer.bind::<ThemePickerMode>().action::<PickTheme>().keys("Enter");
         layer.bind::<ThemePickerMode>().action::<NextThemePickerMatch>().keys("Down");
         layer.bind::<ThemePickerMode>().action::<PrevThemePickerMatch>().keys("Up");

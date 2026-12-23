@@ -6,7 +6,6 @@ use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::command::CommandExt;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
-use keydo_core::keymap::LayerId;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -85,8 +84,7 @@ impl Plugin for BufferListPlugin {
     type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer =
-            registrar.keymaps_mut().push_layer(LayerId::new("keydo_buffer_list.defaults"), 10);
+        let layer = registrar.default_keys();
         let open = |target| OpenBufferListSelectionArgs { target };
         layer
             .bind::<BufferListMode>()

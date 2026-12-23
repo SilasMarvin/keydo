@@ -21,8 +21,8 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core_actions::SaveAs;
 use ropey::Rope;
 
-use super::DEFAULT_LAYER_PRIORITY;
 use super::SimpleMovementFactory;
+use super::SimpleMovementPlugin;
 use super::install_default_keymap;
 
 struct Window {
@@ -52,7 +52,7 @@ fn window_with(marked: &str, editor: EditorConfig) -> Window {
     let head = head.expect("a cursor");
 
     let mut keymaps = KeymapRegistry::new();
-    install_default_keymap(&mut keymaps);
+    install_default_keymap(keymaps.default_keys::<SimpleMovementPlugin>());
     let env = runtime::env_with_movement(editor, Arc::new(SimpleMovementFactory), keymaps);
     let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build().expect("a buffer");
     let recorder = Arc::new(Recorder::default());
@@ -396,9 +396,8 @@ fn the_view_follows_the_cursor_not_the_character_before_it() {
 #[test]
 fn default_keys_are_each_bound_once() {
     let mut keymaps = KeymapRegistry::new();
-    install_default_keymap(&mut keymaps);
+    install_default_keymap(keymaps.default_keys::<SimpleMovementPlugin>());
     let layer = &keymaps.layers()[0];
-    assert_eq!(layer.priority(), DEFAULT_LAYER_PRIORITY);
     let mut seen = HashSet::new();
     for binding in layer.bindings() {
         let keys = format!("{:?}", binding.sequence);

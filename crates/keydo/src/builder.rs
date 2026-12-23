@@ -9,12 +9,14 @@ use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
+use keydo_core::keymap::KeymapLayer;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
 use keydo_core::plugin::dispatcher::PluginRegistry;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::plugin::requires::Complete;
+use keydo_core::plugin::requires::HasPlugin;
 use keydo_core::plugin::requires::Nil;
 use keydo_core::plugin::requires::PluginRequirement;
 use keydo_core::plugin::requires::PluginSet;
@@ -181,6 +183,15 @@ impl<T: Tracking> KeydoBuilder<T> {
             decorations: parts.decorations,
             layouts: parts.layouts,
         })
+    }
+
+    /// The default keys of `P`, which must be added first, to remove any of them:
+    /// `builder.default_keys::<GitPlugin, _>().clear_all()`.
+    pub fn default_keys<P: Plugin, I>(&mut self) -> &mut KeymapLayer
+    where
+        T: HasPlugin<P, I>,
+    {
+        self.parts.keymaps.default_keys::<P>()
     }
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
@@ -470,6 +481,18 @@ mod tests {
         };
 
         assert_eq!(type_id, TypeId::of::<NoopPlugin>());
+    }
+
+    #[test]
+    fn default_keys_finds_the_layer_of_any_added_plugin() {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(NoopPlugin)
+            .and_then(|builder| builder.add_plugin(GhostPlugin))
+            .expect("both plugins register");
+
+        builder.default_keys::<NoopPlugin, _>();
+        builder.default_keys::<GhostPlugin, _>();
+        assert_eq!(builder.keymaps_mut().layers().len(), 2);
     }
 
     #[test]

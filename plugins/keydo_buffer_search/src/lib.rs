@@ -29,7 +29,6 @@ use keydo_core::context::Of;
 use keydo_core::extensions::Extensible;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
-use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
@@ -610,8 +609,7 @@ impl Plugin for BufferSearchPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer =
-            registrar.keymaps_mut().push_layer(LayerId::new("keydo_buffer_search.defaults"), 0);
+        let layer = registrar.default_keys();
 
         // Navigation.
         layer.bind::<EditorNormal>().action::<OpenSearch>().keys("/");

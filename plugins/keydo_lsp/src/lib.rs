@@ -58,7 +58,6 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::keymap::LayerId;
 use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -1176,7 +1175,7 @@ impl Plugin for LspPlugin {
         registrar.register_gutter(DiagnosticGutter);
 
         // The prompt's and the pickers' own keys.
-        let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_lsp.defaults"), 0);
+        let layer = registrar.default_keys();
         layer.bind::<rename::RenameMode>().action::<rename::CommitRename>().keys("Enter");
         layer.bind::<rename::RenameMode>().action::<rename::CancelRename>().keys("Esc");
 

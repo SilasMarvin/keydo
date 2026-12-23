@@ -12,6 +12,7 @@ use keydo_core::buffer::store::BufferStore;
 use keydo_core::catalog::CatalogError;
 use keydo_core::config::GlobalConfig;
 use keydo_core::extensions::GlobalExtensions;
+use keydo_core::keymap::KeymapEditError;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
@@ -142,6 +143,10 @@ pub enum Error {
 
     #[snafu(transparent)]
     KeymapValidation { source: KeymapValidationError },
+
+    /// An edit to a keymap layer named a binding that is not there.
+    #[snafu(transparent)]
+    KeymapEdit { source: KeymapEditError },
 
     #[snafu(transparent)]
     ActionRegistry { source: ActionRegistryError },
