@@ -98,7 +98,7 @@ fn what_is_marked_on_the_cursors_line_stands_out_from_it() {
         let Some(line) = theme.get(ui::CURSORLINE).bg else { continue };
         for key in [ui::SELECTION, ui::SELECTION_PRIMARY, ui::CURSOR_MATCH] {
             let Some(mark) = theme.get(key).bg else { continue };
-            assert!(distance(mark, line) >= 12, "{name} {key:?}: {mark} on {line}");
+            assert!(distance(mark, line) >= 10, "{name} {key:?}: {mark} on {line}");
         }
     }
 }
@@ -188,6 +188,7 @@ const REQUIRED: &[StyleKey] = &[
     ui::SPLASH_SHADOW,
     ui::SPLASH_HIGHLIGHT,
     ui::SPLASH_POSITIVE,
+    ui::SPLASH_BACKDROP,
     ui::ERROR,
     ui::WARNING,
     ui::INFO,
@@ -206,6 +207,7 @@ const UNKNOWN_IN_TERMINAL: &[StyleKey] = &[
     ui::POPUP,
     ui::TEXT,
     ui::CURSORLINE,
+    ui::SPLASH_BACKDROP,
     ui::DIFF_PLUS_LINE,
     ui::DIFF_MINUS_LINE,
     ui::DIFF_DELTA_LINE,

@@ -30,11 +30,29 @@ install. Afterwards run `kdc --install --config .` and restart the workspace ser
 
 ## Themes
 
-Set `config.theme = ThemeConfig::new("name")` to start in a theme.
+Set `config.theme = ThemeConfig::new("name")` to start in a theme. The bundled ones are:
+
+| Family | Names |
+| --- | --- |
+| Ayu | `ayu_dark`, `ayu_mirage`, `ayu_light` |
+| Catppuccin | `catppuccin_mocha`, `catppuccin_macchiato`, `catppuccin_frappe`, `catppuccin_latte` |
+| Everforest | `everforest_dark`, `everforest_light` |
+| Flexoki | `flexoki_dark`, `flexoki_light` |
+| GitHub | `github_dark`, `github_dark_dimmed`, `github_dark_high_contrast`, `github_light`, `github_light_high_contrast` |
+| Gruvbox | `gruvbox_dark`, `gruvbox_dark_hard`, `gruvbox_light`, `gruvbox_material_dark` |
+| Iceberg | `iceberg_dark`, `iceberg_light` |
+| Kanagawa | `kanagawa_wave`, `kanagawa_dragon`, `kanagawa_lotus` |
+| Nightfox | `nightfox`, `carbonfox` |
+| Noctis | `noctis_bordo`, `noctis_lux` |
+| One | `one_dark`, `one_light` |
+| Rosé Pine | `rose_pine`, `rose_pine_moon`, `rose_pine_dawn` |
+| Solarized | `solarized_dark`, `solarized_light` |
+| Tokyo Night | `tokyo_night`, `tokyo_night_storm`, `tokyo_night_moon`, `tokyo_night_day` |
+| Others | `dark_plus`, `dracula`, `material_palenight`, `monokai`, `night_owl`, `nord`, `poimandres`, `sonokai`, `terminal`, `vesper` |
 
 To change one color wherever a bundled theme uses it, change it in the theme's palette and
-replace the theme. `Noctis` (`bordo()` and `lux()`) and `TokyoNight` have palettes. `terminal` has
-none, since its colors are the terminal's.
+replace the theme. `Noctis` (`bordo()` and `lux()`) and `TokyoNight` (`default()`, `storm()`,
+`moon()` and `day()`) have palettes. Edit the others style by style.
 
 ```rust
 let mut colors = Noctis::bordo();
