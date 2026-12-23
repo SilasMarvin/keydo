@@ -61,6 +61,7 @@ fn build_editor() -> Result<Keydo, Error> {
     // Global Config
     let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
+    // Reads `KEYDO_THEME`. To hardcode a theme, use `ThemeConfig::new("tokyo_night")` instead.
     config.theme = ThemeConfig::from_env();
 
     // Editor + Plugins
