@@ -143,7 +143,10 @@ fn words_cross_one_line_break_at_a_time() {
 
 #[test]
 fn words_in_other_scripts_and_emoji_stay_whole() {
-    moves(CaretMotion::WordRight, &[("|привет мир", "привет| мир"), ("|👩‍👩‍👧 x", "👩‍👩‍👧| x")]);
+    moves(
+        CaretMotion::WordRight,
+        &[("|привет мир", "привет| мир"), ("|👩‍👩‍👧 x", "👩‍👩‍👧| x"), ("|ok👍👍", "ok|👍👍")],
+    );
     moves(CaretMotion::WordLeft, &[("cafe\u{301}|", "|cafe\u{301}")]);
 }
 

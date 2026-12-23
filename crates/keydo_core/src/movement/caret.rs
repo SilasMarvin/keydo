@@ -7,7 +7,7 @@
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 
-use crate::chars::char_is_punctuation;
+use crate::chars::categorize_char;
 use crate::chars::char_is_whitespace;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
@@ -100,7 +100,7 @@ pub fn delete_word_left(text: RopeSlice, caret: usize) -> usize {
     if caret == start {
         return prev_grapheme_boundary(text, caret);
     }
-    let blank = skip_back(text, caret, start, is_blank);
+    let blank = skip_back(text, caret, start, char_is_whitespace);
     if caret - blank > 1 { blank } else { word_left(text, caret) }
 }
 
@@ -112,9 +112,9 @@ pub fn delete_word_right(text: RopeSlice, caret: usize) -> usize {
     if caret >= end {
         let next = next_grapheme_boundary(text, caret);
         let next_end = line_end_char_index(&text, text.char_to_line(next));
-        return skip(text, next, next_end, is_blank);
+        return skip(text, next, next_end, char_is_whitespace);
     }
-    let blank = skip(text, caret, end, is_blank);
+    let blank = skip(text, caret, end, char_is_whitespace);
     if blank - caret > 1 { blank } else { word_right(text, caret) }
 }
 
@@ -143,12 +143,12 @@ fn word_left(text: RopeSlice, caret: usize) -> usize {
         from = line_end_char_index(&text, line);
     }
     let start = text.line_to_char(line);
-    let end = skip_back(text, from, start, is_blank);
+    let end = skip_back(text, from, start, char_is_whitespace);
     if end == start {
         return start;
     }
-    let class = is_separator(text.char(prev_grapheme_boundary(text, end)));
-    skip_back(text, end, start, |ch| !is_blank(ch) && is_separator(ch) == class)
+    let category = categorize_char(text.char(prev_grapheme_boundary(text, end)));
+    skip_back(text, end, start, |ch| categorize_char(ch) == category)
 }
 
 fn word_right(text: RopeSlice, caret: usize) -> usize {
@@ -162,12 +162,12 @@ fn word_right(text: RopeSlice, caret: usize) -> usize {
         from = text.line_to_char(line);
     }
     let end = line_end_char_index(&text, line);
-    let start = skip(text, from, end, is_blank);
+    let start = skip(text, from, end, char_is_whitespace);
     if start == end {
         return end;
     }
-    let class = is_separator(text.char(start));
-    skip(text, start, end, |ch| !is_blank(ch) && is_separator(ch) == class)
+    let category = categorize_char(text.char(start));
+    skip(text, start, end, |ch| categorize_char(ch) == category)
 }
 
 /// The end of the run of characters from `at` that `fits`, up to `end`. A character is taken whole,
@@ -189,15 +189,6 @@ fn skip_back(text: RopeSlice, mut at: usize, start: usize, fits: impl Fn(char) -
         at = before;
     }
     at
-}
-
-fn is_blank(ch: char) -> bool {
-    char_is_whitespace(ch)
-}
-
-/// Whether `ch` is a word of its own kind, as an operator is beside a name.
-fn is_separator(ch: char) -> bool {
-    ch != '_' && char_is_punctuation(ch)
 }
 
 #[cfg(test)]
