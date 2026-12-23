@@ -7,7 +7,7 @@ plugins. Use ours, swap them out or write your own.
 
 > ### AI DISCLAIMER
 >
-> **All code in Keydo was written or reviewed by a human.**
+> **All code was written or reviewed by a human.**
 
 ![Finding a file, opening another in a split, editing eight lines at once and saving](/docs/assets/demo.gif)
 
