@@ -8,6 +8,7 @@ use keydo_core::catalog::Catalog;
 use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
 use keydo_core::config::GlobalConfig;
+use keydo_core::config::ThemeConfig;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
@@ -23,6 +24,7 @@ use keydo_core::plugin::requires::Unchecked;
 use keydo_core::plugin::wrapper::PluginWrapper;
 use keydo_core::plugin::wrapper::RunnablePlugin;
 use keydo_core::runtime::GlobalRuntime;
+use keydo_core::theme::Theme;
 use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
@@ -133,12 +135,13 @@ impl<T: Tracking> KeydoBuilder<T> {
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
-    /// - [`Error::Runtime`] if a catalog is invalid, or has no theme by the configured name.
+    /// - [`Error::Runtime`] if a catalog is invalid, or has neither the configured theme nor its
+    ///   fallback.
     pub fn build<Indices>(self) -> Result<Keydo, Error>
     where
         T: Complete<Indices>,
     {
-        let parts = self.parts;
+        let mut parts = self.parts;
         if let Some(source) = parts.linked {
             return Err(Error::LinkedActions { source, location: snafu::location!() });
         }
@@ -163,6 +166,7 @@ impl<T: Tracking> KeydoBuilder<T> {
             |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
         )?;
 
+        settle_theme(&mut Arc::make_mut(&mut parts.config).theme, &mut parts.catalogs);
         let runtime = GlobalRuntime::new(&parts.config.theme, parts.catalogs)?;
 
         Ok(Keydo {
@@ -240,6 +244,15 @@ impl<T: Tracking> KeydoBuilder<T> {
     }
 }
 
+/// Replaces a theme the editor does not have with its fallback, if it has one.
+fn settle_theme(theme: &mut ThemeConfig, catalogs: &mut Catalogs) {
+    let Some(fallback) = theme.fallback.take() else { return };
+    if let Err(err) = catalogs.catalog_mut::<Theme>().get(&theme.name) {
+        tracing::warn!("Starting in the theme {fallback:?} instead of {:?}: {err}", theme.name);
+        theme.name = fallback;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::any::TypeId;
@@ -251,6 +264,7 @@ mod tests {
     use keydo_core::config::ThemeConfig;
     use keydo_core::plugin::Plugin;
     use keydo_core::test::runtime::RecordingMultiplexer;
+    use keydo_core::theme::NOCTIS_BORDO;
     use keydo_core::theme::Theme;
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
@@ -343,6 +357,23 @@ mod tests {
         let mut builder = Keydo::builder(config, LoggingConfig::from_env());
         builder.catalog_mut().add(Theme::new("mine")).expect("a new name");
         assert!(builder.build().is_ok());
+    }
+
+    #[test]
+    fn a_missing_theme_with_a_fallback_starts_in_the_fallback() {
+        let mut config = test_config();
+        config.theme = ThemeConfig::new("mine");
+        config.theme.fallback = Some(NOCTIS_BORDO.to_owned());
+        let builder = Keydo::builder(config.clone(), LoggingConfig::from_env());
+        let keydo = builder.build().expect("falls back");
+        assert_eq!(keydo.config.theme, ThemeConfig::new(NOCTIS_BORDO));
+        assert_eq!(keydo.runtime.theme().name(), NOCTIS_BORDO);
+
+        let mut builder = Keydo::builder(config, LoggingConfig::from_env());
+        builder.catalog_mut().add(Theme::new("mine")).expect("a new name");
+        let keydo = builder.build().expect("has the theme");
+        assert_eq!(keydo.config.theme, ThemeConfig::new("mine"));
+        assert_eq!(keydo.runtime.theme().name(), "mine");
     }
 
     #[test]

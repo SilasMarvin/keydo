@@ -11,6 +11,7 @@ use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::command::CommandExt;
 use keydo_core::config::GlobalConfig;
+use keydo_core::config::ThemeConfig;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::keymap::KeySequence;
@@ -60,6 +61,8 @@ fn build_editor() -> Result<Keydo, Error> {
     // Global Config
     let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
+    // Reads `KEYDO_THEME`. To hardcode a theme, use `ThemeConfig::new("tokyo_night")` instead.
+    config.theme = ThemeConfig::from_env();
 
     // Editor + Plugins
     let line_numbers = LineNumberPlugin::new(LineNumberConfig::Hybrid {

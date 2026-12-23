@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::sync::Arc;
 
 use crate::indent::IndentHeuristic;
@@ -147,16 +148,40 @@ impl GlobalConfig {
 #[non_exhaustive]
 pub struct ThemeConfig {
     pub name: String,
+    /// The theme to start in when the editor has none called `name`. Without one, building the
+    /// editor fails. The builder clears it once it has settled on a theme.
+    pub fallback: Option<String>,
 }
 
 impl ThemeConfig {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
+        Self { name: name.into(), fallback: None }
+    }
+
+    /// The theme `KEYDO_THEME` names, or the default when it is unset or empty.
+    ///
+    /// The server reads its own environment, once, as it starts. A name the editor has no theme by
+    /// is logged as a warning and the default used, so a typo cannot stop the editor from starting.
+    pub fn from_env() -> Self {
+        Self::from_var(std::env::var_os("KEYDO_THEME"))
+    }
+
+    fn from_var(value: Option<OsString>) -> Self {
+        let default = Self::default();
+        match value {
+            Some(name) if !name.is_empty() => {
+                Self { name: name.to_string_lossy().into_owned(), fallback: Some(default.name) }
+            }
+            _ => default,
+        }
     }
 }
 
 impl Default for ThemeConfig {
     fn default() -> Self {
-        Self { name: crate::theme::NOCTIS_BORDO.to_string() }
+        Self::new(crate::theme::NOCTIS_BORDO)
     }
 }
+
+#[cfg(test)]
+mod tests;
