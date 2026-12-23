@@ -144,6 +144,8 @@ in the window, itself included.
 
 ### 0.4) Floating widgets
 
+Each is drawn on a blank of its own, filled with `ui.popup`.
+
 `Floatable::place(&self, ctx) -> Option<Rect>` says where a floating widget goes: one rectangle, or
 `None` to hide it. Floats are placed in z order, each with a `Ctx` made inside the layout pass:
 `ctx.placed()` lists the docked and main widgets and the floats placed before it, `ctx.area_of`
@@ -504,6 +506,10 @@ Important details:
   view `Document::laid` worked out), so the lines a provider is told are visible are the lines
   being drawn.
 
+The host adds two marks of its own, for a document drawn in a mode (`Laid::cursor_marks`): the
+cursor's line in `ui.cursorline`, beneath every provider's line highlights, and the bracket
+matching the one under the cursor in `ui.cursor.match`, above every range highlight.
+
 Indentation guides are not decorations; they are drawn directly in
 `Document::render_text` via `TextRenderer::draw_indent_guides`. The `keydo_git` plugin
 registers `DiffDecorationProvider` for the added and modified line tints of its inline diff,
@@ -529,6 +535,8 @@ Key points:
   provider gets, and `GutterLines` (the document's area, line count, line-number offset, the mode
   it is drawn in). `on_line` also gets a `GutterLine` (doc/visual line, virtual/soft-wrap flags,
   selection/cursor info).
+- The gutter is filled with `ui.gutter`, and beside the cursor's line with `ui.gutter.selected`
+  over it, before any item is drawn.
 - Renderers push `GutterItem` values (ordered `Span<'static>`), which are sorted and
   rendered left-to-right into the gutter area.
 

@@ -14,6 +14,7 @@ use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::theme::ui;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
@@ -129,6 +130,36 @@ pub fn pending_keys_text(ctx: Ctx<'_, InWindow>) -> String {
     ctx.pending_keys().to_string()
 }
 
+/// The theme's style for the bar: [`ui::STATUSLINE`], or [`ui::STATUSLINE_INACTIVE`] while the
+/// window's terminal does not have focus.
+pub fn bar_style(ctx: Ctx<'_, InWindow>) -> Style {
+    let key = if ctx.is_window_active() { ui::STATUSLINE } else { ui::STATUSLINE_INACTIVE };
+    ctx.runtime().theme().get(key)
+}
+
+/// The theme's style for a block naming the focused widget's mode. No block stands out in an
+/// inactive window, where this is [`bar_style`].
+pub fn mode_style(ctx: Ctx<'_, InWindow>) -> Style {
+    if ctx.is_window_active() { ctx.runtime().theme().mode(mode_text(ctx)) } else { bar_style(ctx) }
+}
+
+/// The theme's style for a block that stands out in every mode, [`ui::STATUSLINE_MODE`]; in an
+/// inactive window, [`bar_style`].
+pub fn accent_style(ctx: Ctx<'_, InWindow>) -> Style {
+    if ctx.is_window_active() {
+        ctx.runtime().theme().get(ui::STATUSLINE_MODE)
+    } else {
+        bar_style(ctx)
+    }
+}
+
+/// The style for text in the accent's color on the bar, which is the background of
+/// [`ui::STATUSLINE_MODE`]; in an inactive window, the bar's own text color.
+pub fn accent_text_style(ctx: Ctx<'_, InWindow>) -> Style {
+    let accent = ctx.is_window_active().then(|| accent_style(ctx).bg).flatten();
+    Style { fg: accent, ..Style::default() }
+}
+
 /// The builtin mode indicator (e.g. `Normal`), unstyled.
 pub fn mode() -> Segment {
     Segment::new(|ctx| Some(Line::from(mode_text(ctx))))
@@ -168,9 +199,7 @@ struct StatusLineLayout {
     left: Vec<Segment>,
     center: Vec<Segment>,
     right: Vec<Segment>,
-    /// Painted across the whole bar before any segment. Defaults to
-    /// `Style::default()`, which sets no fields and so patches nothing — that is
-    /// the "no background" case, no `Option` needed.
+    /// Painted across the whole bar before any segment.
     background: BackgroundFn,
 }
 
@@ -180,7 +209,7 @@ impl Default for StatusLineLayout {
             left: Vec::new(),
             center: Vec::new(),
             right: Vec::new(),
-            background: Box::new(|_| Style::default()),
+            background: Box::new(bar_style),
         }
     }
 }
@@ -296,9 +325,8 @@ impl StatusLinePlugin {
     }
 
     /// Fill the whole bar with the style `f` resolves before drawing any
-    /// segment, giving the line a solid background instead of showing the editor
-    /// through the gaps. Resolved per frame, so it can read the theme. Off by
-    /// default.
+    /// segment. Resolved per frame, so it can read the theme. [`bar_style`] by
+    /// default; an empty style shows the editor's background through the gaps.
     pub fn background(
         mut self,
         f: impl Fn(Ctx<'_, InWindow>) -> Style + Send + Sync + 'static,
@@ -344,7 +372,46 @@ impl Plugin for StatusLinePlugin {
 
 #[cfg(test)]
 mod tests {
-    use super::position_percentage;
+    use std::sync::Arc;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::plugin::deps::ratatui::style::Style;
+    use keydo_core::plugin::deps::ratatui::text::Line;
+    use keydo_core::plugin::deps::ratatui::text::Span;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
+    use keydo_core::theme::ui;
+
+    use super::*;
+
+    #[test]
+    fn the_bar_and_its_blocks_take_the_inactive_style_without_focus() {
+        let buffer = Buffer::builder().from_rope("bar", "".into()).build().expect("a buffer");
+        let env = runtime::env(EditorConfig::default());
+        let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
+        let mut plugin = StatusLinePlugin::new()
+            .left(Segment::new(|ctx| Some(Line::from(Span::styled("m", mode_style(ctx))))))
+            .left(Segment::new(|ctx| Some(Line::from(Span::styled("a", accent_style(ctx))))))
+            .left(Segment::new(|ctx| Some(Line::from(Span::styled("t", accent_text_style(ctx))))));
+        stage.handle(|ctx| plugin.on_window_opened(&(), ctx)).expect("opens");
+        let style = |stage: &Stage, key| stage.read_only(|ctx| ctx.runtime().theme().get(key));
+        let [bar, inactive, accent] =
+            [ui::STATUSLINE, ui::STATUSLINE_INACTIVE, ui::STATUSLINE_MODE]
+                .map(|key| style(&stage, key));
+        let drawn = |stage: &mut Stage| {
+            let (cells, _) = stage.draw_cells();
+            [0, 1, 2, 79].map(|x| (cells[(x, 23)].fg, cells[(x, 23)].bg))
+        };
+        let colors = |style: Style| (style.fg.expect("a text color"), style.bg.expect("a fill"));
+
+        let accent_text = (colors(accent).1, colors(bar).1);
+        assert_eq!(drawn(&mut stage), [colors(accent), colors(accent), accent_text, colors(bar)]);
+
+        stage.set_active(false);
+        assert_eq!(drawn(&mut stage), [colors(inactive); 4]);
+    }
 
     #[test]
     fn position_percentage_spans_the_document() {

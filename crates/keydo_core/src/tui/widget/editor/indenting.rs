@@ -134,7 +134,7 @@ impl Editor {
                 let line_start = text.line_to_char(text.char_to_line(cursor));
                 text.slice(line_start..cursor).chars().any(|ch| !ch.is_whitespace())
             });
-            let syntax = buffer.language().and_then(|state| state.syntax.as_ref());
+            let syntax = buffer.syntax();
             syntax.filter(|_| after_text).map(|syntax| {
                 // A cursor between two characters stands for the one after it.
                 let blocks = selection

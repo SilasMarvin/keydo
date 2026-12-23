@@ -124,7 +124,6 @@ impl Renderable for ToastWidget {
                 NotificationLevel::Warning => ctx.runtime().theme().get(ui::WARNING),
                 NotificationLevel::Error => ctx.runtime().theme().get(ui::ERROR),
             };
-            let text_style = ctx.runtime().theme().get(ui::TEXT);
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Double)
@@ -133,7 +132,7 @@ impl Renderable for ToastWidget {
                 .title_style(level_style.bold());
             let inner = block.inner(*rect);
             block.render(*rect, buf);
-            paragraph.style(text_style).render(inner, buf);
+            paragraph.render(inner, buf);
         }
     }
 }

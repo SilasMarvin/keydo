@@ -90,7 +90,8 @@ impl<'a> TextRenderer<'a> {
             " ".to_owned()
         };
 
-        let text_style = theme.get(ui::TEXT);
+        // Without its background, which would cover the background the line is given.
+        let text_style = Style { bg: None, ..theme.get(ui::TEXT) };
 
         TextRenderer {
             surface,
@@ -291,6 +292,11 @@ impl<'a> TextRenderer<'a> {
             debug_assert!(self.surface.in_bounds(x, y));
             self.surface.set_string(x, y, &self.indent_guide_char, self.indent_guide_style);
         }
+    }
+
+    /// Patches `style` onto `area` of the frame, wherever the text is.
+    pub(super) fn set_style_abs(&mut self, area: Rect, style: Style) {
+        self.surface.set_style(area, style);
     }
 
     pub fn draw_span_abs(&mut self, x: u16, y: u16, span: &Span<'_>, max_width: u16) -> (u16, u16) {

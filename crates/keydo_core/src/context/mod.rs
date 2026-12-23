@@ -547,6 +547,12 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         self.window().id
     }
 
+    /// Whether this window's terminal has focus: `false` while the user is in another pane or
+    /// application. Always `true` in a terminal that does not report focus.
+    pub fn is_window_active(self) -> bool {
+        self.window().is_active()
+    }
+
     /// The whole window.
     pub fn window_area(self) -> Rect {
         self.window().full()

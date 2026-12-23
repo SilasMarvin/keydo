@@ -59,7 +59,7 @@ fn buffer(language: Option<&str>, text: &str) -> Option<Buffer> {
     let id = LANGUAGES.language_for_name(language).expect("a built-in language");
     let buffer =
         builder.with_language(id).with_languages(&LANGUAGES).build().expect("a buffer builds");
-    if buffer.language().and_then(|state| state.syntax.as_ref()).is_none() {
+    if buffer.syntax().is_none() {
         skip_without_grammar(language);
         return None;
     }

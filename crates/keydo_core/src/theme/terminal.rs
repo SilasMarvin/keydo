@@ -11,8 +11,9 @@ pub(super) fn theme() -> Theme {
     Theme::new(TERMINAL)
         .with([
             (ui::MENU_SELECTED, Style::new().reversed()),
-            (ui::LINENR, Style::new().fg(Color::Gray).bg(Color::Black)),
-            (ui::LINENR_SELECTED, Style::new().fg(Color::White).bg(Color::Black).bold()),
+            (ui::GUTTER, Style::new().bg(Color::Black)),
+            (ui::LINENR, Style::new().fg(Color::Gray)),
+            (ui::LINENR_SELECTED, Style::new().fg(Color::White).bold()),
             (ui::SELECTION, Style::new().fg(Color::Black).bg(Color::Blue)),
             (ui::SELECTION_PRIMARY, Style::new().fg(Color::White).bg(Color::Blue)),
             (ui::TEXT_MUTED, Style::new().fg(Color::DarkGray)),
@@ -26,6 +27,8 @@ pub(super) fn theme() -> Theme {
             (ui::SPLASH_HIGHLIGHT, Style::new().fg(Color::White)),
             (ui::SPLASH_POSITIVE, Style::new().fg(Color::Green)),
             (ui::STATUSLINE, Style::new().fg(Color::Black).bg(Color::White)),
+            (ui::STATUSLINE_INACTIVE, Style::new().fg(Color::DarkGray).bg(Color::White)),
+            (ui::CURSOR_MATCH, Style::new().fg(Color::Yellow).underlined()),
             (ui::CURSOR_SECONDARY, Style::new().fg(Color::White).reversed()),
             (ui::STATUSLINE_MODE, Style::new().fg(Color::Black).bg(Color::Magenta)),
             (ui::VIRTUAL_INDENT_GUIDE, Style::new().fg(Color::DarkGray).italic()),

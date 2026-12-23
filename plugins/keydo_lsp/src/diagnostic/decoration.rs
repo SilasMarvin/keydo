@@ -57,13 +57,15 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             if !mark.is_valid() {
                 continue;
             }
-            sink.range_highlight(
-                displayed_span(doc.text, mark.range),
-                ctx.runtime().theme().get(diagnostic.severity.underline_key()),
-                // Worse severities sit on top, so an error's squiggle survives a hint drawn
-                // inside it. Equal severities fall back to emission order.
-                DIAGNOSTIC_PRIORITY - i32::from(u8::from(diagnostic.severity)),
-            );
+            for key in diagnostic.text_style_keys() {
+                sink.range_highlight(
+                    displayed_span(doc.text, mark.range),
+                    ctx.runtime().theme().get(key),
+                    // Worse severities sit on top, so an error's squiggle survives a hint drawn
+                    // inside it. Equal severities fall back to emission order.
+                    DIAGNOSTIC_PRIORITY - i32::from(u8::from(diagnostic.severity)),
+                );
+            }
         }
     }
 }
@@ -367,6 +369,8 @@ mod tests {
                     root: std::path::PathBuf::from("/project"),
                 }),
                 origin: None,
+                unnecessary: false,
+                deprecated: false,
             },
         );
         let extensions = Extensions::default();
@@ -385,6 +389,7 @@ mod layout_tests {
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
     use keydo_core::test::runtime::providing;
+    use keydo_core::theme::ui;
     use keydo_core::tui::widget::document::formatter::TextFormat;
     use keydo_core::tui::widget::document::layout::RowAlign;
     use ropey::Rope;
@@ -402,6 +407,8 @@ mod layout_tests {
                 root: std::path::PathBuf::from("/project"),
             }),
             origin: None,
+            unnecessary: false,
+            deprecated: false,
         }
     }
 
@@ -508,6 +515,28 @@ mod layout_tests {
         ];
 
         assert_eq!(rows_at("let x = 1;\n", &marked, 5, 40), ["the error"]);
+    }
+
+    #[test]
+    fn a_warning_that_code_is_deprecated_is_underlined_and_struck_through() {
+        let rope = Rope::from_str("old();\n");
+        let mut marks = MarkStore::default();
+        let deprecated =
+            Diagnostic { deprecated: true, ..diagnostic(Severity::Warning, "use new()") };
+        marks.get_mut::<Diagnostics>().insert(Range { start: 0, end: 3 }, deprecated);
+        let mut sink = DecorationSink::default();
+        let extensions = Extensions::default();
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
+        let visible = Visible::for_test(0..1, None);
+
+        let expected = providing(EditorConfig::default(), |ctx| {
+            DiagnosticDecorationProvider.decorate(ctx, doc, &visible, &mut sink);
+            [ui::DIAGNOSTIC_WARNING, ui::DIAGNOSTIC_DEPRECATED]
+                .map(|key| ctx.runtime().theme().get(key))
+        });
+
+        let drawn: Vec<_> = sink.range_highlights().iter().map(|drawn| drawn.style).collect();
+        assert_eq!(drawn, expected);
     }
 
     #[test]

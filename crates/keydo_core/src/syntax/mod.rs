@@ -164,6 +164,16 @@ impl Syntax {
         self.inner.descendant_for_byte_range(byte_range.start as u32, byte_range.end as u32)
     }
 
+    /// The smallest node covering `byte_range` in the layer that holds its first byte, though the
+    /// layer may end where the range does.
+    pub(crate) fn node_in_layer_at_start(&self, byte_range: Range<usize>) -> Option<Node<'_>> {
+        let (start, end) = (byte_range.start as u32, byte_range.end as u32);
+        self.inner
+            .tree_for_byte_range(start, start)
+            .root_node()
+            .descendant_for_byte_range(start, end)
+    }
+
     /// The smallest named node whose span covers `start..end`.
     pub(crate) fn named_descendant_for_byte_range(&self, start: u32, end: u32) -> Option<Node<'_>> {
         self.inner.named_descendant_for_byte_range(start, end)

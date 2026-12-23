@@ -30,8 +30,11 @@ use crate::graphemes::nth_next_grapheme_boundary;
 use crate::graphemes::nth_prev_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending;
+use crate::movement::bracket::matching_bracket;
 use crate::selection::Range;
+use crate::syntax::Syntax;
 
+pub(crate) mod bracket;
 pub mod case;
 pub mod increment;
 pub mod indent;
@@ -264,53 +267,17 @@ pub fn last_nonblank_line(slice: RopeSlice) -> usize {
     }
 }
 
-/// Bracket pairs recognized by [`goto_matching_bracket`].
-const BRACKETS: [(char, char); 9] = [
-    ('(', ')'),
-    ('{', '}'),
-    ('[', ']'),
-    ('<', '>'),
-    ('\u{2018}', '\u{2019}'), // ‘ ’
-    ('\u{201C}', '\u{201D}'), // “ ”
-    ('\u{00AB}', '\u{00BB}'), // « »
-    ('\u{300C}', '\u{300D}'), // 「 」
-    ('\u{FF08}', '\u{FF09}'), // （ ）
-];
-
-/// Cap on how far the bracket scan looks, so a pathological document can't
-/// stall input handling (same limit as helix).
-const BRACKET_MATCH_LIMIT: usize = 16384;
-
-/// Plaintext scan for the bracket matching the one at `pos`, counting
-/// nesting depth. Returns `None` if `pos` is not on a bracket or no match
-/// is found within [`BRACKET_MATCH_LIMIT`] characters.
-fn find_matching_bracket(slice: RopeSlice, pos: usize) -> Option<usize> {
-    let bracket = slice.get_char(pos)?;
-    let (open, close) =
-        BRACKETS.iter().find(|(open, close)| *open == bracket || *close == bracket)?;
-    let forward = bracket == *open;
-    let other = if forward { *close } else { *open };
-
-    let mut chars = slice.chars_at(if forward { pos + 1 } else { pos });
-    let mut depth = 1usize;
-    for i in 0..BRACKET_MATCH_LIMIT {
-        let candidate = if forward { chars.next() } else { chars.prev() }?;
-        if candidate == bracket {
-            depth += 1;
-        } else if candidate == other {
-            depth -= 1;
-            if depth == 0 {
-                return Some(if forward { pos + i + 1 } else { pos - i - 1 });
-            }
-        }
-    }
-    None
-}
-
 /// Move the cursor to the bracket matching the one under it. No-op when the
 /// cursor is not on a bracket or the match is not found.
-pub fn goto_matching_bracket(slice: RopeSlice, range: Range, behaviour: Movement) -> Range {
-    match find_matching_bracket(slice, range.cursor(slice)) {
+/// `syntax` is the text's tree, by which brackets in strings and operators such as `<` are told
+/// from those that pair.
+pub fn goto_matching_bracket(
+    slice: RopeSlice,
+    syntax: Option<&Syntax>,
+    range: Range,
+    behaviour: Movement,
+) -> Range {
+    match matching_bracket(slice, syntax, range.cursor(slice)) {
         Some(pos) => range.put_cursor(slice, pos, behaviour == Movement::Extend),
         None => range,
     }
@@ -972,18 +939,18 @@ mod tests {
         let slice = rope.slice(..);
 
         // Outer '(' at 6 jumps to the outer ')' at 17.
-        let range = goto_matching_bracket(slice, Range::point(6), Movement::Move);
+        let range = goto_matching_bracket(slice, None, Range::point(6), Movement::Move);
         assert_eq!(range.cursor(slice), 17);
         // ...and back.
-        let range = goto_matching_bracket(slice, range, Movement::Move);
+        let range = goto_matching_bracket(slice, None, range, Movement::Move);
         assert_eq!(range.cursor(slice), 6);
 
         // Inner '(' at 12 jumps to the inner ')' at 16.
-        let range = goto_matching_bracket(slice, Range::point(12), Movement::Move);
+        let range = goto_matching_bracket(slice, None, Range::point(12), Movement::Move);
         assert_eq!(range.cursor(slice), 16);
 
         // Not on a bracket: no-op.
-        let range = goto_matching_bracket(slice, Range::point(0), Movement::Move);
+        let range = goto_matching_bracket(slice, None, Range::point(0), Movement::Move);
         assert_eq!(range.cursor(slice), 0);
     }
 

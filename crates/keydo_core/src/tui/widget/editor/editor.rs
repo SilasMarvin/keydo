@@ -465,7 +465,7 @@ mod tests {
             .build()
             .expect("a memory buffer builds");
         drop(configured);
-        if text.language().and_then(|state| state.syntax.as_ref()).is_none() {
+        if text.syntax().is_none() {
             crate::indent::skip_without_grammar("rust");
             return;
         }
@@ -496,7 +496,7 @@ mod tests {
             .build()
             .expect("a memory buffer builds");
         drop(configured);
-        if text.language().and_then(|state| state.syntax.as_ref()).is_none() {
+        if text.syntax().is_none() {
             crate::indent::skip_without_grammar("rust");
             return;
         }

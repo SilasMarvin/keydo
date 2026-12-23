@@ -9,6 +9,7 @@ use gen_lsp_types::ClientCodeActionResolveOptions;
 use gen_lsp_types::ClientCompletionItemInsertTextModeOptions;
 use gen_lsp_types::ClientCompletionItemOptions;
 use gen_lsp_types::ClientCompletionItemResolveOptions;
+use gen_lsp_types::ClientDiagnosticsTagOptions;
 use gen_lsp_types::ClientInfo;
 use gen_lsp_types::ClientSemanticTokensRequestFullDelta;
 use gen_lsp_types::ClientSemanticTokensRequestOptions;
@@ -27,7 +28,9 @@ use gen_lsp_types::DefinitionProvider;
 use gen_lsp_types::DefinitionRequest;
 use gen_lsp_types::DiagnosticClientCapabilities;
 use gen_lsp_types::DiagnosticProvider;
+use gen_lsp_types::DiagnosticTag;
 use gen_lsp_types::DiagnosticWorkspaceClientCapabilities;
+use gen_lsp_types::DiagnosticsCapabilities;
 use gen_lsp_types::DidChangeConfigurationClientCapabilities;
 use gen_lsp_types::DidChangeWatchedFilesClientCapabilities;
 use gen_lsp_types::DocumentFormattingClientCapabilities;
@@ -49,6 +52,7 @@ use gen_lsp_types::InlayHintRequest;
 use gen_lsp_types::InlayHintWorkspaceClientCapabilities;
 use gen_lsp_types::InsertTextMode;
 use gen_lsp_types::MarkupKind;
+use gen_lsp_types::PublishDiagnosticsClientCapabilities;
 use gen_lsp_types::ReferenceClientCapabilities;
 use gen_lsp_types::ReferencesProvider;
 use gen_lsp_types::ReferencesRequest;
@@ -431,6 +435,12 @@ pub fn client(
         }),
         ..Default::default()
     };
+    let diagnostics = DiagnosticsCapabilities {
+        tag_support: Some(ClientDiagnosticsTagOptions {
+            value_set: vec![DiagnosticTag::Unnecessary, DiagnosticTag::Deprecated],
+        }),
+        ..Default::default()
+    };
     let text_document = TextDocumentClientCapabilities {
         synchronization: Some(TextDocumentSyncClientCapabilities {
             did_save: Some(true),
@@ -440,8 +450,13 @@ pub fn client(
             content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
             ..Default::default()
         }),
+        publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
+            version_support: Some(true),
+            diagnostics_capabilities: diagnostics.clone(),
+        }),
         diagnostic: Some(DiagnosticClientCapabilities {
             dynamic_registration: Some(false),
+            diagnostics_capabilities: diagnostics,
             ..Default::default()
         }),
         rename: Some(RenameClientCapabilities {
@@ -593,6 +608,17 @@ mod tests {
     /// The capabilities a server sent under `textDocumentSync`.
     fn sync(value: Value) -> Capabilities {
         read(json!({ "capabilities": { "textDocumentSync": value } }))
+    }
+
+    #[test]
+    fn servers_are_told_that_tags_are_drawn_however_diagnostics_arrive() {
+        let params = client(Path::new("/w"), None, TokenNames::default());
+        let sent = serde_json::to_value(&params.capabilities).expect("capabilities");
+
+        for channel in ["publishDiagnostics", "diagnostic"] {
+            let tags = &sent["textDocument"][channel]["tagSupport"];
+            assert_eq!(tags, &json!({ "valueSet": [1, 2] }), "{channel}");
+        }
     }
 
     #[test]

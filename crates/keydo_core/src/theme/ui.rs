@@ -27,8 +27,14 @@ fn background_as_text(style: Style) -> Style {
     Style { fg: style.bg, ..Style::new() }
 }
 
-/// The background of the window and what floats over it. Only its background is drawn.
+/// The background of the window. Only its background is drawn.
 pub const BACKGROUND: StyleKey = StyleKey::new("ui.background", Style::new());
+/// What floats over the text: popups, notifications and progress. Its style goes over
+/// [`BACKGROUND`] and [`TEXT`], so left out it looks like them.
+pub const POPUP: StyleKey = StyleKey::new("ui.popup", Style::new());
+/// A popup that is a list to choose from beside the text, such as completion. A theme that sets
+/// this sets all of it: nothing is taken from [`POPUP`].
+pub const MENU: StyleKey = StyleKey::like("ui.menu", &POPUP);
 /// Text nothing else styles.
 pub const TEXT: StyleKey = StyleKey::new("ui.text", Style::new());
 /// Text that matters less than what is around it: details, hints and placeholders.
@@ -47,10 +53,19 @@ pub const MENU_MATCH: StyleKey = StyleKey::new("ui.menu.match", Style::new().bol
 pub const SIGNATURE_ACTIVE: StyleKey =
     StyleKey::new("ui.signature.active", Style::new().bold().underlined());
 
+/// The strip beside the text that line numbers and signs are drawn over.
+pub const GUTTER: StyleKey = StyleKey::new("ui.gutter", Style::new());
+/// The gutter beside the cursor's line, drawn over [`GUTTER`].
+pub const GUTTER_SELECTED: StyleKey = StyleKey::new("ui.gutter.selected", Style::new());
 /// Line numbers.
 pub const LINENR: StyleKey = StyleKey::like("ui.linenr", &TEXT_MUTED);
 /// The number of the cursor's line.
 pub const LINENR_SELECTED: StyleKey = StyleKey::like("ui.linenr.selected", &LINENR);
+/// The line the primary cursor is on. Only its background is drawn, beneath everything else.
+pub const CURSORLINE: StyleKey = StyleKey::new("ui.cursorline", Style::new());
+/// The bracket matching the one the primary cursor is on.
+pub const CURSOR_MATCH: StyleKey =
+    StyleKey::new("ui.cursor.match", Style::new().bold().underlined());
 // Not reversed, which would hide a cursor drawn by reversing its cell.
 /// Selected text.
 pub const SELECTION: StyleKey = StyleKey::new("ui.selection", Style::new().bg(Color::DarkGray));
@@ -72,6 +87,8 @@ pub const VIRTUAL_JUMP_LABEL: StyleKey =
 
 /// The status line.
 pub const STATUSLINE: StyleKey = StyleKey::new("ui.statusline", Style::new());
+/// The status line of a window whose terminal does not have focus.
+pub const STATUSLINE_INACTIVE: StyleKey = StyleKey::like("ui.statusline.inactive", &STATUSLINE);
 /// The status line's mode block, in a mode without a style of its own. See
 /// [`Theme::set_mode`](super::Theme::set_mode).
 pub const STATUSLINE_MODE: StyleKey =
@@ -104,6 +121,12 @@ pub const DIAGNOSTIC_WARNING: StyleKey =
 pub const DIAGNOSTIC_INFO: StyleKey = StyleKey::derived("diagnostic.info", &INFO, underline);
 /// How the text a hint is about is marked.
 pub const DIAGNOSTIC_HINT: StyleKey = StyleKey::derived("diagnostic.hint", &HINT, underline);
+/// Code a language server says does nothing, such as an unused import.
+pub const DIAGNOSTIC_UNNECESSARY: StyleKey =
+    StyleKey::new("diagnostic.unnecessary", Style::new().dim());
+/// Code a language server says is deprecated.
+pub const DIAGNOSTIC_DEPRECATED: StyleKey =
+    StyleKey::new("diagnostic.deprecated", Style::new().crossed_out());
 
 /// The sign for added lines.
 pub const DIFF_PLUS: StyleKey = StyleKey::new("diff.plus", fg(Color::Green));

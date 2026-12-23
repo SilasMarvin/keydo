@@ -1736,7 +1736,7 @@ mod sync_tests {
         }
 
         /// The same, over catalogs `edit` has changed.
-        fn with_catalogs(text: &str, edit: impl FnOnce(&mut Catalogs)) -> Self {
+        pub(crate) fn with_catalogs(text: &str, edit: impl FnOnce(&mut Catalogs)) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let root = dir.path().canonicalize().expect("a canonical root");
             let path = root.join("main.rs");

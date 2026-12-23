@@ -70,6 +70,14 @@ modes and highlight queries name scopes. A mode without a style takes `ui::STATU
 `Theme::new("name").with([...]).with_modes([...]).with_syntax([...])` starts from nothing. `Color`
 and `Style` come from `keydo_core::plugin::deps::ratatui::style`.
 
+The cursor's line and the gutter beside it are tinted in the themes that color them. To turn that
+off in every theme, set `config.editor.cursorline = false`.
+
+The status line takes `ui::STATUSLINE_INACTIVE` while the terminal does not have focus. A segment
+styled with `bar_style`, `mode_style`, `accent_style` or `accent_text_style` from
+`keydo_status_line` follows it. This needs a terminal that
+[reports focus](multiplexers.md#focus).
+
 ### Styles in a plugin
 
 Draw in the styles in `ui` where one fits, so the plugin follows every theme. For anything else,
@@ -82,6 +90,9 @@ pub const BREAKPOINT: StyleKey = StyleKey::like("my_debugger.breakpoint", &ui::E
 
 Draw it with `theme.get(BREAKPOINT)`. A user changes it with `theme.set(my_debugger::BREAKPOINT, ..)`.
 Begin the name with the plugin's, since two keys with one name share a style.
+
+The window fills a floating widget with `ui::POPUP`. One that is a list beside the text, as
+completion is, fills itself with `theme.surface(ui::MENU)` instead.
 
 ## Languages
 

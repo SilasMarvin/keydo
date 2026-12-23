@@ -218,7 +218,6 @@ impl Renderable for LoadingWidget {
         let rows = Self::rows();
         let theme = ctx.runtime().theme();
         let accent = theme.get(ui::INFO);
-        let text_style = theme.get(ui::TEXT);
         let frame = frame();
 
         for (row, slot) in rows.iter().zip(block_areas(area, rows.len())) {
@@ -237,15 +236,13 @@ impl Renderable for LoadingWidget {
             let mut spans = Vec::new();
             let mut at = 0;
             for filled in fill(width, row.percentage, frame).spans() {
-                spans.push(Span::styled(TRACK.to_string().repeat(filled.start - at), text_style));
+                spans.push(Span::raw(TRACK.to_string().repeat(filled.start - at)));
                 spans.push(Span::styled(FILLED.to_string().repeat(filled.len()), accent));
                 at = filled.end;
             }
-            spans.push(Span::styled(TRACK.to_string().repeat(width - at), text_style));
+            spans.push(Span::raw(TRACK.to_string().repeat(width - at)));
 
-            Paragraph::new(vec![label(row, width), Line::from(spans)])
-                .style(text_style)
-                .render(inner, buf);
+            Paragraph::new(vec![label(row, width), Line::from(spans)]).render(inner, buf);
         }
     }
 }
