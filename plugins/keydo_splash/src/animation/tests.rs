@@ -46,7 +46,7 @@ fn themes_with_only_a_header_can_still_shade_the_logo() {
 
 #[test]
 fn logo_sizes_keep_the_aspect_ratio_and_fit() {
-    let size = |width, height| logo_size(Size::new(width, height), false);
+    let size = |width, height| logo_size(Size::new(width, height));
     assert_eq!(size(200, 60), Some(Size::new(WIDTH, HEIGHT)));
     assert_eq!(size(39, 60), Some(Size::new(39, 6)));
     assert_eq!(size(200, 6), Some(Size::new(39, 6)));
@@ -67,13 +67,6 @@ fn full_size_frames_are_drawn_unchanged() {
         let (col, row) = (index as i32 % i32::from(WIDTH), index as i32 / i32::from(WIDTH));
         assert_eq!(tilt.cell(0, WIDTH, col, row), (dots != 0).then_some((dots, light)));
     }
-}
-
-#[test]
-fn a_logo_with_a_backdrop_leaves_room_beneath_it() {
-    let size = |width, height| logo_size(Size::new(width, height), true);
-    assert_eq!(size(200, HEIGHT + BACKDROP_BELOW + 1), Some(Size::new(WIDTH, HEIGHT)));
-    assert!(size(200, HEIGHT + BACKDROP_BELOW).expect("a smaller logo").height < HEIGHT);
 }
 
 #[test]

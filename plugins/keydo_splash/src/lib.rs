@@ -9,6 +9,7 @@ use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::layout::Size;
+use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Row;
@@ -104,9 +105,9 @@ impl Shortcuts {
     }
 
     /// The size of the logo above the tagline and shortcuts, if there is room for one.
-    fn logo_size(&self, area: Rect, backdrop: bool) -> Option<Size> {
+    fn logo_size(&self, area: Rect) -> Option<Size> {
         let height = area.height.saturating_sub(self.height).saturating_sub(2);
-        animation::logo_size(Size::new(area.width, height), backdrop)
+        animation::logo_size(Size::new(area.width, height))
     }
 }
 
@@ -115,8 +116,7 @@ impl Renderable for SplashWidget {
 
     fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         let shortcuts = self.shortcuts.get_or_insert_with(|| Shortcuts::build(ctx.read_only()));
-        let backdrop = ctx.runtime().theme().get(ui::SPLASH_BACKDROP).bg.is_some();
-        let fits = ctx.area().is_some_and(|area| shortcuts.logo_size(area, backdrop).is_some());
+        let fits = ctx.area().is_some_and(|area| shortcuts.logo_size(area).is_some());
         Animation::settle(&mut self.animation, ctx, fits);
     }
 
@@ -127,8 +127,8 @@ impl Renderable for SplashWidget {
         }
 
         let theme = ctx.runtime().theme();
-        let backdrop = theme.get(ui::SPLASH_BACKDROP).bg;
-        let animation = self.animation.as_ref().zip(shortcuts.logo_size(area, backdrop.is_some()));
+        let backdrop = theme.get(ui::SPLASH_BACKDROP).bg.filter(|color| *color != Color::Reset);
+        let animation = self.animation.as_ref().zip(shortcuts.logo_size(area));
         let available = area.height.saturating_sub(shortcuts.height);
         let height = animation.map_or(1, |(_, size)| size.height);
         let spare = available.saturating_sub(height);
@@ -138,27 +138,29 @@ impl Renderable for SplashWidget {
         let header_height = (area.height / 2).max(block + 1).min(available);
         let [header, actions] =
             Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(area);
-        let [logo, _, message] = Layout::vertical([
+        let [logo, _, mut message] = Layout::vertical([
             Constraint::Length(height),
             Constraint::Length(gap),
             Constraint::Length(u16::from(tagline)),
         ])
         .areas(header.centered_vertically(Constraint::Length(block)));
 
+        let table = actions
+            .centered(Constraint::Length(shortcuts.width), Constraint::Length(shortcuts.height));
+        if animation.is_some() && backdrop.is_some() {
+            // Clears the shape, and stays a row above the shortcuts.
+            message.y += table.y.saturating_sub(message.y + 2).min(BACKDROP_GAP);
+        }
+
         if let Some((animation, size)) = animation {
+            let bottom = if tagline { message.y } else { table.y };
+            let area = Rect { height: bottom - area.y, ..area };
             let logo = logo.centered_horizontally(Constraint::Length(size.width));
             animation.draw(logo, area, backdrop, buf);
         } else {
             Line::styled(HEADER_TEXT, theme.get(ui::SPLASH_HEADER)).centered().render(logo, buf);
         }
-        let table = actions
-            .centered(Constraint::Length(shortcuts.width), Constraint::Length(shortcuts.height));
         if tagline {
-            let mut message = message;
-            if animation.is_some() && backdrop.is_some() {
-                // Clears the shape, and stays a row above the shortcuts.
-                message.y += table.y.saturating_sub(message.y + 2).min(BACKDROP_GAP);
-            }
             Line::styled(POSITIVE_TEXT, theme.get(ui::SPLASH_POSITIVE))
                 .centered()
                 .render(message, buf);

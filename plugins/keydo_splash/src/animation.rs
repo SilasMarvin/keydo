@@ -226,11 +226,9 @@ fn scaled(cells: u16, width: u16) -> u16 {
     (cells * width).div_ceil(WIDTH)
 }
 
-/// The largest logo that fits `available`, or `None` when it would be illegible. One with a
-/// backdrop leaves room for the shape beneath it and a blank row.
-pub(super) fn logo_size(available: Size, backdrop: bool) -> Option<Size> {
-    let below = |width| if backdrop { scaled(BACKDROP_BELOW, width) + 1 } else { 0 };
-    let fits = |width: &u16| scaled(HEIGHT, *width) + below(*width) <= available.height;
+/// The largest logo that fits `available`, or `None` when it would be illegible.
+pub(super) fn logo_size(available: Size) -> Option<Size> {
+    let fits = |width: &u16| scaled(HEIGHT, *width) <= available.height;
     let width = (MIN_WIDTH..=available.width.min(WIDTH)).rev().find(fits)?;
     Some(Size::new(width, scaled(HEIGHT, width)))
 }

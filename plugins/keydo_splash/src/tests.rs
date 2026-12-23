@@ -81,26 +81,34 @@ fn the_logo_shrinks_to_fit_the_window() {
     assert!(stage.draw().iter().any(|line| line.trim() == POSITIVE_TEXT));
 }
 
+/// The first and last row and column of the logo, given which cells may belong to it.
+fn logo_bounds(cells: &Buffer, in_logo: impl Fn(&Cell) -> bool) -> Option<[usize; 4]> {
+    let width = usize::from(cells.area.width);
+    let logo = cells.content.iter().enumerate();
+    logo.filter(|(_, cell)| cell.symbol().contains(is_braille) && in_logo(cell))
+        .map(|(at, _)| [at / width, at / width, at % width, at % width])
+        .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].max(b[3])])
+}
+
 #[test]
 fn a_backdrop_leaves_the_logo_and_shortcuts_where_they_were() {
     let (mut stage, mut writer) = splash();
-    for (width, height) in [(171, 60), (110, 34), (100, 28)] {
+    let short = (6..=28).map(|height| (80, height));
+    for (width, height) in short.chain([(171, 60), (110, 34), (40, 24)]) {
         stage.resize(width, height);
         set_theme(&mut stage, &mut writer, TERMINAL);
-        let before = stage.draw();
+        let before = (stage.draw(), logo_bounds(&stage.draw_cells().0, |_| true));
         set_theme(&mut stage, &mut writer, NOCTIS_BORDO);
-        let after = stage.draw();
-
         let color = backdrop(&stage);
-        let cells = stage.draw_cells().0;
+        let after = (stage.draw(), logo_bounds(&stage.draw_cells().0, |cell| cell.bg == color));
+
+        assert_eq!(before.1, after.1, "{width}x{height}");
         let row = |lines: &[String], text| lines.iter().position(|line| line.contains(text));
-        assert_eq!(row(&before, "Close Window"), row(&after, "Close Window"), "{width}x{height}");
-        let logo = before.iter().position(|line| line.contains(is_braille));
-        let on_backdrop = |c: &Cell| c.bg == color && c.symbol().contains(is_braille);
-        let first = cells.content.iter().position(on_backdrop);
-        assert_eq!(logo, first.map(|at| at / usize::from(width)), "{width}x{height}");
-        let moved = row(&after, POSITIVE_TEXT).zip(row(&before, POSITIVE_TEXT));
-        assert!(moved.is_some_and(|(after, before)| after > before), "{width}x{height}");
+        let shortcuts = [&before.0, &after.0].map(|lines| row(lines, "Close Window"));
+        assert_eq!(shortcuts[0], shortcuts[1], "{width}x{height}");
+        let taglines = [&before.0, &after.0].map(|lines| row(lines, POSITIVE_TEXT));
+        assert!(taglines[0] <= taglines[1], "{width}x{height}");
+        assert!(height < 28 || taglines[0] < taglines[1], "{width}x{height}");
     }
 }
 
@@ -109,7 +117,7 @@ fn a_backdrop_never_touches_the_tagline_or_shortcuts() {
     let (mut stage, mut writer) = splash();
     set_theme(&mut stage, &mut writer, NOCTIS_BORDO);
     let color = backdrop(&stage);
-    for (width, height) in (12..60).flat_map(|height| [(171, height), (78, height), (40, height)]) {
+    for (width, height) in (6..60).flat_map(|height| [(171, height), (78, height), (40, height)]) {
         stage.resize(width, height);
         let lines = stage.draw();
         if !lines.iter().any(|line| line.contains(is_braille)) {
@@ -118,7 +126,8 @@ fn a_backdrop_never_touches_the_tagline_or_shortcuts() {
         let tagline = lines.iter().position(|line| line.contains(POSITIVE_TEXT));
         let tagline = tagline.unwrap_or_else(|| panic!("{width}x{height}: no tagline"));
         assert_eq!(lines[tagline].trim(), POSITIVE_TEXT, "{width}x{height}");
-        assert_eq!(lines[tagline + 1].trim(), "", "{width}x{height}");
+        let below = lines.get(tagline + 1);
+        assert!(below.is_none_or(|line| line.trim().is_empty()), "{width}x{height}");
         let cells = stage.draw_cells().0;
         let below = &cells.content[tagline * usize::from(width)..];
         assert!(below.iter().all(|c| c.bg != color && c.fg != color), "{width}x{height}");

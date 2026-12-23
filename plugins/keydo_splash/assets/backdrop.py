@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy==2.5.5", "scipy==1.18.1"]
 # ///
-"""Bake the ragged shape that light themes draw behind the tilt."""
+"""Bake the ragged shape drawn behind the tilt in `ui.splash.backdrop`."""
 
 import math
 import zlib
