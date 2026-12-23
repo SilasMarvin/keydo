@@ -15,8 +15,19 @@ Tests that need a Tree-sitter grammar skip when it isn't built. Once `kdc --inst
 `KEYDO_REQUIRE_GRAMMARS=1 mise test` so those tests fail instead of skipping.
 
 Run `cargo test -p keydo_lsp` to test just the language server plugin.
-To try the [example editor](example_config/src/main.rs), follow the
-[checkout instructions](README.md#try-it-from-a-checkout).
+
+## Running your changes
+
+Install the client and the [example editor](example_config/src/main.rs) from the checkout.
+
+```sh
+cargo install --locked --path crates/keydo_cli
+kdc --install --config example_config
+```
+
+This replaces the `kdc` and `keydo_user_instance` you have installed. Close every client in a
+workspace to start its server from the new build. To go back to your own editor, run
+`cargo install --locked keydo_cli` and `kdc --install --config ~/.config/keydo`.
 
 ## Workspace
 

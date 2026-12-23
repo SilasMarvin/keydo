@@ -1,156 +1,61 @@
 # Keydo
 
-Keydo is a modal terminal editor configured in Rust. Your editor is a small program
-that combines a movement system, plugins and keybindings. Cargo builds it into a
-server. The `kdc` client connects your terminal to that server.
+Keydo is a Rust library for building your own terminal text editor.
 
-Open the same project in two panes and each gets its own cursor and view. Both see
-the same buffers, including unsaved edits, and share language servers.
+It handles text, rendering and sessions. Movement, modes and everything else are
+plugins. Use ours, swap them out or write your own.
 
-## Try it from a checkout
+![Finding a file, opening another in a split, editing eight lines at once and saving](/docs/assets/demo.gif)
 
-Use macOS or Linux with Rust 1.95 or newer, Cargo and a C/C++ toolchain. Put Cargo’s
-binary directory (usually `~/.cargo/bin`) on your `PATH`. Keydo uses Unix sockets.
+## Quickstart
 
-From the repository root, install the client and the [full example editor](/example_config/src/main.rs).
-This works before the first crates.io release.
+Keydo is designed to run inside a [terminal multiplexer](/docs/guides/multiplexers.md). Your
+multiplexer manages the panes, and Keydo runs in each one.
 
-```sh
-cargo install --locked --path crates/keydo_cli
-kdc --install --config example_config
-kdc README.md
-```
-
-The example uses Helix-style movement. Press `i` to insert text, then `Esc` for
-normal mode. In insert mode, `j k` leaves insert mode and saves. In normal mode,
-`Ctrl+q` closes the window. Run `kdc` without a file for the example’s splash screen
-and press `q` to close it.
-
-With Zellij’s default bindings, press `Ctrl+g` to lock Zellij so `Ctrl+s` and
-`Ctrl+q` reach Keydo. Press `Ctrl+g` again to unlock.
-
-## Build your own editor
-
-Once the Keydo crates are published, install the `keydo_cli` package and run its
-`kdc` binary.
+You need macOS or Linux, Rust 1.95 or newer, Git, a C/C++ compiler and a
+[Nerd Font](https://www.nerdfonts.com/).
 
 ```sh
 cargo install --locked keydo_cli
 kdc --setup
 ```
 
-Setup offers to create a [starter project](/crates/keydo_cli/starter/src/main.rs)
-under `$XDG_CONFIG_HOME/keydo` (default `~/.config/keydo`). Use
-`kdc --setup --config PATH` to choose another directory. Setup keeps existing files
-and asks before building the project or fetching grammars. Use `--yes` to accept
-all steps.
+Setup creates your editor in `~/.config/keydo`, then offers to build it and to fetch
+syntax highlighting. When it finishes, run `kdc`.
 
-Both installation paths install a binary named `keydo_user_instance` in Cargo’s
-binary directory. Installing another editor replaces it. Save your work and close
-all clients in a workspace to use the new binary there.
+## Make it yours
 
-Run `kdc path/to/file` to open a file or create it on first save. With no path,
-the starter shows its shortcuts. Press `n` for a scratch buffer or `q` to quit.
-The status line shows the mode, file name and current Git branch when available.
-A `[+]` marks unsaved changes. Use a Nerd Font for the status line icons.
+Your editor is `~/.config/keydo/src/main.rs`. Edit it yourself or point a coding agent at
+this repo.
 
-| Mode | Keys | Action |
-| --- | --- | --- |
-| Normal | `h` `j` `k` `l` | Move left, down, up or right |
-| Normal | `i` | Enter insert mode |
-| Insert | `Esc` | Return to normal mode |
-| Normal | `Ctrl+s` | Save the current buffer or name a scratch buffer |
-| Normal | `Space w` | Save As |
-| Normal | `Ctrl+q` | Close this window |
-| Normal | `/` | Search the buffer and press `Enter` to select a match |
-| Normal | `n` `N` | Jump to the next or previous match |
-| Normal | `g w` | Jump to a word by its label |
-| Normal | `Space t` | Preview and choose a theme |
-| Normal | `:` | Browse commands and their keybindings |
-| Normal | `Space b` | Switch buffers |
-| Normal | `Space f` | Find a file |
-| Normal | `Space /` | Search project contents |
+- [Configuration](/docs/guides/configuration.md) covers movement plugins, modes and keybindings.
+- [Languages and themes](/docs/guides/languages-and-themes.md) covers the bundled themes and
+  about 340 languages, and adding your own.
+- [Language servers](/docs/guides/language-servers.md) covers choosing and adding servers.
+- [Indentation](/docs/guides/indentation.md) covers tabs, spaces and `.editorconfig`.
+- [Multiplexers](/docs/guides/multiplexers.md) covers how your editor opens panes.
+- [File managers](/docs/guides/yazi.md) covers opening files from another program.
 
-Save As changes the path in every pane showing the buffer and leaves the original
-file on disk. Press `Enter` to save or `Esc` to cancel. Press `Enter` again to
-confirm an overwrite.
+## How it works
 
-The command palette, buffer list, file finder and project search open in floating
-panes and require Bash and [tmux, Zellij or Rex](/docs/guides/multiplexers.md).
-In-buffer search and the theme picker work in a single terminal.
+Keydo runs as two binaries.
 
-## Change a binding
+- **The server** is your editor. You build it from your `main.rs`, and it runs once per project.
+- **The client** is `kdc`. It comes ready to use and connects a terminal pane to the server.
 
-Open your project’s `src/main.rs`. In the starter, Space is the leader key. To
-move file search from `Space f` to `Space o`, change the binding to
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SilasMarvin/keydo/main/docs/assets/architecture-dark.svg">
+  <img alt="Several terminal panes each run kdc, which connects to one server, your editor. The server holds the buffers, undo history, language servers and plugins." src="/docs/assets/architecture-light.svg">
+</picture>
 
-```rust
-layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader o");
-```
+Panes share everything in the server, including unsaved edits. Each has its own cursor and
+view.
 
-Plugins supply default layers. Your higher-priority layer overrides a binding
-only in the specified mode. The compiler checks plugin requirements and typed
-widget bindings. The starter’s test builds the editor to catch registration
-errors and invalid key sequences.
+`kdc` starts the server if the project has none. The server stops when its last pane closes.
 
-Run these commands in your editor project after editing the configuration.
-
-```sh
-cargo test
-kdc --install --config .
-```
-
-## Syntax highlighting and language servers
-
-For Tree-sitter highlighting, install Git and a C/C++ compiler. If you skipped
-grammar setup or installed the example, run
-
-```sh
-kdc --grammar --fetch rust python markdown
-kdc --grammar --build rust python markdown
-kdc --health
-```
-
-Name the languages you use. Naming none takes every grammar, which needs about 2 GB.
-
-Keydo bundles [definitions](/crates/keydo_core/src/syntax/config/bundled.rs) for about 340 languages
-and 200 language servers, most of them ported from Helix. These commands ask your installed editor
-for its languages, so run `kdc --install` first, and again after changing them. Language servers are
-separate programs. Install one a language names, such as `rust-analyzer`, and it runs. See
-[Configuring a language server](/docs/guides/language-servers.md).
-
-## Change a theme or language
-
-Themes, languages and servers are Rust values. Edit them in `src/main.rs` after adding your
-plugins. This changes the default theme’s keywords and drops a language.
-
-```rust
-let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
-theme.set_syntax("keyword", Color::from_u32(0xf7ab72));
-
-builder.catalog_mut::<LanguageConfig>().remove("lean")?;
-```
-
-[Changing languages and themes](/docs/guides/languages-and-themes.md) covers new themes and
-languages, palettes, queries, and shipping any of them in a plugin.
-
-New lines are indented from each language's tree-sitter indent query, in the style the file, its
-`.editorconfig` or its language definition uses. See [Indentation](docs/guides/indentation.md).
-
-## Integrations and development
-
-By default, `kdc` chooses the workspace from the first file’s directory or the
-current directory. It searches upward for `.git`, `.jj`, `.svn` or `.keydo` and
-falls back to the starting directory. Use `kdc --server ID` to choose a numeric
-server ID explicitly.
-
-A tool can send an action to an existing window without opening a client.
-[Using Yazi as a file picker](/docs/guides/yazi.md) shows how a tool launched
-by Keydo gets the server and window IDs.
-
-See [Contributing](/CONTRIBUTING.md) for the workspace layout and checks,
-[Architecture](/docs/architecture.md) for plugin registration and dispatch, and
-[Rendering](/docs/rendering.md) for widget layout and drawing.
+[Architecture](/docs/architecture.md) covers the server, plugins and dispatch, and
+[Rendering](/docs/rendering.md) covers widgets. To work on Keydo itself, see
+[Contributing](/CONTRIBUTING.md).
 
 ## Credits and license
 
