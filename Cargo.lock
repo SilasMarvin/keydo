@@ -2661,6 +2661,7 @@ dependencies = [
  "globset",
  "keydo_core",
  "keydo_core_actions",
+ "keydo_jump_list",
  "keydo_picker",
  "keydo_snippet",
  "keydo_stdx",

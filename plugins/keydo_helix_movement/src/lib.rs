@@ -174,6 +174,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_jump_list::actions::JumpForward;
     use keydo_jump_list::actions::SaveSelection;
     use keydo_jump_list::picker::OpenJumpList;
+    use keydo_lsp::FirstDiagnostic;
+    use keydo_lsp::LastDiagnostic;
+    use keydo_lsp::NextDiagnostic;
+    use keydo_lsp::PrevDiagnostic;
     use keydo_lsp::code_action::CodeActions;
     use keydo_lsp::completion::AcceptCompletion;
     use keydo_lsp::completion::CancelCompletion;
@@ -362,6 +366,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
     layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
+    layer.bind::<EditorNormal>().action::<NextDiagnostic>().keys("] d");
+    layer.bind::<EditorNormal>().action::<PrevDiagnostic>().keys("[ d");
+    layer.bind::<EditorNormal>().action::<LastDiagnostic>().keys("] D");
+    layer.bind::<EditorNormal>().action::<FirstDiagnostic>().keys("[ D");
     layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
     layer.bind::<EditorNormal>().action::<CodeActions>().keys("Leader a");
     layer.bind::<EditorNormal>().action::<DocumentSymbols>().keys("Leader s");
@@ -401,6 +409,11 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
 
     layer.bind::<EditorSelect>().action::<ExtendNextParagraph>().keys("] p");
     layer.bind::<EditorSelect>().action::<ExtendPrevParagraph>().keys("[ p");
+
+    layer.bind::<EditorSelect>().action::<NextDiagnostic>().keys("] d");
+    layer.bind::<EditorSelect>().action::<PrevDiagnostic>().keys("[ d");
+    layer.bind::<EditorSelect>().action::<LastDiagnostic>().keys("] D");
+    layer.bind::<EditorSelect>().action::<FirstDiagnostic>().keys("[ D");
 
     // Unimpaired: add a blank line without entering insert mode.
     layer.bind::<EditorSelect>().action::<InsertNewlineBelow>().keys("] Space");
