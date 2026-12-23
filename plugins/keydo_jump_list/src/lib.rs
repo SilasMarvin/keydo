@@ -252,7 +252,7 @@ impl Plugin for JumpListPlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowClosed>().call(forget_window);
-        let layer = registrar.default_keys(10);
+        let layer = registrar.default_keys();
         layer.bind::<JumpListMode>().action::<PickJump>().keys("Enter");
         layer.bind::<JumpListMode>().action::<NextJumpListMatch>().keys("Down");
         layer.bind::<JumpListMode>().action::<PrevJumpListMatch>().keys("Up");

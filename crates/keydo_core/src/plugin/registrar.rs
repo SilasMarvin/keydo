@@ -149,16 +149,10 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.config
     }
 
-    /// The layer to bind this plugin's default keys in, at `priority`. An editor can remove them
-    /// with `KeydoBuilder::default_keys`.
-    pub fn default_keys(&mut self, priority: i32) -> &mut KeymapLayer {
-        let layer = self.keymaps.default_keys::<P>();
-        layer.set_priority(priority);
-        layer
-    }
-
-    pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
-        self.keymaps
+    /// Where this plugin binds its default keys. An editor can remove any of them, and its own
+    /// bindings win over them.
+    pub fn default_keys(&mut self) -> &mut KeymapLayer {
+        self.keymaps.default_keys::<P>()
     }
 
     /// The themes, languages or other definitions of type `T`, to add to or edit.

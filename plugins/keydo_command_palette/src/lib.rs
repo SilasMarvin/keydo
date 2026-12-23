@@ -704,7 +704,7 @@ impl Plugin for CommandPalettePlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer = registrar.default_keys(10);
+        let layer = registrar.default_keys();
         layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");
         layer.bind::<CommandPaletteMode>().action::<CancelCommandPalette>().keys("Esc");
         layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Tab");

@@ -14,7 +14,7 @@
 use keydo_core::context::Ctx;
 use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
-use keydo_core::keymap::KeymapRegistry;
+use keydo_core::keymap::KeymapLayer;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
@@ -33,9 +33,6 @@ use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
 pub mod actions;
-
-/// Priority of the default keymap layer. Low so user layers override it.
-pub const DEFAULT_LAYER_PRIORITY: i32 = 0;
 
 pub struct EditorNormal;
 
@@ -149,15 +146,13 @@ impl Plugin for HelixMovementPlugin {
             );
         }
 
-        install_default_keymap(registrar.keymaps_mut());
+        install_default_keymap(registrar.default_keys());
         Ok(())
     }
 }
 
-/// Install the default helix-style keymap layer. Called from
-/// [`HelixMovementPlugin::setup`]; exposed so configs can re-run it on a
-/// custom registry if needed.
-pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
+/// Binds the default keys in `layer`. [`HelixMovementPlugin`] calls it.
+pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use actions::*;
     use keydo_clipboard::PasteAfter;
     use keydo_clipboard::PasteBefore;
@@ -195,9 +190,6 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_snippet::session::NextTabstop;
     use keydo_snippet::session::PrevTabstop;
     use keydo_snippet::session::SnippetSession;
-
-    let layer = keymaps.default_keys::<HelixMovementPlugin>();
-    layer.set_priority(DEFAULT_LAYER_PRIORITY);
 
     // Movement: chars and lines.
     layer.bind::<EditorNormal>().action::<MoveCharLeft>().keys("h");
@@ -554,6 +546,7 @@ mod test {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
+    use keydo_core::keymap::KeymapRegistry;
     use keydo_core::selection::Range;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
@@ -602,7 +595,7 @@ mod test {
     /// The text selected after pressing `keys` at the start of `text`.
     fn selected_after(text: &str, keys: &str) -> String {
         let mut keymaps = KeymapRegistry::new();
-        install_default_keymap(&mut keymaps);
+        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
         let env = runtime::env_with_movement(
             EditorConfig::default(),
             Arc::new(HelixMovementFactory),
@@ -635,10 +628,9 @@ mod test {
     #[test]
     fn default_keymap_installs_without_conflicts() {
         let mut keymaps = KeymapRegistry::new();
-        install_default_keymap(&mut keymaps);
+        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
 
         let layer = &keymaps.layers()[0];
-        assert_eq!(layer.priority(), DEFAULT_LAYER_PRIORITY);
         assert!(!layer.bindings().is_empty());
 
         let mut seen = std::collections::HashSet::new();

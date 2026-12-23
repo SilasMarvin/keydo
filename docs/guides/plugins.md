@@ -125,8 +125,13 @@ are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
 
 ## Default keys
 
-Bind default keys in `setup`, in the layer from `registrar.default_keys(priority)`. Users can
-[remove](configuration.md#removing-default-keys) what is bound there.
+Bind default keys in `setup`:
+
+```rust
+registrar.default_keys().bind::<TodoList>().action::<CloseTodos>().keys("Esc");
+```
+
+Users can [remove](configuration.md#removing-default-keys) any of them, and their own bindings win.
 
 Bind what your own widgets need, such as `Enter` and `Esc` in a picker. Bind in the editor's modes
 only when the keys are the point of the plugin, as in `keydo_buffer_search`. Otherwise export the

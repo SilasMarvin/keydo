@@ -398,7 +398,7 @@ impl Plugin for LiveGrepPlugin {
     type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer = registrar.default_keys(10);
+        let layer = registrar.default_keys();
         layer.bind::<GrepPickerMode>().action::<GrepOpenInCurrent>().keys("Enter");
         layer.bind::<GrepPickerMode>().action::<GrepOpenInNewPane>().keys("Ctrl+v");
         layer.bind::<GrepPickerMode>().action::<GrepCancel>().keys("Esc");

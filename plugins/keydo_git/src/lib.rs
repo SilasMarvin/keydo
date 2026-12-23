@@ -359,7 +359,7 @@ impl Plugin for GitPlugin {
         registrar.register_gutter(BlameGutter::new());
 
         // Default bindings under a `Leader g` git submap; override in the user keymap.
-        let layer = registrar.default_keys(10);
+        let layer = registrar.default_keys();
         layer.bind::<EditorNormal>().action::<ToggleInlineDiff>().keys("Leader g d");
         layer.bind::<EditorNormal>().action::<NextHunk>().keys("Leader g n");
         layer.bind::<EditorNormal>().action::<PrevHunk>().keys("Leader g p");

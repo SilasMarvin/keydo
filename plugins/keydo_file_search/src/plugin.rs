@@ -83,7 +83,7 @@ impl Plugin for FileSearchPlugin {
     type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer = registrar.default_keys(10);
+        let layer = registrar.default_keys();
         layer
             .bind::<FileSearchPickerMode>()
             .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {

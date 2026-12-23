@@ -1175,7 +1175,7 @@ impl Plugin for LspPlugin {
         registrar.register_gutter(DiagnosticGutter);
 
         // The prompt's and the pickers' own keys.
-        let layer = registrar.default_keys(0);
+        let layer = registrar.default_keys();
         layer.bind::<rename::RenameMode>().action::<rename::CommitRename>().keys("Enter");
         layer.bind::<rename::RenameMode>().action::<rename::CancelRename>().keys("Esc");
 

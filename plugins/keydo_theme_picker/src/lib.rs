@@ -160,7 +160,7 @@ impl Plugin for ThemePickerPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer = registrar.default_keys(10);
+        let layer = registrar.default_keys();
         layer.bind::<ThemePickerMode>().action::<PickTheme>().keys("Enter");
         layer.bind::<ThemePickerMode>().action::<NextThemePickerMatch>().keys("Down");
         layer.bind::<ThemePickerMode>().action::<PrevThemePickerMatch>().keys("Up");

@@ -234,7 +234,7 @@ prompt_action!(Confirm, "confirm_save_as", "Confirm Save As", confirm);
 prompt_action!(Cancel, "cancel_save_as", "Cancel Save As", cancel);
 
 pub(crate) fn bind(registrar: &mut PluginRegistrar<'_, CoreActionsPlugin>) {
-    let layer = registrar.default_keys(0);
+    let layer = registrar.default_keys();
     layer.bind::<SaveAsMode>().action::<Confirm>().keys("Enter");
     layer.bind::<SaveAsMode>().action::<Cancel>().keys("Esc");
 }

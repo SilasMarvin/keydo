@@ -609,7 +609,7 @@ impl Plugin for BufferSearchPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer = registrar.default_keys(0);
+        let layer = registrar.default_keys();
 
         // Navigation.
         layer.bind::<EditorNormal>().action::<OpenSearch>().keys("/");

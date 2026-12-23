@@ -8,7 +8,7 @@
 use keydo_core::context::Ctx;
 use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
-use keydo_core::keymap::KeymapRegistry;
+use keydo_core::keymap::KeymapLayer;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
@@ -95,16 +95,13 @@ impl Plugin for SimpleMovementPlugin {
                  SimpleMovementFactory; its keys will do nothing",
             );
         }
-        install_default_keymap(registrar.keymaps_mut());
+        install_default_keymap(registrar.default_keys());
         Ok(())
     }
 }
 
-/// The priority of the default keymap's layer; a layer above it wins.
-pub const DEFAULT_LAYER_PRIORITY: i32 = 0;
-
-/// Binds the default keys. [`SimpleMovementPlugin`] calls it.
-pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
+/// Binds the default keys in `layer`. [`SimpleMovementPlugin`] calls it.
+pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use actions::*;
     use keydo_core_actions::Redo;
     use keydo_core_actions::SaveBuffer;
@@ -117,9 +114,6 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_snippet::session::NextTabstop;
     use keydo_snippet::session::PrevTabstop;
     use keydo_snippet::session::SnippetSession;
-
-    let layer = keymaps.default_keys::<SimpleMovementPlugin>();
-    layer.set_priority(DEFAULT_LAYER_PRIORITY);
 
     layer.bind::<Editing>().action::<MoveLeft>().keys("Left");
     layer.bind::<Editing>().action::<MoveRight>().keys("Right");

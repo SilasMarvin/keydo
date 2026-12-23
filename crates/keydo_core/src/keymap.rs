@@ -504,6 +504,9 @@ pub enum KeymapMatch<'a> {
     ExactAndPrefix { invocation: &'a BindingInvocation },
 }
 
+/// The priority of every plugin's default keys. Between plugins, the one added later wins.
+const DEFAULT_KEYS_PRIORITY: i32 = 0;
+
 pub struct KeymapRegistry {
     next_ordinal: u64,
     layers: Vec<KeymapLayer>,
@@ -523,9 +526,7 @@ impl KeymapRegistry {
     }
 
     /// The layer of `P`'s default keys, created empty the first time.
-    ///
-    /// A plugin reaches its own through
-    /// [`PluginRegistrar::default_keys`](crate::plugin::registrar::PluginRegistrar::default_keys).
+    #[doc(hidden)]
     pub fn default_keys<P: Plugin>(&mut self) -> &mut KeymapLayer {
         let owner = TypeId::of::<P>();
         if let Some(at) = self.layers.iter().position(|layer| layer.owner == Some(owner)) {
@@ -533,7 +534,8 @@ impl KeymapRegistry {
         }
         let path = type_name::<P>();
         let krate = path.split("::").next().unwrap_or(path);
-        let layer = self.push_layer(LayerId::new(format!("{krate}.defaults")), 0);
+        let layer =
+            self.push_layer(LayerId::new(format!("{krate}.defaults")), DEFAULT_KEYS_PRIORITY);
         layer.owner = Some(owner);
         layer
     }
@@ -710,10 +712,6 @@ impl KeymapLayer {
 
     pub fn priority(&self) -> i32 {
         self.priority
-    }
-
-    pub fn set_priority(&mut self, priority: i32) {
-        self.priority = priority;
     }
 
     pub fn bindings(&self) -> &[Binding] {

@@ -132,7 +132,8 @@ that changed. Naming a plugin you have not added does not compile.
 ### Which binding wins
 
 When two layers bind the same keys in the same mode, the higher priority wins. Between equal
-priorities, the later layer wins. Movement defaults are at 0, and the starter’s layer is at 100.
+priorities, the later layer wins. Plugins’ default keys are at 0, in the order the plugins were
+added, and the starter’s layer is at 100.
 
 There is no timeout. If a sequence is the start of a longer one, Keydo waits for the next key. Bind
 `g` and it runs only after a key that does not continue `g d`, `g g` or another `g` sequence.
