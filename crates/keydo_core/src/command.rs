@@ -98,7 +98,11 @@ impl CommandExt for Command {
     fn run_in_pane(mut self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError> {
         self.add_keydo_context(ctx)?;
         let script = command_to_script(&self)?;
-        ctx.config().multiplexer.open_pane(PaneRequest::new(mode, &script))?;
+        ctx.config().multiplexer.open_pane(PaneRequest::new(
+            mode,
+            &script,
+            ctx.window().client_env(),
+        ))?;
         Ok(())
     }
 }
@@ -189,6 +193,7 @@ mod tests {
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::config::EditorConfig;
+    use crate::multiplexer::ClientEnv;
     use crate::test::runtime;
     use crate::test::runtime::NoopDispatchSink;
     use crate::test::runtime::RecordingMultiplexer;
@@ -196,7 +201,7 @@ mod tests {
     use crate::test::runtime::env_with_multiplexer;
 
     #[test]
-    fn run_in_pane_asks_the_multiplexer_for_the_mode_and_script() {
+    fn run_in_pane_passes_the_mode_script_and_client_env() {
         let multiplexer = Arc::new(RecordingMultiplexer::default());
         let env = env_with_multiplexer(EditorConfig::default(), multiplexer.clone());
         let buffer = Buffer::from_rope_with_source(
@@ -204,7 +209,9 @@ mod tests {
             ropey::Rope::new(),
             None,
         );
-        let stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
+        let client_env = ClientEnv::from_iter([("REX_BLOCK", "block:1")]);
+        let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
+        stage.window_mut().set_client_env(client_env.clone());
 
         stage
             .read_only(|ctx| {
@@ -217,6 +224,7 @@ mod tests {
         let panes = multiplexer.panes();
         assert_eq!(panes.len(), 1);
         assert_eq!(panes[0].0, LaunchMode::Float);
+        assert_eq!(multiplexer.client_envs(), [client_env]);
         assert!(panes[0].1.ends_with("exec 'yazi' 'a b'"), "{}", panes[0].1);
         assert!(panes[0].1.contains("export KEYDO_WINDOW_ID="), "{}", panes[0].1);
     }

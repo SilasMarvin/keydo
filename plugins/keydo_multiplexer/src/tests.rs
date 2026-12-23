@@ -1,7 +1,10 @@
+use std::ffi::OsStr;
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 use std::time::Instant;
 
+use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
@@ -17,6 +20,7 @@ use super::Zellij;
 use super::background;
 use super::detected;
 use super::run;
+use super::target_client;
 
 const SCRIPT: &str = "cd '/tmp/a\\b'\nexec 'yazi'";
 
@@ -27,12 +31,14 @@ fn argv(command: &Command) -> Vec<String> {
         .collect()
 }
 
+static NO_ENV: LazyLock<ClientEnv> = LazyLock::new(ClientEnv::default);
+
 fn float() -> PaneRequest<'static> {
-    PaneRequest::new(LaunchMode::Float, SCRIPT)
+    PaneRequest::new(LaunchMode::Float, SCRIPT, &NO_ENV)
 }
 
 fn new_pane() -> PaneRequest<'static> {
-    PaneRequest::new(LaunchMode::NewPane, SCRIPT)
+    PaneRequest::new(LaunchMode::NewPane, SCRIPT, &NO_ENV)
 }
 
 fn sh(script: &str) -> Command {
@@ -95,6 +101,38 @@ fn rex_new_pane() {
         argv(&Rex::command(new_pane())),
         ["rex", "--autostart=false", "split", "--env", "PATH", "--", "bash", "-c", SCRIPT]
     );
+}
+
+#[test]
+fn panes_open_from_the_clients_pane() {
+    let client_env = ClientEnv::from_iter([
+        ("REX_BLOCK", "block:1"),
+        ("TMUX", "/tmp/tmux.sock,1,0"),
+        ("TMUX_PANE", "%4"),
+        ("ZELLIJ_SESSION_NAME", "work"),
+        ("API_TOKEN", "hunter2"),
+    ]);
+    let pane = PaneRequest::new(LaunchMode::Float, SCRIPT, &client_env);
+    let set = |command: Command| -> Vec<(String, String)> {
+        let text = |value: &OsStr| value.to_string_lossy().into_owned();
+        command.get_envs().filter_map(|(name, value)| Some((text(name), text(value?)))).collect()
+    };
+    let owned = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(set(Rex::command(pane)), [owned("REX_BLOCK", "block:1")]);
+    assert_eq!(
+        set(Tmux::command(pane)),
+        [owned("TMUX", "/tmp/tmux.sock,1,0"), owned("TMUX_PANE", "%4")]
+    );
+    assert_eq!(set(Zellij::command(pane)), [owned("ZELLIJ_SESSION_NAME", "work")]);
+}
+
+#[test]
+fn the_servers_own_variables_are_not_inherited() {
+    // Cargo sets this for every test, standing in for a multiplexer's variable.
+    let name = "CARGO_MANIFEST_DIR";
+    let mut command = Command::new("true");
+    target_client(&mut command, name, &NO_ENV);
+    assert!(command.get_envs().any(|(set, value)| set == name && value.is_none()));
 }
 
 #[test]

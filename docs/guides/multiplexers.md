@@ -10,7 +10,7 @@ Your editor relies on your multiplexer to create panes. When it opens something 
 let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
 ```
 
-Detection checks `ZELLIJ`, `TMUX` and `REX_BLOCK` in that order. Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it. Outside all three, opening a pane fails with an error. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
+Detection checks `ZELLIJ`, `TMUX` and `REX_BLOCK` in that order. Detection runs when your editor's server starts, so every client of that server uses the multiplexer of the `kdc` that started it. Panes open from the pane of the client that asked for them. Outside all three, opening a pane fails with an error. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
 
 ## Using another multiplexer
 
@@ -30,6 +30,7 @@ impl Multiplexer for Wezterm {
     fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
         let output = Command::new("wezterm")
             .args(["cli", "split-pane", "--", "bash", "-c", pane.script])
+            .envs(pane.client_env.iter().filter(|(name, _)| *name == "WEZTERM_PANE"))
             .stdin(Stdio::null())
             .output()
             .map_err(|source| MultiplexerError::spawn("wezterm", source))?;
@@ -43,6 +44,9 @@ impl Multiplexer for Wezterm {
 ```
 
 `pane.mode` says whether the pane floats. This example opens every pane as a split.
+
+`pane.client_env` is the environment of the client that asked for the pane. The server can outlive the pane it was started from, so pass on the variables your multiplexer finds the current pane with, as this example does with `WEZTERM_PANE`.
+
 Select the adapter when building your editor.
 
 ```rust

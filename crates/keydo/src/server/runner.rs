@@ -42,6 +42,7 @@ use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::live_config::LiveConfigWriter;
 use keydo_core::mode::ModeId;
+use keydo_core::multiplexer::ClientEnv;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
@@ -554,11 +555,12 @@ impl ServerRunner {
                     width,
                     height,
                     callback_socket,
+                    client_env,
                     origin_window_id,
                     starting_action_requests,
                 } = request;
                 let response = match self
-                    .handle_init(width, height, callback_socket, origin_window_id)
+                    .handle_init(width, height, callback_socket, client_env, origin_window_id)
                     .await
                 {
                     Ok(window_id) => {
@@ -709,6 +711,7 @@ impl ServerRunner {
         width: u16,
         height: u16,
         callback_socket: PathBuf,
+        client_env: ClientEnv,
         origin_window_id: Option<WindowId>,
     ) -> Result<WindowId, RunnerError> {
         let client = connect_client(callback_socket).await?;
@@ -726,7 +729,7 @@ impl ServerRunner {
             None => None,
         };
 
-        let window = if let Some(splash_factory) = self.splash_factory.as_ref() {
+        let mut window = if let Some(splash_factory) = self.splash_factory.as_ref() {
             let main_widget = (splash_factory)();
             Window::new(
                 width,
@@ -754,6 +757,7 @@ impl ServerRunner {
                 &self.env,
             )
         };
+        window.set_client_env(client_env);
 
         let window_id = window.id();
         self.windows.insert(
@@ -3686,7 +3690,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("client");
         let _listener = UnixListener::bind(&socket).expect("callback socket");
-        let window_id = runner.handle_init(80, 24, socket, None).await.expect("open");
+        let window_id =
+            runner.handle_init(80, 24, socket, ClientEnv::default(), None).await.expect("open");
 
         assert!(runner.settled.contains(&window_id));
         assert_eq!(runner.settle_written(), HashSet::from([window_id]));

@@ -238,6 +238,7 @@ pub mod runtime {
     use crate::keymap::default_leader_sequence;
     use crate::live_config::LiveConfig;
     use crate::live_config::LiveConfigWriter;
+    use crate::multiplexer::ClientEnv;
     use crate::multiplexer::LaunchMode;
     use crate::multiplexer::Multiplexer;
     use crate::multiplexer::MultiplexerError;
@@ -268,6 +269,7 @@ pub mod runtime {
     #[derive(Debug, Default)]
     pub struct RecordingMultiplexer {
         panes: Mutex<Vec<(LaunchMode, String)>>,
+        client_envs: Mutex<Vec<ClientEnv>>,
     }
 
     impl RecordingMultiplexer {
@@ -275,11 +277,17 @@ pub mod runtime {
         pub fn panes(&self) -> Vec<(LaunchMode, String)> {
             self.panes.lock().clone()
         }
+
+        /// The client environment of each pane requested so far, oldest first.
+        pub fn client_envs(&self) -> Vec<ClientEnv> {
+            self.client_envs.lock().clone()
+        }
     }
 
     impl Multiplexer for RecordingMultiplexer {
         fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
             self.panes.lock().push((pane.mode, pane.script.to_owned()));
+            self.client_envs.lock().push(pane.client_env.clone());
             Ok(())
         }
     }

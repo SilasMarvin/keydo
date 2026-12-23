@@ -61,6 +61,7 @@ use crate::keymap::KeymapRegistry;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
+use crate::multiplexer::ClientEnv;
 use crate::server::ServerAction;
 use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
@@ -264,6 +265,7 @@ pub struct Window {
     attachments: Vec<Attached>,
     /// States taken off their widgets whose `detached` has yet to run.
     detached_states: Vec<Box<dyn AnyAttachment>>,
+    client_env: ClientEnv,
 }
 
 /// Where everything in a window goes: what `Window::layout` works out and `Window::paint`
@@ -324,6 +326,16 @@ impl Window {
         self.height = height;
     }
 
+    pub(crate) fn client_env(&self) -> &ClientEnv {
+        &self.client_env
+    }
+
+    /// Sets the environment panes are opened from; empty until then.
+    #[doc(hidden)]
+    pub fn set_client_env(&mut self, client_env: ClientEnv) {
+        self.client_env = client_env;
+    }
+
     /// The buffer the main editor shows, if one does.
     pub fn active_buffer_id(&self) -> Option<BufferId> {
         self.active_buffer_handle.as_ref().map(BufferHandle::id)
@@ -362,6 +374,7 @@ impl Window {
             pending_keys: PendingKeys::default(),
             attachments: Vec::new(),
             detached_states: Vec::new(),
+            client_env: ClientEnv::default(),
         }
     }
 
@@ -409,6 +422,7 @@ impl Window {
             pending_keys: PendingKeys::default(),
             attachments: Vec::new(),
             detached_states: Vec::new(),
+            client_env: ClientEnv::default(),
         }
     }
 

@@ -1,6 +1,7 @@
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
+use super::ClientEnv;
 use super::MultiplexerError;
 
 #[test]
@@ -18,4 +19,10 @@ fn failed_without_stderr_ends_at_the_status() {
 #[test]
 fn other_shows_its_source() {
     assert_eq!(MultiplexerError::other("no socket").to_string(), "no socket");
+}
+
+#[test]
+fn a_client_env_keeps_its_values_out_of_debug() {
+    let env = ClientEnv::from_iter([("API_TOKEN", "hunter2")]);
+    assert_eq!(format!("{env:?}"), "ClientEnv(1 variables)");
 }

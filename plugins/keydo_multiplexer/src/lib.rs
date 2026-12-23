@@ -1,5 +1,6 @@
 //! [`Multiplexer`]s for zellij, tmux and Rex, and [`detect`] to pick the one keydo runs in.
 
+use std::ffi::OsStr;
 use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
@@ -63,6 +65,7 @@ impl Zellij {
             command.args(["-f", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%"]);
         }
         command.args(["-c", "--name", "keydo", "--", "bash", "-c", pane.script]);
+        target_client(&mut command, "ZELLIJ", pane.client_env);
         command
     }
 }
@@ -86,6 +89,7 @@ impl Tmux {
             command.arg("split-window");
         }
         command.args(["bash", "-c", pane.script]);
+        target_client(&mut command, "TMUX", pane.client_env);
         command
     }
 
@@ -135,6 +139,7 @@ impl Rex {
         } else {
             command.args(["split", "--env", "PATH", "--", "bash", "-c", pane.script]);
         }
+        target_client(&mut command, "REX_", pane.client_env);
         command
     }
 }
@@ -143,6 +148,16 @@ impl Multiplexer for Rex {
     fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
         run(Self::command(pane))
     }
+}
+
+/// Replaces the variables starting with `prefix` that `command` would inherit from the server with
+/// the client's, since the pane the server was started from may have closed.
+fn target_client(command: &mut Command, prefix: &str, client_env: &ClientEnv) {
+    let named = |name: &OsStr| name.as_encoded_bytes().starts_with(prefix.as_bytes());
+    for (name, _) in std::env::vars_os().filter(|(name, _)| named(name)) {
+        command.env_remove(name);
+    }
+    command.envs(client_env.iter().filter(|(name, _)| named(name)));
 }
 
 #[derive(Debug, PartialEq, Eq)]
