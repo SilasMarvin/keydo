@@ -2,6 +2,7 @@
 
 use keydo_core::movement::Direction;
 
+use super::count;
 use super::editor_action;
 
 editor_action!(
@@ -10,7 +11,7 @@ editor_action!(
     "Extend Line Below",
     "Select the current line; repeat to extend one line down.",
     "Selection",
-    |editor, _ctx| editor.extend_line_below()
+    |editor, ctx| editor.extend_line_below(count(ctx.read_only()))
 );
 
 editor_action!(

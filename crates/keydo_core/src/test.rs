@@ -822,7 +822,11 @@ pub mod runtime {
                 for outcome in self.window.on_key(Some(chord), event, &trie, mode, counts) {
                     match outcome {
                         KeyOutcome::Replay(event) => self.terminal(event),
-                        KeyOutcome::Invoke { invocation, .. } => self.invoke(invocation),
+                        KeyOutcome::Invoke { invocation, pending_keys } => {
+                            let displaced = self.window.set_keys_in_flight(Some(pending_keys));
+                            self.invoke(invocation);
+                            self.window.set_keys_in_flight(displaced);
+                        }
                     }
                 }
             }
