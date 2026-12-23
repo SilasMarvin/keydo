@@ -30,7 +30,19 @@ install. Afterwards run `kdc --install --config .` and restart the workspace ser
 
 ## Themes
 
-Set `config.theme = ThemeConfig::new("name")` to start in a theme. The bundled ones are:
+The starter uses `config.theme = ThemeConfig::from_env()`, so you can change theme without
+rebuilding. Try themes with the theme picker, then set `KEYDO_THEME` to the name of the one to keep:
+
+```sh
+export KEYDO_THEME=tokyo_night # in fish: set -Ux KEYDO_THEME tokyo_night
+```
+
+Each workspace server reads it once, from the terminal that starts it, so a running one keeps its
+theme until it restarts. If the editor has no theme by that name, it logs a warning and starts in
+the default.
+
+Set `config.theme = ThemeConfig::new("name")` to fix the theme in your editor instead. The bundled
+ones are:
 
 | Family | Names |
 | --- | --- |

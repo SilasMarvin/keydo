@@ -10,6 +10,7 @@ use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_command_palette::OpenCommandPalette;
 use keydo_core::config::GlobalConfig;
+use keydo_core::config::ThemeConfig;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core_actions::CloseWindow;
@@ -46,6 +47,7 @@ async fn main() -> Result<(), Error> {
 fn build_editor() -> Result<Keydo, Error> {
     let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
+    config.theme = ThemeConfig::from_env();
 
     let mut builder = Keydo::builder(config, LoggingConfig::from_env())
         .add_plugin(CoreActionsPlugin::new())?

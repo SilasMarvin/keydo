@@ -129,6 +129,9 @@ config.editor.soft_wrap.enable = true;
 Soft wrap uses the window's width. To wrap at `config.editor.text_width`, 80 by default, also set
 `config.editor.soft_wrap.wrap_at_text_width`. A language's own settings can override both.
 
+The starter sets `config.theme = ThemeConfig::from_env()` instead, which reads the theme's name from
+`KEYDO_THEME`. See [Themes](languages-and-themes.md#themes).
+
 [`GlobalConfig` and `EditorConfig`](../../crates/keydo_core/src/config.rs) list every setting.
 Actions in `keydo_core_actions::settings`, such as `SetSoftWrap`, change some of them until the
 server stops.
