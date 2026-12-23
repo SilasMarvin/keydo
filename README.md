@@ -5,7 +5,8 @@ Keydo is a Rust library for building your own terminal text editor.
 It handles text, rendering and sessions. Movement, modes and everything else are
 plugins. Use ours, swap them out or write your own.
 
-> [!IMPORTANT]
+> ### AI DISCLAIMER
+>
 > **All code in Keydo was written or reviewed by a human.**
 
 ![Finding a file, opening another in a split, editing eight lines at once and saving](/docs/assets/demo.gif)
