@@ -71,7 +71,7 @@ if [[ $KEYDO_YAZI_CONTEXT != picker ]]; then
   exec ya emit open
 fi
 [[ -n $1 ]] || exit 0
-zellij run -- kdc --server "$KEYDO_SERVER_ID" -- "$1" && ya emit quit
+zellij run --close-on-exit -- kdc --server "$KEYDO_SERVER_ID" -- "$1" && ya emit quit
 ' _ %h'''
 desc = "Open in a new Keydo pane"
 ```
@@ -87,7 +87,7 @@ once the command succeeds. Outside Keydo both keys call Yazi’s `open` command.
 
 ## Using tmux
 
-In the `Ctrl+v` binding, replace `zellij run --` with `tmux split-window`.
+In the `Ctrl+v` binding, replace `zellij run --close-on-exit --` with `tmux split-window`.
 
 ## Using Rex
 

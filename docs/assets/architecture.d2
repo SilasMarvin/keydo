@@ -1,0 +1,26 @@
+# Render with:
+#   d2 --layout elk --theme 0 --dark-theme 200 --pad 20 docs/assets/architecture.d2 docs/assets/architecture.svg
+direction: right
+
+pane1: "Terminal pane\nkdc"
+pane2: "Terminal pane\nkdc"
+pane3: "Terminal pane\nkdc"
+pane*.width: 170
+pane*.height: 70
+
+server: "Server (your editor)" {
+  grid-columns: 2
+  grid-gap: 16
+  *.width: 190
+  *.height: 60
+  style.font-size: 22
+
+  buffers: "Buffers"
+  undo: "Undo history"
+  lsp: "Language servers"
+  plugins: "Plugins"
+}
+
+pane1 <-> server
+pane2 <-> server
+pane3 <-> server

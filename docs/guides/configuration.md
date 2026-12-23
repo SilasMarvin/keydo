@@ -1,0 +1,130 @@
+# Configuring Your Editor
+
+Your editor is a Rust program. `kdc --setup` creates it in `~/.config/keydo`, or in
+`$XDG_CONFIG_HOME/keydo` if that is set. `build_editor` in `src/main.rs` does four things:
+
+1. Creates a `GlobalConfig` with a movement system, a multiplexer, the leader key and settings.
+2. Adds plugins with `add_plugin`.
+3. Binds keys in a keymap layer.
+4. Calls `build()`, which checks the result.
+
+After a change, test and install it:
+
+```sh
+cd ~/.config/keydo
+cargo test
+kdc --install --config .
+```
+
+`cargo test` builds the editor, which catches mistakes the compiler cannot, such as an invalid key.
+A running server keeps the old build. Save your work and close every window in the project, then
+open it again.
+
+A plugin is a crate. To add one, run `cargo add` and pass it to `add_plugin`. If it requires
+another plugin you have not added, `build()` does not compile.
+
+## Movement
+
+Movement decides how keys edit text and which modes the editor has. It comes in two parts that go
+together: a factory in `GlobalConfig` and a plugin that binds the default keys.
+
+| Crate | Factory and plugin | Modes | Keys |
+| --- | --- | --- | --- |
+| `keydo_helix_movement` | `HelixMovementFactory`, `HelixMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorSelect` | Helix |
+| `keydo_simple_movement` | `SimpleMovementFactory`, `SimpleMovementPlugin` | `Editing` | Arrows, `Shift` to select, `Ctrl+c`, `Ctrl+v`, `Ctrl+z` |
+
+The starter uses Helix movement. To switch to simple movement:
+
+1. Run `cargo add keydo_simple_movement`.
+2. Replace the factory and the plugin.
+3. Bind your own keys in `Editing` instead of `EditorNormal`.
+4. Choose a leader you do not type. With `Space` as the leader, a space waits for the next key.
+
+```rust
+let mut config = GlobalConfig::new(Arc::new(SimpleMovementFactory), keydo_multiplexer::detect());
+config.leader = KeySequence::from("Ctrl+k");
+```
+
+`keydo_buffer_search` and `keydo_git` bind their default keys in Helix’s modes, so those keys do
+nothing under simple movement.
+
+To write your own, implement `EditorMovementFactory` and `EditorMovement`.
+[`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) is the smaller example.
+
+## Modes
+
+A mode is a Rust type that belongs to one kind of widget. The focused widget is always in one mode,
+and only that mode’s bindings apply. The editor’s modes come from the movement plugin. Other
+widgets have their own, such as `Splash` for the splash screen.
+
+Keys that match no binding go to the widget. In `EditorInsert` they are typed as text, and in
+`EditorNormal` they do nothing.
+
+Some popups over the editor also take bindings, such as `keydo_lsp::completion::CompletionList`.
+Theirs come before the mode’s while the popup is open.
+
+## Bindings
+
+A binding names a mode, what to run and the keys. The starter already pushes a layer for yours after
+adding its plugins:
+
+```rust
+let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
+
+// Run an action.
+layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader o");
+
+// Run an action with parameters.
+layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle).keys("Leader z");
+
+// Run code. This leaves insert mode and saves.
+layer
+    .bind::<EditorInsert>()
+    .func(|ctx| {
+        ctx.dispatch_action_here::<ExitInsertMode>(());
+        ctx.dispatch_action_here::<SaveBuffer>(SaveBufferArgs::default());
+        Ok(())
+    })
+    .keys("j k");
+
+// Turn off a default key.
+layer.bind::<EditorNormal>().func(|_| Ok(())).keys("Ctrl+a");
+```
+
+An action is a type exported by the plugin that provides it, and that plugin must be added. The
+command palette lists actions by title. To find the type, search the plugin’s source for the title.
+
+### Keys
+
+Separate the keys of a sequence with spaces and join modifiers with `+`, as in `g d`, `Ctrl+s` or
+`Leader f`.
+
+- Modifiers are `Ctrl`, `Alt`, `Shift`, `Super`, `Hyper` and `Meta`.
+- Named keys are `Space`, `Enter`, `Esc`, `Tab`, `Backspace`, `Delete`, `Insert`, `Home`, `End`,
+  `PageUp`, `PageDown`, `Left`, `Right`, `Up`, `Down` and `F1` to `F24`.
+- Write a shifted character as itself: `G`, not `Shift+g`. `Shift+Tab` is fine.
+- `Leader` stands for `config.leader`.
+
+Many terminals send `Ctrl+i` as `Tab`, `Ctrl+m` and `Ctrl+j` as `Enter`, and `Ctrl+h` as `Backspace`.
+
+### Which binding wins
+
+When two layers bind the same keys in the same mode, the higher priority wins. Between equal
+priorities, the later layer wins. Movement defaults are at 0, and the starter’s layer is at 100.
+
+There is no timeout. If a sequence is the start of a longer one, Keydo waits for the next key. Bind
+`g` and it runs only after a key that does not continue `g d`, `g g` or another `g` sequence.
+
+## Settings
+
+Set defaults on `config` before creating the builder.
+
+```rust
+config.theme = ThemeConfig::new("tokyo_night");
+config.editor.scrolloff = 5;
+config.editor.soft_wrap.enable = true;
+```
+
+[`GlobalConfig` and `EditorConfig`](../../crates/keydo_core/src/config.rs) list every setting.
+Actions in `keydo_core_actions::settings`, such as `SetSoftWrap`, change some of them until the
+server stops.
