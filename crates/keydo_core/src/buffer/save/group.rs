@@ -49,6 +49,11 @@ impl AfterWrite {
         }
     }
 
+    /// Drops the continuations, keeping what reports the outcome.
+    pub(crate) fn drop_continuations(&mut self) {
+        self.then.clear();
+    }
+
     pub(crate) fn succeeded(self, dispatch: &DispatchBus) {
         for member in self.members {
             member.report(Outcome::Saved);

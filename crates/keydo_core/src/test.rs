@@ -244,6 +244,7 @@ pub mod runtime {
     use crate::multiplexer::PaneRequest;
     use crate::plugin::Plugin;
     use crate::plugin::registrar::PluginRegistrar;
+    use crate::plugin::registrar::Registries;
     use crate::plugin::wrapper::PluginWrapper;
     use crate::plugin::wrapper::RunnablePlugin;
     use crate::runtime::GlobalRuntime;
@@ -523,15 +524,18 @@ pub mod runtime {
             let mut keymaps = KeymapRegistry::default();
             let configured = env.live_config.load();
             let mut catalogs = Catalogs::new();
+            let registries = Registries {
+                gutters: Arc::clone(&env.gutters),
+                decorations: Arc::clone(&env.decorations),
+                layouts: Arc::clone(&env.layouts),
+                formatters: Arc::default(),
+            };
             let registrar = PluginRegistrar::<P>::new(
                 configured.config.as_ref(),
                 &mut actions,
                 &mut keymaps,
                 &mut catalogs,
-                Arc::clone(&env.gutters),
-                Arc::clone(&env.decorations),
-                Arc::clone(&env.layouts),
-                Arc::default(),
+                registries,
             );
             let wrapper = PluginWrapper::set_up(plugin, registrar).expect("the plugin sets up");
             Self { wrapper }
@@ -1030,6 +1034,125 @@ pub mod runtime {
             assert!(left[0].is::<BufferModifiedChanged>());
         }
     }
+}
+
+/// Calling a plugin's formatter as the editor calls it, and reading its answer.
+#[cfg(any(test, feature = "test-support"))]
+pub mod formatter {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use parking_lot::Mutex;
+    use tokio::sync::mpsc;
+    use tokio::sync::watch;
+
+    use super::runtime::Plugged;
+    use super::runtime::Stage;
+    use crate::formatting::Cancelled;
+    use crate::formatting::FormatCancelled;
+    use crate::formatting::FormatError;
+    use crate::formatting::FormatOutput;
+    use crate::formatting::FormatReply;
+    use crate::formatting::FormatRequest;
+    use crate::formatting::FormatRequestId;
+    use crate::formatting::FormatRequested;
+    use crate::formatting::Parcel;
+    use crate::formatting::jobs;
+    use crate::formatting::plumbing::FormatMessage;
+    use crate::formatting::plumbing::FormatPort;
+    use crate::formatting::plumbing::MessageKind;
+    use crate::plugin::Plugin;
+
+    /// What a save of the stage's buffer asks a formatter: its text, file and language. Panics if
+    /// the buffer has no language.
+    pub fn request(stage: &Stage) -> FormatRequest {
+        let env = stage.env();
+        let buffer = env.buffers().get_from_handle(stage.buffer());
+        let buffer = buffer.read();
+        let language = buffer.language.as_ref().expect("the buffer has a language");
+        let path = buffer.source.path().map(Path::to_owned);
+        let root = env.roots.root_of_path(path.as_deref(), &env.cwd);
+        let configured = env.live_config.load();
+        let editor = &configured.config.editor;
+        let language = Arc::clone(&language.config);
+        jobs::request_for(&buffer, path, language, buffer.line_ending, editor, root)
+    }
+
+    /// Hands `request` to `plugged`'s formatter `formatter` as the editor does, with an id of its
+    /// own, and returns the call to read the answer from.
+    pub fn format<P: Plugin>(
+        stage: &mut Stage,
+        plugged: &mut Plugged<P>,
+        formatter: &str,
+        request: FormatRequest,
+    ) -> FormatCall {
+        let id = FormatRequestId::next();
+        let (answers, answered) = mpsc::unbounded_channel();
+        let (cancel, cancelled) = watch::channel(false);
+        let port: Arc<dyn FormatPort> = Arc::new(Answers(answers));
+        let reply = FormatReply { id, port: Some(port), cancelled };
+        let request = FormatRequest { id, ..request };
+        let formatter: Arc<str> = formatter.into();
+        let contents = Mutex::new(Some((request, reply)));
+        stage.deliver::<FormatRequested, P>(
+            plugged,
+            Parcel { formatter: formatter.clone(), contents },
+        );
+        FormatCall { id, formatter, cancel, answered }
+    }
+
+    /// One request to a formatter, made by [`format`].
+    pub struct FormatCall {
+        id: FormatRequestId,
+        formatter: Arc<str>,
+        cancel: watch::Sender<bool>,
+        answered: mpsc::UnboundedReceiver<Result<FormatOutput, FormatError>>,
+    }
+
+    impl FormatCall {
+        pub fn id(&self) -> FormatRequestId {
+            self.id
+        }
+
+        /// The answer, once the formatter has sent it or dropped its reply.
+        pub fn try_answer(&mut self) -> Option<Result<FormatOutput, FormatError>> {
+            self.answered.try_recv().ok()
+        }
+
+        /// Waits up to `limit` for the answer of a formatter that answers from a task.
+        pub async fn answer(
+            &mut self,
+            limit: Duration,
+        ) -> Option<Result<FormatOutput, FormatError>> {
+            tokio::time::timeout(limit, self.answered.recv()).await.ok().flatten()
+        }
+
+        /// Cancels the request as a timeout or a newer save does: the reply hears of it, and the
+        /// formatter's `on_cancel` runs.
+        pub fn cancel<P: Plugin>(&self, stage: &mut Stage, plugged: &mut Plugged<P>) {
+            self.cancel.send_replace(true);
+            let cancelled = Cancelled { formatter: self.formatter.clone(), id: self.id };
+            stage.deliver::<FormatCancelled, P>(plugged, cancelled);
+        }
+    }
+
+    /// Takes a reply's answer for its call.
+    struct Answers(mpsc::UnboundedSender<Result<FormatOutput, FormatError>>);
+
+    impl FormatPort for Answers {
+        fn send(&self, message: FormatMessage) {
+            if let MessageKind::Answered(answer) = message.kind {
+                // The call was dropped: nothing reads the answer.
+                let _ = self.0.send(answer);
+            }
+        }
+
+        fn send_after(&self, _delay: Duration, _message: FormatMessage) {}
+    }
+
+    #[cfg(test)]
+    mod tests;
 }
 
 #[cfg(test)]

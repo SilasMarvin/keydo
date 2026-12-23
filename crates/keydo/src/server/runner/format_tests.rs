@@ -9,6 +9,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::action::registry::ActionRegistryBuilder;
 use keydo_core::buffer::core::Buffer;
+use keydo_core::buffer::disk::check_disk;
 use keydo_core::buffer::save;
 use keydo_core::buffer::save::AfterSave;
 use keydo_core::buffer::save::SaveTarget;
@@ -18,16 +19,17 @@ use keydo_core::catalog::Catalogs;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::FormatConfig;
 use keydo_core::config::ThemeConfig;
+use keydo_core::formatting;
 use keydo_core::formatting::FormatError;
 use keydo_core::formatting::FormatOutput;
 use keydo_core::formatting::FormatReply;
 use keydo_core::formatting::FormatRequest;
-use keydo_core::formatting::FormatterRegistry;
-use keydo_core::formatting::IN_FLIGHT_PER_FORMATTER;
+use keydo_core::formatting::plumbing::FormatterRegistry;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::ParamsSource;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::plugin::registrar::Registries;
 use keydo_core::plugin::wrapper::PluginWrapper;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Selection;
@@ -45,7 +47,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 
 /// A request the test formatter was given, to answer by hand.
 struct Asked {
-    formatter: &'static str,
+    formatter: String,
     request: FormatRequest,
     reply: FormatReply,
 }
@@ -66,7 +68,11 @@ impl Asked {
     }
 }
 
-/// Registers `first` and `second`, keeps what each is asked, and notes saves and notifications.
+/// How many requests `first` takes at once.
+const FIRST_MAX_IN_FLIGHT: usize = 2;
+
+/// Registers `first` and `second`, keeps what each is asked, and notes saves, notifications and
+/// cancelled requests.
 struct Formatters {
     asked: Arc<Mutex<Vec<Asked>>>,
     log: Log,
@@ -77,12 +83,22 @@ impl Plugin for Formatters {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         for name in ["first", "second"] {
-            let registration =
-                registrar.register_formatter(name, move |plugin, request, reply, _| {
-                    plugin.asked.lock().push(Asked { formatter: name, request, reply });
-                });
+            // Named at runtime, as formatters a user defines are.
+            let formatter = String::from(name);
+            let registration = registrar.register_formatter(
+                formatter.clone(),
+                move |plugin, request, reply, _| {
+                    let formatter = formatter.clone();
+                    plugin.asked.lock().push(Asked { formatter, request, reply });
+                },
+            );
+            let registration = registration.on_cancel(move |plugin, _, _| {
+                plugin.log.lock().push(format!("cancelled {name}"));
+            });
             if name == "first" {
-                registration.default_for(|language| language.name() == "deflt");
+                registration
+                    .default_for(|language| language.name() == "deflt")
+                    .max_in_flight(FIRST_MAX_IN_FLIGHT);
             }
         }
         registrar.on::<BufferSaved>().call(|plugin, saved, _| {
@@ -154,7 +170,6 @@ impl FormatPort for HeldTimeouts {
     }
 
     fn send_after(&self, _delay: Duration, message: FormatMessage) {
-        assert!(message.is_timeout());
         self.held.lock().push(message);
     }
 }
@@ -192,23 +207,15 @@ impl Bench {
         let config =
             GlobalConfig::clone(&runtime::env(EditorConfig::default()).live_config().load().config);
         let mut keymaps = KeymapRegistry::default();
-        let registrar = PluginRegistrar::new(
-            &config,
-            &mut actions,
-            &mut keymaps,
-            &mut catalogs,
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
-            Arc::clone(&registry),
-        );
+        let registries = Registries { formatters: Arc::clone(&registry), ..Registries::default() };
+        let registrar =
+            PluginRegistrar::new(&config, &mut actions, &mut keymaps, &mut catalogs, registries);
         let wrapper = PluginWrapper::set_up(plugin, registrar).expect("the plugin sets up");
         register_actions(&mut actions, &log);
         let actions = actions.finish().expect("the actions register");
 
         let runtime = GlobalRuntime::new(&ThemeConfig::new(TERMINAL), catalogs).expect("runtime");
-        let formatters = registry.resolve(runtime.catalog()).expect("every name is registered");
-        let runtime = runtime.with_formatters(formatters);
+        let runtime = runtime.with_formatters(&registry).expect("every name is registered");
         let mut editor = EditorConfig::default();
         editor.format = format;
         let (env, writer) = runtime::env_and_writer_on(editor, runtime);
@@ -362,6 +369,20 @@ impl Bench {
             self.port.tx.send(ServerMsg::Format { message }).expect("open");
         }
         self.pump().await;
+    }
+
+    /// Saves buffer `id` as `name`, then `then`; panics if the Save As is refused at once.
+    async fn save_as(&mut self, id: BufferId, name: &str, then: Option<AfterSave>) {
+        let to = self.path(name);
+        self.windowless(|ctx| {
+            let target = SaveTarget::prepare(ctx.buffers(), id, to).expect("available");
+            target.save(then, ctx).expect("asked");
+        })
+        .await;
+    }
+
+    fn held_path(&self, id: BufferId) -> Option<PathBuf> {
+        self.buffer(id).read().source().path().map(Path::to_owned)
     }
 
     async fn cursor(&mut self, window_id: WindowId) -> usize {
@@ -729,7 +750,7 @@ async fn formatting_is_off_unless_format_on_save_is_on() {
 #[tokio::test]
 async fn saving_all_limits_requests_per_formatter_and_sends_one_summary() {
     let mut bench = Bench::new();
-    let count = IN_FLIGHT_PER_FORMATTER + 2;
+    let count = FIRST_MAX_IN_FLIGHT + 2;
     let buffers: Vec<SharedBuffer> = (0..count)
         .map(|n| {
             let handle = bench.load(&format!("{n}.kfmt"), "a\n");
@@ -741,11 +762,11 @@ async fn saving_all_limits_requests_per_formatter_and_sends_one_summary() {
 
     bench.windowless(|ctx| save::request_save_all(buffers, ctx)).await;
     let mut asked = bench.asked();
-    assert_eq!(asked.len(), IN_FLIGHT_PER_FORMATTER, "the rest wait their turn");
+    assert_eq!(asked.len(), FIRST_MAX_IN_FLIGHT, "the rest wait their turn");
     asked.remove(0).answer(Err(FormatError::failed("boom")));
     bench.pump().await;
     asked.extend(bench.asked());
-    assert_eq!(asked.len(), IN_FLIGHT_PER_FORMATTER, "one answer lets one more in");
+    assert_eq!(asked.len(), FIRST_MAX_IN_FLIGHT, "one answer lets one more in");
     for asked in asked {
         asked.shout();
     }
@@ -762,4 +783,243 @@ async fn saving_all_limits_requests_per_formatter_and_sends_one_summary() {
     );
     assert_eq!(bench.on_disk("0.kfmt"), "ba\n");
     assert_eq!(bench.on_disk("1.kfmt"), "BA\n");
+}
+
+#[tokio::test]
+async fn a_cancelled_request_reaches_its_formatter_through_the_hook_and_the_reply() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.kfmt", "a\n");
+    bench.type_at(id, 0, "b");
+
+    bench.act(window, "save").await;
+    let first = bench.only_asked();
+    let cancelled = first.reply.cancelled();
+    bench.type_at(id, 0, "c");
+    bench.act(window, "save").await;
+    bench.pump().await;
+
+    tokio::time::timeout(Duration::from_secs(30), cancelled).await.expect("resolves");
+    assert_eq!(bench.logged("cancelled"), ["cancelled first"], "superseded");
+    let second = bench.only_asked();
+    bench.fire_timeouts().await;
+    assert!(second.reply.is_cancelled());
+    assert_eq!(bench.logged("cancelled"), ["cancelled first", "cancelled first"], "timed out");
+}
+
+#[tokio::test]
+async fn a_superseded_request_frees_its_formatters_place_at_once() {
+    let mut bench = Bench::new();
+    let windows: Vec<(BufferId, WindowId)> = ["a.kfmt", "b.kfmt", "c.kfmt"]
+        .into_iter()
+        .map(|name| {
+            let (id, window) = bench.open(name, "x\n");
+            bench.type_at(id, 0, "y");
+            (id, window)
+        })
+        .collect();
+    for &(_, window) in &windows[..FIRST_MAX_IN_FLIGHT] {
+        bench.act(window, "save").await;
+    }
+    let (_, last) = windows[FIRST_MAX_IN_FLIGHT];
+    bench.act(last, "save").await;
+    assert_eq!(bench.asked().len(), FIRST_MAX_IN_FLIGHT, "the last waits its turn");
+
+    let (first, first_window) = windows[0];
+    bench.type_at(first, 0, "z");
+    bench.act(first_window, "save").await;
+
+    let asked: Vec<String> = bench
+        .asked()
+        .iter()
+        .map(|asked| asked.request.path.as_deref().map(file_name).expect("a file"))
+        .collect();
+    assert_eq!(asked, ["c.kfmt"], "the waiting request takes the cancelled one's place");
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().expect("a file").to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn a_reload_fails_a_pending_save_as_with_a_notification() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.knone", "a\n");
+    bench.save_as(id, "b.kfmt", Some(then(window, 1))).await;
+    let asked = bench.only_asked();
+
+    fs::write(bench.path("a.knone"), "changed\n").expect("change it on disk");
+    let buffer = bench.buffer(id);
+    let check = std::thread::scope(|scope| scope.spawn(|| check_disk(&buffer)).join())
+        .expect("looked")
+        .expect("readable")
+        .expect("changed");
+    bench.runner.settle_disk(id, check);
+    bench.until(1, "notified").await;
+    asked.shout();
+    bench.pump().await;
+
+    assert_eq!(
+        bench.logged("notified"),
+        ["notified Save failed: The file was reloaded from disk before it was written"]
+    );
+    assert!(!bench.path("b.kfmt").exists());
+    assert_eq!(bench.held_path(id), Some(bench.path("a.knone")));
+    assert!(bench.logged("then").is_empty());
+}
+
+#[tokio::test]
+async fn a_save_while_formatting_on_demand_writes_the_format() {
+    let mut bench = Bench::with(FormatConfig::default());
+    let (id, window) = bench.open("a.kfmt", "a\n");
+
+    bench.act(window, "format").await;
+    let asked = bench.only_asked();
+    bench.act(window, "save 1").await;
+    bench.pump().await;
+    assert!(bench.asked().is_empty(), "the save waits for the format it found");
+    asked.shout();
+    bench.until(1, "then").await;
+
+    assert_eq!(bench.on_disk("a.kfmt"), "A\n");
+    assert_eq!(bench.text(id), "A\n");
+    assert!(!bench.buffer(id).read().is_modified());
+    assert!(bench.logged("notified").is_empty());
+}
+
+#[tokio::test]
+async fn a_save_of_edited_text_cancels_an_on_demand_format_and_says_so() {
+    let mut bench = Bench::with(FormatConfig::default());
+    let (id, window) = bench.open("a.kfmt", "a\n");
+
+    bench.act(window, "format").await;
+    let asked = bench.only_asked();
+    bench.type_at(id, 0, "b");
+    bench.act(window, "save 1").await;
+    bench.until(1, "then").await;
+
+    assert!(asked.reply.is_cancelled());
+    assert_eq!(bench.on_disk("a.kfmt"), "ba\n");
+    assert_eq!(
+        bench.logged("notified"),
+        ["notified a.kfmt not formatted: it changed while first was formatting"]
+    );
+}
+
+#[tokio::test]
+async fn a_save_as_destination_opened_while_formatting_is_not_written() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.knone", "a\n");
+    bench.save_as(id, "b.kfmt", Some(then(window, 1))).await;
+    let asked = bench.only_asked();
+    let _other = bench.load("b.kfmt", "other\n");
+
+    asked.shout();
+    bench.until(1, "notified").await;
+    bench.pump().await;
+
+    let notified = bench.logged("notified");
+    assert!(notified[0].starts_with("notified Save failed: Already open in Keydo"), "{notified:?}");
+    assert_eq!(bench.on_disk("b.kfmt"), "other\n");
+    assert_eq!(bench.held_path(id), Some(bench.path("a.knone")));
+    assert!(bench.logged("then").is_empty());
+}
+
+#[tokio::test]
+async fn a_second_save_as_while_the_first_formats_writes_both() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.knone", "a\n");
+    let to = bench.path("c.kfmt");
+    // Confirmed while the first was still formatting, as a prompt opened then would be.
+    let mut second = None;
+    bench
+        .windowless(|ctx| second = Some(SaveTarget::prepare(ctx.buffers(), id, to).expect("free")))
+        .await;
+    let second = second.expect("prepared");
+    bench.save_as(id, "b.kfmt", Some(then(window, 1))).await;
+    let first = bench.only_asked();
+
+    bench.windowless(|ctx| second.save(Some(then(window, 2)), ctx).expect("asked")).await;
+    assert!(first.reply.is_cancelled());
+    let asked = bench.only_asked();
+    assert_eq!(asked.request.path.as_deref(), Some(bench.path("c.kfmt").as_path()));
+    asked.shout();
+    bench.until(2, "then").await;
+
+    assert_eq!(bench.on_disk("b.kfmt"), "a\n", "written as it was asked for");
+    assert_eq!(bench.on_disk("c.kfmt"), "A\n");
+    assert_eq!(bench.held_path(id), Some(bench.path("c.kfmt")));
+    assert_eq!(
+        bench.logged("notified"),
+        ["notified b.kfmt not formatted: it was saved again before first answered"]
+    );
+}
+
+#[tokio::test]
+async fn closing_a_buffer_writes_its_pending_save_at_once() {
+    let mut bench = Bench::new();
+    let handle = bench.load("a.kfmt", "a\n");
+    let id = handle.id();
+    bench.type_at(id, 0, "b");
+    let buffer = bench.buffer(id);
+    bench.windowless(|ctx| save::request_save(&buffer, None, ctx)).await;
+    let asked = bench.only_asked();
+
+    drop(handle);
+    bench.runner.env.buffers().remove(id).expect("closed");
+    bench.windowless(|_| {}).await;
+    bench.until(1, "saved").await;
+
+    assert!(asked.reply.is_cancelled());
+    assert_eq!(bench.on_disk("a.kfmt"), "ba\n");
+    assert_eq!(
+        bench.logged("notified"),
+        ["notified a.kfmt not formatted: it was closed before first answered"]
+    );
+}
+
+#[tokio::test]
+async fn shutting_down_runs_no_continuation_of_a_pending_save() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.knone", "a\n");
+    bench.save_as(id, "b.kfmt", Some(then(window, 1))).await;
+    let _asked = bench.only_asked();
+
+    bench.run(vec![ServerMsg::Shutdown]).await;
+    bench.pump().await;
+
+    assert_eq!(bench.on_disk("b.kfmt"), "a\n");
+    assert!(bench.logged("then").is_empty());
+}
+
+#[tokio::test]
+async fn an_on_demand_format_records_the_selection_as_it_lands() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.kfmt", "a\n    foo\n");
+    bench.act(window, "select 7").await;
+    bench.act(window, "format").await;
+    let asked = bench.only_asked();
+    bench.act(window, "select 8").await;
+
+    asked.answer(Ok(FormatOutput::Text(Rope::from("a\n  foo\n"))));
+    bench.pump().await;
+    assert_eq!(bench.cursor(window).await, 6, "still on the second `o`");
+    bench.act(window, "undo").await;
+
+    assert_eq!(bench.text(id), "a\n    foo\n");
+    assert_eq!(bench.cursor(window).await, 8, "where the cursor was when the format landed");
+}
+
+#[tokio::test]
+async fn an_on_demand_format_lands_after_its_window_closes() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.kfmt", "a\n");
+    let _held = bench.runner.env.buffers().lease(id).expect("open");
+    bench.act(window, "format").await;
+    let asked = bench.only_asked();
+
+    bench.runner.close_window(window);
+    asked.shout();
+    bench.pump().await;
+
+    assert_eq!(bench.text(id), "A\n");
 }

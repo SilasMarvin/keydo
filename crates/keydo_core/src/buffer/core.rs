@@ -28,6 +28,7 @@ use super::disk::QueuedSave;
 use super::disk::Reload;
 use super::events::BufferEdit;
 use super::save::cleanup;
+use super::save::pending;
 use crate::config::EditorConfig;
 use crate::config::FormatConfig;
 use crate::diff;
@@ -833,7 +834,9 @@ impl Buffer {
         // A queued snapshot or pending format predates the contents and file stamp just
         // accepted from disk.
         self.queued_save = None;
-        self.format_job = None;
+        if let Some(job) = self.format_job.take() {
+            pending::reloaded(job);
+        }
 
         if let BufferSource::File { load, .. } = &mut self.source {
             *load = FileLoad::Complete;

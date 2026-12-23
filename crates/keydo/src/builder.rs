@@ -8,12 +8,12 @@ use keydo_core::catalog::Catalog;
 use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
 use keydo_core::config::GlobalConfig;
-use keydo_core::formatting::FormatterRegistry;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
 use keydo_core::plugin::dispatcher::PluginRegistry;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::plugin::registrar::Registries;
 use keydo_core::plugin::requires::Complete;
 use keydo_core::plugin::requires::Nil;
 use keydo_core::plugin::requires::PluginRequirement;
@@ -24,9 +24,6 @@ use keydo_core::plugin::requires::Unchecked;
 use keydo_core::plugin::wrapper::PluginWrapper;
 use keydo_core::plugin::wrapper::RunnablePlugin;
 use keydo_core::runtime::GlobalRuntime;
-use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
-use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
-use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
 use snafu::ResultExt;
 
 use crate::Error;
@@ -86,10 +83,7 @@ struct Parts {
     catalogs: Catalogs,
     logging: keydo_core::server::LoggingInfo,
     splash_factory: Option<crate::SplashFactory>,
-    gutters: Arc<GlobalGutterRegistry>,
-    decorations: Arc<GlobalDecorationRegistry>,
-    layouts: Arc<GlobalLayoutRegistry>,
-    formatters: Arc<FormatterRegistry>,
+    registries: Registries,
 }
 
 impl KeydoBuilder {
@@ -110,10 +104,7 @@ impl KeydoBuilder {
             catalogs: Catalogs::new(),
             logging,
             splash_factory: None,
-            gutters: Arc::new(GlobalGutterRegistry::new()),
-            decorations: Arc::new(GlobalDecorationRegistry::new()),
-            layouts: Arc::new(GlobalLayoutRegistry::new()),
-            formatters: Arc::default(),
+            registries: Registries::default(),
         };
         Self { parts, tracking: PhantomData }
     }
@@ -169,8 +160,8 @@ impl<T: Tracking> KeydoBuilder<T> {
         )?;
 
         let runtime = GlobalRuntime::new(&parts.config.theme, parts.catalogs)?;
-        let formatters = parts.formatters.resolve(runtime.catalog())?;
-        let runtime = runtime.with_formatters(formatters);
+        let Registries { gutters, decorations, layouts, formatters } = parts.registries;
+        let runtime = runtime.with_formatters(&formatters)?;
 
         Ok(Keydo {
             plugins,
@@ -180,9 +171,9 @@ impl<T: Tracking> KeydoBuilder<T> {
             keymaps: Arc::new(parts.keymaps),
             logging: parts.logging,
             splash_factory: parts.splash_factory,
-            gutters: parts.gutters,
-            decorations: parts.decorations,
-            layouts: parts.layouts,
+            gutters,
+            decorations,
+            layouts,
         })
     }
 
@@ -226,10 +217,7 @@ impl<T: Tracking> KeydoBuilder<T> {
             &mut parts.actions,
             &mut parts.keymaps,
             &mut parts.catalogs,
-            Arc::clone(&parts.gutters),
-            Arc::clone(&parts.decorations),
-            Arc::clone(&parts.layouts),
-            Arc::clone(&parts.formatters),
+            parts.registries.clone(),
         );
 
         let wrapper = PluginWrapper::set_up(plugin, registrar)

@@ -22,6 +22,8 @@ use super::SaveBufferError;
 use super::SourceChangedSnafu;
 use super::WriteFileSnafu;
 use super::cleanup;
+use super::pending;
+use super::pending::SaveJob;
 use crate::buffer::BufferId;
 use crate::buffer::core::language_config_at;
 use crate::buffer::disk::Snapshot;
@@ -34,12 +36,11 @@ use crate::buffer::store::BufferStore;
 use crate::context::CtxMut;
 use crate::context::Global;
 use crate::editorconfig::EditorConfigProperties;
+use crate::formatting::Purpose;
 use crate::formatting::jobs;
 use crate::formatting::jobs::FormatJob;
-use crate::formatting::jobs::SaveJob;
 use crate::syntax::LanguageRegistry;
 use crate::transaction::ChangeSet;
-use crate::transaction::Transaction;
 
 /// A proposed new path for one buffer. Keep this through overwrite confirmation so the
 /// approval applies only to the file the user saw.
@@ -74,7 +75,7 @@ impl SaveTarget {
                 return MultipleLinksSnafu { path }.fail();
             }
             // Avoid asking to overwrite a file that is already open.
-            check_available(buffers, &resolved)?;
+            check_available(&buffers.0, &resolved, id)?;
         }
         Ok(Self { handle, source_generation, path, resolved, original })
     }
@@ -99,30 +100,31 @@ impl SaveTarget {
     /// [`BufferSaved`]: crate::buffer::events::BufferSaved
     /// [`UserNotification`]: crate::notification::UserNotification
     pub fn save(
-        self,
+        mut self,
         then: Option<AfterSave>,
         ctx: &mut CtxMut<'_, Global>,
     ) -> Result<(), SaveBufferError> {
+        let store = Arc::clone(&ctx.buffers().0);
         // Another pane may have opened the destination while the prompt was waiting.
-        check_available(ctx.buffers(), &self.resolved)?;
+        check_available(&store, &self.resolved, self.handle.id())?;
         let path = file_path(&self.path)?;
         let config = EditorConfigProperties::find(&path);
-        let store = Arc::clone(&ctx.buffers().0);
         let buffer = store.get_from_handle(&self.handle);
-        // What is queued or formatting for the original path is written there first.
-        jobs::flush_pending(&buffer, ctx);
+        if buffer.read().source_generation() != self.source_generation {
+            return SourceChangedSnafu.fail();
+        }
+        // What is queued or formatting for the original path is written there first. An earlier
+        // Save As written now moves the buffer, but this one still follows it.
+        pending::flush_pending(&buffer, ctx);
         {
             let saving = buffer.read().saving();
             let _writing = saving.lock();
             super::write_queued(&buffer);
         }
-        let source_generation = self.source_generation;
+        self.source_generation = buffer.read().source_generation();
         let editor = &ctx.config().editor;
         let languages = ctx.runtime().languages();
-        let guard = buffer.read();
-        if guard.source_generation() != source_generation {
-            return SourceChangedSnafu.fail();
-        }
+        let mut guard = buffer.write();
         let language = language_config_at(languages, &guard.rope, &path);
         let format = cleanup::resolve(config.whitespace, language.as_deref(), &editor.format);
         let line_ending = config.line_ending.unwrap_or(guard.line_ending);
@@ -131,40 +133,29 @@ impl SaveTarget {
         let (Some(language), Some(formatters)) =
             (language, formatters.filter(|formatters| !formatters.is_empty()))
         else {
-            let cleanup = cleanup::changes(&guard.rope, &format, line_ending);
-            let mut text = guard.rope.clone();
-            if let Some(changes) = &cleanup {
-                Transaction::from(changes.clone()).apply(&mut text);
-            }
+            let (text, changes) = pending::cleaned(&guard.rope, None, &format, line_ending);
             let epoch = guard.history.mutation_epoch();
             drop(guard);
-            destination.write(
-                &text,
-                Finish::Apply { changes: cleanup, epoch },
-                &store,
-                languages,
-            )?;
+            destination.write(&text, Finish::Apply { changes, epoch }, &store, languages)?;
             if let Some(then) = then {
                 then.send(ctx.dispatch());
             }
             return Ok(());
         };
-        drop(guard);
-        let mut guard = buffer.write();
         let root = ctx.root_of(Some(&destination.path));
         let path = Some(destination.path.clone());
         let request = jobs::request_for(&guard, path, language, line_ending, editor, root);
-        let snapshot = Snapshot::take(&mut guard);
-        let after = AfterWrite::alone(then);
         let save = SaveJob {
-            snapshot,
+            snapshot: Snapshot::take(&mut guard),
             format: format.clone(),
             line_ending,
-            after,
+            after: AfterWrite::alone(then),
             destination: Some(destination),
+            dispatch: ctx.dispatch().clone(),
         };
-        let job = FormatJob::save(request, &formatters, &format, source_generation, save);
-        jobs::start(&buffer, guard, job, &store);
+        let purpose = Purpose::Save(Box::new(save));
+        let job = FormatJob::new(&guard, request, &formatters, format.timeout, purpose);
+        jobs::start(&buffer, guard, job, &store.formatting);
         Ok(())
     }
 }
@@ -204,6 +195,8 @@ impl Destination {
         let buffer = store.get_from_handle(&handle);
         let saving = buffer.read().saving();
         let writing = saving.lock();
+        // Another pane may have opened the destination since the Save As was confirmed.
+        check_available(store, &resolved, handle.id())?;
         let (from, encoding, has_bom) = {
             let guard = buffer.read();
             if guard.source_generation() != source_generation {
@@ -263,8 +256,13 @@ fn resolve(path: &Path) -> Result<PathBuf, SaveBufferError> {
     destination(path).context(WriteFileSnafu { path })
 }
 
-fn check_available(buffers: &BufferReads, path: &Path) -> Result<(), SaveBufferError> {
-    if !buffers.holding_file(path).is_empty() {
+/// Fails if a buffer other than `own` holds `path`.
+fn check_available(
+    buffers: &BufferStore,
+    path: &Path,
+    own: BufferId,
+) -> Result<(), SaveBufferError> {
+    if buffers.holding_file(path).iter().any(|&holder| holder != own) {
         return AlreadyOpenSnafu { path }.fail();
     }
     Ok(())

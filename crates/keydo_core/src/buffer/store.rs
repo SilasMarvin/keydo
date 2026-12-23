@@ -73,7 +73,7 @@ pub struct BufferStore {
     /// Advanced whenever a buffer opens, closes or moves to another path.
     generation: AtomicU64,
     /// The format requests waiting for a formatter or out with one.
-    pub(crate) formatting: Requests,
+    pub(crate) formatting: Arc<Requests>,
 }
 
 impl BufferStore {
@@ -85,7 +85,7 @@ impl BufferStore {
             retargeted: RwLock::new(Vec::new()),
             saved: RwLock::new(Vec::new()),
             generation: AtomicU64::new(0),
-            formatting: Requests::default(),
+            formatting: Arc::default(),
         }
     }
 

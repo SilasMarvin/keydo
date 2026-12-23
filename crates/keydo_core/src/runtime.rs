@@ -8,6 +8,8 @@ use crate::catalog::Catalogs;
 use crate::catalog::Entry;
 use crate::config::ThemeConfig;
 use crate::formatting::Formatters;
+use crate::formatting::FormattersError;
+use crate::formatting::plumbing::FormatterRegistry;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::LanguageRegistryError;
 use crate::syntax::config::LanguageConfig;
@@ -70,16 +72,20 @@ impl GlobalRuntime {
         })
     }
 
-    /// This runtime with each language's formatters as `formatters` resolved them.
+    /// This runtime with each language's formatters, as the plugins registered them and the
+    /// languages list them.
+    ///
+    /// # Errors
+    ///
+    /// A language names a formatter no plugin registers, or two plugins register one name.
     #[doc(hidden)]
-    #[must_use = "the formatters are only in the returned runtime"]
-    pub fn with_formatters(self, formatters: Formatters) -> Self {
-        Self { formatters: Arc::new(formatters), ..self }
+    pub fn with_formatters(self, registry: &FormatterRegistry) -> Result<Self, FormattersError> {
+        let formatters = registry.resolve(self.catalog())?;
+        Ok(Self { formatters: Arc::new(formatters), ..self })
     }
 
     /// Each language's formatters, in the order to try them.
-    #[doc(hidden)]
-    pub fn formatters(&self) -> &Formatters {
+    pub(crate) fn formatters(&self) -> &Formatters {
         &self.formatters
     }
 

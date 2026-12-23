@@ -28,13 +28,12 @@ use crate::buffer::events::SavedFile;
 use crate::buffer::shared::BufferMut;
 use crate::buffer::shared::SharedBuffer;
 use crate::config::EditorConfig;
-use crate::config::FormatConfig;
 use crate::context::CtxMut;
 use crate::context::CtxScope;
 use crate::dispatch::DispatchBus;
+use crate::formatting::Purpose;
 use crate::formatting::jobs;
 use crate::formatting::jobs::FormatJob;
-use crate::formatting::jobs::SaveJob;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
 use crate::syntax::LanguageRegistry;
@@ -43,10 +42,12 @@ use crate::window::WindowId;
 pub(crate) mod cleanup;
 mod encode;
 mod group;
+pub(crate) mod pending;
 pub(crate) mod target;
 
 pub(crate) use group::AfterWrite;
 use group::SaveGroup;
+use pending::SaveJob;
 pub use target::SaveTarget;
 
 #[derive(Debug, Snafu)]
@@ -88,6 +89,10 @@ pub enum SaveBufferError {
     #[non_exhaustive]
     WriteFile { path: PathBuf, source: io::Error },
 
+    #[snafu(display("The file was reloaded from disk before it was written"))]
+    #[non_exhaustive]
+    Reloaded,
+
     #[snafu(display("Could not restore {path:?}: {source}. Original contents kept at {backup:?}"))]
     #[non_exhaustive]
     RestoreBackup { path: PathBuf, backup: PathBuf, source: io::Error },
@@ -120,11 +125,15 @@ impl AfterSave {
 /// that format and says why in a [`UserNotification`]; `then` still runs.
 ///
 /// A newer save of the buffer replaces this one if it has yet to start writing, and runs `then`
-/// after its own write. Once the file is written, sends [`BufferSaved`] and then `then`. A failed
-/// write sends a [`UserNotification`] instead and drops `then`, as does a reload that discards
-/// the queued text. A buffer without a file is left alone.
+/// after its own write; a newer save of the same text waits for this one's format instead. A save
+/// while a [`request_format`] of the same text is pending waits for it and writes its result,
+/// format-on-save or not; one of edited text cancels it with a notification. Once the file is
+/// written, sends [`BufferSaved`] and then `then`. A failed write sends a [`UserNotification`]
+/// instead and drops `then`, as does a reload that discards the queued text. A buffer without a
+/// file is left alone.
 ///
 /// [`format_config`]: crate::buffer::core::Buffer::format_config
+/// [`request_format`]: crate::formatting::request_format
 pub fn request_save<S: CtxScope>(
     buffer: &SharedBuffer,
     then: Option<AfterSave>,
@@ -138,7 +147,7 @@ pub fn request_save<S: CtxScope>(
 pub fn request_save_all<S: CtxScope>(buffers: Vec<SharedBuffer>, ctx: &mut CtxMut<'_, S>) {
     let names = buffers
         .iter()
-        .map(|buffer| buffer.read().source.path().map_or_else(String::new, jobs::file_name))
+        .map(|buffer| buffer.read().source.path().map_or_else(String::new, file_name))
         .collect();
     let afters = SaveGroup::of(names, ctx.dispatch().clone());
     for (buffer, after) in buffers.iter().zip(afters) {
@@ -148,34 +157,50 @@ pub fn request_save_all<S: CtxScope>(buffers: Vec<SharedBuffer>, ctx: &mut CtxMu
 
 fn save<S: CtxScope>(buffer: &SharedBuffer, after: AfterWrite, ctx: &mut CtxMut<'_, S>) {
     // A Save As waiting for its formatter goes first, so this save is of its new path.
-    jobs::flush_destination(buffer, ctx);
+    pending::flush_destination(buffer, ctx);
+    let mut guard = buffer.write();
+    match saveable(&guard) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => {
+            drop(guard);
+            return after.failed(err, ctx.dispatch());
+        }
+    }
     let editor = &ctx.config().editor;
     let runtime = ctx.runtime();
-    let (format, formatters) = {
-        let guard = buffer.read();
-        let format = guard.format_config(editor);
-        let language = guard.language.as_ref().map(|state| &*state.config);
-        let formatters = format.on_save.then(|| runtime.formatters().of(language));
-        (format, formatters.filter(|formatters| !formatters.is_empty()))
-    };
-    match formatters {
-        Some(formatters) => start_format(buffer, after, &formatters, format, ctx),
-        None => queue_save(buffer, after, editor, runtime.languages(), ctx.dispatch().clone()),
+    let format = guard.format_config(editor);
+    let Err(after) = pending::join(&mut guard, after, &format, ctx.dispatch()) else { return };
+    let language = guard.language.as_ref().map(|state| Arc::clone(&state.config));
+    let formatters = format.on_save.then(|| runtime.formatters().of(language.as_deref()));
+    match (language, formatters.filter(|formatters| !formatters.is_empty())) {
+        (Some(language), Some(formatters)) => {
+            let (mut queued, _) = take_queued(&mut guard);
+            queued.merge(after);
+            let path = guard.source.path().map(Path::to_owned);
+            let root = ctx.root_of(path.as_deref());
+            let line_ending = guard.line_ending;
+            let request = jobs::request_for(&guard, path, language, line_ending, editor, root);
+            let save = SaveJob {
+                snapshot: Snapshot::take(&mut guard),
+                format: format.clone(),
+                line_ending,
+                after: queued,
+                destination: None,
+                dispatch: ctx.dispatch().clone(),
+            };
+            let purpose = Purpose::Save(Box::new(save));
+            let job = FormatJob::new(&guard, request, &formatters, format.timeout, purpose);
+            jobs::start(buffer, guard, job, &ctx.buffers().0.formatting);
+        }
+        _ => {
+            drop(guard);
+            queue_save(buffer, after, editor, runtime.languages(), ctx.dispatch().clone());
+        }
     }
 }
 
-/// Whether `buffer` can be saved: `Ok(false)` for a buffer without a file, which is skipped.
-fn saveable(buffer: &Buffer) -> Result<bool, SaveBufferError> {
-    if buffer.source.path().is_none() {
-        tracing::warn!("Skipping save for non-file buffer {}", buffer.id);
-        return Ok(false);
-    }
-    if !buffer.holds_whole_file() {
-        return PartialFileSnafu.fail();
-    }
-    Ok(true)
-}
-
+/// Cleans up `buffer` and queues the result for a worker to write.
 fn queue_save(
     buffer: &SharedBuffer,
     after: AfterWrite,
@@ -196,67 +221,36 @@ fn queue_save(
     let line_ending = guard.line_ending;
     cleanup::clean_up(&mut guard, &format, line_ending, languages);
     let snapshot = Snapshot::take(&mut guard);
-    let (mut pending, waiting) = take_pending(&mut guard);
-    pending.merge(after);
-    queue_write(buffer, guard, snapshot, dispatch, pending, waiting);
+    let (mut queued, waiting) = take_queued(&mut guard);
+    queued.merge(after);
+    queue_write(buffer, guard, snapshot, dispatch, queued, waiting);
 }
 
-/// Takes the snapshot to save before asking `formatters` to format it.
-fn start_format<S: CtxScope>(
-    buffer: &SharedBuffer,
-    after: AfterWrite,
-    formatters: &[&'static str],
-    format: FormatConfig,
-    ctx: &mut CtxMut<'_, S>,
-) {
-    let mut guard = buffer.write();
-    match saveable(&guard) {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(err) => {
-            drop(guard);
-            return after.failed(err, ctx.dispatch());
-        }
+/// Whether `buffer` can be saved: `Ok(false)` for a buffer without a file, which is skipped.
+fn saveable(buffer: &Buffer) -> Result<bool, SaveBufferError> {
+    if buffer.source.path().is_none() {
+        tracing::warn!("Skipping save for non-file buffer {}", buffer.id);
+        return Ok(false);
     }
-    let Some(language) = guard.language.as_ref().map(|state| Arc::clone(&state.config)) else {
-        return;
-    };
-    // The worker waiting for a queued save finds nothing; this save writes after its format.
-    let (mut pending, _) = take_pending(&mut guard);
-    pending.merge(after);
-    let path = guard.source.path().map(Path::to_owned);
-    let root = ctx.root_of(path.as_deref());
-    let line_ending = guard.line_ending;
-    let request =
-        jobs::request_for(&guard, path, language, line_ending, &ctx.config().editor, root);
-    let source_generation = guard.source_generation();
-    let snapshot = Snapshot::take(&mut guard);
-    let save = SaveJob {
-        snapshot,
-        format: format.clone(),
-        line_ending,
-        after: pending,
-        destination: None,
-    };
-    let job = FormatJob::save(request, formatters, &format, source_generation, save);
-    jobs::start(buffer, guard, job, &ctx.buffers().0);
+    if !buffer.holds_whole_file() {
+        return PartialFileSnafu.fail();
+    }
+    Ok(true)
 }
 
-/// Takes what the buffer's queued save and pending format would have run once written, and
-/// whether a worker is waiting to write the queued save.
-pub(crate) fn take_pending(buffer: &mut Buffer) -> (AfterWrite, bool) {
-    let mut after = AfterWrite::default();
-    let queued = buffer.queued_save.take();
-    let waiting = queued.is_some();
-    if let Some(queued) = queued {
-        after.merge(queued.after);
+/// Takes what the buffer's queued save would have run once written, and whether a worker is
+/// waiting to write it; that worker finds nothing once this is taken.
+pub(crate) fn take_queued(buffer: &mut Buffer) -> (AfterWrite, bool) {
+    match buffer.queued_save.take() {
+        Some(queued) => (queued.after, true),
+        None => (AfterWrite::default(), false),
     }
-    if let Some(job) = buffer.format_job.take()
-        && let Some(superseded) = job.into_save_after()
-    {
-        after.merge(superseded);
-    }
-    (after, waiting)
+}
+
+/// The name to tell the user a file by.
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into())
 }
 
 /// Queues `snapshot` for a worker to write, spawning one unless `waiting` says one waits.
@@ -479,7 +473,6 @@ mod tests {
     use crate::line_ending::LineEnding;
     use crate::notification::NotificationLevel;
     use crate::plugin::Plugin;
-    use crate::syntax::LanguageRegistry;
     use crate::test::runtime;
     use crate::test::runtime::Recorder;
     use crate::test::runtime::Stage;

@@ -41,9 +41,9 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::event::AnyEvent;
-use keydo_core::formatting;
-use keydo_core::formatting::FormatMessage;
-use keydo_core::formatting::FormatPort;
+use keydo_core::formatting::plumbing;
+use keydo_core::formatting::plumbing::FormatMessage;
+use keydo_core::formatting::plumbing::FormatPort;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::live_config::LiveConfigWriter;
@@ -557,7 +557,7 @@ impl ServerRunner {
         match msg {
             ServerMsg::Shutdown => {
                 self.shutting_down = true;
-                self.with_windowless(formatting::flush_all);
+                self.with_windowless(plumbing::flush_all);
                 self.flush_buffer_events();
             }
             ServerMsg::Init { request, reply } => {
@@ -672,7 +672,7 @@ impl ServerRunner {
             }
             ServerMsg::Disk { buffer_id, check } => self.settle_disk(buffer_id, check),
             ServerMsg::Format { message } => {
-                self.with_windowless(|ctx| formatting::receive(message, ctx));
+                self.with_windowless(|ctx| plumbing::receive(message, ctx));
                 self.flush_buffer_events();
             }
         }
@@ -1575,13 +1575,17 @@ impl ServerRunner {
         for saved in self.env.buffers().take_saved() {
             bus.dispatch_event::<BufferSaved>(saved);
         }
-        for buffer_id in self.env.buffers().take_closed() {
+        let closed = self.env.buffers().take_closed();
+        for &buffer_id in &closed {
             bus.dispatch_event::<BufferClosed>(buffer_id);
         }
         self.buffer_watcher.follow(self.env.buffers());
+        if !closed.is_empty() {
+            self.with_windowless(|ctx| plumbing::closed(&closed, ctx));
+        }
         // After the edits, so a formatter has heard of every edit to the text it is sent.
         let port = Arc::clone(&self.format_port);
-        self.with_windowless(|ctx| formatting::send_requests(&port, ctx));
+        self.with_windowless(|ctx| plumbing::send_requests(&port, ctx));
     }
 
     /// Every window shows notifications.

@@ -61,6 +61,7 @@ use crate::keymap::KeymapRegistry;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
+use crate::selection::Selection;
 use crate::server::ServerAction;
 use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
@@ -1206,6 +1207,15 @@ impl Window {
         }
         editor.follow(theirs);
         true
+    }
+
+    /// The selection of this window's editor, while it shows `buffer`.
+    pub(crate) fn selection_over(&self, buffer: BufferId) -> Option<&Selection> {
+        if self.active_buffer_id() != Some(buffer) {
+            return None;
+        }
+        let editor = self.main_widget.1.as_ref()?.as_any().downcast_ref::<Editor>()?;
+        Some(editor.document().selection())
     }
 
     pub fn main_focus_id(&self) -> FocusId {

@@ -23,7 +23,7 @@ use crate::context::EventCtx;
 use crate::context::InWindow;
 use crate::context::scope::EventSealed;
 use crate::event::Event;
-use crate::formatting::FormatterRegistry;
+use crate::formatting::plumbing::FormatterRegistry;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
@@ -55,16 +55,34 @@ impl<'r, 's, P: Plugin, E: Event> EventBinder<'r, 's, P, E> {
     }
 }
 
+/// The registries every plugin adds its providers to, shared by all of them.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Registries {
+    pub gutters: Arc<GlobalGutterRegistry>,
+    pub decorations: Arc<GlobalDecorationRegistry>,
+    pub layouts: Arc<GlobalLayoutRegistry>,
+    pub formatters: Arc<FormatterRegistry>,
+}
+
+impl Default for Registries {
+    fn default() -> Self {
+        Self {
+            gutters: Arc::new(GlobalGutterRegistry::new()),
+            decorations: Arc::new(GlobalDecorationRegistry::new()),
+            layouts: Arc::new(GlobalLayoutRegistry::new()),
+            formatters: Arc::default(),
+        }
+    }
+}
+
 /// Manages event subscriptions for a specific Plugin type `P`.
 pub struct PluginRegistrar<'a, P> {
     config: &'a GlobalConfig,
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
     catalogs: &'a mut Catalogs,
-    gutters: Arc<GlobalGutterRegistry>,
-    decorations: Arc<GlobalDecorationRegistry>,
-    layouts: Arc<GlobalLayoutRegistry>,
-    formatters: Arc<FormatterRegistry>,
+    registries: Registries,
     pub(crate) listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
     pub(crate) action_handlers: PluginHandlers<P>,
 }
@@ -124,26 +142,19 @@ impl<P: Plugin> PluginHandlers<P> {
 
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
         catalogs: &'a mut Catalogs,
-        gutters: Arc<GlobalGutterRegistry>,
-        decorations: Arc<GlobalDecorationRegistry>,
-        layouts: Arc<GlobalLayoutRegistry>,
-        formatters: Arc<FormatterRegistry>,
+        registries: Registries,
     ) -> Self {
         Self {
             config,
             actions,
             keymaps,
             catalogs,
-            gutters,
-            decorations,
-            layouts,
-            formatters,
+            registries,
             listeners: HashMap::default(),
             action_handlers: PluginHandlers::default(),
         }
@@ -170,25 +181,25 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     where
         R: GutterRenderer + 'static,
     {
-        self.gutters.register(Box::new(renderer));
+        self.registries.gutters.register(Box::new(renderer));
     }
 
     pub fn register_decoration<D>(&mut self, provider: D)
     where
         D: DecorationProvider + 'static,
     {
-        self.decorations.register(Box::new(provider));
+        self.registries.decorations.register(Box::new(provider));
     }
 
     pub fn register_layout<L>(&mut self, provider: L)
     where
         L: LayoutProvider + 'static,
     {
-        self.layouts.register(Box::new(provider));
+        self.registries.layouts.register(Box::new(provider));
     }
 
-    pub(crate) fn formatters(&self) -> &Arc<FormatterRegistry> {
-        &self.formatters
+    pub(crate) fn formatters(&self) -> &FormatterRegistry {
+        &self.registries.formatters
     }
 
     /// Registers `P`'s actions linked into the binary.

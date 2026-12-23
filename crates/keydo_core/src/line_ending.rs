@@ -3,6 +3,10 @@ use std::borrow::Cow;
 use ropey::Rope;
 use ropey::RopeSlice;
 
+use crate::diff;
+use crate::transaction::ChangeSet;
+use crate::transaction::Operation;
+
 #[cfg(target_os = "windows")]
 pub const NATIVE_LINE_ENDING: LineEnding = LineEnding::Crlf;
 #[cfg(not(target_os = "windows"))]
@@ -136,6 +140,42 @@ pub fn normalize_line_endings(text: &str, target: LineEnding) -> Cow<'_, str> {
     }
 
     normalized.map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+/// The changes that turn `before` into `after`, as [`diff::changes`] finds them, but blind to the
+/// kind of each line break: a break `after` has where `before` has one of another kind is left as
+/// it is, and each break the changes insert is written as `line_ending`.
+pub(crate) fn changes_keeping_line_endings(
+    before: &Rope,
+    after: &Rope,
+    line_ending: LineEnding,
+) -> ChangeSet {
+    let as_lf = |text: &Rope| Rope::from(normalize_line_endings(&text.to_string(), LineEnding::LF));
+    let changes = diff::changes(&as_lf(before), &as_lf(after));
+    // Each char of `before` as LF has one in `before`, but a CRLF, which has two.
+    let mut chars = before.chars().peekable();
+    let mut width = |count: usize| {
+        let mut width = 0;
+        for _ in 0..count {
+            let ch = chars.next().expect("the changes span `before`");
+            width += 1;
+            if ch == '\r' && chars.next_if_eq(&'\n').is_some() {
+                width += 1;
+            }
+        }
+        width
+    };
+    let mut kept = ChangeSet::with_capacity(changes.changes().len());
+    for operation in changes.changes() {
+        match operation {
+            Operation::Retain(count) => kept.retain(width(*count)),
+            Operation::Delete(count) => kept.delete(width(*count)),
+            Operation::Insert(text) => {
+                kept.insert(normalize_line_endings(text, line_ending).as_ref().into());
+            }
+        }
+    }
+    kept
 }
 
 /// Attempts to detect what line ending the passed document uses.
