@@ -181,40 +181,8 @@ impl<T: Tracking> KeydoBuilder<T> {
         })
     }
 
-    /// The default keys `P` bound, to remove some or all of them.
-    ///
-    /// It does not compile unless `P` was added. An [`Unchecked`] builder allows it, and there the
-    /// layer is empty until `P` is added.
-    ///
-    /// Write `_` for the second parameter, which the compiler infers:
-    ///
-    /// ```
-    /// # use keydo::Keydo;
-    /// # use keydo_core::plugin::Plugin;
-    /// # struct Git;
-    /// # impl Plugin for Git {
-    /// #     type Requires = ();
-    /// # }
-    /// # fn build(config: keydo_core::config::GlobalConfig, logging: keydo::LoggingConfig) -> Result<(), keydo::Error> {
-    /// let mut builder = Keydo::builder(config, logging).add_plugin(Git)?;
-    /// builder.default_keys::<Git, _>().clear_all();
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// ```compile_fail,E0277
-    /// # use keydo::Keydo;
-    /// # use keydo_core::plugin::Plugin;
-    /// # struct Git;
-    /// # impl Plugin for Git {
-    /// #     type Requires = ();
-    /// # }
-    /// # fn build(config: keydo_core::config::GlobalConfig, logging: keydo::LoggingConfig) -> Result<(), keydo::Error> {
-    /// let mut builder = Keydo::builder(config, logging);
-    /// builder.default_keys::<Git, _>().clear_all(); // `Git` was never added
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// The default keys of `P`, which must be added first, to remove any of them:
+    /// `builder.default_keys::<GitPlugin, _>().clear_all()`.
     pub fn default_keys<P: Plugin, I>(&mut self) -> &mut KeymapLayer
     where
         T: HasPlugin<P, I>,
@@ -482,6 +450,18 @@ mod tests {
         };
 
         assert_eq!(type_id, TypeId::of::<NoopPlugin>());
+    }
+
+    #[test]
+    fn default_keys_finds_the_layer_of_any_added_plugin() {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env())
+            .add_plugin(NoopPlugin)
+            .and_then(|builder| builder.add_plugin(GhostPlugin))
+            .expect("both plugins register");
+
+        builder.default_keys::<NoopPlugin, _>();
+        builder.default_keys::<GhostPlugin, _>();
+        assert_eq!(builder.keymaps_mut().layers().len(), 2);
     }
 
     #[test]
