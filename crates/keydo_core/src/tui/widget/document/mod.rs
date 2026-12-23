@@ -492,6 +492,10 @@ impl Document {
                 .iter()
                 .enumerate()
                 .map(|(i, range)| (*range, i == primary_idx))
+                // An empty range counts as the character after it, which only a block covers.
+                .filter(|(range, primary)| {
+                    !(self.cursor_between_chars && *primary && range.is_empty())
+                })
                 .collect(),
         );
         let mut range_style_cursor = decorations.range_styles();

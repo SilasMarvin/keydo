@@ -346,20 +346,23 @@ fn save_asks_for_a_name_when_the_buffer_has_no_file() {
 #[test]
 fn the_cursor_and_selection_are_drawn_between_characters() {
     let mut window = window("|hello");
+    let selected = GlobalRuntime::built_in().expect("a runtime").theme().get(ui::SELECTION_PRIMARY);
     let (_, bare) = window.stage.draw_cells();
     let start = bare.expect("a cursor").position();
-
-    window.press("Shift+Right Shift+Right");
-    let (cells, cursor) = window.stage.draw_cells();
-    assert_eq!(cursor.expect("a cursor").position(), (start.x + 2, start.y).into());
-
-    let selected = GlobalRuntime::built_in().expect("a runtime").theme().get(ui::SELECTION_PRIMARY);
-    let is_selected = |x: u16| {
-        let cell = cells[(start.x + x, start.y)].style();
-        let expected = cell.patch(selected);
-        cell == expected
+    let mut drawn = |keys: &str| {
+        window.press(keys);
+        let (cells, cursor) = window.stage.draw_cells();
+        let highlighted = [0, 1, 2, 3, 4].map(|x| {
+            let cell = cells[(start.x + x, start.y)].style();
+            cell == cell.patch(selected)
+        });
+        (cursor.expect("a cursor").position().x - start.x, highlighted)
     };
-    assert_eq!([0, 1, 2, 3].map(is_selected), [true, true, false, false]);
+
+    assert_eq!(drawn("Right"), (1, [false; 5]), "a bare cursor highlights nothing");
+    assert_eq!(drawn("Shift+Right Shift+Right"), (3, [false, true, true, false, false]));
+    assert_eq!(drawn("Shift+Left Shift+Left"), (1, [false; 5]), "nor an emptied selection");
+    assert_eq!(drawn("Shift+Left"), (0, [true, false, false, false, false]));
 }
 
 #[test]
