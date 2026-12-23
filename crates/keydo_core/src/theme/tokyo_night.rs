@@ -1,4 +1,7 @@
-//! Tokyo Night, adapted from Paul Graydon's Helix theme.
+//! Folke Lemaitre's Tokyo Night, <https://github.com/folke/tokyonight.nvim>, adapted from Paul
+//! Graydon's Helix themes.
+//!
+//! License: Apache 2.0 (see `licenses/tokyo_night.LICENSE`).
 
 use ratatui::style::Color;
 use ratatui::style::Style;
@@ -6,7 +9,7 @@ use ratatui::style::Style;
 use crate::theme::Theme;
 use crate::theme::ui;
 
-/// The colors [`TOKYO_NIGHT`](crate::theme::TOKYO_NIGHT) is drawn from.
+/// The colors the Tokyo Night themes are drawn from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TokyoNight {
@@ -41,6 +44,7 @@ pub struct TokyoNight {
     pub bg_inlay: Color,
     pub bg_selection: Color,
     pub bg_menu: Color,
+    pub cursor_line: Color,
     pub bg_add: Color,
     pub bg_change: Color,
     pub bg_delete: Color,
@@ -85,6 +89,7 @@ impl Default for TokyoNight {
             bg_inlay: Color::from_u32(0x1a2b32),
             bg_selection: Color::from_u32(0x283457),
             bg_menu: Color::from_u32(0x16161e),
+            cursor_line: Color::from_u32(0x16161e),
             bg_add: Color::from_u32(0x20303b),
             bg_change: Color::from_u32(0x252d45),
             bg_delete: Color::from_u32(0x37222c),
@@ -130,8 +135,9 @@ impl TokyoNight {
             border: Color::from_u32(0x29a4bd),
             bg: Color::from_u32(0x24283b),
             bg_inlay: Color::from_u32(0x233745),
-            bg_selection: Color::from_u32(0x373d5a),
+            bg_selection: Color::from_u32(0x2e3c64),
             bg_menu: Color::from_u32(0x1f2335),
+            cursor_line: Color::from_u32(0x292e42),
             bg_add: Color::from_u32(0x2b485a),
             bg_change: Color::from_u32(0x272d43),
             bg_delete: Color::from_u32(0x52313f),
@@ -175,8 +181,9 @@ impl TokyoNight {
             border: Color::from_u32(0x589ed7),
             bg: Color::from_u32(0x222436),
             bg_inlay: Color::from_u32(0x273644),
-            bg_selection: Color::from_u32(0x2f334d),
+            bg_selection: Color::from_u32(0x2d3f76),
             bg_menu: Color::from_u32(0x1e2030),
+            cursor_line: Color::from_u32(0x2f334d),
             bg_add: Color::from_u32(0x2a4556),
             bg_change: Color::from_u32(0x252a3f),
             bg_delete: Color::from_u32(0x4b2a3d),
@@ -220,8 +227,9 @@ impl TokyoNight {
             border: Color::from_u32(0x2496ac),
             bg: Color::from_u32(0xe1e2e7),
             bg_inlay: Color::from_u32(0xacd7eb),
-            bg_selection: Color::from_u32(0xc4c8da),
-            bg_menu: Color::from_u32(0xe9e9ec),
+            bg_selection: Color::from_u32(0xb7c1e3),
+            bg_menu: Color::from_u32(0xd0d5e3),
+            cursor_line: Color::from_u32(0xc4c8da),
             bg_add: Color::from_u32(0xb7ced5),
             bg_change: Color::from_u32(0xd5d9e4),
             bg_delete: Color::from_u32(0xdababe),
@@ -254,7 +262,7 @@ impl TokyoNight {
                 (ui::BACKGROUND, Style::new().bg(self.bg)),
                 (ui::CURSOR_SECONDARY, Style::new().reversed()),
                 (ui::CURSOR_MATCH, Style::new().fg(self.orange).bold()),
-                (ui::CURSORLINE, Style::new().bg(self.bg_menu)),
+                (ui::CURSORLINE, Style::new().bg(self.cursor_line)),
                 (ui::LINENR, Style::new().fg(self.fg_gutter)),
                 (ui::LINENR_SELECTED, Style::new().fg(self.fg_linenr)),
                 (ui::POPUP, Style::new().fg(self.fg).bg(self.bg_menu)),

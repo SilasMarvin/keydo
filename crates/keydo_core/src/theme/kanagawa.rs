@@ -285,7 +285,6 @@ fn theme(name: &str, c: &Palette) -> Theme {
             ("function", Style::new().fg(c.function)),
             ("function.macro", Style::new().fg(c.preproc)),
             ("tag", Style::new().fg(c.special1)),
-            ("tag.attribute", Style::new().fg(c.identifier)),
             ("tag.delimiter", Style::new().fg(c.punctuation)),
             ("namespace", Style::new().fg(c.text)),
             ("special", Style::new().fg(c.special1)),

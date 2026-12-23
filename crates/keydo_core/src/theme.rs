@@ -3,9 +3,8 @@
 //! The interface is styled by [`StyleKey`]: Keydo's own are in [`ui`], and a plugin declares any it
 //! adds. Code is styled by scope name, since names come from highlight queries.
 //!
-//! The bundled themes with a palette expose it as a struct of colors, [`Noctis`]
-//! and [`TokyoNight`]. Changing a color there changes every scope drawn
-//! in it.
+//! The Noctis and Tokyo Night themes expose their palettes as structs of colors, [`Noctis`] and
+//! [`TokyoNight`]. Changing a color there changes every scope drawn in it.
 //!
 //! ```
 //! use keydo_core::catalog::Catalog;

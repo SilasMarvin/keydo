@@ -245,10 +245,13 @@ fn every_bundled_theme_tells_apart_what_is_drawn_side_by_side() {
         assert_ne!(theme.syntax("comment").and_then(|style| style.fg), text, "{name} comments");
         let [bar, mode] = [ui::STATUSLINE, ui::STATUSLINE_MODE].map(|key| theme.get(key).bg);
         assert!(mode.is_some() && mode != bar, "{name} mode block");
+        let [insert, select] = ["insert", "select"].map(|title| theme.mode(title).bg);
+        assert!(mode != insert && mode != select && insert != select, "{name} modes");
         assert_ne!(theme.get(ui::STATUSLINE_INACTIVE), theme.get(ui::STATUSLINE), "{name}");
         let chosen = theme.get(ui::MENU_SELECTED);
         for surface in [ui::POPUP, ui::MENU].map(|key| theme.surface(key)) {
             assert_ne!(surface.patch(chosen), surface, "{name} chosen row");
+            assert!(chosen.bg.is_none() || chosen.bg != surface.bg, "{name} chosen row's bar");
         }
     }
 }

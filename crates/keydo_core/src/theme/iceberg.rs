@@ -8,7 +8,6 @@ use ratatui::style::Style;
 use crate::theme::ICEBERG_DARK;
 use crate::theme::ICEBERG_LIGHT;
 use crate::theme::Theme;
-use crate::theme::mix;
 use crate::theme::ui;
 
 struct Palette {
@@ -34,6 +33,9 @@ struct Palette {
     statusline_fg: Color,
     statusline_bg: Color,
     red: Color,
+    diff_plus_line_bg: Color,
+    diff_minus_line_bg: Color,
+    diff_delta_line_bg: Color,
     logo: Color,
     logo_shadow: Color,
     logo_light: Color,
@@ -64,6 +66,9 @@ const DARK: Palette = Palette {
     statusline_fg: Color::from_u32(0x818596),
     statusline_bg: Color::from_u32(0x0f1117),
     red: Color::from_u32(0xe27878),
+    diff_plus_line_bg: Color::from_u32(0x45493e),
+    diff_minus_line_bg: Color::from_u32(0x53343b),
+    diff_delta_line_bg: Color::from_u32(0x384851),
     logo: Color::from_u32(0xc6c8d1),
     logo_shadow: Color::from_u32(0xa9abb3),
     logo_light: Color::from_u32(0xa3adcb),
@@ -94,6 +99,9 @@ const LIGHT: Palette = Palette {
     statusline_fg: Color::from_u32(0x32364c),
     statusline_bg: Color::from_u32(0xcad0de),
     red: Color::from_u32(0xcc517a),
+    diff_plus_line_bg: Color::from_u32(0xd4dbd1),
+    diff_minus_line_bg: Color::from_u32(0xe3d2da),
+    diff_delta_line_bg: Color::from_u32(0xced9e1),
     logo: Color::from_u32(0xc6c8d1),
     logo_shadow: Color::from_u32(0xacaeb7),
     logo_light: Color::from_u32(0xa3adcb),
@@ -138,11 +146,11 @@ fn theme(name: &str, c: &Palette) -> Theme {
             (ui::INFO, Style::new().fg(c.cyan)),
             (ui::HINT, Style::new().fg(c.gray)),
             (ui::DIFF_PLUS, Style::new().fg(c.green)),
-            (ui::DIFF_PLUS_LINE, Style::new().bg(mix(c.green, c.background_bg, 18))),
+            (ui::DIFF_PLUS_LINE, Style::new().bg(c.diff_plus_line_bg)),
             (ui::DIFF_MINUS, Style::new().fg(c.red)),
-            (ui::DIFF_MINUS_LINE, Style::new().bg(mix(c.red, c.background_bg, 18))),
+            (ui::DIFF_MINUS_LINE, Style::new().bg(c.diff_minus_line_bg)),
             (ui::DIFF_DELTA, Style::new().fg(c.blue)),
-            (ui::DIFF_DELTA_LINE, Style::new().bg(mix(c.blue, c.background_bg, 7))),
+            (ui::DIFF_DELTA_LINE, Style::new().bg(c.diff_delta_line_bg)),
             (ui::SPLASH_HEADER, Style::new().fg(c.logo)),
             (ui::SPLASH_SHADOW, Style::new().fg(c.logo_shadow)),
             (ui::SPLASH_HIGHLIGHT, Style::new().fg(c.logo_light)),
@@ -185,7 +193,6 @@ fn theme(name: &str, c: &Palette) -> Theme {
             ("string.escape", Style::new().fg(c.green)),
             ("string.special", Style::new().fg(c.green)),
             ("tag", Style::new().fg(c.blue)),
-            ("tag.attribute", Style::new().fg(c.purple)),
             ("type", Style::new().fg(c.blue)),
             ("variable", Style::new().fg(c.white)),
             ("variable.builtin", Style::new().fg(c.blue)),

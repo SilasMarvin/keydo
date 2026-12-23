@@ -1,6 +1,6 @@
 //! Catppuccin's four flavors, ported from its themes for Helix, and for Neovim where those leave a
 //! color out or too faint:
-//! <https://github.com/catppuccin/catppuccin>.
+//! <https://github.com/catppuccin/helix>.
 //!
 //! License: MIT (see `licenses/catppuccin.LICENSE`).
 

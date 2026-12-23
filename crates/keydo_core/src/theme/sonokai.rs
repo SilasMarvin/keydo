@@ -7,7 +7,6 @@ use ratatui::style::Style;
 
 use crate::theme::SONOKAI;
 use crate::theme::Theme;
-use crate::theme::mix;
 use crate::theme::ui;
 
 struct Palette {
@@ -26,6 +25,9 @@ struct Palette {
     bg1: Color,
     grey_dim: Color,
     bg3: Color,
+    diff_green: Color,
+    diff_red: Color,
+    diff_blue: Color,
     logo_shadow: Color,
     logo_light: Color,
     logo_backdrop: Color,
@@ -47,6 +49,9 @@ const PALETTE: Palette = Palette {
     bg1: Color::from_u32(0x33353f),
     grey_dim: Color::from_u32(0x595f6f),
     bg3: Color::from_u32(0x3b3e48),
+    diff_green: Color::from_u32(0x394634),
+    diff_red: Color::from_u32(0x55393d),
+    diff_blue: Color::from_u32(0x354157),
     logo_shadow: Color::from_u32(0xc5c5c7),
     logo_light: Color::from_u32(0xefa0b0),
     logo_backdrop: Color::from_u32(0x222327),
@@ -87,11 +92,11 @@ fn theme(name: &str, c: &Palette) -> Theme {
             (ui::INFO, Style::new().fg(c.green)),
             (ui::HINT, Style::new().fg(c.blue)),
             (ui::DIFF_PLUS, Style::new().fg(c.green)),
-            (ui::DIFF_PLUS_LINE, Style::new().bg(mix(c.green, c.bg0, 18))),
+            (ui::DIFF_PLUS_LINE, Style::new().bg(c.diff_green)),
             (ui::DIFF_MINUS, Style::new().fg(c.red)),
-            (ui::DIFF_MINUS_LINE, Style::new().bg(mix(c.red, c.bg0, 18))),
+            (ui::DIFF_MINUS_LINE, Style::new().bg(c.diff_red)),
             (ui::DIFF_DELTA, Style::new().fg(c.blue)),
-            (ui::DIFF_DELTA_LINE, Style::new().bg(mix(c.blue, c.bg0, 7))),
+            (ui::DIFF_DELTA_LINE, Style::new().bg(c.diff_blue)),
             (ui::SPLASH_HEADER, Style::new().fg(c.fg)),
             (ui::SPLASH_SHADOW, Style::new().fg(c.logo_shadow)),
             (ui::SPLASH_HIGHLIGHT, Style::new().fg(c.logo_light)),
@@ -122,7 +127,7 @@ fn theme(name: &str, c: &Palette) -> Theme {
             ("tag", Style::new().fg(c.yellow)),
             ("namespace", Style::new().fg(c.blue)),
             ("attribute", Style::new().fg(c.purple)),
-            ("constructor", Style::new().fg(c.blue)),
+            ("constructor", Style::new().fg(c.green)),
             ("special", Style::new().fg(c.orange)),
             ("markup.heading.marker", Style::new().fg(c.grey)),
             ("markup.heading.1", Style::new().fg(c.red).bold()),

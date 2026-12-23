@@ -228,7 +228,6 @@ fn theme(name: &str, c: &Palette) -> Theme {
             ("function.builtin", Style::new().fg(c.markup)),
             ("function.macro", Style::new().fg(c.special)),
             ("tag", Style::new().fg(c.tag)),
-            ("tag.attribute", Style::new().fg(c.function)),
             ("namespace", Style::new().fg(c.entity)),
             ("special", Style::new().fg(c.accent)),
             ("markup.heading", Style::new().fg(c.string).bold()),

@@ -8,7 +8,6 @@ use ratatui::style::Style;
 
 use crate::theme::GRUVBOX_MATERIAL_DARK;
 use crate::theme::Theme;
-use crate::theme::mix;
 use crate::theme::ui;
 
 struct Palette {
@@ -28,6 +27,9 @@ struct Palette {
     grey0: Color,
     bg3: Color,
     grey2: Color,
+    diff_plus_line_bg: Color,
+    diff_minus_line_bg: Color,
+    diff_delta_line_bg: Color,
     logo_shadow: Color,
     logo_backdrop: Color,
 }
@@ -49,6 +51,9 @@ const PALETTE: Palette = Palette {
     grey0: Color::from_u32(0x7c6f64),
     bg3: Color::from_u32(0x5a524c),
     grey2: Color::from_u32(0xa89984),
+    diff_plus_line_bg: Color::from_u32(0x34381b),
+    diff_minus_line_bg: Color::from_u32(0x402120),
+    diff_delta_line_bg: Color::from_u32(0x0e363e),
     logo_shadow: Color::from_u32(0xb8a685),
     logo_backdrop: Color::from_u32(0x1c1c1c),
 };
@@ -89,11 +94,11 @@ fn theme(name: &str, c: &Palette) -> Theme {
             (ui::INFO, Style::new().fg(c.blue)),
             (ui::HINT, Style::new().fg(c.green)),
             (ui::DIFF_PLUS, Style::new().fg(c.green)),
-            (ui::DIFF_PLUS_LINE, Style::new().bg(mix(c.green, c.bg0, 18))),
+            (ui::DIFF_PLUS_LINE, Style::new().bg(c.diff_plus_line_bg)),
             (ui::DIFF_MINUS, Style::new().fg(c.red)),
-            (ui::DIFF_MINUS_LINE, Style::new().bg(mix(c.red, c.bg0, 18))),
+            (ui::DIFF_MINUS_LINE, Style::new().bg(c.diff_minus_line_bg)),
             (ui::DIFF_DELTA, Style::new().fg(c.blue)),
-            (ui::DIFF_DELTA_LINE, Style::new().bg(mix(c.blue, c.bg0, 7))),
+            (ui::DIFF_DELTA_LINE, Style::new().bg(c.diff_delta_line_bg)),
             (ui::SPLASH_HEADER, Style::new().fg(c.fg0)),
             (ui::SPLASH_SHADOW, Style::new().fg(c.logo_shadow)),
             (ui::SPLASH_HIGHLIGHT, Style::new().fg(c.orange)),

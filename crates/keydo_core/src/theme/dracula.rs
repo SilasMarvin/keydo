@@ -105,14 +105,12 @@ fn theme(name: &str, c: &Palette) -> Theme {
             ("select", Style::new().fg(c.black).bg(c.cyan).bold()),
         ])
         .with_syntax([
-            ("annotation", Style::new().fg(c.foreground)),
             ("attribute", Style::new().fg(c.green).italic()),
             ("comment", Style::new().fg(c.comment)),
             ("constant", Style::new().fg(c.purple)),
             ("constant.character", Style::new().fg(c.cyan)),
             ("constant.character.escape", Style::new().fg(c.pink)),
             ("constructor", Style::new().fg(c.purple)),
-            ("definition", Style::new().underline_color(c.cyan).underlined()),
             ("function", Style::new().fg(c.green)),
             ("function.macro", Style::new().fg(c.purple)),
             ("keyword", Style::new().fg(c.pink)),
@@ -136,7 +134,6 @@ fn theme(name: &str, c: &Palette) -> Theme {
             ("string.regexp", Style::new().fg(c.red)),
             ("string.special", Style::new().fg(c.orange)),
             ("tag", Style::new().fg(c.pink)),
-            ("tag.attribute", Style::new().fg(c.purple)),
             ("tag.delimiter", Style::new().fg(c.foreground)),
             ("type", Style::new().fg(c.cyan).italic()),
             ("type.builtin", Style::new().fg(c.cyan)),
