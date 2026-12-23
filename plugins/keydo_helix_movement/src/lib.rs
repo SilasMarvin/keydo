@@ -15,7 +15,6 @@ use keydo_core::context::Ctx;
 use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::KeymapRegistry;
-use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
@@ -197,8 +196,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_snippet::session::PrevTabstop;
     use keydo_snippet::session::SnippetSession;
 
-    let layer =
-        keymaps.push_layer(LayerId::new("keydo_helix_movement.defaults"), DEFAULT_LAYER_PRIORITY);
+    let layer = keymaps.default_keys::<HelixMovementPlugin>();
+    layer.set_priority(DEFAULT_LAYER_PRIORITY);
 
     // Movement: chars and lines.
     layer.bind::<EditorNormal>().action::<MoveCharLeft>().keys("h");

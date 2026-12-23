@@ -4,7 +4,6 @@ use ignore::WalkBuilder;
 use keydo_core::command::CommandExt;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
-use keydo_core::keymap::LayerId;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
@@ -84,8 +83,7 @@ impl Plugin for FileSearchPlugin {
     type Requires = (CoreActionsPlugin,);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer =
-            registrar.keymaps_mut().push_layer(LayerId::new("keydo_file_search.defaults"), 10);
+        let layer = registrar.default_keys(10);
         layer
             .bind::<FileSearchPickerMode>()
             .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {

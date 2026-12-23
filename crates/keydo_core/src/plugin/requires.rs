@@ -50,6 +50,14 @@ impl Tracking for Unchecked {
     type Add<P: Plugin> = Unchecked;
 }
 
+/// `P` was added to the builder; always true of [`Unchecked`].
+#[doc(hidden)]
+pub trait HasPlugin<P, I> {}
+
+impl<P> HasPlugin<P, ()> for Unchecked {}
+
+impl<Has, Needs, P, I> HasPlugin<P, I> for Typed<Has, Needs> where Has: Contains<P, I> {}
+
 /// Every requirement the builder tracks in its type is met; always true of [`Unchecked`].
 #[doc(hidden)]
 pub trait Complete<Indices> {}
@@ -85,6 +93,18 @@ pub trait Added<R, By, I> {}
 impl<R, By, T> Added<R, By, Here> for Cons<R, T> {}
 
 impl<R, By, H, T, I> Added<R, By, There<I>> for Cons<H, T> where T: Added<R, By, I> {}
+
+/// `P` is in this list at position `I`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{P}` was never added",
+    label = "add `{P}` with `add_plugin` before this"
+)]
+pub trait Contains<P, I> {}
+
+impl<P, T> Contains<P, Here> for Cons<P, T> {}
+
+impl<P, H, T, I> Contains<P, There<I>> for Cons<H, T> where T: Contains<P, I> {}
 
 /// Every plugin in this set is in `Has`.
 #[doc(hidden)]

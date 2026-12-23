@@ -18,7 +18,6 @@ use keydo_core::context::InWindow;
 use keydo_core::context::Of;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
-use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -235,7 +234,7 @@ prompt_action!(Confirm, "confirm_save_as", "Confirm Save As", confirm);
 prompt_action!(Cancel, "cancel_save_as", "Cancel Save As", cancel);
 
 pub(crate) fn bind(registrar: &mut PluginRegistrar<'_, CoreActionsPlugin>) {
-    let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_core_actions.defaults"), 0);
+    let layer = registrar.default_keys(0);
     layer.bind::<SaveAsMode>().action::<Confirm>().keys("Enter");
     layer.bind::<SaveAsMode>().action::<Cancel>().keys("Esc");
 }

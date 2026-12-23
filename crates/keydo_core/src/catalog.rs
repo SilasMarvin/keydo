@@ -77,7 +77,7 @@ pub enum CatalogError {
 }
 
 /// The names `name` may have meant: all of a short list, or the closest in a long one.
-pub(crate) fn suggest(name: &str, known: &[String]) -> String {
+fn suggest(name: &str, known: &[String]) -> String {
     const ALL: usize = 10;
     const CLOSE: f64 = 0.8;
     if known.len() <= ALL {

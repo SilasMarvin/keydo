@@ -28,7 +28,6 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::event::Event;
 use keydo_core::extensions::Extensible;
-use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core_actions::CoreActionsPlugin;
@@ -360,7 +359,7 @@ impl Plugin for GitPlugin {
         registrar.register_gutter(BlameGutter::new());
 
         // Default bindings under a `Leader g` git submap; override in the user keymap.
-        let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_git.defaults"), 10);
+        let layer = registrar.default_keys(10);
         layer.bind::<EditorNormal>().action::<ToggleInlineDiff>().keys("Leader g d");
         layer.bind::<EditorNormal>().action::<NextHunk>().keys("Leader g n");
         layer.bind::<EditorNormal>().action::<PrevHunk>().keys("Leader g p");

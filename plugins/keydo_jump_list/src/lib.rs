@@ -13,7 +13,6 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
-use keydo_core::keymap::LayerId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
@@ -253,8 +252,7 @@ impl Plugin for JumpListPlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowClosed>().call(forget_window);
-        let layer =
-            registrar.keymaps_mut().push_layer(LayerId::new("keydo_jump_list.defaults"), 10);
+        let layer = registrar.default_keys(10);
         layer.bind::<JumpListMode>().action::<PickJump>().keys("Enter");
         layer.bind::<JumpListMode>().action::<NextJumpListMatch>().keys("Down");
         layer.bind::<JumpListMode>().action::<PrevJumpListMatch>().keys("Up");

@@ -144,7 +144,7 @@ pub enum Error {
     #[snafu(transparent)]
     KeymapValidation { source: KeymapValidationError },
 
-    /// An edit to a keymap layer named a layer or a binding that is not there.
+    /// An edit to a keymap layer named a binding that is not there.
     #[snafu(transparent)]
     KeymapEdit { source: KeymapEditError },
 

@@ -107,11 +107,10 @@ Many terminals send `Ctrl+i` as `Tab`, `Ctrl+m` and `Ctrl+j` as `Enter`, and `Ct
 
 ### Removing default keys
 
-A plugin's default keys are in a layer named after its crate, such as `keydo_git.defaults`. Edit it
-after adding the plugin:
+Take a plugin's default keys from the builder and remove what you do not want:
 
 ```rust
-let git = builder.keymaps_mut().layer_mut("keydo_git.defaults")?;
+let git = builder.default_keys::<GitPlugin, _>();
 
 // Remove one binding.
 git.unbind::<EditorNormal>("Leader g d")?;
@@ -127,8 +126,8 @@ git.clear_all();
 picker, so bind replacements. To free only the editor's keys, use `clear` with each editor mode.
 
 `unbind` takes the keys as the plugin wrote them, with `Leader` rather than the key it stands for.
-It fails if the layer does not bind them, and `layer_mut` fails if there is no such layer, so
-`cargo test` reports a default that was renamed.
+It fails when the editor is built if the plugin does not bind them, so `cargo test` reports a default
+that changed. Naming a plugin you have not added does not compile.
 
 ### Which binding wins
 

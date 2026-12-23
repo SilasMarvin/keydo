@@ -23,6 +23,7 @@ use crate::context::EventCtx;
 use crate::context::InWindow;
 use crate::context::scope::EventSealed;
 use crate::event::Event;
+use crate::keymap::KeymapLayer;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
@@ -146,6 +147,14 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
 
     pub fn config(&self) -> &'a GlobalConfig {
         self.config
+    }
+
+    /// The layer to bind this plugin's default keys in, at `priority`. An editor can remove them
+    /// with `KeydoBuilder::default_keys`.
+    pub fn default_keys(&mut self, priority: i32) -> &mut KeymapLayer {
+        let layer = self.keymaps.default_keys::<P>();
+        layer.set_priority(priority);
+        layer
     }
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {

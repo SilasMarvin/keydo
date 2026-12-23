@@ -8,12 +8,14 @@ use keydo_core::catalog::Catalog;
 use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
 use keydo_core::config::GlobalConfig;
+use keydo_core::keymap::KeymapLayer;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
 use keydo_core::plugin::dispatcher::PluginRegistry;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::plugin::requires::Complete;
+use keydo_core::plugin::requires::HasPlugin;
 use keydo_core::plugin::requires::Nil;
 use keydo_core::plugin::requires::PluginRequirement;
 use keydo_core::plugin::requires::PluginSet;
@@ -179,16 +181,47 @@ impl<T: Tracking> KeydoBuilder<T> {
         })
     }
 
-    /// The keymap layers, to add your own or edit a plugin's.
+    /// The default keys `P` bound, to remove some or all of them.
     ///
-    /// ```no_run
-    /// # fn edit(mut builder: keydo::builder::KeydoBuilder) -> Result<(), keydo::Error> {
-    /// builder.keymaps_mut().layer_mut("keydo_git.defaults")?.clear_all();
+    /// It does not compile unless `P` was added. An [`Unchecked`] builder allows it, and there the
+    /// layer is empty until `P` is added.
+    ///
+    /// Write `_` for the second parameter, which the compiler infers:
+    ///
+    /// ```
+    /// # use keydo::Keydo;
+    /// # use keydo_core::plugin::Plugin;
+    /// # struct Git;
+    /// # impl Plugin for Git {
+    /// #     type Requires = ();
+    /// # }
+    /// # fn build(config: keydo_core::config::GlobalConfig, logging: keydo::LoggingConfig) -> Result<(), keydo::Error> {
+    /// let mut builder = Keydo::builder(config, logging).add_plugin(Git)?;
+    /// builder.default_keys::<Git, _>().clear_all();
     /// # Ok(())
     /// # }
     /// ```
     ///
-    /// Edit a plugin's layer after adding the plugin.
+    /// ```compile_fail,E0277
+    /// # use keydo::Keydo;
+    /// # use keydo_core::plugin::Plugin;
+    /// # struct Git;
+    /// # impl Plugin for Git {
+    /// #     type Requires = ();
+    /// # }
+    /// # fn build(config: keydo_core::config::GlobalConfig, logging: keydo::LoggingConfig) -> Result<(), keydo::Error> {
+    /// let mut builder = Keydo::builder(config, logging);
+    /// builder.default_keys::<Git, _>().clear_all(); // `Git` was never added
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn default_keys<P: Plugin, I>(&mut self) -> &mut KeymapLayer
+    where
+        T: HasPlugin<P, I>,
+    {
+        self.parts.keymaps.default_keys::<P>()
+    }
+
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         &mut self.parts.keymaps
     }

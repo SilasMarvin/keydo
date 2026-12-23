@@ -125,9 +125,8 @@ are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
 
 ## Default keys
 
-Push default keys in `setup`, in one layer named `<crate name>.defaults`. Users
-[remove defaults](configuration.md#removing-default-keys) by that name, so renaming it breaks their
-editor.
+Bind default keys in `setup`, in the layer from `registrar.default_keys(priority)`. Users can
+[remove](configuration.md#removing-default-keys) what is bound there.
 
 Bind what your own widgets need, such as `Enter` and `Esc` in a picker. Bind in the editor's modes
 only when the keys are the point of the plugin, as in `keydo_buffer_search`. Otherwise export the
