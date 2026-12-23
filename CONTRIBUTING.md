@@ -43,6 +43,44 @@ with their [queries](crates/keydo_core/queries/) beside the crate’s source, an
 [themes](crates/keydo_core/src/theme/) are Rust modules. Bundled language servers are in
 [keydo_lsp](plugins/keydo_lsp/src/config/bundled.rs). Add the license notice of anything adapted.
 
+## Writing code
+
+Follow the [development principles](docs/development-principles.md) and the
+[guide to code comments](docs/code-comments.md). Challenge assumptions that would make the plugin
+API harder to maintain.
+
+- Write consistent, defensive Rust. `mise format` applies `rustfmt.toml`.
+- Keep modules small. Shared helpers go in `keydo_stdx` or `keydo_server_common`.
+- Log with `tracing`, not `println!`.
+- Import items with `use` instead of writing long paths. If two names collide, write the full path
+  for one.
+- Avoid `pub use` re-exports, so each item has one path. Flattening a private module into its parent
+  is fine.
+- Finish what you start. Leave no placeholders, and no TODO without an agreed issue.
+
+### Public API
+
+- A 0.x crate's types may appear in a public signature only when Keydo cannot sensibly own the
+  type. Plugins then reach it through `keydo_core::plugin::deps`.
+- `__private` modules and `#[doc(hidden)]` items exist for macros and the runner. They are outside
+  semver.
+- Mark `#[non_exhaustive]` on public structs that Keydo builds and plugins only read, and on public
+  enums that may grow, errors included. Give them a constructor when another crate must build one.
+  Enums the runner must handle in full, which plugins only build, stay exhaustive.
+- The workspace `rust-version` is the minimum supported Rust. Raise it deliberately, never as a side
+  effect.
+
+### Tests
+
+Put unit tests beside the module in `#[cfg(test)] mod tests;` and include focused tests with each
+feature. Keep them deterministic: seed random numbers and do not sleep on the clock.
+
+## Pull requests
+
+Write short, imperative commit summaries, such as `Fix server timeout`, and add a body when the
+reason is not obvious. Keep diffs small and organized by crate. Describe the scope, the effect on
+users and the testing, name any `plugins/` changes, and link issues.
+
 ## Upgrading grammars
 
 Each language's definition pins its grammar to a repository and a commit. Move the pins to the
@@ -76,6 +114,3 @@ Keydo dependency, and in the [starter's manifest](crates/keydo_cli/starter/Cargo
 
 crates.io takes five new crates at once and then one every ten minutes. The workflow waits as
 needed, and rerunning it publishes only what is missing. `mise run publish` does the same locally.
-
-See the [development principles](docs/development-principles.md) and
-[guide to code comments](docs/code-comments.md).

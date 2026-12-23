@@ -20,7 +20,8 @@ kdc --install --config .
 A running server keeps the old build. Save your work and close every window in the project, then
 open it again.
 
-A plugin is a crate. To add one, run `cargo add` and pass it to `add_plugin`. If it requires
+To add a published plugin, run `cargo add` and pass it to `add_plugin`. To write your own, see
+[Writing a plugin](plugins.md). If it requires
 another plugin you have not added, `build()` does not compile.
 
 ## Movement
@@ -124,6 +125,9 @@ config.theme = ThemeConfig::new("tokyo_night");
 config.editor.scrolloff = 5;
 config.editor.soft_wrap.enable = true;
 ```
+
+Soft wrap uses the window's width. To wrap at `config.editor.text_width`, 80 by default, also set
+`config.editor.soft_wrap.wrap_at_text_width`. A language's own settings can override both.
 
 [`GlobalConfig` and `EditorConfig`](../../crates/keydo_core/src/config.rs) list every setting.
 Actions in `keydo_core_actions::settings`, such as `SetSoftWrap`, change some of them until the
