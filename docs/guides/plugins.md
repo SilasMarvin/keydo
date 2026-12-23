@@ -181,7 +181,8 @@ mod tests {
 }
 ```
 
-`Stage` can also press keys, type text and return the screen as text. Three limits to know:
+`Stage` can also press keys, type text and return the screen as text. A key claim that an action
+makes takes the keys after it, as in the editor. Three limits to know:
 
 - `press` runs widget actions. It sends a plugin's action to the `Recorder` without running it, so
   call the handler as above.

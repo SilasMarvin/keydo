@@ -15,10 +15,10 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::register_action;
-use keydo_core::term::KeyCode;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
+use super::typed_char;
 
 /// Replace the char (or count graphemes) under the cursor with the next
 /// typed character. Each char in a non-empty selection becomes one copy.
@@ -41,9 +41,7 @@ const _: () = {
     ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
         let count = count(ctx.read_only());
         Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, ctx| {
-            if let KeyCode::Char(ch) = chord.code
-                && chord.modifiers.is_empty()
-            {
+            if let Some(ch) = typed_char(chord) {
                 editor.replace_with_char(ch, count, ctx.runtime());
             }
             ClaimFlow::Release

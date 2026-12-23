@@ -5,7 +5,7 @@ use tree_house::tree_sitter::Node;
 
 use crate::syntax::Syntax;
 
-const BRACKETS: [(char, char); 9] = [
+pub(super) const BRACKETS: [(char, char); 9] = [
     ('(', ')'),
     ('{', '}'),
     ('[', ']'),
@@ -21,6 +21,11 @@ const BRACKETS: [(char, char); 9] = [
 /// can't stall input handling or drawing (same limit as helix).
 const SEARCH_LIMIT: usize = 16384;
 
+/// The brackets `ch` is one of.
+pub(super) fn bracket_pair(ch: char) -> Option<(char, char)> {
+    BRACKETS.into_iter().find(|&(open, close)| open == ch || close == ch)
+}
+
 /// The char index of the bracket matching the one at `pos`; `None` when `pos` is not on a
 /// bracket or no match is found near enough.
 ///
@@ -32,12 +37,21 @@ pub(crate) fn matching_bracket(
     syntax: Option<&Syntax>,
     pos: usize,
 ) -> Option<usize> {
-    let bracket = text.get_char(pos)?;
-    let pair = *BRACKETS.iter().find(|(open, close)| *open == bracket || *close == bracket)?;
+    matching_bracket_within(text, syntax, pos, SEARCH_LIMIT)
+}
+
+/// [`matching_bracket`], looking at up to `limit` characters where the grammar does not tell.
+pub(super) fn matching_bracket_within(
+    text: RopeSlice,
+    syntax: Option<&Syntax>,
+    pos: usize,
+    limit: usize,
+) -> Option<usize> {
+    let pair = bracket_pair(text.get_char(pos)?)?;
     let Some((syntax, node)) =
         syntax.and_then(|syntax| Some((syntax, node_at(text, syntax, pos)?)))
     else {
-        return count_through_text(text, pair, pos);
+        return count_through_text(text, pair, pos, limit);
     };
     if is_token(&node) {
         if let Some(found) = pair_among_siblings(text, &node, pair, pos) {
@@ -47,7 +61,7 @@ pub(crate) fn matching_bracket(
             return None;
         }
     }
-    let found = count_through_text(text, pair, pos)?;
+    let found = count_through_text(text, pair, pos, limit)?;
     let other = node_at(text, syntax, found)?;
     let alike = if is_token(&node) { is_token(&other) } else { node.kind_id() == other.kind_id() };
     alike.then_some(found)
@@ -75,8 +89,16 @@ fn pair_among_siblings(
     (open, close): (char, char),
     pos: usize,
 ) -> Option<usize> {
+    let parent = node.parent()?;
     let mut opened = Vec::new();
-    for token in node.parent()?.children().take(SEARCH_LIMIT).filter(is_token) {
+    // The first and last tokens of a node pair without a look at all that is between them.
+    if let Some((first, last)) = outer_tokens(text, &parent)
+        && (text.char(first), text.char(last)) == (open, close)
+        && (pos == first || pos == last)
+    {
+        return Some(if pos == first { last } else { first });
+    }
+    for token in parent.children().take(SEARCH_LIMIT).filter(is_token) {
         let start = text.try_byte_to_char(token.start_byte() as usize).ok()?;
         let end = text.try_byte_to_char(token.end_byte() as usize).ok()?;
         for (at, ch) in (start..end).zip(text.chars_at(start)) {
@@ -96,14 +118,35 @@ fn pair_among_siblings(
     None
 }
 
+/// Where the one-character tokens that start and end `node` are, in a node with more children than
+/// a search looks at. In one with fewer, `(a)(b)` may start and end with brackets of two pairs.
+fn outer_tokens(text: RopeSlice, node: &Node<'_>) -> Option<(usize, usize)> {
+    let count = node.child_count();
+    if (count as usize) <= SEARCH_LIMIT {
+        return None;
+    }
+    let at = |i: u32| {
+        let token = node.child(i).filter(is_token)?;
+        let start = text.try_byte_to_char(token.start_byte() as usize).ok()?;
+        (text.get_char(start)?.len_utf8() as u32 == token.end_byte() - token.start_byte())
+            .then_some(start)
+    };
+    Some((at(0)?, at(count - 1)?))
+}
+
 /// The match for the bracket at `pos`, counting nesting depth through the text.
-fn count_through_text(text: RopeSlice, (open, close): (char, char), pos: usize) -> Option<usize> {
+fn count_through_text(
+    text: RopeSlice,
+    (open, close): (char, char),
+    pos: usize,
+    limit: usize,
+) -> Option<usize> {
     let bracket = text.get_char(pos)?;
     let forward = bracket == open;
     let other = if forward { close } else { open };
     let mut chars = text.chars_at(if forward { pos + 1 } else { pos });
     let mut depth = 1usize;
-    for i in 0..SEARCH_LIMIT {
+    for i in 0..limit {
         let candidate = if forward { chars.next() } else { chars.prev() }?;
         if candidate == bracket {
             depth += 1;

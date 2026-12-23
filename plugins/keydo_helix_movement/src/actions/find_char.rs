@@ -27,10 +27,10 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::movement::Movement;
 use keydo_core::register_action;
-use keydo_core::term::KeyCode;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
+use super::typed_char;
 
 /// Defines a find-char trigger action: it claims the keystream, then applies the
 /// `$method` editor motion to the next bare char with the given `$behaviour`.
@@ -56,9 +56,7 @@ macro_rules! find_char_action {
             ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
                 let count = count(ctx.read_only());
                 Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, _ctx| {
-                    if let KeyCode::Char(ch) = chord.code
-                        && chord.modifiers.is_empty()
-                    {
+                    if let Some(ch) = typed_char(chord) {
                         editor.$method(ch, count, $behaviour);
                     }
                     ClaimFlow::Release
