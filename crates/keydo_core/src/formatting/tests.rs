@@ -2,6 +2,7 @@ use super::*;
 use crate::catalog::Catalog;
 use crate::catalog::Catalogs;
 use crate::formatting::plumbing::FormatterRegistry;
+use crate::line_ending::normalize_line_endings;
 
 fn language(name: &str, formatters: Option<&[&str]>) -> LanguageConfig {
     let mut language = LanguageConfig::new(name);
@@ -144,4 +145,49 @@ fn changes_for_another_length_are_refused() {
     let refused =
         FormatOutput::Changes(txn.changes().clone()).changes(&rope("ab\n"), LineEnding::LF);
     assert_eq!(refused.expect_err("does not fit"), "its changes do not fit the text");
+}
+
+#[test]
+fn a_deletion_between_two_breaks_keeps_them_two() {
+    let output = FormatOutput::Text(rope("a\n\nb"));
+    assert_eq!(formatted("a\rX\nb", output, LineEnding::LF), "a\n\nb");
+}
+
+#[test]
+fn an_inserted_break_after_a_lone_cr_stays_its_own() {
+    let output = FormatOutput::Text(rope("a\n\nb"));
+    assert_eq!(formatted("a\rb", output, LineEnding::LF), "a\n\nb");
+
+    let output = FormatOutput::Text(rope("a\n\nb"));
+    assert_eq!(formatted("a\rb", output, LineEnding::CR), "a\r\rb");
+}
+
+/// How many line breaks `text` has, a CRLF counting once.
+fn breaks(text: &str) -> usize {
+    text.matches("\r\n").count() + text.replace("\r\n", "").matches(['\r', '\n']).count()
+}
+
+#[test]
+fn breaks_are_never_merged_or_lost_whatever_their_kinds() {
+    use rand::Rng;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    let mut rng = StdRng::seed_from_u64(11);
+    let text = |rng: &mut StdRng| -> String {
+        let len = rng.random_range(0..10);
+        (0..len).map(|_| ["a", "b", "\r", "\n", "\r\n"][rng.random_range(0..5)]).collect()
+    };
+    for _ in 0..2000 {
+        let before = text(&mut rng);
+        let after = text(&mut rng);
+        for line_ending in [LineEnding::LF, LineEnding::Crlf, LineEnding::CR] {
+            let output = FormatOutput::Text(rope(&after));
+            let result = formatted(&before, output, line_ending);
+            let context = format!("{before:?} -> {after:?} in {line_ending:?}: {result:?}");
+            assert_eq!(breaks(&result), breaks(&after), "{context}");
+            let as_lf = |text: &str| normalize_line_endings(text, LineEnding::LF).into_owned();
+            assert_eq!(as_lf(&result), as_lf(&after), "{context}");
+        }
+    }
 }

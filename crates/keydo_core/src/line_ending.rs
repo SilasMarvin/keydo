@@ -144,7 +144,8 @@ pub fn normalize_line_endings(text: &str, target: LineEnding) -> Cow<'_, str> {
 
 /// The changes that turn `before` into `after`, as [`diff::changes`] finds them, but blind to the
 /// kind of each line break: a break `after` has where `before` has one of another kind is left as
-/// it is, and each break the changes insert is written as `line_ending`.
+/// it is, and each break the changes insert is written as `line_ending`. Two breaks never become
+/// one: a lone CR left before an LF it was not paired with is written as `line_ending`.
 pub(crate) fn changes_keeping_line_endings(
     before: &Rope,
     after: &Rope,
@@ -165,17 +166,45 @@ pub(crate) fn changes_keeping_line_endings(
         }
         width
     };
-    let mut kept = ChangeSet::with_capacity(changes.changes().len());
+    let mut kept = String::with_capacity(after.len_bytes());
+    let mut at = 0;
     for operation in changes.changes() {
         match operation {
-            Operation::Retain(count) => kept.retain(width(*count)),
-            Operation::Delete(count) => kept.delete(width(*count)),
+            Operation::Retain(count) => {
+                let width = width(*count);
+                push_apart(&mut kept, &before.slice(at..at + width).to_string(), line_ending);
+                at += width;
+            }
+            Operation::Delete(count) => at += width(*count),
             Operation::Insert(text) => {
-                kept.insert(normalize_line_endings(text, line_ending).as_ref().into());
+                push_apart(&mut kept, &normalize_line_endings(text, line_ending), line_ending);
             }
         }
     }
-    kept
+    diff::changes(before, &Rope::from(kept))
+}
+
+/// Appends `piece` to `text`, keeping a CR that ends `text` and an LF that starts `piece` two line
+/// breaks: the CRs ending `text` are written as `line_ending`, or, in a file of CR breaks, the
+/// LFs that start `piece` as CRs.
+fn push_apart(text: &mut String, piece: &str, line_ending: LineEnding) {
+    if !(text.ends_with('\r') && piece.starts_with('\n')) {
+        text.push_str(piece);
+        return;
+    }
+    if line_ending == LineEnding::CR {
+        let rest = piece.trim_start_matches('\n');
+        text.extend(std::iter::repeat_n('\r', piece.len() - rest.len()));
+        text.push_str(rest);
+    } else {
+        // Each CR of the run ending `text` is a break of its own; written as LF, one would pair
+        // with the CR before it.
+        let kept = text.trim_end_matches('\r').len();
+        let run = text.len() - kept;
+        text.truncate(kept);
+        text.extend(std::iter::repeat_n(line_ending.as_str(), run));
+        text.push_str(piece);
+    }
 }
 
 /// Attempts to detect what line ending the passed document uses.
