@@ -30,6 +30,8 @@ use animation::Animation;
 const MAX_ACTIONS: usize = 8;
 const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
+/// The most rows a backdrop moves the tagline down by.
+const BACKDROP_GAP: u16 = 3;
 
 const HEADER_TEXT: &str = "Keydo";
 const POSITIVE_TEXT: &str = "[ build something awesome ]";
@@ -102,9 +104,9 @@ impl Shortcuts {
     }
 
     /// The size of the logo above the tagline and shortcuts, if there is room for one.
-    fn logo_size(&self, area: Rect) -> Option<Size> {
+    fn logo_size(&self, area: Rect, backdrop: bool) -> Option<Size> {
         let height = area.height.saturating_sub(self.height).saturating_sub(2);
-        animation::logo_size(Size::new(area.width, height))
+        animation::logo_size(Size::new(area.width, height), backdrop)
     }
 }
 
@@ -113,7 +115,8 @@ impl Renderable for SplashWidget {
 
     fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         let shortcuts = self.shortcuts.get_or_insert_with(|| Shortcuts::build(ctx.read_only()));
-        let fits = ctx.area().is_some_and(|area| shortcuts.logo_size(area).is_some());
+        let backdrop = ctx.runtime().theme().get(ui::SPLASH_BACKDROP).bg.is_some();
+        let fits = ctx.area().is_some_and(|area| shortcuts.logo_size(area, backdrop).is_some());
         Animation::settle(&mut self.animation, ctx, fits);
     }
 
@@ -124,7 +127,8 @@ impl Renderable for SplashWidget {
         }
 
         let theme = ctx.runtime().theme();
-        let animation = self.animation.as_ref().zip(shortcuts.logo_size(area));
+        let backdrop = theme.get(ui::SPLASH_BACKDROP).bg;
+        let animation = self.animation.as_ref().zip(shortcuts.logo_size(area, backdrop.is_some()));
         let available = area.height.saturating_sub(shortcuts.height);
         let height = animation.map_or(1, |(_, size)| size.height);
         let spare = available.saturating_sub(height);
@@ -142,17 +146,23 @@ impl Renderable for SplashWidget {
         .areas(header.centered_vertically(Constraint::Length(block)));
 
         if let Some((animation, size)) = animation {
-            animation.draw(logo.centered_horizontally(Constraint::Length(size.width)), buf);
+            let logo = logo.centered_horizontally(Constraint::Length(size.width));
+            animation.draw(logo, area, backdrop, buf);
         } else {
             Line::styled(HEADER_TEXT, theme.get(ui::SPLASH_HEADER)).centered().render(logo, buf);
         }
+        let table = actions
+            .centered(Constraint::Length(shortcuts.width), Constraint::Length(shortcuts.height));
         if tagline {
+            let mut message = message;
+            if animation.is_some() && backdrop.is_some() {
+                // Clears the shape, and stays a row above the shortcuts.
+                message.y += table.y.saturating_sub(message.y + 2).min(BACKDROP_GAP);
+            }
             Line::styled(POSITIVE_TEXT, theme.get(ui::SPLASH_POSITIVE))
                 .centered()
                 .render(message, buf);
         }
-        let table = actions
-            .centered(Constraint::Length(shortcuts.width), Constraint::Length(shortcuts.height));
         (&shortcuts.table).render(table, buf);
     }
 }

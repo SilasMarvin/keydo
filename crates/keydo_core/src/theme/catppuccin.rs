@@ -41,8 +41,12 @@ struct Palette {
     mantle: Color,
     cursorline: Color,
     secondary_cursor: Color,
-    /// Borrowed from another flavor where `text` is too faint for the splash logo's thin dots.
+    // The splash, whose thin dots borrow from another flavor where this one's colors are too
+    // faint.
     logo: Color,
+    logo_shadow: Color,
+    logo_light: Color,
+    logo_backdrop: Color,
 }
 
 const MOCHA: Palette = Palette {
@@ -72,6 +76,9 @@ const MOCHA: Palette = Palette {
     cursorline: Color::from_u32(0x2a2b3c),
     secondary_cursor: Color::from_u32(0xb5a6a8),
     logo: Color::from_u32(0xcdd6f4),
+    logo_shadow: Color::from_u32(0xbac2de),
+    logo_light: Color::from_u32(0xcba6f7),
+    logo_backdrop: Color::from_u32(0x11111b),
 };
 
 const MACCHIATO: Palette = Palette {
@@ -101,6 +108,9 @@ const MACCHIATO: Palette = Palette {
     cursorline: Color::from_u32(0x303347),
     secondary_cursor: Color::from_u32(0xb6a6a7),
     logo: Color::from_u32(0xeff1f5),
+    logo_shadow: Color::from_u32(0xb8c0e0),
+    logo_light: Color::from_u32(0xc6a0f6),
+    logo_backdrop: Color::from_u32(0x181926),
 };
 
 const FRAPPE: Palette = Palette {
@@ -130,6 +140,9 @@ const FRAPPE: Palette = Palette {
     cursorline: Color::from_u32(0x3b3f52),
     secondary_cursor: Color::from_u32(0xb8a5a6),
     logo: Color::from_u32(0xeff1f5),
+    logo_shadow: Color::from_u32(0xb5bfe2),
+    logo_light: Color::from_u32(0xca9ee6),
+    logo_backdrop: Color::from_u32(0x232634),
 };
 
 const LATTE: Palette = Palette {
@@ -158,7 +171,10 @@ const LATTE: Palette = Palette {
     mantle: Color::from_u32(0xe6e9ef),
     cursorline: Color::from_u32(0xe8ecf1),
     secondary_cursor: Color::from_u32(0xe1a99d),
-    logo: Color::from_u32(0x1e1e2e),
+    logo: Color::from_u32(0xcdd6f4),
+    logo_shadow: Color::from_u32(0xbac2de),
+    logo_light: Color::from_u32(0xcba6f7),
+    logo_backdrop: Color::from_u32(0x1e1e2e),
 };
 
 pub(super) fn themes() -> [Theme; 4] {
@@ -199,8 +215,9 @@ fn theme(name: &str, c: &Palette) -> Theme {
             (ui::STATUSLINE_INACTIVE, Style::new().fg(c.surface2).bg(c.mantle)),
             (ui::STATUSLINE_MODE, Style::new().fg(c.base).bg(c.rosewater).bold()),
             (ui::SPLASH_HEADER, Style::new().fg(c.logo)),
-            (ui::SPLASH_SHADOW, Style::new().fg(c.subtext1)),
-            (ui::SPLASH_HIGHLIGHT, Style::new().fg(c.mauve)),
+            (ui::SPLASH_SHADOW, Style::new().fg(c.logo_shadow)),
+            (ui::SPLASH_HIGHLIGHT, Style::new().fg(c.logo_light)),
+            (ui::SPLASH_BACKDROP, Style::new().bg(c.logo_backdrop)),
             (ui::SPLASH_POSITIVE, Style::new().fg(c.mauve).bold()),
             (ui::ERROR, Style::new().fg(c.red)),
             (ui::WARNING, Style::new().fg(c.yellow)),
