@@ -1,7 +1,5 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -133,11 +131,15 @@ fn detection_order() {
 fn detect_opens_each_pane_in_its_clients_multiplexer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let opened = dir.path().join("opened");
-    for program in ["zellij", "tmux", "rex"] {
-        let path = dir.path().join(program);
-        fs::write(&path, format!("#!/bin/sh\necho {program} >> \"$OPENED\"\n")).expect("written");
-        fs::set_permissions(&path, Permissions::from_mode(0o755)).expect("executable");
-    }
+    // A shell writes the programs: held open for writing here, a concurrent test's fork could
+    // inherit one and running it would fail with "Text file busy".
+    let written = sh(r##"for program in zellij tmux rex; do
+        printf '#!/bin/sh\necho %s >> "$OPENED"\n' "$program" > "$program" && chmod +x "$program"
+    done"##)
+    .current_dir(dir.path())
+    .status()
+    .expect("sh runs");
+    assert!(written.success());
 
     let multiplexer = detect();
     for variable in ["REX_BLOCK", "ZELLIJ", "TMUX"] {
