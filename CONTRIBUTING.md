@@ -52,8 +52,19 @@ CI runs the check over every grammar when these files change.
 
 ## Packaging
 
-For packaging changes, run `cargo package --locked --workspace --exclude keydo_user_instance`
-from a clean checkout.
+For packaging changes, run `mise run publish --dry-run`. It packages and builds every crate
+without uploading.
+
+## Releasing
+
+Every crate shares one version. Change it in the workspace `Cargo.toml`, for the package and each
+Keydo dependency, and in the [starter's manifest](crates/keydo_cli/starter/Cargo.toml.in). Run
+`cargo update --workspace` and merge the change, then push a tag of that version on `main`, such as
+`v0.1.0`. The release workflow publishes every crate with the
+`CARGO_REGISTRY_TOKEN` repository secret, a crates.io token that can publish new crates and updates.
+
+crates.io takes five new crates at once and then one every ten minutes. The workflow waits as
+needed, and rerunning it publishes only what is missing. `mise run publish` does the same locally.
 
 See the [development principles](docs/development-principles.md) and
 [guide to code comments](docs/code-comments.md).
