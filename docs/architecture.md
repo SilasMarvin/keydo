@@ -82,10 +82,17 @@ back both and leaves what was typed. A save that cannot be formatted is still wr
   Save As to its destination, unformatted, and says so; the new save then follows the buffer
   to that path.
 - A buffer closed while its save waits is written at once, unformatted, with a warning.
-- Reloading the file drops a pending save, as it drops a queued one; a pending Save As, whose
-  prompt has closed, fails with a notification instead.
-- Shutting down writes every pending save's text as it was asked for, unformatted, and runs no
-  `then`.
+- Reloading the file drops a pending save, and a queued one, with the notification "Not
+  saved: <name> was reloaded from disk" and without its `then`, so save-then-quit leaves the
+  window open; a pending Save As fails with a notification.
+- Shutting down writes every pending save's text as it was asked for, unformatted, before the
+  server stops, and runs no `then`.
+
+A save whose format is abandoned this way, because the text was edited, the buffer closed, a
+newer Save As overtook it or the server stopped, writes the snapshot exactly as it was asked
+for: no format and no whitespace cleanup, since the buffer may have moved past that text and
+no edit made from it can be committed. A formatter that fails or times out abandons nothing:
+the buffer is still at that text, so the cleanups apply.
 
 A failed write never runs `then`. A Save As destination opened in another pane while its
 formatter runs is not written; the save fails with a notification.
@@ -95,16 +102,18 @@ saving or cleaning up. The revision records the window's selection as it is when
 lands, so undo restores it; a window closed by then records none. It refuses, with a
 notification, while a save of the buffer is formatting. A save while it is pending waits for it
 and writes its result, whether or not `format.on_save` is on, if the text is unchanged; if the
-text was edited, the save cancels it, says so, and writes the text as it stands.
+text was edited, the save cancels it, says so, and writes the text as it stands. A Save As
+cancels it with a notification.
 
-Save All sends one notification for the whole set instead of one per file. A formatter has at
+Save All sends one notification for the whole set instead of one per file, leaving out buffers
+without a file. A formatter has at
 most `max_in_flight` requests out at once, four unless it says otherwise; the rest wait their
 turn, and a cancelled request gives up its place at once.
 
 Writes to a buffer are serialized. A newer save to the same file replaces a
 queued snapshot, even if the newer write fails, and inherits its `then`, which
-runs after the newer write. Reloading the file silently discards any queued snapshot or
-pending format and its `then`. Save As finishes a queued save to the original path before writing
+runs after the newer write. Reloading the file discards any queued snapshot or pending format
+and its `then`, as above. Save As finishes a queued save to the original path before writing
 the new file. Edits made after a snapshot stay unsaved.
 
 Each successful write dispatches `BufferSaved`. Its `SavedFile` payload names
