@@ -85,8 +85,8 @@ back both and leaves what was typed. A save that cannot be formatted is still wr
 - Reloading the file drops a pending save, and a queued one, with the notification "Not
   saved: <name> was reloaded from disk" and without its `then`, so save-then-quit leaves the
   window open; a pending Save As fails with a notification.
-- Shutting down writes every pending save's text as it was asked for, unformatted, before the
-  server stops, and runs no `then`.
+- Shutting down writes every pending save's text as it was asked for, unformatted, and every
+  queued save, on the loop before the server stops, and runs no `then`.
 
 A save whose format is abandoned this way, because the text was edited, the buffer closed, a
 newer Save As overtook it or the server stopped, writes the snapshot exactly as it was asked

@@ -648,6 +648,21 @@ mod tests {
     }
 
     #[test]
+    fn a_handle_released_later_lets_go_at_the_next_take_of_closed_buffers() {
+        let store = store();
+        let held = Buffer::builder().while_held().from_rope("held", Rope::new()).build();
+        let handle = store.insert(held.expect("buffer"));
+        let id = handle.id();
+
+        handle.release_later();
+        assert!(store.contains(id), "still held until the store takes it");
+
+        assert_eq!(store.take_closed(), [id]);
+        assert!(!store.contains(id));
+        assert!(store.lease(id).is_none(), "no lease is left to take");
+    }
+
+    #[test]
     fn a_buffer_built_while_held_closes_with_its_last_handle() {
         let store = store();
         let held = Buffer::builder().while_held().from_rope("preview", Rope::new()).build();

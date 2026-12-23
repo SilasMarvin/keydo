@@ -486,6 +486,7 @@ mod tests {
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
     use crate::event::AnyEvent;
+    use crate::formatting::plumbing;
     use crate::line_ending::LineEnding;
     use crate::notification::NotificationLevel;
     use crate::plugin::Plugin;
@@ -791,6 +792,24 @@ mod tests {
         assert!(events.take().is_empty(), "not saved");
         assert!(steps(&events).is_empty());
         assert_eq!(fs::read(path).unwrap(), b"external");
+    }
+
+    #[test]
+    fn shutting_down_writes_a_queued_save_on_the_loop_and_runs_nothing() {
+        let (buffer, path, _dir) = load(b"a");
+        let id = buffer.id;
+        let events = Arc::new(Recorder::default());
+        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, events.clone());
+        let buffer = stage.env().buffers().get(id).unwrap();
+        with_worker_held(|| {
+            insert(&buffer, "b");
+            save_with(&buffer, then(1), DispatchBus::new(events.clone()));
+            stage.handle_windowless(plumbing::flush_all);
+            // Checked while the worker that would have written it is still waiting to start.
+            assert_eq!(fs::read(&path).unwrap(), b"ba");
+        });
+        assert!(!buffer.read().is_modified());
+        assert!(steps(&events).is_empty(), "no continuation");
     }
 
     #[test]
