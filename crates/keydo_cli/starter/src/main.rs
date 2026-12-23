@@ -69,6 +69,7 @@ fn build_editor() -> Result<Keydo, Error> {
             show_on_wrapped: false,
         }))?
         .add_plugin(status_line::status_line())?
+        // Lists the keys that can follow an unfinished sequence.
         .add_plugin(WhichKeyPlugin::default())?
         .set_splash_factory(build_splash_factory);
 

@@ -31,6 +31,7 @@ layer
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
         Ok(())
     })
+    .title("Open Yazi")
     .keys("e");
 ```
 

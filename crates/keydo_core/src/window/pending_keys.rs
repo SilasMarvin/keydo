@@ -701,6 +701,8 @@ mod test {
         // The withheld j belonged to the old mode: the k matches from the
         // root alone instead of completing jk.
         let other = ModeId::new("test.select");
+        assert_eq!(pending.unfinished(MODE), [chord('j')]);
+        assert!(pending.unfinished(other).is_empty(), "so nothing is offered to follow it");
         assert_eq!(press_in_mode(&mut pending, &trie, 'k', other, true), ["replay:k"]);
     }
 

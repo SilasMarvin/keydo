@@ -10,7 +10,7 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::registrar::PluginRegistrar;
-use keydo_core::tui::popup::PROMPT_Z;
+use keydo_core::tui::popup::NOTIFICATION_Z;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
@@ -22,8 +22,8 @@ mod tests;
 
 use menu::Menu;
 
-/// Over a prompt, whose own keys it may be listing, and under notifications.
-const MENU_Z: u8 = PROMPT_Z + 1;
+/// Over every other float but notifications: it is up only while a key is waited for.
+const MENU_Z: u8 = NOTIFICATION_Z - 1;
 
 /// Shows the menu in every mode it was not told to hide in.
 #[derive(Default)]
@@ -64,8 +64,7 @@ impl WhichKeyWidget {
         if self.hidden_in.contains(&ctx.focused_widget().mode()) {
             return None;
         }
-        let continuations = ctx.key_continuations()?;
-        Some(Menu::new(&ctx.pending_keys().keys, &continuations, ctx.actions()))
+        Some(Menu::new(&ctx.key_continuations()?, ctx.actions()))
     }
 }
 

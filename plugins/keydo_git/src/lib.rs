@@ -359,17 +359,17 @@ impl Plugin for GitPlugin {
         registrar.register_gutter(BlameGutter::new());
 
         let layer = registrar.default_keys();
-        layer.group::<EditorNormal>("Leader g", "Git", |git| {
-            git.action::<ToggleInlineDiff>().keys("d");
-            git.action::<NextHunk>().keys("n");
-            git.action::<PrevHunk>().keys("p");
-            git.action::<ResetHunk>().keys("r");
-            git.action::<ToggleBlame>().keys("a");
-            // Comparison pickers default to HEAD (working-tree dirty). Bind a second key with a
-            // different `BaseArgs` (e.g. `branch:main`) to compare against a branch instead.
-            git.action_with::<OpenChangedFiles>(BaseArgs::default()).keys("s");
-            git.action_with::<OpenHunks>(BaseArgs::default()).keys("h");
-        });
+        let mut git = layer.group::<EditorNormal>("Leader g").title("Git");
+        git.action::<ToggleInlineDiff>().keys("d");
+        git.action::<NextHunk>().keys("n");
+        git.action::<PrevHunk>().keys("p");
+        git.action::<ResetHunk>().keys("r");
+        git.action::<ToggleBlame>().keys("a");
+        // Comparison pickers default to HEAD (working-tree dirty). Bind a second key with a
+        // different `BaseArgs` (e.g. `branch:main`) to compare against a branch instead.
+        git.action_with::<OpenChangedFiles>(BaseArgs::default()).keys("s");
+        git.action_with::<OpenHunks>(BaseArgs::default()).keys("h");
+
         layer.bind::<EditorNormal>().action::<NextHunk>().keys("] g");
         layer.bind::<EditorNormal>().action::<PrevHunk>().keys("[ g");
 

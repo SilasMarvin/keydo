@@ -1,24 +1,20 @@
-//! Named groups of bindings: the keys that share a prefix, such as `Leader g` for git.
+//! Groups of bindings: the keys that share a prefix, such as `Leader g` for git.
 
 use std::marker::PhantomData;
 
 use super::BindingScope;
 use super::BindsIn;
-use super::KeyBindingActionBuilder;
 use super::KeyBindingBuilder;
-use super::KeyBindingFnBuilder;
 use super::KeyScope;
 use super::KeySequence;
 use super::KeymapLayer;
+use super::UnkeyedBinding;
 use crate::Tendril;
 use crate::action::Action;
 use crate::context::CtxMut;
 use crate::context::InWindow;
 
-/// The name one layer gives the bindings under a prefix.
-///
-/// A group is its scope and prefix, so every binding under the prefix is in it, whichever layer
-/// made the binding and whether or not it was made through [`KeymapLayer::group`].
+/// The title one layer gives the bindings under a prefix.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct KeyGroup {
@@ -27,7 +23,7 @@ pub struct KeyGroup {
     pub title: Tendril,
 }
 
-/// Binds keys inside a group, each written without the group's prefix.
+/// Names a group and binds keys in it, each written without the group's prefix.
 pub struct KeyGroupBuilder<'a, M: BindingScope> {
     layer: &'a mut KeymapLayer,
     prefix: KeySequence,
@@ -39,8 +35,19 @@ impl<'a, M: BindingScope> KeyGroupBuilder<'a, M> {
         Self { layer, prefix, _marker: PhantomData }
     }
 
+    /// Calls the group `title` where its keys are listed. A title binds nothing, and a group with
+    /// no keys never shows it.
+    pub fn title(self, title: impl Into<Tendril>) -> Self {
+        self.layer.groups.push(KeyGroup {
+            scope: M::key_scope(),
+            prefix: self.prefix.clone(),
+            title: title.into(),
+        });
+        self
+    }
+
     /// Binds `A` with its default params.
-    pub fn action<A>(&mut self) -> KeyBindingActionBuilder<'_, M, A>
+    pub fn action<A>(&mut self) -> UnkeyedBinding<'_>
     where
         A: Action,
         A::Params: Default,
@@ -50,10 +57,7 @@ impl<'a, M: BindingScope> KeyGroupBuilder<'a, M> {
     }
 
     /// Binds `A` with `params`.
-    pub fn action_with<A>(
-        &mut self,
-        params: impl Into<A::Params>,
-    ) -> KeyBindingActionBuilder<'_, M, A>
+    pub fn action_with<A>(&mut self, params: impl Into<A::Params>) -> UnkeyedBinding<'_>
     where
         A: Action,
         A::Target: BindsIn<M, A>,
@@ -61,25 +65,24 @@ impl<'a, M: BindingScope> KeyGroupBuilder<'a, M> {
         self.bind().action_with::<A>(params)
     }
 
-    pub fn func<F>(&mut self, f: F) -> KeyBindingFnBuilder<'_, M>
+    /// Binds code. Give it a [`title`](UnkeyedBinding::title), as it has none of its own.
+    pub fn func<F>(&mut self, f: F) -> UnkeyedBinding<'_>
     where
         F: for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync + 'static,
     {
         self.bind().func(f)
     }
 
-    /// A group inside this one.
-    pub fn group(
-        &mut self,
-        prefix: impl Into<KeySequence>,
-        title: impl Into<Tendril>,
-        bind: impl FnOnce(&mut KeyGroupBuilder<'_, M>),
-    ) -> &mut Self {
-        self.layer.group::<M>(self.prefix.join(&prefix.into()), title, bind);
-        self
+    /// The group under `prefix` in this one.
+    #[must_use]
+    pub fn group(&mut self, prefix: impl Into<KeySequence>) -> KeyGroupBuilder<'_, M> {
+        KeyGroupBuilder::new(self.layer, self.prefix.join(&prefix.into()))
     }
 
     fn bind(&mut self) -> KeyBindingBuilder<'_, M> {
         KeyBindingBuilder { layer: self.layer, prefix: self.prefix.clone(), _marker: PhantomData }
     }
 }
+
+#[cfg(test)]
+mod tests;

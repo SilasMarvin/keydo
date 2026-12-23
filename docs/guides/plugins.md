@@ -14,7 +14,7 @@ and its tests work. This guide shows how the parts fit together, and the code ha
 | Pick from a list in a floating pane | [`keydo_buffer_list`](../../plugins/keydo_buffer_list/src/plugin.rs), then its `widget.rs` and `actions.rs` |
 | Search in the background and fill a list | [`keydo_live_grep`](../../plugins/keydo_live_grep/src/lib.rs) |
 | Draw a popup that goes away on a timer | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
-| Draw a popup from the window's state alone | [`keydo_which_key`](../../plugins/keydo_which_key/src/lib.rs) |
+| Show the keys that can come next, or draw a popup from the window's state alone | [`keydo_which_key`](../../plugins/keydo_which_key/src/lib.rs) |
 | Run work on a thread and draw in the gutter | [`keydo_git`](../../plugins/keydo_git/src/lib.rs) |
 | Attach messages to lines of text | [`keydo_lsp` diagnostics](../../plugins/keydo_lsp/src/diagnostic/mod.rs) |
 | Add to the status line | [The starter](../../crates/keydo_cli/starter/src/status_line.rs) |
@@ -107,8 +107,8 @@ layer.bind::<EditorNormal>().action::<todo_count::CountTodos>().keys("Leader T")
 ```
 
 Pick keys that do not start a longer binding. `Leader c` would wait for another key, because Helix
-movement binds `Leader c f`. If your plugin binds several keys under one prefix, name them with
-[`group`](configuration.md#groups).
+movement binds `Leader c f`. Several keys under one prefix belong in a
+[group](configuration.md#groups).
 
 ## The parts
 
@@ -119,7 +119,8 @@ movement binds `Leader c f`. If your plugin binds several keys under one prefix,
 - **`Requires`** names the plugins yours needs, such as `(LspPlugin,)`. An editor without them does
   not compile, or does not build if it uses `unchecked()`.
 - **`ctx`** reaches everything else: buffers, the window, the configuration and
-  `ctx.dispatch()`, which sends events and actions.
+  `ctx.dispatch()`, which sends events and actions. `ctx.key_continuations()` lists the keys that can
+  follow an unfinished sequence, and `Binding::title_in` says what each one does.
 
 Keydo and its plugins each define events, so search the codebase for the one you need. The most used
 are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
@@ -138,6 +139,21 @@ Users can [remove](configuration.md#removing-default-keys) any of them, and thei
 Bind what your own widgets need, such as `Enter` and `Esc` in a picker. Bind in the editor's modes
 only when the keys are the point of the plugin, as in `keydo_buffer_search`. Otherwise export the
 action and let the user choose its keys.
+
+Put several keys under one prefix in a [group](configuration.md#groups). To bind your plugin's actions
+in more than one mode, write the keys once:
+
+```rust
+fn bind_keys<M: BindingScope>(layer: &mut KeymapLayer) {
+    let mut notes = layer.group::<M>("Leader n").title("Notes");
+    notes.action::<NewNote>().keys("n");
+    notes.action::<FindNote>().keys("f");
+}
+
+// In `setup`:
+bind_keys::<EditorNormal>(registrar.default_keys());
+bind_keys::<EditorSelect>(registrar.default_keys());
+```
 
 ## Slow work
 

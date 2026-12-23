@@ -309,59 +309,58 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<WorkspaceSymbols>().keys("Leader S");
 
     // Groups: the keys behind a prefix, named for a menu of them.
-    layer.group::<EditorNormal>("g", "Goto", |goto| {
-        goto.action::<GotoLineStart>().keys("h");
-        goto.action::<GotoLineEnd>().keys("l");
-        goto.action::<GotoFirstNonWhitespace>().keys("s");
-        goto.action::<GotoFileStart>().keys("g");
-        goto.action::<GotoLastLine>().keys("e");
-        goto.action::<GotoColumn>().keys("|");
-        // Textual lines, where bare `j` and `k` move by visual ones.
-        goto.action::<MoveLineDown>().keys("j");
-        goto.action::<MoveLineUp>().keys("k");
-        goto.action::<GotoWindowTop>().keys("t");
-        goto.action::<GotoWindowCenter>().keys("c");
-        goto.action::<GotoWindowBottom>().keys("b");
-        goto.action::<JumpToWord>().keys("w");
-        goto.action::<GotoDefinition>().keys("d");
-        goto.action::<FindReferences>().keys("r");
-    });
-    layer.group::<EditorNormal>("m", "Match", |matching| {
-        matching.action::<GotoMatchingBracket>().keys("m");
-        matching.action::<SelectTextObjectInside>().keys("i");
-        matching.action::<SelectTextObjectAround>().keys("a");
-        matching.action::<SurroundAdd>().keys("s");
-        matching.action::<SurroundReplace>().keys("r");
-        matching.action::<SurroundDelete>().keys("d");
-    });
-    layer.group::<EditorNormal>("z", "View", |view| {
-        view.action::<AlignViewCenter>().keys("z");
-        view.action::<AlignViewCenter>().keys("c");
-        view.action::<AlignViewTop>().keys("t");
-        view.action::<AlignViewBottom>().keys("b");
-        view.action::<AlignViewMiddle>().keys("m");
-        view.action::<ScrollDown>().keys("j");
-        view.action::<ScrollDown>().keys("Down");
-        view.action::<ScrollUp>().keys("k");
-        view.action::<ScrollUp>().keys("Up");
-        view.action::<MovePageUp>().keys("Ctrl+b");
-        view.action::<MovePageUp>().keys("PageUp");
-        view.action::<MovePageDown>().keys("Ctrl+f");
-        view.action::<MovePageDown>().keys("PageDown");
-        view.action::<MoveHalfPageUp>().keys("Ctrl+u");
-        view.action::<MoveHalfPageDown>().keys("Ctrl+d");
-    });
-    layer.group::<EditorNormal>("]", "Next", |next| {
-        next.action::<MoveNextParagraph>().keys("p");
-        next.action::<InsertNewlineBelow>().keys("Space");
-    });
-    layer.group::<EditorNormal>("[", "Previous", |previous| {
-        previous.action::<MovePrevParagraph>().keys("p");
-        previous.action::<InsertNewlineAbove>().keys("Space");
-    });
-    layer.group::<EditorNormal>("Leader c", "Code", |code| {
-        code.action::<Format>().keys("f");
-    });
+    let mut goto = layer.group::<EditorNormal>("g").title("Goto");
+    goto.action::<GotoLineStart>().keys("h");
+    goto.action::<GotoLineEnd>().keys("l");
+    goto.action::<GotoFirstNonWhitespace>().keys("s");
+    goto.action::<GotoFileStart>().keys("g");
+    goto.action::<GotoLastLine>().keys("e");
+    goto.action::<GotoColumn>().keys("|");
+    // Textual lines, where bare `j` and `k` move by visual ones.
+    goto.action::<MoveLineDown>().title("Go to Line Below").keys("j");
+    goto.action::<MoveLineUp>().title("Go to Line Above").keys("k");
+    goto.action::<GotoWindowTop>().keys("t");
+    goto.action::<GotoWindowCenter>().keys("c");
+    goto.action::<GotoWindowBottom>().keys("b");
+    goto.action::<JumpToWord>().keys("w");
+    goto.action::<GotoDefinition>().keys("d");
+    goto.action::<FindReferences>().keys("r");
+
+    let mut matching = layer.group::<EditorNormal>("m").title("Match");
+    matching.action::<GotoMatchingBracket>().keys("m");
+    matching.action::<SelectTextObjectInside>().keys("i");
+    matching.action::<SelectTextObjectAround>().keys("a");
+    matching.action::<SurroundAdd>().keys("s");
+    matching.action::<SurroundReplace>().keys("r");
+    matching.action::<SurroundDelete>().keys("d");
+
+    let mut view = layer.group::<EditorNormal>("z").title("View");
+    view.action::<AlignViewCenter>().keys("z");
+    view.action::<AlignViewCenter>().keys("c");
+    view.action::<AlignViewTop>().keys("t");
+    view.action::<AlignViewBottom>().keys("b");
+    view.action::<AlignViewMiddle>().keys("m");
+    view.action::<ScrollDown>().keys("j");
+    view.action::<ScrollDown>().keys("Down");
+    view.action::<ScrollUp>().keys("k");
+    view.action::<ScrollUp>().keys("Up");
+    view.action::<MovePageUp>().keys("Ctrl+b");
+    view.action::<MovePageUp>().keys("PageUp");
+    view.action::<MovePageDown>().keys("Ctrl+f");
+    view.action::<MovePageDown>().keys("PageDown");
+    view.action::<MoveHalfPageUp>().keys("Ctrl+u");
+    view.action::<MoveHalfPageDown>().keys("Ctrl+d");
+
+    let mut next = layer.group::<EditorNormal>("]").title("Next");
+    next.action::<MoveNextParagraph>().keys("p");
+    next.action::<InsertNewlineBelow>().keys("Space");
+
+    let mut previous = layer.group::<EditorNormal>("[").title("Previous");
+    previous.action::<MovePrevParagraph>().keys("p");
+    previous.action::<InsertNewlineAbove>().keys("Space");
+
+    let mut code = layer.group::<EditorNormal>("Leader c").title("Code");
+    code.action::<Format>().keys("f");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
@@ -418,54 +417,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("PageUp");
     layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("Ctrl+f");
     layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("PageDown");
-
-    layer.group::<EditorSelect>("g", "Goto", |goto| {
-        goto.action::<ExtendLineStart>().keys("h");
-        goto.action::<ExtendLineEnd>().keys("l");
-        goto.action::<ExtendFirstNonWhitespace>().keys("s");
-        goto.action::<ExtendFileStart>().keys("g");
-        goto.action::<ExtendLastLine>().keys("e");
-        goto.action::<ExtendColumn>().keys("|");
-        goto.action::<ExtendLineDown>().keys("j");
-        goto.action::<ExtendLineUp>().keys("k");
-        goto.action::<ExtendWindowTop>().keys("t");
-        goto.action::<ExtendWindowCenter>().keys("c");
-        goto.action::<ExtendWindowBottom>().keys("b");
-        goto.action::<ExtendToWord>().keys("w");
-    });
-    layer.group::<EditorSelect>("m", "Match", |matching| {
-        matching.action::<ExtendMatchingBracket>().keys("m");
-        matching.action::<SelectTextObjectInside>().keys("i");
-        matching.action::<SelectTextObjectAround>().keys("a");
-        matching.action::<SurroundAdd>().keys("s");
-        matching.action::<SurroundReplace>().keys("r");
-        matching.action::<SurroundDelete>().keys("d");
-    });
-    layer.group::<EditorSelect>("z", "View", |view| {
-        view.action::<AlignViewCenter>().keys("z");
-        view.action::<AlignViewCenter>().keys("c");
-        view.action::<AlignViewTop>().keys("t");
-        view.action::<AlignViewBottom>().keys("b");
-        view.action::<AlignViewMiddle>().keys("m");
-        view.action::<ExtendScrollDown>().keys("j");
-        view.action::<ExtendScrollDown>().keys("Down");
-        view.action::<ExtendScrollUp>().keys("k");
-        view.action::<ExtendScrollUp>().keys("Up");
-        view.action::<ExtendPageUp>().keys("Ctrl+b");
-        view.action::<ExtendPageUp>().keys("PageUp");
-        view.action::<ExtendPageDown>().keys("Ctrl+f");
-        view.action::<ExtendPageDown>().keys("PageDown");
-        view.action::<ExtendHalfPageUp>().keys("Ctrl+u");
-        view.action::<ExtendHalfPageDown>().keys("Ctrl+d");
-    });
-    layer.group::<EditorSelect>("]", "Next", |next| {
-        next.action::<ExtendNextParagraph>().keys("p");
-        next.action::<InsertNewlineBelow>().keys("Space");
-    });
-    layer.group::<EditorSelect>("[", "Previous", |previous| {
-        previous.action::<ExtendPrevParagraph>().keys("p");
-        previous.action::<InsertNewlineAbove>().keys("Space");
-    });
 
     layer.bind::<EditorSelect>().action::<ExtendLineBelow>().keys("x");
     layer.bind::<EditorSelect>().action::<ExtendToLineBounds>().keys("X");
@@ -527,6 +478,54 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<AppendAtLineEnd>().keys("A");
     layer.bind::<EditorSelect>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorSelect>().action::<OpenAbove>().keys("O");
+
+    // The same groups, for select mode.
+    let mut goto = layer.group::<EditorSelect>("g").title("Goto");
+    goto.action::<ExtendLineStart>().keys("h");
+    goto.action::<ExtendLineEnd>().keys("l");
+    goto.action::<ExtendFirstNonWhitespace>().keys("s");
+    goto.action::<ExtendFileStart>().keys("g");
+    goto.action::<ExtendLastLine>().keys("e");
+    goto.action::<ExtendColumn>().keys("|");
+    goto.action::<ExtendLineDown>().keys("j");
+    goto.action::<ExtendLineUp>().keys("k");
+    goto.action::<ExtendWindowTop>().keys("t");
+    goto.action::<ExtendWindowCenter>().keys("c");
+    goto.action::<ExtendWindowBottom>().keys("b");
+    goto.action::<ExtendToWord>().keys("w");
+
+    let mut matching = layer.group::<EditorSelect>("m").title("Match");
+    matching.action::<ExtendMatchingBracket>().keys("m");
+    matching.action::<SelectTextObjectInside>().keys("i");
+    matching.action::<SelectTextObjectAround>().keys("a");
+    matching.action::<SurroundAdd>().keys("s");
+    matching.action::<SurroundReplace>().keys("r");
+    matching.action::<SurroundDelete>().keys("d");
+
+    let mut view = layer.group::<EditorSelect>("z").title("View");
+    view.action::<AlignViewCenter>().keys("z");
+    view.action::<AlignViewCenter>().keys("c");
+    view.action::<AlignViewTop>().keys("t");
+    view.action::<AlignViewBottom>().keys("b");
+    view.action::<AlignViewMiddle>().keys("m");
+    view.action::<ExtendScrollDown>().keys("j");
+    view.action::<ExtendScrollDown>().keys("Down");
+    view.action::<ExtendScrollUp>().keys("k");
+    view.action::<ExtendScrollUp>().keys("Up");
+    view.action::<ExtendPageUp>().keys("Ctrl+b");
+    view.action::<ExtendPageUp>().keys("PageUp");
+    view.action::<ExtendPageDown>().keys("Ctrl+f");
+    view.action::<ExtendPageDown>().keys("PageDown");
+    view.action::<ExtendHalfPageUp>().keys("Ctrl+u");
+    view.action::<ExtendHalfPageDown>().keys("Ctrl+d");
+
+    let mut next = layer.group::<EditorSelect>("]").title("Next");
+    next.action::<ExtendNextParagraph>().keys("p");
+    next.action::<InsertNewlineBelow>().keys("Space");
+
+    let mut previous = layer.group::<EditorSelect>("[").title("Previous");
+    previous.action::<ExtendPrevParagraph>().keys("p");
+    previous.action::<InsertNewlineAbove>().keys("Space");
 
     // Movement keys stay available while inserting.
     layer.bind::<EditorInsert>().action::<MoveCharLeft>().keys("Left");

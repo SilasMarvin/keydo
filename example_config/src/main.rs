@@ -164,18 +164,16 @@ fn build_editor() -> Result<Keydo, Error> {
         .title("Copy File Path")
         .keys("Leader p");
 
-    // Keymaps: Git. These join the group the git plugin names.
+    // Keymaps: Git. This group is inside the one the git plugin names.
     let against_main = || BaseArgs { base: "branch:main".to_string() };
-    layer.group::<EditorNormal>("Leader g m", "Against main", |main| {
-        main.action_with::<OpenChangedFiles>(against_main()).keys("s");
-        main.action_with::<OpenHunks>(against_main()).keys("h");
-    });
+    let mut main = layer.group::<EditorNormal>("Leader g m").title("Against main");
+    main.action_with::<OpenChangedFiles>(against_main()).keys("s");
+    main.action_with::<OpenHunks>(against_main()).keys("h");
 
     // Keymaps: LSP and Lean
-    layer.group::<EditorNormal>("Leader l", "Language", |language| {
-        language.action_with::<SetInlayHints>(Switch::Toggle).title("Toggle Inlay Hints").keys("i");
-        language.action::<keydo_lean::goal::ToggleGoals>().keys("g");
-    });
+    let mut language = layer.group::<EditorNormal>("Leader l").title("Language");
+    language.action_with::<SetInlayHints>(Switch::Toggle).title("Toggle Inlay Hints").keys("i");
+    language.action::<keydo_lean::goal::ToggleGoals>().keys("g");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to

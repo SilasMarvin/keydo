@@ -37,7 +37,7 @@ editor_action!(
 editor_action!(
     AlignViewMiddle,
     "keydo_helix_movement.align_view_middle",
-    "Align View Middle",
+    "Center Cursor Column",
     "Scroll the view so the cursor's column is horizontally centered.",
     "View",
     |editor, ctx, area, mode| editor.align_view_middle(area, mode, ctx.in_window())

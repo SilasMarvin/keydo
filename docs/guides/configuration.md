@@ -86,6 +86,7 @@ layer
         ctx.dispatch_action_here::<SaveBuffer>(SaveBufferArgs::default());
         Ok(())
     })
+    .title("Save and Exit Insert Mode")
     .keys("j k");
 ```
 
@@ -94,33 +95,47 @@ command palette lists actions by title. To find the type, search the plugin’s 
 
 ### Titles
 
-A binding is listed by its action's title. Give it one of its own when it runs code, or when its
-parameters make it different from the action's other bindings:
+A binding is listed by its action's title, and one that runs code as "Inline Action". Give it a title
+of its own when it runs code, or when its parameters set it apart from the action's other bindings:
 
 ```rust
-layer.bind::<EditorNormal>().func(open_yazi).title("Open Yazi").keys("Leader e");
+layer
+    .bind::<EditorNormal>()
+    .action_with::<SetSoftWrap>(Switch::Toggle)
+    .title("Toggle Soft Wrap")
+    .keys("Leader z");
 ```
 
 ### Groups
 
-Bindings that share a prefix are a group. Name it and bind its keys without the prefix:
+Bindings that share a prefix are a group. Give it a title, and bind keys in it without the prefix:
 
 ```rust
-layer.group::<EditorNormal>("Leader l", "Language", |language| {
-    language.action::<Hover>().keys("h"); // Leader l h
+let mut windows = layer.group::<EditorNormal>("Leader x").title("Window");
+windows.action::<CloseWindow>().keys("q"); // Leader x q
 
-    language.group("s", "Symbols", |symbols| {
-        symbols.action::<DocumentSymbols>().keys("d"); // Leader l s d
-    });
-});
+let mut open = windows.group("o").title("Open");
+open.action::<OpenFileSearch>().keys("f"); // Leader x o f
 ```
 
-Groups are open. Bind `Leader g x` in any layer and it joins the group `keydo_git` names, whether you
-write it in full or inside `group`. To rename a plugin's group, name it again in your layer.
+Groups are open. Any layer can add to one, and a binding written in full, such as `Leader x n`, is in
+the group too. A group belongs to one mode, so give it a title in each mode that has its keys.
+
+```rust
+// Add to a plugin's group.
+layer.group::<EditorNormal>("Leader g").action::<OpenLiveGrep>().keys("/");
+
+// Change its title.
+layer.group::<EditorNormal>("Leader g").title("Version Control");
+```
+
+If the prefix is itself bound, that binding waits for the next key. The starter binds `Leader b`, so
+move that binding before you make a `Leader b` group.
 
 `keydo_which_key`, which the starter adds, lists the keys that can come next while a sequence is
 unfinished. It works in every mode. If you bind a sequence that starts with a letter in a mode where
-you type, such as `j k` above, hide the menu there or it opens at every `j`:
+you type, such as `j k` above, the menu opens at every `j`. Hide it in that mode by changing the
+starter's line to:
 
 ```rust
 .add_plugin(WhichKeyPlugin::default().hide_in::<EditorInsert>())?
@@ -149,7 +164,7 @@ let git = builder.default_keys::<GitPlugin, _>();
 // Remove one binding.
 git.unbind::<EditorNormal>("Leader g d")?;
 
-// Remove every binding under a prefix.
+// Remove a group: its title and every binding under the prefix.
 git.unbind_group::<EditorNormal>("Leader g")?;
 
 // Remove every binding in one mode.

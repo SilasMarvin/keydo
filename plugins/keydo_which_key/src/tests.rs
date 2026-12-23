@@ -50,9 +50,8 @@ fn git(layer: &mut KeymapLayer) {
     layer.bind::<Editing>().func(noop).keys("Leader x");
     layer.bind::<Editing>().func(noop).keys("Leader u a");
     layer.bind::<Editing>().func(noop).keys("Leader u b");
-    layer.group::<Editing>("Leader g", "Git", |git| {
-        git.func(noop).title("Blame").keys("b");
-    });
+    let mut git = layer.group::<Editing>("Leader g").title("Git");
+    git.func(noop).title("Blame").keys("b");
 }
 
 fn shows(stage: &mut Stage, text: &str) -> bool {
@@ -122,6 +121,18 @@ fn many_keys_take_more_columns_and_all_show() {
     }
     let tall = rows.iter().filter(|row| row.contains("does")).count();
     assert!(tall <= 10, "half the window, less the frame: {tall}");
+}
+
+#[test]
+fn one_long_title_is_cut_off_and_every_key_still_shows() {
+    let mut stage = stage(WhichKeyPlugin::default(), |layer| {
+        many(layer);
+        layer.bind::<Editing>().func(noop).title("long ".repeat(12)).keys("g A");
+    });
+    stage.resize(80, 24);
+    stage.press("g");
+    assert!(shows(&mut stage, "z  does z"));
+    assert!(!shows(&mut stage, "more"));
 }
 
 #[test]

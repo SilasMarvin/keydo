@@ -1,23 +1,27 @@
 //! The menu itself: a row for each key, in as many columns as it takes to stay short.
 
 use keydo_core::action::registry::ActionRegistry;
-use keydo_core::keymap::KeyChord;
+use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::continuation::ContinuedGroup;
 use keydo_core::keymap::continuation::KeyContinuation;
 use keydo_core::keymap::continuation::KeyContinuations;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::layout::Size;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::theme::Theme;
 use keydo_core::theme::ui;
 use keydo_core::tui::popup::PopupFrame;
+use keydo_core::tui::popup::bottom_right;
 
 /// Between a key and what it does.
 const KEY_GAP: u16 = 2;
 /// Between two columns.
 const COLUMN_GAP: u16 = 3;
+/// Where what a key does is cut off, so that one long title does not cost the menu a column.
+const MAX_DOES_WIDTH: u16 = 32;
 
 pub(crate) struct Menu {
     heading: String,
@@ -42,7 +46,7 @@ impl Row {
 
 /// `+Git`, or `+6 keys` for a group with no name.
 fn group_text(group: &ContinuedGroup) -> String {
-    match (&group.title, group.keys) {
+    match (&group.title, group.key_count) {
         (Some(title), _) => format!("+{title}"),
         (None, 1) => "+1 key".to_owned(),
         (None, keys) => format!("+{keys} keys"),
@@ -58,19 +62,15 @@ fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> u16 {
 }
 
 impl Menu {
-    pub(crate) fn new(
-        typed: &[KeyChord],
-        continuations: &KeyContinuations,
-        actions: &ActionRegistry,
-    ) -> Self {
-        let typed = typed.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+    pub(crate) fn new(continuations: &KeyContinuations, actions: &ActionRegistry) -> Self {
+        let typed = KeySequence::from(continuations.typed.as_slice());
         let heading = match &continuations.title {
             Some(title) => format!(" {typed} > {title} "),
             None => format!(" {typed} "),
         };
         let rows: Vec<Row> = continuations.keys.iter().map(|key| Row::new(key, actions)).collect();
         let key_width = widest(rows.iter().map(|row| &row.key));
-        let does_width = widest(rows.iter().map(|row| &row.does));
+        let does_width = widest(rows.iter().map(|row| &row.does)).min(MAX_DOES_WIDTH);
         let column_width = key_width.saturating_add(KEY_GAP).saturating_add(does_width);
         Self { heading, rows, key_width, column_width }
     }
@@ -90,8 +90,7 @@ impl Menu {
         let content = columns * self.column_width.saturating_add(COLUMN_GAP) - COLUMN_GAP;
         let heading = width(&self.heading).saturating_sub(2 * PopupFrame::PADDING);
         let width = content.max(heading).min(room.width) + PopupFrame::CHROME.width;
-        let height = height + PopupFrame::CHROME.height;
-        Some(Rect { x: bounds.right() - width, y: bounds.bottom() - height, width, height })
+        Some(bottom_right(bounds, Size::new(width, height + PopupFrame::CHROME.height)))
     }
 
     pub(crate) fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
@@ -102,7 +101,8 @@ impl Menu {
         let columns = self.columns(inner.height, inner.width);
         let shown = usize::from(columns) * usize::from(inner.height);
         let mut block = PopupFrame::block(theme).title(self.heading.as_str());
-        if let Some(hidden) = self.rows.len().checked_sub(shown).filter(|hidden| *hidden > 0) {
+        let hidden = self.rows.len().saturating_sub(shown);
+        if hidden > 0 {
             block = block.title_bottom(Line::from(format!(" {hidden} more ")).right_aligned());
         }
         block.render(area, buf);
@@ -128,6 +128,6 @@ impl Menu {
     fn columns(&self, height: u16, width: u16) -> u16 {
         let pitch = self.column_width.saturating_add(COLUMN_GAP);
         let fitting = (width.saturating_add(COLUMN_GAP) / pitch).max(1);
-        self.count().div_ceil(height.max(1)).clamp(1, fitting)
+        self.count().div_ceil(height).clamp(1, fitting)
     }
 }

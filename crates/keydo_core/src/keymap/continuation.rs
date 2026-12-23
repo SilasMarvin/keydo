@@ -9,7 +9,9 @@ use crate::term::KeyCode;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct KeyContinuations {
-    /// The name of the group the sequence so far is the prefix of, if it has one.
+    /// The sequence so far.
+    pub typed: Vec<KeyChord>,
+    /// The title of the group the sequence is the prefix of, if it has one.
     pub title: Option<Tendril>,
     /// Never empty. Letters first, then other characters, then named keys, with chords that hold
     /// a modifier after those that do not.
@@ -29,10 +31,10 @@ pub struct KeyContinuation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContinuedGroup {
-    /// `None` for a prefix no layer has named.
+    /// `None` for a group no layer has titled.
     pub title: Option<Tendril>,
     /// How many different keys can come next.
-    pub keys: usize,
+    pub key_count: usize,
 }
 
 /// Sorts chords as [`KeyContinuations::keys`] lists them: `a`, `A`, `b`, `/`, `Down`, `Ctrl+a`.

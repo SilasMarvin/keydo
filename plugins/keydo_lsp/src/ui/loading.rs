@@ -14,6 +14,7 @@ use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::layout::Size;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Block;
@@ -22,6 +23,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::theme::ui;
+use keydo_core::tui::popup::bottom_right;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
@@ -252,9 +254,7 @@ fn area_for(rows: usize, main: Rect) -> Rect {
     if rows == 0 {
         return Rect { x: main.x, y: main.y, width: 0, height: 0 };
     }
-    let width = main.width.min(WIDTH);
-    let height = (rows as u16).saturating_mul(BLOCK_HEIGHT).min(main.height);
-    Rect { x: main.right() - width, y: main.bottom() - height, width, height }
+    bottom_right(main, Size::new(WIDTH, (rows as u16).saturating_mul(BLOCK_HEIGHT)))
 }
 
 impl Floatable for LoadingWidget {
