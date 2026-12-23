@@ -1,21 +1,23 @@
+use std::ffi::OsStr;
+use std::fs;
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 use std::time::Instant;
 
+use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
-use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
 
-use super::Detected;
 use super::Launch;
 use super::REX_FLOAT_LUA;
 use super::Rex;
+use super::Supported;
 use super::Tmux;
-use super::Unsupported;
 use super::Zellij;
 use super::background;
-use super::detected;
+use super::detect;
 use super::run;
 
 const SCRIPT: &str = "cd '/tmp/a\\b'\nexec 'yazi'";
@@ -27,12 +29,14 @@ fn argv(command: &Command) -> Vec<String> {
         .collect()
 }
 
+static NO_ENV: LazyLock<ClientEnv> = LazyLock::new(ClientEnv::default);
+
 fn float() -> PaneRequest<'static> {
-    PaneRequest::new(LaunchMode::Float, SCRIPT)
+    PaneRequest::new(LaunchMode::Float, SCRIPT, &NO_ENV)
 }
 
 fn new_pane() -> PaneRequest<'static> {
-    PaneRequest::new(LaunchMode::NewPane, SCRIPT)
+    PaneRequest::new(LaunchMode::NewPane, SCRIPT, &NO_ENV)
 }
 
 fn sh(script: &str) -> Command {
@@ -98,24 +102,71 @@ fn rex_new_pane() {
 }
 
 #[test]
+fn launchers_run_in_the_clients_environment() {
+    let client_env = ClientEnv::from_iter([("PATH", "/client/bin"), ("REX_BLOCK", "block:1")]);
+    let pane = PaneRequest::new(LaunchMode::Float, SCRIPT, &client_env);
+    for command in [Zellij::command(pane), Tmux::command(pane), Rex::command(pane)] {
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            envs,
+            [
+                (OsStr::new("PATH"), Some(OsStr::new("/client/bin"))),
+                (OsStr::new("REX_BLOCK"), Some(OsStr::new("block:1"))),
+            ],
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
 fn detection_order() {
-    let only = |set: &'static [&'static str]| detected(move |name| set.contains(&name));
-    assert_eq!(only(&["ZELLIJ", "TMUX", "REX_BLOCK"]), Some(Detected::Zellij));
-    assert_eq!(only(&["TMUX", "REX_BLOCK"]), Some(Detected::Tmux));
-    assert_eq!(only(&["REX_BLOCK"]), Some(Detected::Rex));
+    let only = |set: &[&str]| Supported::in_env(&set.iter().map(|name| (*name, "1")).collect());
+    assert_eq!(only(&["ZELLIJ", "TMUX", "REX_BLOCK"]), Some(Supported::Zellij));
+    assert_eq!(only(&["TMUX", "REX_BLOCK"]), Some(Supported::Tmux));
+    assert_eq!(only(&["REX_BLOCK"]), Some(Supported::Rex));
     assert_eq!(only(&[]), None);
 }
 
 #[test]
-fn unsupported_names_the_supported_multiplexers() {
-    let error = Unsupported.open_pane(float()).expect_err("no multiplexer");
+fn detect_opens_each_pane_in_its_clients_multiplexer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let opened = dir.path().join("opened");
+    // A shell writes the programs: held open for writing here, a concurrent test's fork could
+    // inherit one and running it would fail with "Text file busy".
+    let written = sh(r##"for program in zellij tmux rex; do
+        printf '#!/bin/sh\necho %s >> "$OPENED"\n' "$program" > "$program" && chmod +x "$program"
+    done"##)
+    .current_dir(dir.path())
+    .status()
+    .expect("sh runs");
+    assert!(written.success());
+
+    let multiplexer = detect();
+    for variable in ["REX_BLOCK", "ZELLIJ", "TMUX"] {
+        let client_env = ClientEnv::from_iter([
+            ("PATH", dir.path().as_os_str()),
+            ("OPENED", opened.as_os_str()),
+            (variable, OsStr::new("1")),
+        ]);
+        let pane = PaneRequest::new(LaunchMode::NewPane, SCRIPT, &client_env);
+        multiplexer.open_pane(pane).expect("pane opens");
+    }
+
+    assert_eq!(fs::read_to_string(&opened).expect("panes opened"), "rex\nzellij\ntmux\n");
+}
+
+#[test]
+fn a_client_in_no_multiplexer_is_told_the_supported_ones() {
+    let error = detect().open_pane(float()).expect_err("no multiplexer");
     assert_eq!(error.to_string(), "keydo opens panes only inside zellij, tmux or Rex");
 }
 
 #[test]
 fn run_reports_a_missing_program() {
     let error = run(Command::new("keydo-no-such-multiplexer")).expect_err("missing program");
-    assert!(matches!(error, MultiplexerError::Spawn { .. }), "{error:?}");
+    let MultiplexerError::Spawn { ref source, .. } = error else { panic!("{error:?}") };
+    let expected = format!("Failed to start keydo-no-such-multiplexer: {source}");
+    assert_eq!(error.to_string(), expected);
 }
 
 #[test]

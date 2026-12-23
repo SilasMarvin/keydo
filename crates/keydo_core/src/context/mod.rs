@@ -71,6 +71,7 @@ use crate::keymap::KeymapRegistry;
 use crate::live_config::ConfigSnapshot;
 use crate::live_config::LiveConfig;
 use crate::mode::ModeId;
+use crate::multiplexer::ClientEnv;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::term::TerminalInput;
@@ -668,6 +669,13 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     pub fn origin_root(self) -> &'a Path {
         self.window_by_id(self.origin().window_id)
             .map_or_else(|| self.active_root(), |origin| origin.active_root())
+    }
+
+    /// The client environment of the window that opened this one, or this window's if it has
+    /// closed.
+    pub(crate) fn origin_client_env(self) -> &'a ClientEnv {
+        self.window_by_id(self.origin().window_id)
+            .map_or_else(|| &self.window().client_env, |origin| &origin.window().client_env)
     }
 
     /// The keys typed in this window that have not resolved, or that fired the running action.

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use keydo_core::action::request::ActionRequest;
+use keydo_core::multiplexer::ClientEnv;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -79,6 +80,7 @@ pub struct InitRequest {
     pub width: u16,
     pub height: u16,
     pub callback_socket: PathBuf,
+    pub client_env: ClientEnv,
     pub origin_window_id: Option<keydo_core::window::WindowId>,
     pub starting_action_requests: Vec<ActionRequest>,
 }

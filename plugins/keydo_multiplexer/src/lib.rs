@@ -1,4 +1,4 @@
-//! [`Multiplexer`]s for zellij, tmux and Rex, and [`detect`] to pick the one keydo runs in.
+//! [`Multiplexer`]s for zellij, tmux and Rex, and [`detect`] to pick the one each client runs in.
 
 use std::process::Child;
 use std::process::Command;
@@ -7,47 +7,53 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
 
-/// The multiplexer the `kdc` that started the server runs in: zellij, then tmux, then Rex.
+/// Opens each pane in the multiplexer of the client it is for, looking for zellij, then tmux, then
+/// Rex.
 ///
 /// Outside all three, opening a pane fails with an error naming them.
 pub fn detect() -> Arc<dyn Multiplexer> {
-    match detected(|name| std::env::var_os(name).is_some()) {
-        Some(Detected::Zellij) => Arc::new(Zellij),
-        Some(Detected::Tmux) => Arc::new(Tmux),
-        Some(Detected::Rex) => Arc::new(Rex),
-        None => Arc::new(Unsupported),
+    Arc::new(Detect)
+}
+
+struct Detect;
+
+impl Multiplexer for Detect {
+    fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
+        match Supported::in_env(pane.client_env) {
+            Some(Supported::Zellij) => Zellij.open_pane(pane),
+            Some(Supported::Tmux) => Tmux.open_pane(pane),
+            Some(Supported::Rex) => Rex.open_pane(pane),
+            None => {
+                Err(MultiplexerError::other("keydo opens panes only inside zellij, tmux or Rex"))
+            }
+        }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Detected {
+enum Supported {
     Zellij,
     Tmux,
     Rex,
 }
 
-fn detected(is_set: impl Fn(&str) -> bool) -> Option<Detected> {
-    if is_set("ZELLIJ") {
-        Some(Detected::Zellij)
-    } else if is_set("TMUX") {
-        Some(Detected::Tmux)
-    } else if is_set("REX_BLOCK") {
-        Some(Detected::Rex)
-    } else {
-        None
-    }
-}
-
-struct Unsupported;
-
-impl Multiplexer for Unsupported {
-    fn open_pane(&self, _pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
-        Err(MultiplexerError::other("keydo opens panes only inside zellij, tmux or Rex"))
+impl Supported {
+    fn in_env(client_env: &ClientEnv) -> Option<Self> {
+        if client_env.get("ZELLIJ").is_some() {
+            Some(Self::Zellij)
+        } else if client_env.get("TMUX").is_some() {
+            Some(Self::Tmux)
+        } else if client_env.get("REX_BLOCK").is_some() {
+            Some(Self::Rex)
+        } else {
+            None
+        }
     }
 }
 
@@ -57,7 +63,7 @@ pub struct Zellij;
 
 impl Zellij {
     fn command(pane: PaneRequest<'_>) -> Command {
-        let mut command = Command::new("zellij");
+        let mut command = pane.command("zellij");
         command.arg("run");
         if pane.mode == LaunchMode::Float {
             command.args(["-f", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%"]);
@@ -79,7 +85,7 @@ pub struct Tmux;
 
 impl Tmux {
     fn command(pane: PaneRequest<'_>) -> Command {
-        let mut command = Command::new("tmux");
+        let mut command = pane.command("tmux");
         if pane.mode == LaunchMode::Float {
             command.args(["display-popup", "-E", "-w", "90%", "-h", "90%"]);
         } else {
@@ -104,7 +110,7 @@ impl Multiplexer for Tmux {
     }
 }
 
-/// Opens floats as a floating layer and new panes with `rex split`, both with keydo's `PATH`.
+/// Opens floats as a floating layer and new panes with `rex split`, both with the client's `PATH`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Rex;
 
@@ -127,7 +133,7 @@ assert(rex.session.new_layer {
 
 impl Rex {
     fn command(pane: PaneRequest<'_>) -> Command {
-        let mut command = Command::new("rex");
+        let mut command = pane.command("rex");
         command.arg("--autostart=false");
         if pane.mode == LaunchMode::Float {
             let args = serde_json::json!({ "script": pane.script }).to_string();

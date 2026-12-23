@@ -61,6 +61,7 @@ use crate::keymap::KeymapRegistry;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
+use crate::multiplexer::ClientEnv;
 use crate::server::ServerAction;
 use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
@@ -239,6 +240,8 @@ type EventListeners = AHashMap<TypeId, Vec<(WidgetId, Box<dyn RunnableEventListe
 pub struct Window {
     pub(crate) id: WindowId,
     pub(crate) origin: OriginContext,
+    /// The environment of the client showing this window.
+    pub(crate) client_env: ClientEnv,
     pub(crate) width: u16,
     pub(crate) height: u16,
     active: bool,
@@ -343,6 +346,7 @@ impl Window {
     }
 
     #[cfg(any(feature = "runner", feature = "test-support", test))]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         width: u16,
         height: u16,
@@ -350,6 +354,7 @@ impl Window {
         dispatch_sink: Arc<dyn DispatchSink>,
         origin_window_id: Option<WindowId>,
         origin_active_widget: Option<ActiveWidget>,
+        client_env: ClientEnv,
         env: &RuntimeEnv,
     ) -> Self {
         let widget_id = WidgetId::fresh();
@@ -358,6 +363,7 @@ impl Window {
         Self {
             id,
             origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
+            client_env,
             width,
             height,
             active: true,
@@ -389,6 +395,7 @@ impl Window {
         dispatch_sink: Arc<dyn DispatchSink>,
         origin_window_id: Option<WindowId>,
         origin_active_widget: Option<ActiveWidget>,
+        client_env: ClientEnv,
         env: &RuntimeEnv,
     ) -> Self {
         let id = rand::random();
@@ -406,6 +413,7 @@ impl Window {
         Self {
             id,
             origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
+            client_env,
             width,
             height,
             active: true,
@@ -1781,6 +1789,7 @@ mod tests {
     use std::any::Any;
     use std::num::NonZeroUsize;
     use std::path::PathBuf;
+    use std::process::Command;
     use std::sync::Arc;
     use std::sync::OnceLock;
     use std::sync::atomic::AtomicUsize;
@@ -1791,6 +1800,7 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::*;
+    use crate::command::CommandExt;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
@@ -1802,6 +1812,7 @@ mod tests {
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
     use crate::live_config::LiveConfig;
+    use crate::multiplexer::LaunchMode;
     use crate::register_mode;
     use crate::runtime::GlobalRuntime;
     use crate::term::KeyModifiers;
@@ -1809,6 +1820,8 @@ mod tests {
     use crate::term::MouseEvent;
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
+    use crate::test::runtime::RecordingMultiplexer;
+    use crate::test::runtime::env_with_multiplexer;
     use crate::theme::NOCTIS_BORDO;
     use crate::tui::widget::Floatable;
     use crate::tui::widget::FloatingFocusEntry;
@@ -1925,6 +1938,7 @@ mod tests {
             Arc::new(NoopDispatchSink),
             None,
             None,
+            ClientEnv::default(),
             test_env(),
         )
     }
@@ -2047,6 +2061,7 @@ mod tests {
             Arc::new(NoopDispatchSink),
             None,
             None,
+            ClientEnv::default(),
             test_env(),
         )
     }
@@ -2478,8 +2493,16 @@ mod tests {
     fn placing_a_floating_widget_finds_the_cursor_only_if_one_beneath_it_asks() {
         let asked = Arc::new(AtomicUsize::new(0));
         let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), ModeId::new("test.cursor"));
-        let mut window =
-            Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None, test_env());
+        let mut window = Window::new(
+            100,
+            40,
+            main,
+            Arc::new(NoopDispatchSink),
+            None,
+            None,
+            ClientEnv::default(),
+            test_env(),
+        );
         let probe = || {
             let probe = HostProbe { host: None, told: Arc::default() };
             FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(probe))
@@ -2502,8 +2525,16 @@ mod tests {
     fn a_call_lays_its_window_out_once_however_often_it_asks() {
         let asked = Arc::new(AtomicUsize::new(0));
         let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), ModeId::new("test.cursor"));
-        let mut window =
-            Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None, test_env());
+        let mut window = Window::new(
+            100,
+            40,
+            main,
+            Arc::new(NoopDispatchSink),
+            None,
+            None,
+            ClientEnv::default(),
+            test_env(),
+        );
         let at_the_cursor = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(AtTheCursor));
         let float = WidgetId::from_raw(5101);
         window.add_floating_widget_with_id(float, at_the_cursor, 1);
@@ -3126,6 +3157,7 @@ mod tests {
             recorder.clone(),
             None,
             None,
+            ClientEnv::default(),
             test_env(),
         );
         (window, recorder)
@@ -3262,6 +3294,7 @@ mod tests {
             Arc::new(NoopDispatchSink),
             None,
             None,
+            ClientEnv::default(),
             test_env(),
         )
     }
@@ -3329,6 +3362,28 @@ mod tests {
             let factory = CtxFactory::new(test_env(), &bus, &lookup);
             factory.in_window(&picker, |ctx| assert_eq!(ctx.origin_root(), expected));
         }
+    }
+
+    #[test]
+    fn a_picker_opens_panes_from_its_origin_while_that_window_is_open() {
+        let mut origin = make_window();
+        origin.client_env = ClientEnv::from_iter([("REX_BLOCK", "block:editor")]);
+        let mut picker = make_window();
+        picker.client_env = ClientEnv::from_iter([("REX_BLOCK", "block:float")]);
+        picker.origin = OriginContext::new(origin.id, None);
+        let multiplexer = Arc::new(RecordingMultiplexer::default());
+        let env = env_with_multiplexer(EditorConfig::default(), multiplexer.clone());
+        let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
+        for windows in [vec![&origin], vec![]] {
+            let lookup = Lookup(windows);
+            CtxFactory::new(&env, &bus, &lookup).in_window(&picker, |ctx| {
+                Command::new("kdc").run_in_pane(ctx.read_only(), LaunchMode::NewPane).unwrap();
+            });
+        }
+
+        let opened_from: Vec<_> =
+            multiplexer.panes().into_iter().map(|pane| pane.client_env).collect();
+        assert_eq!(opened_from, [origin.client_env, picker.client_env]);
     }
 
     #[test]
@@ -3569,6 +3624,7 @@ mod tests {
                 Arc::new(NoopDispatchSink),
                 None,
                 None,
+                ClientEnv::default(),
                 env,
             )
         };

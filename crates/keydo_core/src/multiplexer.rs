@@ -1,15 +1,25 @@
-//! How keydo opens panes in the terminal multiplexer it runs in.
+//! How keydo opens panes in its clients' terminal multiplexers.
 
+use std::collections::BTreeMap;
 use std::error::Error;
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::fmt;
 use std::io;
+use std::process::Command;
 use std::process::ExitStatus;
 
+use serde::Deserialize;
+use serde::Serialize;
 use snafu::Snafu;
 
 /// Opens keydo panes in a terminal multiplexer.
 ///
 /// [`open_pane`](Multiplexer::open_pane) runs on the server's event loop, so it must return once
 /// the pane is requested and never wait for the pane's script to exit.
+///
+/// Start programs with [`PaneRequest::command`]. The server outlives the pane it was started from,
+/// so its own environment can name one that has closed.
 pub trait Multiplexer: Send + Sync + 'static {
     fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError>;
 }
@@ -29,18 +39,52 @@ pub struct PaneRequest<'a> {
     pub mode: LaunchMode,
     /// A bash script that changes directory, exports keydo's environment and `exec`s the program.
     pub script: &'a str,
+    /// The environment of the client the pane opens for.
+    pub client_env: &'a ClientEnv,
 }
 
 impl<'a> PaneRequest<'a> {
-    pub fn new(mode: LaunchMode, script: &'a str) -> Self {
-        Self { mode, script }
+    pub fn new(mode: LaunchMode, script: &'a str, client_env: &'a ClientEnv) -> Self {
+        Self { mode, script, client_env }
+    }
+
+    /// A command for `program`, found on the client's `PATH` and run with only the client's
+    /// environment. Its `Debug` prints that environment, so keep it out of logs.
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.env_clear().envs(&self.client_env.0);
+        command
+    }
+}
+
+/// The environment variables a client was started with.
+///
+/// They can hold secrets, so `Debug` shows only how many there are.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientEnv(BTreeMap<OsString, OsString>);
+
+impl ClientEnv {
+    pub fn get(&self, name: impl AsRef<OsStr>) -> Option<&OsStr> {
+        self.0.get(name.as_ref()).map(OsString::as_os_str)
+    }
+}
+
+impl<K: Into<OsString>, V: Into<OsString>> FromIterator<(K, V)> for ClientEnv {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(vars: I) -> Self {
+        Self(vars.into_iter().map(|(name, value)| (name.into(), value.into())).collect())
+    }
+}
+
+impl fmt::Debug for ClientEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ClientEnv({} vars)", self.0.len())
     }
 }
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum MultiplexerError {
-    #[snafu(display("Failed to start {program}"))]
+    #[snafu(display("Failed to start {program}: {source}"))]
     #[non_exhaustive]
     Spawn { program: String, source: io::Error },
 

@@ -2681,6 +2681,7 @@ version = "0.0.1"
 dependencies = [
  "keydo_core",
  "serde_json",
+ "tempfile",
  "tracing",
 ]
 

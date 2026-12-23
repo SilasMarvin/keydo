@@ -15,6 +15,7 @@ use crossterm::execute;
 use crossterm::style::Print;
 use futures::StreamExt;
 use keydo_core::action::request::ActionRequest;
+use keydo_core::multiplexer::ClientEnv;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -453,6 +454,7 @@ pub async fn run(
         width: terminal_width,
         height: terminal_height,
         callback_socket,
+        client_env: ClientEnv::from_iter(std::env::vars_os()),
         origin_window_id,
         starting_action_requests,
     };

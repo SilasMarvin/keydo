@@ -9,9 +9,11 @@ multiplexer, plugins and keymaps. Cargo links those dependencies into the server
 `kdc` selects a workspace from the first file or the current directory and derives a
 numeric server ID from its canonical path. An explicit `--server` overrides that choice.
 The client connects over a Unix socket, starting `keydo_user_instance` from `PATH` if
-necessary. Each client has its own window and callback socket. The server owns the
-buffer store, plugin instances and file watcher. The last disconnection shuts it down
-even if a buffer has unsaved changes.
+necessary. Each client has its own window and callback socket. It sends its environment when
+it connects, and the server runs the multiplexer in that environment, since the server can
+outlive the pane it was started from. A picker's panes use the environment of the window that
+opened it while that window is open. The server owns the buffer store, plugin instances and
+file watcher. The last disconnection shuts it down even if a buffer has unsaved changes.
 
 The two directions of the RPC protocol are defined in
 [`keydo_server_common`](../crates/keydo_server_common/src/lib.rs). The server sends

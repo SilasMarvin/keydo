@@ -57,6 +57,9 @@ pub trait CommandExt: sealed::Sealed {
 
     /// Opens a pane running the command through the configured multiplexer.
     ///
+    /// The pane opens from the origin window's client while that window is open, so a split a
+    /// picker asks for does not land in the picker's own float.
+    ///
     /// Returns once the pane is requested; the command's own exit is not reported.
     fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError>;
 }
@@ -98,7 +101,11 @@ impl CommandExt for Command {
     fn run_in_pane(mut self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError> {
         self.add_keydo_context(ctx)?;
         let script = command_to_script(&self)?;
-        ctx.config().multiplexer.open_pane(PaneRequest::new(mode, &script))?;
+        ctx.config().multiplexer.open_pane(PaneRequest::new(
+            mode,
+            &script,
+            ctx.origin_client_env(),
+        ))?;
         Ok(())
     }
 }
@@ -216,9 +223,9 @@ mod tests {
 
         let panes = multiplexer.panes();
         assert_eq!(panes.len(), 1);
-        assert_eq!(panes[0].0, LaunchMode::Float);
-        assert!(panes[0].1.ends_with("exec 'yazi' 'a b'"), "{}", panes[0].1);
-        assert!(panes[0].1.contains("export KEYDO_WINDOW_ID="), "{}", panes[0].1);
+        assert_eq!(panes[0].mode, LaunchMode::Float);
+        assert!(panes[0].script.ends_with("exec 'yazi' 'a b'"), "{}", panes[0].script);
+        assert!(panes[0].script.contains("export KEYDO_WINDOW_ID="), "{}", panes[0].script);
     }
 
     #[test]
