@@ -53,7 +53,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Git command failed: {command}"))]
+    #[snafu(display("Git command failed: {command}: {}", cause(stderr)))]
     GitCommandFailed {
         command: String,
         stdout: String,
@@ -89,7 +89,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Parser compilation failed during {stage}"))]
+    #[snafu(display("Parser compilation failed during {stage}: {}", cause(stderr)))]
     CompilerFailed {
         stage: &'static str,
         stdout: String,
@@ -139,6 +139,13 @@ pub enum GrammarToolsError {
         #[snafu(implicit)]
         location: Location,
     },
+}
+
+/// The line of a command's error output that says what went wrong.
+fn cause(stderr: &str) -> &str {
+    let mut lines = stderr.lines().map(str::trim).filter(|line| !line.is_empty());
+    let named = |line: &&str| line.contains("error") || line.contains("fatal");
+    lines.clone().find(named).or(lines.next_back()).unwrap_or("no error output")
 }
 
 type Result<T> = std::result::Result<T, GrammarToolsError>;
@@ -701,6 +708,15 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn a_failed_command_says_why_on_one_line() {
+        let git =
+            "From https://example.com/a\nfatal: write error: No space left on device\nhint: b\n";
+        assert_eq!(cause(git), "fatal: write error: No space left on device");
+        assert_eq!(cause("one\ntwo\n\n"), "two");
+        assert_eq!(cause(""), "no error output");
+    }
 
     fn run(cmd: &mut Command) {
         let status = cmd.status().expect("spawn git");
