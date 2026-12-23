@@ -9,6 +9,8 @@ plugins. Use ours, swap them out or write your own.
 
 ![Finding a file, opening another in a split, editing eight lines at once and saving](/docs/assets/demo.gif)
 
+*Keydo running in [Zellij](https://zellij.dev)*
+
 ## Quickstart
 
 Keydo is designed to run inside a [terminal multiplexer](/docs/guides/multiplexers.md). Your
