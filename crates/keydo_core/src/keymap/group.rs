@@ -16,14 +16,13 @@ use crate::context::InWindow;
 
 /// The title one layer gives the bindings under a prefix.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct KeyGroup {
-    pub scope: KeyScope,
-    pub prefix: KeySequence,
-    pub title: Tendril,
+pub(super) struct KeyGroup {
+    pub(super) scope: KeyScope,
+    pub(super) prefix: KeySequence,
+    pub(super) title: Tendril,
 }
 
-/// Names a group and binds keys in it, each written without the group's prefix.
+/// Titles a group and binds keys in it, each written without the group's prefix.
 pub struct KeyGroupBuilder<'a, M: BindingScope> {
     layer: &'a mut KeymapLayer,
     prefix: KeySequence,
@@ -74,6 +73,10 @@ impl<'a, M: BindingScope> KeyGroupBuilder<'a, M> {
     }
 
     /// The group under `prefix` in this one.
+    ///
+    /// # Panics
+    ///
+    /// As [`UnkeyedBinding::keys`] does.
     #[must_use]
     pub fn group(&mut self, prefix: impl Into<KeySequence>) -> KeyGroupBuilder<'_, M> {
         KeyGroupBuilder::new(self.layer, self.prefix.join(&prefix.into()))

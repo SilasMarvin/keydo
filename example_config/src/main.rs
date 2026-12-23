@@ -164,7 +164,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .title("Copy File Path")
         .keys("Leader p");
 
-    // Keymaps: Git. This group is inside the one the git plugin names.
+    // Keymaps: Git. This group is inside the git plugin's.
     let against_main = || BaseArgs { base: "branch:main".to_string() };
     let mut main = layer.group::<EditorNormal>("Leader g m").title("Against main");
     main.action_with::<OpenChangedFiles>(against_main()).keys("s");

@@ -6,6 +6,7 @@ use keydo_core::keymap::continuation::ContinuedGroup;
 use keydo_core::keymap::continuation::KeyContinuation;
 use keydo_core::keymap::continuation::KeyContinuations;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+use keydo_core::plugin::deps::ratatui::layout::Position;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::layout::Size;
 use keydo_core::plugin::deps::ratatui::text::Line;
@@ -14,14 +15,16 @@ use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::theme::Theme;
 use keydo_core::theme::ui;
 use keydo_core::tui::popup::PopupFrame;
+use keydo_core::tui::popup::bottom_left;
 use keydo_core::tui::popup::bottom_right;
+use keydo_core::tui::popup::top_right;
 
-/// Between a key and what it does.
+/// Between a key and its label.
 const KEY_GAP: u16 = 2;
 /// Between two columns.
 const COLUMN_GAP: u16 = 3;
-/// Where what a key does is cut off, so that one long title does not cost the menu a column.
-const MAX_DOES_WIDTH: u16 = 32;
+/// The widest a label is drawn, so that one long title does not cost the menu a column.
+const MAX_LABEL_WIDTH: u16 = 32;
 
 pub(crate) struct Menu {
     heading: String,
@@ -32,19 +35,44 @@ pub(crate) struct Menu {
 
 struct Row {
     key: String,
-    does: String,
+    label: String,
 }
 
 impl Row {
     fn new(key: &KeyContinuation, actions: &ActionRegistry) -> Self {
-        let binding = key.binding.as_ref().map(|binding| binding.title_in(actions).to_owned());
-        let does: Vec<String> =
-            binding.into_iter().chain(key.group.as_ref().map(group_text)).collect();
-        Self { key: key.chord.to_string(), does: does.join(" ") }
+        let binding = key.binding.as_ref().map(|binding| binding.title_in(actions));
+        let group = key.group.as_ref().map(group_text);
+        let label = match (binding, group) {
+            // The group is kept whole: it says that the key waits for another.
+            (Some(binding), Some(group)) => {
+                let room = MAX_LABEL_WIDTH.saturating_sub(width(&group).saturating_add(1));
+                fit(&format!("{} {group}", fit(binding, room)), MAX_LABEL_WIDTH)
+            }
+            (Some(binding), None) => fit(binding, MAX_LABEL_WIDTH),
+            (None, Some(group)) => fit(&group, MAX_LABEL_WIDTH),
+            (None, None) => String::new(),
+        };
+        Self { key: key.chord.to_string(), label }
     }
 }
 
-/// `+Git`, or `+6 keys` for a group with no name.
+/// `text` in at most `room` columns, ending in `…` when it is cut.
+fn fit(text: &str, room: u16) -> String {
+    if width(text) <= room {
+        return text.to_owned();
+    }
+    let mut left = room.saturating_sub(1);
+    let mut cut = String::new();
+    for c in text.chars() {
+        let Some(rest) = left.checked_sub(width(c.encode_utf8(&mut [0; 4]))) else { break };
+        left = rest;
+        cut.push(c);
+    }
+    cut.push('…');
+    cut
+}
+
+/// `+Git`, or `+6 keys` for a group with no title.
 fn group_text(group: &ContinuedGroup) -> String {
     match (&group.title, group.key_count) {
         (Some(title), _) => format!("+{title}"),
@@ -70,14 +98,14 @@ impl Menu {
         };
         let rows: Vec<Row> = continuations.keys.iter().map(|key| Row::new(key, actions)).collect();
         let key_width = widest(rows.iter().map(|row| &row.key));
-        let does_width = widest(rows.iter().map(|row| &row.does)).min(MAX_DOES_WIDTH);
-        let column_width = key_width.saturating_add(KEY_GAP).saturating_add(does_width);
+        let label_width = widest(rows.iter().map(|row| &row.label));
+        let column_width = key_width.saturating_add(KEY_GAP).saturating_add(label_width);
         Self { heading, rows, key_width, column_width }
     }
 
-    /// In the bottom-right corner of `bounds`, at most half as tall while more columns fit.
-    /// `None` when there is no room for a row.
-    pub(crate) fn place(&self, bounds: Rect) -> Option<Rect> {
+    /// In the bottom-right corner of `bounds`, or another if `cursor` is there, and at most half as
+    /// tall while more columns fit. `None` when there is no room for a row.
+    pub(crate) fn place(&self, bounds: Rect, cursor: Option<Position>) -> Option<Rect> {
         let room = PopupFrame::inner(bounds);
         if room.is_empty() {
             return None;
@@ -85,12 +113,16 @@ impl Menu {
         let short = (bounds.height / 2).saturating_sub(PopupFrame::CHROME.height).max(1);
         let columns = self.columns(short, room.width);
         let height = self.count().div_ceil(columns).min(room.height);
+        // Rounding the height up can leave a column empty.
         let columns = self.columns(height, room.width);
 
         let content = columns * self.column_width.saturating_add(COLUMN_GAP) - COLUMN_GAP;
         let heading = width(&self.heading).saturating_sub(2 * PopupFrame::PADDING);
         let width = content.max(heading).min(room.width) + PopupFrame::CHROME.width;
-        Some(bottom_right(bounds, Size::new(width, height + PopupFrame::CHROME.height)))
+        let size = Size::new(width, height + PopupFrame::CHROME.height);
+        let corners = [bottom_right, bottom_left, top_right].map(|corner| corner(bounds, size));
+        let clear = |area: &&Rect| !cursor.is_some_and(|cursor| area.contains(cursor));
+        Some(*corners.iter().find(clear).unwrap_or(&corners[0]))
     }
 
     pub(crate) fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
@@ -102,20 +134,21 @@ impl Menu {
         let shown = usize::from(columns) * usize::from(inner.height);
         let mut block = PopupFrame::block(theme).title(self.heading.as_str());
         let hidden = self.rows.len().saturating_sub(shown);
-        if hidden > 0 {
-            block = block.title_bottom(Line::from(format!(" {hidden} more ")).right_aligned());
+        let footer = format!(" {hidden} more ");
+        if hidden > 0 && width(&footer) <= area.width - 2 * PopupFrame::BORDER {
+            block = block.title_bottom(Line::from(footer).right_aligned());
         }
         block.render(area, buf);
 
-        let (key_style, does_style) = (theme.get(ui::HEADING), theme.get(ui::TEXT));
-        let does_x = self.key_width.saturating_add(KEY_GAP);
+        let (key_style, label_style) = (theme.get(ui::HEADING), theme.get(ui::TEXT));
+        let label_x = self.key_width.saturating_add(KEY_GAP);
         for (column, rows) in (0..columns).zip(self.rows.chunks(usize::from(inner.height))) {
             let x = inner.x + column * (self.column_width.saturating_add(COLUMN_GAP));
             for (y, row) in (inner.y..).zip(rows) {
                 let cells = Rect { x, y, width: self.column_width, height: 1 }.intersection(inner);
                 Span::styled(row.key.as_str(), key_style).render(cells, buf);
-                let does = Rect { x: x.saturating_add(does_x), ..cells }.intersection(cells);
-                Span::styled(row.does.as_str(), does_style).render(does, buf);
+                let label = Rect { x: x.saturating_add(label_x), ..cells }.intersection(cells);
+                Span::styled(row.label.as_str(), label_style).render(label, buf);
             }
         }
     }

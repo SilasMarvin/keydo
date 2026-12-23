@@ -6,6 +6,7 @@ use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::KeymapLayer;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
+use keydo_core::plugin::deps::ratatui::layout::Position;
 use keydo_core::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
@@ -32,7 +33,7 @@ fn noop(_: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn stage(plugin: WhichKeyPlugin, bind: impl FnOnce(&mut KeymapLayer)) -> Stage {
+fn stage(mut plugin: WhichKeyPlugin, bind: impl FnOnce(&mut KeymapLayer)) -> Stage {
     let mut keymaps = KeymapRegistry::new();
     keymaps.set_leader(KeySequence::from("Space"));
     bind(keymaps.push_layer(LayerId::new("test"), 0));
@@ -40,7 +41,6 @@ fn stage(plugin: WhichKeyPlugin, bind: impl FnOnce(&mut KeymapLayer)) -> Stage {
     let env = runtime::env_with_movement(EditorConfig::default(), movement, keymaps);
     let buffer = TextBuffer::builder().scratch("keys").build().expect("buffer");
     let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
-    let mut plugin = plugin;
     stage.handle(|ctx| plugin.on_window_opened(&(), ctx)).expect("the menu mounts");
     stage
 }
@@ -132,6 +132,63 @@ fn one_long_title_is_cut_off_and_every_key_still_shows() {
     stage.resize(80, 24);
     stage.press("g");
     assert!(shows(&mut stage, "z  does z"));
+    assert!(!shows(&mut stage, "more"));
+}
+
+#[test]
+fn a_title_is_cut_before_the_group_after_it() {
+    let mut stage = stage(WhichKeyPlugin::default(), |layer| {
+        let search = layer.bind::<Editing>().func(noop);
+        search.title("Search the whole workspace for text").keys("g a");
+        layer.group::<Editing>("g a").title("Scoped").func(noop).keys("b");
+    });
+    stage.press("g");
+    assert!(shows(&mut stage, "a  Search the whole worksp… +Scoped"));
+}
+
+/// Where the menu is and where the cursor is, with the cursor at the end of `text`.
+fn menu_and_cursor(text: &str, bind: impl FnOnce(&mut KeymapLayer)) -> (Rect, Position) {
+    let mut stage = stage(WhichKeyPlugin::default(), bind);
+    stage.resize(80, 24);
+    stage.type_text(text);
+    stage.press("g");
+    stage.read_only(|ctx| {
+        let menu = ctx.placed().find(|placed| placed.floating).expect("the menu is up");
+        (menu.area, ctx.cursor().expect("the editor shows a cursor"))
+    })
+}
+
+#[test]
+fn it_moves_out_of_the_cursors_way() {
+    let few = |layer: &mut KeymapLayer| {
+        for keys in ["g a", "g b", "g c", "g d", "g e", "g f"] {
+            layer.bind::<Editing>().func(noop).title("does it").keys(keys);
+        }
+    };
+    let bottom = "\n".repeat(22);
+
+    let (menu, _) = menu_and_cursor(&bottom, few);
+    assert_eq!((menu.right(), menu.bottom()), (80, 24), "the cursor is at the left");
+
+    let (menu, cursor) = menu_and_cursor(&format!("{bottom}{}", "x".repeat(70)), few);
+    assert_eq!((menu.x, menu.bottom()), (0, 24), "the cursor is at the right, {cursor:?}");
+
+    let wide = |layer: &mut KeymapLayer| {
+        for letter in 'a'..='z' {
+            let title = format!("a title as long as they come {letter}");
+            layer.bind::<Editing>().func(noop).title(title).keys(format!("g {letter}").as_str());
+        }
+    };
+    let (menu, cursor) = menu_and_cursor(&format!("{bottom}{}", "x".repeat(40)), wide);
+    assert!(!menu.contains(cursor), "{menu:?} covers both corners at the bottom, {cursor:?}");
+}
+
+#[test]
+fn a_count_that_does_not_fit_is_left_out() {
+    let mut stage = stage(WhichKeyPlugin::default(), many);
+    stage.resize(9, 8);
+    stage.press("g");
+    assert!(shows(&mut stage, "╭"));
     assert!(!shows(&mut stage, "more"));
 }
 

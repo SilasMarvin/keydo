@@ -107,8 +107,7 @@ layer.bind::<EditorNormal>().action::<todo_count::CountTodos>().keys("Leader T")
 ```
 
 Pick keys that do not start a longer binding. `Leader c` would wait for another key, because Helix
-movement binds `Leader c f`. Several keys under one prefix belong in a
-[group](configuration.md#groups).
+movement binds `Leader c f`.
 
 ## The parts
 
@@ -119,8 +118,7 @@ movement binds `Leader c f`. Several keys under one prefix belong in a
 - **`Requires`** names the plugins yours needs, such as `(LspPlugin,)`. An editor without them does
   not compile, or does not build if it uses `unchecked()`.
 - **`ctx`** reaches everything else: buffers, the window, the configuration and
-  `ctx.dispatch()`, which sends events and actions. `ctx.key_continuations()` lists the keys that can
-  follow an unfinished sequence, and `Binding::title_in` says what each one does.
+  `ctx.dispatch()`, which sends events and actions.
 
 Keydo and its plugins each define events, so search the codebase for the one you need. The most used
 are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
@@ -140,8 +138,8 @@ Bind what your own widgets need, such as `Enter` and `Esc` in a picker. Bind in 
 only when the keys are the point of the plugin, as in `keydo_buffer_search`. Otherwise export the
 action and let the user choose its keys.
 
-Put several keys under one prefix in a [group](configuration.md#groups). To bind your plugin's actions
-in more than one mode, write the keys once:
+Put several keys under one prefix in a [group](configuration.md#groups). If your plugin does bind in
+the editor's modes, and the keys are the same in each, write them once:
 
 ```rust
 fn bind_keys<M: BindingScope>(layer: &mut KeymapLayer) {

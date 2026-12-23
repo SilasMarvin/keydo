@@ -152,11 +152,11 @@ impl KeySequence {
     ///
     /// # Panics
     ///
-    /// If both start with `Leader`: `rest` was written in full, and would never be typed.
+    /// If both start with `Leader` and `rest` goes on: it was written in full by mistake.
     fn join(&self, rest: &Self) -> Self {
         let leads = |keys: &Self| keys.0.first() == Some(&KeySequenceToken::Leader);
         assert!(
-            !(leads(self) && leads(rest)),
+            !(leads(self) && leads(rest) && rest.0.len() > 1),
             "'{rest}' is bound in the group '{self}', so write only the keys after '{self}'"
         );
         Self(self.0.iter().chain(&rest.0).cloned().collect())
@@ -632,10 +632,10 @@ impl KeymapRegistry {
                 trie.insert(&sequence, binding.clone());
             }
         }
-        // Once every layer has bound its keys, as a group names only keys that are bound.
+        // Titles go on last, as one with no keys under its prefix is dropped.
         for group in layers.iter().flat_map(|layer| &layer.groups) {
             if group.scope == scope {
-                trie.name(&group.prefix.expand_with_leader(&self.leader), &group.title);
+                trie.set_title(&group.prefix.expand_with_leader(&self.leader), &group.title);
             }
         }
 
@@ -716,7 +716,8 @@ impl UnkeyedBinding<'_> {
     ///
     /// # Panics
     ///
-    /// If a string is not a valid sequence, or repeats the `Leader` a group's prefix starts with.
+    /// If a string is not a valid sequence, or is written in full, from `Leader`, in a group whose
+    /// prefix starts with it.
     pub fn keys(mut self, sequence: impl Into<KeySequence>) {
         self.binding.sequence = self.binding.sequence.join(&sequence.into());
         self.layer.bindings.push(self.binding);
@@ -762,11 +763,6 @@ impl KeymapLayer {
         &self.bindings
     }
 
-    /// The groups this layer names, in the order it named them.
-    pub fn groups(&self) -> &[KeyGroup] {
-        &self.groups
-    }
-
     #[doc(hidden)]
     pub fn push_binding(&mut self, binding: Binding) {
         self.bindings.push(binding);
@@ -781,7 +777,7 @@ impl KeymapLayer {
         }
     }
 
-    /// The group of keys under `prefix` in `M`, to name it or bind keys in it.
+    /// The group of keys under `prefix` in `M`, to title it or bind keys in it.
     ///
     /// Groups are open: a binding under the prefix is in the group whichever layer makes it, and
     /// whether it is made here or in full with [`bind`](Self::bind). Where layers give a group
@@ -825,7 +821,7 @@ impl KeymapLayer {
         Ok(self)
     }
 
-    /// Removes this layer's bindings under `prefix` in `M`, and its names for the groups there.
+    /// Removes this layer's bindings under `prefix` in `M`, and its titles for the groups there.
     /// Other layers keep theirs, and a binding of `prefix` itself stays.
     ///
     /// Write the prefix as the layer does, as for [`unbind`](Self::unbind).
@@ -875,7 +871,7 @@ fn binding_precedence_cmp(a: &KeymapLayer, b: &KeymapLayer) -> Ordering {
 #[derive(Default)]
 struct TrieNode {
     binding: Option<Binding>,
-    /// The name of the group of keys below. Kept only while there are some.
+    /// The title of the group of keys below. Kept only while there are some.
     title: Option<Tendril>,
     children: AHashMap<KeyChord, TrieNode>,
 }
@@ -896,9 +892,9 @@ impl KeymapTrie {
         node.binding = Some(binding);
     }
 
-    /// Names the group under `prefix`. Does nothing when no key is bound there, so that a name
+    /// Titles the group under `prefix`. Does nothing when no key is bound there, so that a title
     /// never makes a key wait for another.
-    fn name(&mut self, prefix: &[KeyChord], title: &Tendril) {
+    fn set_title(&mut self, prefix: &[KeyChord], title: &Tendril) {
         let mut node = &mut self.root;
         for chord in prefix {
             let Some(next) = node.children.get_mut(chord) else { return };

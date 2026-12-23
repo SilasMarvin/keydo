@@ -132,6 +132,8 @@ layer.group::<EditorNormal>("Leader g").title("Version Control");
 If the prefix is itself bound, that binding waits for the next key. The starter binds `Leader b`, so
 move that binding before you make a `Leader b` group.
 
+### The key menu
+
 `keydo_which_key`, which the starter adds, lists the keys that can come next while a sequence is
 unfinished. It works in every mode. If you bind a sequence that starts with a letter in a mode where
 you type, such as `j k` above, the menu opens at every `j`. Hide it in that mode by changing the

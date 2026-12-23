@@ -308,7 +308,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<DocumentSymbols>().keys("Leader s");
     layer.bind::<EditorNormal>().action::<WorkspaceSymbols>().keys("Leader S");
 
-    // Groups: the keys behind a prefix, named for a menu of them.
+    // Groups: the keys behind each prefix.
     let mut goto = layer.group::<EditorNormal>("g").title("Goto");
     goto.action::<GotoLineStart>().keys("h");
     goto.action::<GotoLineEnd>().keys("l");

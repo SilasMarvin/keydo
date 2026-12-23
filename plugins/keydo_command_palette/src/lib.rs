@@ -593,7 +593,7 @@ impl Renderable for CommandPaletteWidget {
             let available = total_width.saturating_sub(column_spacing.saturating_mul(3));
             let available_usize = available as usize;
             let mode_width = available_usize.saturating_mul(20) / 100;
-            let sequence_width = available_usize.saturating_mul(25) / 100;
+            let sequence_width = available_usize.saturating_mul(30) / 100;
             let title_width = available_usize.saturating_mul(30) / 100;
             let layer_width = available_usize
                 .saturating_sub(mode_width)

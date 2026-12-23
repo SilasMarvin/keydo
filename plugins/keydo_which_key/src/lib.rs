@@ -80,6 +80,6 @@ impl Renderable for WhichKeyWidget {
 
 impl Floatable for WhichKeyWidget {
     fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
-        self.menu(ctx)?.place(ctx.main_area())
+        self.menu(ctx)?.place(ctx.main_area(), ctx.cursor())
     }
 }

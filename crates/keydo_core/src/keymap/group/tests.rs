@@ -38,7 +38,7 @@ fn layer<'a>(keymaps: &'a mut KeymapRegistry, id: &str, priority: i32) -> &'a mu
     keymaps.push_layer(LayerId::new(id), priority)
 }
 
-/// `Space g`, named Git, holding `f` and the group `m`, which holds `l`.
+/// `Space g`, titled Git, holding `f` and the group `m`, which holds `l`.
 fn git() -> KeymapRegistry {
     let mut keymaps = KeymapRegistry::new();
     keymaps.set_leader(KeySequence::from("Space"));
@@ -81,7 +81,7 @@ fn keys_in_a_group_go_after_its_prefix() {
 }
 
 #[test]
-fn continuations_name_the_group_and_what_each_key_does() {
+fn continuations_title_the_group_and_what_each_key_does() {
     let keymaps = git();
     assert_eq!(after(&keymaps, "Space"), ["g:+Git/2"]);
     assert_eq!(after(&keymaps, "Space g"), ["f:Fetch", "m:+Against main/1"]);
@@ -91,7 +91,7 @@ fn continuations_name_the_group_and_what_each_key_does() {
 }
 
 #[test]
-fn any_layer_can_add_to_a_group_and_the_higher_priority_names_it() {
+fn any_layer_can_add_to_a_group_and_the_higher_priority_titles_it() {
     let mut keymaps = git();
     let user = layer(&mut keymaps, "user", 100);
     user.bind::<Scope>().func(noop).title("Push").keys("Leader g p");
@@ -117,6 +117,18 @@ fn joining_a_group_leaves_its_title_alone() {
 fn keys_that_repeat_the_groups_leader_panic() {
     let mut keymaps = KeymapRegistry::new();
     layer(&mut keymaps, "user", 0).group::<Scope>("Leader g").func(noop).keys("Leader g x");
+}
+
+#[test]
+fn the_leader_alone_is_a_key_in_a_group() {
+    let mut keymaps = KeymapRegistry::new();
+    let user = layer(&mut keymaps, "user", 0);
+    user.group::<Scope>("Leader").func(noop).keys("Leader");
+    user.group::<Scope>("Leader").group("Leader").func(noop).keys("g");
+    user.group::<Scope>("Leader g").func(noop).keys("Leader");
+
+    let bound: Vec<String> = user.bindings().iter().map(|it| it.sequence.to_string()).collect();
+    assert_eq!(bound, ["Leader Leader", "Leader Leader g", "Leader g Leader"]);
 }
 
 #[test]
@@ -157,7 +169,7 @@ fn a_binding_goes_by_its_own_title_then_its_actions() {
 }
 
 #[test]
-fn naming_a_group_with_no_keys_makes_nothing_wait() {
+fn titling_a_group_with_no_keys_makes_nothing_wait() {
     let mut keymaps = KeymapRegistry::new();
     let user = layer(&mut keymaps, "user", 0);
     user.group::<Scope>("g").title("Goto");
@@ -178,7 +190,7 @@ fn a_prefix_that_is_bound_shows_its_binding_and_its_group() {
 }
 
 #[test]
-fn a_binding_laid_over_a_group_takes_its_name_too() {
+fn a_binding_laid_over_a_group_takes_its_title_too() {
     let keymaps = git();
     let mut trie = keymaps.build_trie(Scope::key_scope());
     let mut top = KeymapRegistry::new();
@@ -194,7 +206,25 @@ fn a_binding_laid_over_a_group_takes_its_name_too() {
 }
 
 #[test]
-fn unbind_group_removes_the_layers_keys_and_names_under_a_prefix() {
+fn a_group_laid_over_another_keeps_its_title_unless_it_has_its_own() {
+    let laid_over = |title: Option<&str>| {
+        let mut top = KeymapRegistry::new();
+        let group = layer(&mut top, "top", 0).group::<Scope>("Space g");
+        let mut group = match title {
+            Some(title) => group.title(title),
+            None => group,
+        };
+        group.func(noop).keys("z");
+        let mut trie = git().build_trie(Scope::key_scope());
+        trie.merge_over(top.build_trie(Scope::key_scope()));
+        trie.continuations(&chords("Space g")).expect("keys follow").title
+    };
+    assert_eq!(laid_over(None).as_deref(), Some("Git"));
+    assert_eq!(laid_over(Some("Popup")).as_deref(), Some("Popup"));
+}
+
+#[test]
+fn unbind_group_removes_the_layers_keys_and_titles_under_a_prefix() {
     let mut keymaps = git();
     let plugin = &mut keymaps.layers[0];
     plugin.bind::<Scope>().func(noop).title("Status").keys("Leader g");
@@ -203,35 +233,35 @@ fn unbind_group_removes_the_layers_keys_and_names_under_a_prefix() {
 
     let left: Vec<String> = plugin.bindings().iter().map(|it| it.sequence.to_string()).collect();
     assert_eq!(left, ["Leader g", "Leader g f"], "the prefix's own binding, and the other scope's");
-    assert!(plugin.groups().is_empty());
+    assert!(plugin.groups.is_empty());
 
     let error = plugin.unbind_group::<Scope>("Leader g").expect_err("nothing is left");
     assert_eq!(error.to_string(), "Keymap layer 'plugin' binds nothing under 'Leader g' in Scope");
 }
 
 #[test]
-fn unbind_group_removes_a_name_whose_keys_are_gone() {
+fn unbind_group_removes_a_title_whose_keys_are_gone() {
     let mut keymaps = KeymapRegistry::new();
     let user = layer(&mut keymaps, "user", 0);
     user.group::<Scope>("g").title("Goto").func(noop).keys("a");
     user.unbind::<Scope>("g a").expect("it is bound");
 
-    user.unbind_group::<Scope>("g").expect("the name is left to remove");
-    assert!(user.groups().is_empty());
+    user.unbind_group::<Scope>("g").expect("the title is left to remove");
+    assert!(user.groups.is_empty());
 }
 
 #[test]
-fn clearing_forgets_names_as_it_forgets_keys() {
+fn clearing_forgets_titles_as_it_forgets_keys() {
     let mut keymaps = git();
     let plugin = &mut keymaps.layers[0];
     plugin.group::<Elsewhere>("g").title("Goto");
 
     plugin.clear::<Scope>();
-    let left: Vec<&str> = plugin.groups().iter().map(|it| it.title.as_str()).collect();
+    let left: Vec<&str> = plugin.groups.iter().map(|it| it.title.as_str()).collect();
     assert_eq!(left, ["Goto"], "the other scope's");
 
     plugin.clear_all();
-    assert!(plugin.groups().is_empty());
+    assert!(plugin.groups.is_empty());
 }
 
 #[test]
