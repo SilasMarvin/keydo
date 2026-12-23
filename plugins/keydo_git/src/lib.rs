@@ -358,25 +358,20 @@ impl Plugin for GitPlugin {
         registrar.register_gutter(GitSignsGutter::new());
         registrar.register_gutter(BlameGutter::new());
 
-        // Default bindings under a `Leader g` git submap; override in the user keymap.
         let layer = registrar.default_keys();
-        layer.bind::<EditorNormal>().action::<ToggleInlineDiff>().keys("Leader g d");
-        layer.bind::<EditorNormal>().action::<NextHunk>().keys("Leader g n");
-        layer.bind::<EditorNormal>().action::<PrevHunk>().keys("Leader g p");
+        layer.group::<EditorNormal>("Leader g", "Git", |git| {
+            git.action::<ToggleInlineDiff>().keys("d");
+            git.action::<NextHunk>().keys("n");
+            git.action::<PrevHunk>().keys("p");
+            git.action::<ResetHunk>().keys("r");
+            git.action::<ToggleBlame>().keys("a");
+            // Comparison pickers default to HEAD (working-tree dirty). Bind a second key with a
+            // different `BaseArgs` (e.g. `branch:main`) to compare against a branch instead.
+            git.action_with::<OpenChangedFiles>(BaseArgs::default()).keys("s");
+            git.action_with::<OpenHunks>(BaseArgs::default()).keys("h");
+        });
         layer.bind::<EditorNormal>().action::<NextHunk>().keys("] g");
         layer.bind::<EditorNormal>().action::<PrevHunk>().keys("[ g");
-        layer.bind::<EditorNormal>().action::<ResetHunk>().keys("Leader g r");
-        layer.bind::<EditorNormal>().action::<ToggleBlame>().keys("Leader g a");
-        // Comparison pickers default to HEAD (working-tree dirty). Bind a second key with a
-        // different `BaseArgs` (e.g. `branch:main`) to compare against a branch instead.
-        layer
-            .bind::<EditorNormal>()
-            .action_with::<OpenChangedFiles>(BaseArgs::default())
-            .keys("Leader g s");
-        layer
-            .bind::<EditorNormal>()
-            .action_with::<OpenHunks>(BaseArgs::default())
-            .keys("Leader g h");
 
         // Changed-files picker bindings.
         layer.bind::<ChangedFilesMode>().action::<OpenChangedFileSelection>().keys("Enter");

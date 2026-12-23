@@ -19,7 +19,6 @@ use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeymapRegistry;
-use keydo_core::keymap::ParamsSource;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
@@ -188,7 +187,8 @@ struct BindingInfo {
     sequence: String,
     mode: String,
     layer: String,
-    params_kind: &'static str,
+    /// Empty for a binding that goes by its action's title.
+    title: String,
 }
 
 impl CommandPaletteWidget {
@@ -417,18 +417,11 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
                 sequence: binding.sequence.to_string(),
                 mode: binding.scope.title().to_string(),
                 layer: layer.id().as_str().to_string(),
-                params_kind: params_kind(invocation.params()),
+                title: binding.title.as_deref().unwrap_or_default().to_string(),
             });
         }
     }
     out
-}
-
-fn params_kind(params: &ParamsSource) -> &'static str {
-    match params {
-        ParamsSource::Unit => "unit",
-        ParamsSource::Static(_) => "static",
-    }
 }
 
 impl ActionEntry {
@@ -599,19 +592,19 @@ impl Renderable for CommandPaletteWidget {
             let column_spacing = 1u16;
             let available = total_width.saturating_sub(column_spacing.saturating_mul(3));
             let available_usize = available as usize;
-            let mode_width = available_usize.saturating_mul(3) / 10;
-            let sequence_width = available_usize.saturating_mul(30) / 100;
-            let params_width = available_usize.saturating_mul(15) / 100;
+            let mode_width = available_usize.saturating_mul(20) / 100;
+            let sequence_width = available_usize.saturating_mul(25) / 100;
+            let title_width = available_usize.saturating_mul(30) / 100;
             let layer_width = available_usize
                 .saturating_sub(mode_width)
                 .saturating_sub(sequence_width)
-                .saturating_sub(params_width);
+                .saturating_sub(title_width);
 
             let header = Row::new(vec![
                 Cell::from("Mode"),
                 Cell::from("Sequence"),
+                Cell::from("Title"),
                 Cell::from("Layer"),
-                Cell::from("Params"),
             ])
             .style(section_title);
 
@@ -621,12 +614,12 @@ impl Renderable for CommandPaletteWidget {
                     let mode = truncate_to_width(&binding.mode, mode_width);
                     let sequence = truncate_to_width(&binding.sequence, sequence_width);
                     let layer = truncate_to_width(&binding.layer, layer_width);
-                    let params = truncate_to_width(binding.params_kind, params_width);
+                    let title = truncate_to_width(&binding.title, title_width);
                     Row::new(vec![
                         Cell::from(mode),
                         Cell::from(sequence),
+                        Cell::from(title),
                         Cell::from(layer).style(muted),
-                        Cell::from(params).style(muted),
                     ])
                 })
                 .collect();
@@ -636,8 +629,8 @@ impl Renderable for CommandPaletteWidget {
                 [
                     Constraint::Length(mode_width as u16),
                     Constraint::Length(sequence_width as u16),
+                    Constraint::Length(title_width as u16),
                     Constraint::Length(layer_width as u16),
-                    Constraint::Length(params_width as u16),
                 ],
             )
             .column_spacing(column_spacing)
@@ -713,5 +706,30 @@ impl Plugin for CommandPalettePlugin {
         layer.bind::<CommandPaletteMode>().action::<PrevCommandPaletteMatch>().keys("Up");
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keydo_core::keymap::LayerId;
+
+    use super::*;
+
+    #[test]
+    fn a_binding_lists_its_own_title_and_none_when_it_goes_by_its_actions() {
+        let mut keymaps = KeymapRegistry::new();
+        let layer = keymaps.push_layer(LayerId::new("user"), 0);
+        layer.bind::<CommandPaletteMode>().action::<OpenCommandPalette>().keys("a");
+        layer
+            .bind::<CommandPaletteMode>()
+            .action::<OpenCommandPalette>()
+            .title("Commands")
+            .keys("b");
+
+        let bindings = bindings_for_action(&ActionId::of::<OpenCommandPalette>(), &keymaps);
+
+        let titles: Vec<_> =
+            bindings.iter().map(|it| (it.sequence.as_str(), it.title.as_str())).collect();
+        assert_eq!(titles, [("a", ""), ("b", "Commands")]);
     }
 }

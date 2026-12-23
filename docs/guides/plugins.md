@@ -14,6 +14,7 @@ and its tests work. This guide shows how the parts fit together, and the code ha
 | Pick from a list in a floating pane | [`keydo_buffer_list`](../../plugins/keydo_buffer_list/src/plugin.rs), then its `widget.rs` and `actions.rs` |
 | Search in the background and fill a list | [`keydo_live_grep`](../../plugins/keydo_live_grep/src/lib.rs) |
 | Draw a popup that goes away on a timer | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
+| Draw a popup from the window's state alone | [`keydo_which_key`](../../plugins/keydo_which_key/src/lib.rs) |
 | Run work on a thread and draw in the gutter | [`keydo_git`](../../plugins/keydo_git/src/lib.rs) |
 | Attach messages to lines of text | [`keydo_lsp` diagnostics](../../plugins/keydo_lsp/src/diagnostic/mod.rs) |
 | Add to the status line | [The starter](../../crates/keydo_cli/starter/src/status_line.rs) |
@@ -106,7 +107,8 @@ layer.bind::<EditorNormal>().action::<todo_count::CountTodos>().keys("Leader T")
 ```
 
 Pick keys that do not start a longer binding. `Leader c` would wait for another key, because Helix
-movement binds `Leader c f`.
+movement binds `Leader c f`. If your plugin binds several keys under one prefix, name them with
+[`group`](configuration.md#groups).
 
 ## The parts
 

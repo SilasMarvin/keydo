@@ -92,6 +92,40 @@ layer
 An action is a type exported by the plugin that provides it, and that plugin must be added. The
 command palette lists actions by title. To find the type, search the plugin’s source for the title.
 
+### Titles
+
+A binding is listed by its action's title. Give it one of its own when it runs code, or when its
+parameters make it different from the action's other bindings:
+
+```rust
+layer.bind::<EditorNormal>().func(open_yazi).title("Open Yazi").keys("Leader e");
+```
+
+### Groups
+
+Bindings that share a prefix are a group. Name it and bind its keys without the prefix:
+
+```rust
+layer.group::<EditorNormal>("Leader l", "Language", |language| {
+    language.action::<Hover>().keys("h"); // Leader l h
+
+    language.group("s", "Symbols", |symbols| {
+        symbols.action::<DocumentSymbols>().keys("d"); // Leader l s d
+    });
+});
+```
+
+Groups are open. Bind `Leader g x` in any layer and it joins the group `keydo_git` names, whether you
+write it in full or inside `group`. To rename a plugin's group, name it again in your layer.
+
+`keydo_which_key` lists the keys that can come next while a sequence is unfinished. It works in every
+mode. If you bind a sequence that starts with a letter in a mode where you type, such as `j k`
+above, hide the menu there or it opens at every `j`:
+
+```rust
+.add_plugin(WhichKeyPlugin::default().hide_in::<EditorInsert>())?
+```
+
 ### Keys
 
 Separate the keys of a sequence with spaces and join modifiers with `+`, as in `g d`, `Ctrl+s` or
@@ -115,6 +149,9 @@ let git = builder.default_keys::<GitPlugin, _>();
 // Remove one binding.
 git.unbind::<EditorNormal>("Leader g d")?;
 
+// Remove every binding under a prefix.
+git.unbind_group::<EditorNormal>("Leader g")?;
+
 // Remove every binding in one mode.
 git.clear::<EditorNormal>();
 
@@ -125,9 +162,9 @@ git.clear_all();
 `clear_all` also removes the keys inside the plugin's own widgets, such as `Enter` and `Esc` in a
 picker, so bind replacements. To free only the editor's keys, use `clear` with each editor mode.
 
-`unbind` takes the keys as the plugin wrote them, with `Leader` rather than the key it stands for.
-It fails when the editor is built if the plugin does not bind them, so `cargo test` reports a default
-that changed. Naming a plugin you have not added does not compile.
+`unbind` and `unbind_group` take the keys as the plugin wrote them, with `Leader` rather than the key
+it stands for. They fail when the editor is built if the plugin does not bind them, so `cargo test`
+reports a default that changed. Naming a plugin you have not added does not compile.
 
 ### Which binding wins
 
