@@ -299,6 +299,8 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<SelectAll>().keys("%");
     layer.bind::<EditorNormal>().action::<TrimSelections>().keys("_");
     layer.bind::<EditorNormal>().action::<KeepPrimarySelection>().keys(",");
+    layer.bind::<EditorNormal>().action::<CopySelectionOnNextLine>().keys("C");
+    layer.bind::<EditorNormal>().action::<CopySelectionOnPrevLine>().keys("Alt+C");
     layer.bind::<EditorNormal>().action::<RemovePrimarySelection>().keys("Alt+,");
     layer.bind::<EditorNormal>().action::<RotateSelectionsBackward>().keys("(");
     layer.bind::<EditorNormal>().action::<RotateSelectionsForward>().keys(")");
@@ -471,6 +473,8 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<SelectAll>().keys("%");
     layer.bind::<EditorSelect>().action::<TrimSelections>().keys("_");
     layer.bind::<EditorSelect>().action::<KeepPrimarySelection>().keys(",");
+    layer.bind::<EditorSelect>().action::<CopySelectionOnNextLine>().keys("C");
+    layer.bind::<EditorSelect>().action::<CopySelectionOnPrevLine>().keys("Alt+C");
     layer.bind::<EditorSelect>().action::<RemovePrimarySelection>().keys("Alt+,");
     layer.bind::<EditorSelect>().action::<RotateSelectionsBackward>().keys("(");
     layer.bind::<EditorSelect>().action::<RotateSelectionsForward>().keys(")");
@@ -761,6 +765,13 @@ mod test {
             stage.press(keys);
             assert_eq!(shown(&mut stage).0, expected, "{keys}");
         }
+    }
+
+    #[test]
+    fn a_cursor_is_added_on_the_next_or_previous_line() {
+        assert_eq!(text_after("ab\nab\nab\nab", "l 2 C d"), "a\na\na\nab");
+        assert_eq!(text_after("ab\nab\nab", "G Alt+C d"), "ab\nb\nb");
+        assert_eq!(text_after("ab\nab", "v C d"), "b\nb");
     }
 
     /// Every default binding parses (`KeySequence`'s `From<&str>` panics on
