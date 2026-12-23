@@ -1,6 +1,6 @@
 # Keydo
 
-Keydo is a Rust library for building your own terminal text editor.
+Keydo is a Rust library for building your own bespoke terminal text editor.
 
 It handles text, rendering and sessions. Movement, modes and everything else are
 plugins. Use ours, swap them out or write your own.
@@ -31,8 +31,21 @@ syntax highlighting. When it finishes, run `kdc`.
 
 ## Make it yours
 
-Your editor is `~/.config/keydo/src/main.rs`. Edit it yourself or point a coding agent at
-this repo.
+Your editor is `~/.config/keydo/src/main.rs`. Edit it yourself, or point a coding agent at
+this repo and describe the editor you want.
+
+Some example prompts to give you ideas:
+
+> I type with one hand. Build me an editor where every command is on the left side of the keyboard.
+
+> Build an editor for my seven-year-old. No modes, bright colors, saves by itself, and throws
+> confetti when they finish a line.
+
+> When I save, run the tests for this file and show each failure next to the line that caused it.
+
+> Add a key that lists every TODO in the project and jumps to the one I pick.
+
+These guides cover the details.
 
 - [Configuration](/docs/guides/configuration.md) covers movement plugins, modes and keybindings.
 - [Languages and themes](/docs/guides/languages-and-themes.md) covers the bundled themes and
