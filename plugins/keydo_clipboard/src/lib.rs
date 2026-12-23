@@ -18,6 +18,7 @@ pub use paste::PasteSystemPrimaryBefore;
 pub use paste::ReplaceWithSystemClipboard;
 pub use paste::ReplaceWithSystemPrimary;
 pub use paste::ReplaceWithYanked;
+pub use paste::read_system_clipboard;
 pub use provider::ClipboardCache;
 pub use provider::ClipboardCommand;
 pub use provider::ClipboardProvider;

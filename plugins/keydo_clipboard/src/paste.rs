@@ -181,18 +181,14 @@ fn paste_register(
     paste(editor, &values, linewise, placement, ctx.runtime());
 }
 
-/// Read the system clipboard and paste it, both on the main loop.
+/// What is on the system clipboard, read on the main loop, or what keydo last put there when it
+/// cannot be read. Empty when there is nothing.
 ///
 /// Blocking on purpose. A paste is one operation from the user's side, and letting the editor run
 /// on while the read is in flight means the text lands wherever the cursor drifted to. The read is
 /// bounded by `READ_TIMEOUT` so a wedged selection owner cannot hold the loop.
-fn paste_system(
-    editor: &mut Editor,
-    ctx: &mut CtxMut<'_, Of<Editor>>,
-    target: ClipboardTarget,
-    placement: PastePlacement,
-) {
-    let text = match provider().read(target) {
+pub fn read_system_clipboard(ctx: &mut CtxMut<'_, Of<Editor>>, target: ClipboardTarget) -> String {
+    match provider().read(target) {
         Ok(text) => {
             // Keeps the fallback current for the next read that cannot reach the system.
             if let Some(mut globals) = ctx.write_global_extensions() {
@@ -212,8 +208,16 @@ fn paste_system(
             );
             cached(ctx.read_only(), target)
         }
-    };
+    }
+}
 
+fn paste_system(
+    editor: &mut Editor,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+    target: ClipboardTarget,
+    placement: PastePlacement,
+) {
+    let text = read_system_clipboard(ctx, target);
     if text.is_empty() {
         return;
     }

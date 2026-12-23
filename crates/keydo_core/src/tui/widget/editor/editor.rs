@@ -94,14 +94,8 @@ impl Editor {
         layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
     ) -> Self {
-        Self {
-            document: DocumentBuilder::new(buffer, layouts).build(),
-            movement,
-            window,
-            replacing: None,
-            settled: None,
-            auto_indent: AutoIndent::default(),
-        }
+        let builder = DocumentBuilder::new(buffer, layouts);
+        Self::showing(builder, movement, window)
     }
 
     pub(crate) fn with_selection(
@@ -111,12 +105,18 @@ impl Editor {
         layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
     ) -> Self {
-        let document = DocumentBuilder::new(buffer, layouts)
-            .selection(selection)
-            .center_on_selection()
-            .build();
+        let builder =
+            DocumentBuilder::new(buffer, layouts).selection(selection).center_on_selection();
+        Self::showing(builder, movement, window)
+    }
+
+    fn showing(
+        document: DocumentBuilder,
+        movement: Box<dyn EditorMovement>,
+        window: WindowId,
+    ) -> Self {
         Self {
-            document,
+            document: document.cursor_between_chars(movement.cursor_between_chars()).build(),
             movement,
             window,
             replacing: None,

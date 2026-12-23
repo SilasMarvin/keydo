@@ -155,6 +155,44 @@ impl std::ops::Sub for KeyModifiers {
 }
 
 impl KeyChord {
+    /// The key press this chord is made by.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn to_crossterm(&self) -> crossterm::event::KeyEvent {
+        use crossterm::event::KeyCode as C;
+        use crossterm::event::KeyModifiers as M;
+        let code = match self.code {
+            KeyCode::Char(c) => C::Char(c),
+            KeyCode::F(n) => C::F(n),
+            KeyCode::Enter => C::Enter,
+            KeyCode::Esc => C::Esc,
+            KeyCode::Tab if self.modifiers.contains(KeyModifiers::SHIFT) => C::BackTab,
+            KeyCode::Tab => C::Tab,
+            KeyCode::Backspace => C::Backspace,
+            KeyCode::Delete => C::Delete,
+            KeyCode::Insert => C::Insert,
+            KeyCode::Home => C::Home,
+            KeyCode::End => C::End,
+            KeyCode::PageUp => C::PageUp,
+            KeyCode::PageDown => C::PageDown,
+            KeyCode::Left => C::Left,
+            KeyCode::Right => C::Right,
+            KeyCode::Up => C::Up,
+            KeyCode::Down => C::Down,
+        };
+        let modifiers = [
+            (KeyModifiers::SHIFT, M::SHIFT),
+            (KeyModifiers::CONTROL, M::CONTROL),
+            (KeyModifiers::ALT, M::ALT),
+            (KeyModifiers::SUPER, M::SUPER),
+            (KeyModifiers::HYPER, M::HYPER),
+            (KeyModifiers::META, M::META),
+        ]
+        .into_iter()
+        .filter(|(ours, _)| self.modifiers.contains(*ours))
+        .fold(M::NONE, |held, (_, theirs)| held | theirs);
+        crossterm::event::KeyEvent::new(code, modifiers)
+    }
+
     /// The chord a key press or repeat makes; `None` for a release or a key keydo does not name.
     #[doc(hidden)]
     pub fn from_crossterm(event: &crossterm::event::KeyEvent) -> Option<Self> {

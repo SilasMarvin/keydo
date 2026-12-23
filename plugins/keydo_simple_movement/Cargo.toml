@@ -1,6 +1,6 @@
 [package]
 name = "keydo_simple_movement"
-description = "A single-mode text input and movement example for Keydo"
+description = "Movement without modes for Keydo, with conventional editing keys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,15 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+keydo_clipboard.workspace = true
 keydo_core.workspace = true
+keydo_core_actions.workspace = true
+keydo_lsp.workspace = true
+keydo_snippet.workspace = true
 
-clap.workspace = true
-serde = { workspace = true, features = ["derive"] }
+ropey.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+keydo.workspace = true
+keydo_core = { workspace = true, features = ["test-support"] }

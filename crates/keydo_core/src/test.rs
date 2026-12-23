@@ -191,6 +191,7 @@ pub mod runtime {
     use std::sync::Arc;
     use std::sync::OnceLock;
 
+    use crossterm::event::Event as CrosstermEvent;
     use parking_lot::Mutex;
     use ratatui::buffer::Buffer as Cells;
     use ropey::Rope;
@@ -198,6 +199,7 @@ pub mod runtime {
     use crate::action::Action;
     use crate::action::ActionId;
     use crate::action::invocation::ActionInvocation;
+    use crate::action::registry::ActionKind;
     use crate::action::registry::ActionRegistry;
     use crate::action::registry::ActionRegistryBuilder;
     use crate::attachment::Attachment;
@@ -234,6 +236,8 @@ pub mod runtime {
     use crate::event::Event;
     use crate::extensions::GlobalExtensions;
     use crate::input::TextIntent;
+    use crate::keymap::BindingInvocation;
+    use crate::keymap::KeySequence;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
     use crate::live_config::LiveConfig;
@@ -251,14 +255,18 @@ pub mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::settings::SettingChange;
+    use crate::term::TerminalEvent;
+    use crate::term::TerminalInputEvent;
     use crate::theme::TERMINAL;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::editor::Editor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::tui::widget::editor::movement::EditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorView;
     use crate::watch::FileWatcher;
     use crate::window::CursorRenderInfo;
+    use crate::window::KeyOutcome;
     use crate::window::SETTLE_PASSES;
     use crate::window::Window;
     use crate::window::WindowId;
@@ -309,6 +317,22 @@ pub mod runtime {
         multiplexer: Arc<dyn Multiplexer>,
     ) -> RuntimeEnv {
         env_parts(config(editor, multiplexer)).0
+    }
+
+    /// [`env()`], its editors moved by `movement` and its keys bound by `keymaps`, for
+    /// [`Stage::press`].
+    pub fn env_with_movement(
+        editor: EditorConfig,
+        movement: Arc<dyn EditorMovementFactory>,
+        keymaps: KeymapRegistry,
+    ) -> RuntimeEnv {
+        let config = GlobalConfig {
+            editor,
+            ..GlobalConfig::new(movement, Arc::new(RecordingMultiplexer::default()))
+        };
+        let mut env = env_parts(Arc::new(config)).0;
+        env.keymaps = Arc::new(keymaps);
+        env
     }
 
     /// [`env()`], on `catalogs` rather than what Keydo bundles. A plugin's own `setup` does not
@@ -784,6 +808,65 @@ pub mod runtime {
                     wrapper.handle_event(event.event_type, &*event.payload, ctx).expect(expect);
                 }),
             }
+        }
+
+        /// Presses `keys`, written as in a binding, through the keymaps to the focused widget. An
+        /// action of a plugin goes to the stage's sink, as the stage runs none.
+        pub fn press(&mut self, keys: &str) {
+            let keys = KeySequence::parse(keys).expect("the keys parse");
+            for chord in keys.chords_only().expect("keys with no leader") {
+                let event = CrosstermEvent::Key(chord.to_crossterm());
+                let focused = self.window.focused_widget();
+                let (mode, counts) = (focused.mode(), focused.mode().counts());
+                let trie = self.window.keymap(self.env.keymaps());
+                for outcome in self.window.on_key(Some(chord), event, &trie, mode, counts) {
+                    match outcome {
+                        KeyOutcome::Replay(event) => self.terminal(event),
+                        KeyOutcome::Invoke { invocation, .. } => self.invoke(invocation),
+                    }
+                }
+            }
+        }
+
+        /// Pastes `text` as a terminal does.
+        pub fn paste(&mut self, text: &str) {
+            self.terminal(CrosstermEvent::Paste(text.to_owned()));
+        }
+
+        fn terminal(&mut self, input: CrosstermEvent) {
+            let window_id = self.window.id;
+            let input = TerminalInputEvent { window_id, input };
+            self.tell_event(&AnyEvent::new_in::<TerminalEvent>(window_id, input));
+        }
+
+        fn invoke(&mut self, invocation: BindingInvocation) {
+            let BindingInvocation::Action(invocation) = invocation else {
+                panic!("the stage runs only actions");
+            };
+            let actions = Arc::clone(self.env.actions());
+            let handlers = match actions.get(&invocation.action()).map(|action| &action.kind) {
+                Some(ActionKind::Widget(handlers)) => handlers,
+                Some(ActionKind::Attachment { .. }) => panic!("the stage runs no attachment's"),
+                Some(ActionKind::Plugin { .. }) | None => {
+                    self.dispatch.dispatch_invocation_in(self.window.id, invocation);
+                    return;
+                }
+            };
+            let focused = self.window.focused_widget();
+            let handler = handlers
+                .handler(focused.widget_type(), focused.mode())
+                .expect("the action runs on the focused widget");
+            let params = invocation.params().evaluate();
+            let (result, ops) = {
+                let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                factory
+                    .with_focus_widget(&mut self.window, focused.id(), |widget| {
+                        handler.call(widget, params.as_ref())
+                    })
+                    .expect("the widget is in the window")
+            };
+            result.expect("the action runs");
+            self.finish(ops);
         }
 
         /// Types `text` into the editor; see [`Self::input`].
