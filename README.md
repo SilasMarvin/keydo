@@ -3,7 +3,7 @@
 Keydo is a Rust library for building your own bespoke terminal text editor.
 
 It handles text, rendering and sessions. Movement, modes and everything else are
-plugins. Use ours, swap them out or write your own.
+plugins.
 
 > ### AI DISCLAIMER
 >
