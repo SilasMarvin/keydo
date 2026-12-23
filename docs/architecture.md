@@ -76,14 +76,30 @@ back both and leaves what was typed. A save that cannot be formatted is still wr
   no cleanup, and the user is told. The edit stays unsaved.
 - A buffer that moved to another file meanwhile drops the format; the save fails as any save
   to a moved buffer does.
-- A newer save cancels the pending request and runs both `then`s, in order, after its write.
-- Shutting down writes every pending save's text as it was asked for, unformatted.
+- A newer save of edited text cancels the pending request and runs both `then`s, in order,
+  after its write. A newer save of the same text waits for the pending format instead.
+- A save, or a Save As, asked for while a Save As waits for its formatter first writes that
+  Save As to its destination, unformatted, and says so; the new save then follows the buffer
+  to that path.
+- A buffer closed while its save waits is written at once, unformatted, with a warning.
+- Reloading the file drops a pending save, as it drops a queued one; a pending Save As, whose
+  prompt has closed, fails with a notification instead.
+- Shutting down writes every pending save's text as it was asked for, unformatted, and runs no
+  `then`.
 
-A failed write never runs `then`. `keydo_core_actions.format_buffer` formats the focused
-editor's buffer the same way without saving or cleaning up; the revision records the window's
-selection, so undo restores it. Save All sends one notification for the whole set instead of
-one per file, and no formatter has more than four requests in flight at once; the rest wait
-their turn.
+A failed write never runs `then`. A Save As destination opened in another pane while its
+formatter runs is not written; the save fails with a notification.
+
+`keydo_core_actions.format_buffer` formats the focused editor's buffer the same way without
+saving or cleaning up. The revision records the window's selection as it is when the edit
+lands, so undo restores it; a window closed by then records none. It refuses, with a
+notification, while a save of the buffer is formatting. A save while it is pending waits for it
+and writes its result, whether or not `format.on_save` is on, if the text is unchanged; if the
+text was edited, the save cancels it, says so, and writes the text as it stands.
+
+Save All sends one notification for the whole set instead of one per file. A formatter has at
+most `max_in_flight` requests out at once, four unless it says otherwise; the rest wait their
+turn, and a cancelled request gives up its place at once.
 
 Writes to a buffer are serialized. A newer save to the same file replaces a
 queued snapshot, even if the newer write fails, and inherits its `then`, which
@@ -161,12 +177,18 @@ rather than in `setup`. `keydo_core` defines the themes and languages; `keydo_ls
 defines the servers, and a language refers to them by name. Core never reads those names.
 
 A plugin registers a formatter by name with `registrar.register_formatter(name, handler)`,
-and may make it a default with `.default_for(|language| ..)`. A language's `formatters`
+whose name may be built at runtime. The registration chains `.default_for(|language| ..)` to make
+it a default, `.max_in_flight(n)`, and `.on_cancel(|plugin, id, ctx| ..)`, which runs on the
+main loop with the `FormatRequest::id` of a request that timed out or was replaced, for a
+formatter whose work lives in its own state; one whose work runs in a task awaits
+`FormatReply::cancelled()` instead. A language's `formatters`
 names the ones to try, in order: `None` takes the defaults, in registration order, and
 `Some(vec![])` turns formatting off. `build` fails on a name no plugin registers and on a
 name registered twice. The handler receives a `FormatRequest` and answers through its
 `FormatReply`, from any task; the request is a hidden global event the runner sends once the
-batch's edits are announced, so the formatter has seen every edit to the text it gets.
+batch's edits are announced, so the formatter has seen every edit to the text it gets. A plugin
+tests its formatter with `keydo_core::test::formatter`, which hands it a request built from a
+`Stage`'s buffer and captures the reply.
 
 Only the editor knows its languages, so `kdc --grammar` and `kdc --health` run
 `keydo_user_instance` with `--fetch-grammars`, `--build-grammars` or `--health`. It does
