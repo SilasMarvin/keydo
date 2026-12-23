@@ -478,7 +478,7 @@ impl Editor {
                 return;
             }
             let slice = laid.text();
-            let cursor = self.document.selection().primary().cursor(slice);
+            let cursor = self.document.cursor_char(slice);
             let view = laid.view();
             let annotations = laid.layout().annotations();
             let col =
@@ -531,7 +531,7 @@ impl Editor {
                 &annotations,
             );
 
-            let cursor = document.selection().primary().cursor(slice);
+            let cursor = document.cursor_char(slice);
             let head = match direction {
                 Direction::Forward => {
                     let top = char_idx_at_visual_text_offset(

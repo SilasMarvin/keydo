@@ -366,6 +366,25 @@ fn the_cursor_and_selection_are_drawn_between_characters() {
 }
 
 #[test]
+fn another_bare_cursor_is_marked_and_not_as_selected_text() {
+    let theme = GlobalRuntime::built_in().expect("a runtime").theme().clone();
+    let mut window = window("|hello");
+    let start = window.stage.draw_cells().1.expect("a cursor").position();
+    window.select(&[(0, 0), (2, 2), (3, 5)]);
+    let (cells, _) = window.stage.draw_cells();
+    let looks = |x: u16, key| {
+        let cell = cells[(start.x + x, start.y)].style();
+        cell == cell.patch(theme.get(key))
+    };
+
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|x| looks(x, ui::CURSOR_SECONDARY)),
+        [false, false, true, false, false]
+    );
+    assert_eq!([0, 1, 2, 3, 4].map(|x| looks(x, ui::SELECTION)), [false, false, false, true, true]);
+}
+
+#[test]
 fn the_view_follows_the_cursor_not_the_character_before_it() {
     let text: String = (0..60).map(|line| format!("line {line}\n")).collect();
     let mut window = window(&format!("|{text}"));

@@ -339,10 +339,6 @@ impl Document {
         }
     }
 
-    pub(super) fn set_cursor_between_chars(&mut self, between: bool) {
-        self.cursor_between_chars = between;
-    }
-
     /// This document as a frame drawn now in `area` shows it, for a widget in `mode` (`None` for
     /// one that takes no keys). Saves nothing.
     pub fn laid<'d>(
@@ -458,7 +454,8 @@ impl Document {
         }
     }
 
-    fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
+    /// Where the primary cursor is drawn, and what the view follows.
+    pub(super) fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
         let primary = self.selection.primary();
         if self.cursor_between_chars { primary.head } else { primary.cursor(doc) }
     }
@@ -492,11 +489,8 @@ impl Document {
                 .iter()
                 .enumerate()
                 .map(|(i, range)| (*range, i == primary_idx))
-                // An empty range counts as the character after it, which only a block covers.
-                .filter(|(range, primary)| {
-                    !(self.cursor_between_chars && *primary && range.is_empty())
-                })
                 .collect(),
+            self.cursor_between_chars,
         );
         let mut range_style_cursor = decorations.range_styles();
         let mut scope_style_cursor = decorations.scope_highlights();
@@ -598,8 +592,9 @@ impl Document {
                 } else {
                     let selection = selection_style_cursor.style_for(grapheme.char_idx, doc);
                     let selection_overlay = match selection {
-                        Some((_, true)) if self.cursor_between_chars => primary_selection_style,
-                        Some((_, false)) if self.cursor_between_chars => selection_style,
+                        // The terminal draws a bare cursor, which covers no character.
+                        Some((true, true)) if self.cursor_between_chars => Style::default(),
+                        Some((false, true)) if self.cursor_between_chars => primary_selection_style,
                         Some((_, true)) => match cursor_style {
                             Some(CursorStyle::Bar) => Style::default(),
                             Some(CursorStyle::Block) => primary_selection_style,
@@ -812,15 +807,17 @@ impl SelectionCursor {
 struct SelectionStyleCursor {
     ranges: Vec<(Range, bool)>,
     idx: usize,
+    cursor_between_chars: bool,
 }
 
 impl SelectionStyleCursor {
-    fn new(ranges: Vec<(Range, bool)>) -> Self {
-        Self { ranges, idx: 0 }
+    fn new(ranges: Vec<(Range, bool)>, cursor_between_chars: bool) -> Self {
+        Self { ranges, idx: 0, cursor_between_chars }
     }
 
-    /// Returns `Some(is_cursor, is_primary)` if `char_idx` falls within a selection range. Assumes
-    /// `char_idx` is non-decreasing across calls (as graphemes are rendered front to back).
+    /// Returns `Some(is_cursor, is_primary)` if `char_idx` falls within a selection range. A cursor
+    /// between characters marks the one after it only when its range is empty. Assumes `char_idx`
+    /// is non-decreasing across calls (as graphemes are rendered front to back).
     fn style_for(&mut self, char_idx: usize, text: RopeSlice) -> Option<(bool, bool)> {
         while let Some(&(range, _)) = self.ranges.get(self.idx) {
             if char_idx < range.to() || range.contains(char_idx) {
@@ -829,7 +826,12 @@ impl SelectionStyleCursor {
             self.idx += 1;
         }
         self.ranges.get(self.idx).and_then(|&(range, is_primary)| {
-            (range.contains(char_idx)).then_some((range.cursor(text) == char_idx, is_primary))
+            let is_cursor = if self.cursor_between_chars {
+                range.is_empty()
+            } else {
+                range.cursor(text) == char_idx
+            };
+            range.contains(char_idx).then_some((is_cursor, is_primary))
         })
     }
 }
