@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod catalog;
 pub mod chars;
 pub mod command;
+pub mod comment;
 pub mod config;
 pub mod context;
 pub mod diff;

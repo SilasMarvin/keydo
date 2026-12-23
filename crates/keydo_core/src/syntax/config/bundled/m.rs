@@ -4,6 +4,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::markdown_grammar;
@@ -64,6 +65,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "markdoc"),
                 ..Queries::default()
             },
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             language_servers: strings(&["markdoc-ls"]),
             ..blank()
         },
@@ -92,6 +94,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..EditorConfigOverride::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             quote_tokens: strings(&[">"]),
             language_servers: strings(&["marksman", "markdown-oxide", "rumdl"]),
             ..blank()
@@ -106,6 +109,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             ..blank()
         },
         LanguageConfig {
@@ -198,6 +202,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..EditorConfigOverride::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("$(", "$)")]),
             language_servers: strings(&["mm-lsp-server"]),
             ..blank()
         },
@@ -207,6 +212,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("mint".into()),
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["mint"]),
             ..blank()
         },
@@ -275,6 +281,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//", "///"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["moonbit-lsp"]),
             ..blank()
         },
@@ -308,6 +315,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             ..blank()
         },
     ]

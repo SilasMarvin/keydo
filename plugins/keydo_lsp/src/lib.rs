@@ -31,6 +31,10 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
+pub use diagnostic::nav::FirstDiagnostic;
+pub use diagnostic::nav::LastDiagnostic;
+pub use diagnostic::nav::NextDiagnostic;
+pub use diagnostic::nav::PrevDiagnostic;
 use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::SignatureHelpParams;

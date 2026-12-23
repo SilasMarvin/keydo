@@ -82,6 +82,21 @@ fn one_grammar_from_two_sources_is_an_error() {
 }
 
 #[test]
+fn an_empty_comment_token_is_an_error() {
+    let set = |change: fn(&mut LanguageConfig)| {
+        let mut catalogs = Catalogs::new();
+        let mut language = LanguageConfig::new("roc");
+        change(&mut language);
+        catalogs.catalog_mut().set(language);
+        catalogs.validate().map_err(|error| error.to_string())
+    };
+    let error = Err("Invalid language: roc has an empty comment token".to_owned());
+    assert_eq!(set(|roc| roc.comment_tokens = vec!["#".into(), String::new()]), error);
+    assert_eq!(set(|roc| roc.block_comment_tokens = vec![BlockComment::new("#", "")]), error);
+    assert_eq!(set(|roc| roc.comment_tokens = vec!["#".into()]), Ok(()));
+}
+
+#[test]
 fn adapted_queries_and_themes_keep_their_notices() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for notice in [

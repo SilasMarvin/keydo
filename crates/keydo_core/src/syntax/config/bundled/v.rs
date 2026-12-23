@@ -2,6 +2,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::query;
@@ -31,6 +32,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: tabs(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["vlang-language-server"]),
             ..blank()
         },
@@ -51,6 +53,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["vala-language-server"]),
             ..blank()
         },
@@ -83,6 +86,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(4),
+            block_comment_tokens: blocks(&[("{{#", "#}}")]),
             ..blank()
         },
         LanguageConfig {
@@ -102,6 +106,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["verible-verilog-ls"]),
             ..blank()
         },
@@ -171,6 +176,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             language_servers: strings(&["vuels"]),
             ..blank()
         },

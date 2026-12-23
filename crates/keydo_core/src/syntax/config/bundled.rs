@@ -8,6 +8,7 @@ use crate::indent::IndentStyle;
 use crate::indent::IndentWidth;
 use crate::indent::TabWidth;
 use crate::syntax::EditorConfigOverride;
+use crate::syntax::config::BlockComment;
 use crate::syntax::config::FileType;
 use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
@@ -94,6 +95,10 @@ fn blank() -> LanguageConfig {
 
 fn strings(all: &[&str]) -> Vec<String> {
     all.iter().map(ToString::to_string).collect()
+}
+
+fn blocks(all: &[(&str, &str)]) -> Vec<BlockComment> {
+    all.iter().map(|(open, close)| BlockComment::new(*open, *close)).collect()
 }
 
 fn extensions(extensions: &[&str]) -> Vec<FileType> {
@@ -274,6 +279,7 @@ fn lean() -> LanguageConfig {
         editor: EditorConfigOverride { text_width: Some(100), ..EditorConfigOverride::default() },
         indent: spaces(2),
         comment_tokens: strings(&["--"]),
+        block_comment_tokens: blocks(&[("/-", "-/")]),
         language_servers: strings(&["lean"]),
         ..blank()
     }
