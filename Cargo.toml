@@ -3,40 +3,40 @@ resolver = "3"
 members = ["crates/*", "plugins/*", "example_config"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MPL-2.0"
 repository = "https://github.com/SilasMarvin/keydo"
 
 [workspace.dependencies]
-keydo = { path = "crates/keydo", version = "0.0.1" }
-keydo_buffer_list = { path = "plugins/keydo_buffer_list", version = "0.0.1" }
-keydo_buffer_search = { path = "plugins/keydo_buffer_search", version = "0.0.1" }
-keydo_clipboard = { path = "plugins/keydo_clipboard", version = "0.0.1" }
-keydo_command_palette = { path = "plugins/keydo_command_palette", version = "0.0.1" }
-keydo_core = { path = "crates/keydo_core", version = "0.0.1" }
-keydo_core_actions = { path = "plugins/keydo_core_actions", version = "0.0.1" }
-keydo_file_search = { path = "plugins/keydo_file_search", version = "0.0.1" }
-keydo_flash = { path = "plugins/keydo_flash", version = "0.0.1" }
-keydo_git = { path = "plugins/keydo_git", version = "0.0.1" }
-keydo_helix_movement = { path = "plugins/keydo_helix_movement", version = "0.0.1" }
-keydo_jump_list = { path = "plugins/keydo_jump_list", version = "0.0.1" }
-keydo_lean = { path = "plugins/keydo_lean", version = "0.0.1" }
-keydo_line_numbers = { path = "plugins/keydo_line_numbers", version = "0.0.1" }
-keydo_live_grep = { path = "plugins/keydo_live_grep", version = "0.0.1" }
-keydo_loader = { path = "crates/keydo_loader", version = "0.0.1" }
-keydo_lsp = { path = "plugins/keydo_lsp", version = "0.0.1" }
-keydo_multiplexer = { path = "plugins/keydo_multiplexer", version = "0.0.1" }
-keydo_notification_toast = { path = "plugins/keydo_notification_toast", version = "0.0.1" }
-keydo_picker = { path = "plugins/keydo_picker", version = "0.0.1" }
-keydo_server_common = { path = "crates/keydo_server_common", version = "0.0.1" }
-keydo_snippet = { path = "plugins/keydo_snippet", version = "0.0.1" }
-keydo_splash = { path = "plugins/keydo_splash", version = "0.0.1" }
-keydo_status_line = { path = "plugins/keydo_status_line", version = "0.0.1" }
-keydo_stdx = { path = "crates/keydo_stdx", version = "0.0.1" }
-keydo_theme_picker = { path = "plugins/keydo_theme_picker", version = "0.0.1" }
-keydo_unicode_input = { path = "plugins/keydo_unicode_input", version = "0.0.1" }
+keydo = { path = "crates/keydo", version = "0.1.0" }
+keydo_buffer_list = { path = "plugins/keydo_buffer_list", version = "0.1.0" }
+keydo_buffer_search = { path = "plugins/keydo_buffer_search", version = "0.1.0" }
+keydo_clipboard = { path = "plugins/keydo_clipboard", version = "0.1.0" }
+keydo_command_palette = { path = "plugins/keydo_command_palette", version = "0.1.0" }
+keydo_core = { path = "crates/keydo_core", version = "0.1.0" }
+keydo_core_actions = { path = "plugins/keydo_core_actions", version = "0.1.0" }
+keydo_file_search = { path = "plugins/keydo_file_search", version = "0.1.0" }
+keydo_flash = { path = "plugins/keydo_flash", version = "0.1.0" }
+keydo_git = { path = "plugins/keydo_git", version = "0.1.0" }
+keydo_helix_movement = { path = "plugins/keydo_helix_movement", version = "0.1.0" }
+keydo_jump_list = { path = "plugins/keydo_jump_list", version = "0.1.0" }
+keydo_lean = { path = "plugins/keydo_lean", version = "0.1.0" }
+keydo_line_numbers = { path = "plugins/keydo_line_numbers", version = "0.1.0" }
+keydo_live_grep = { path = "plugins/keydo_live_grep", version = "0.1.0" }
+keydo_loader = { path = "crates/keydo_loader", version = "0.1.0" }
+keydo_lsp = { path = "plugins/keydo_lsp", version = "0.1.0" }
+keydo_multiplexer = { path = "plugins/keydo_multiplexer", version = "0.1.0" }
+keydo_notification_toast = { path = "plugins/keydo_notification_toast", version = "0.1.0" }
+keydo_picker = { path = "plugins/keydo_picker", version = "0.1.0" }
+keydo_server_common = { path = "crates/keydo_server_common", version = "0.1.0" }
+keydo_snippet = { path = "plugins/keydo_snippet", version = "0.1.0" }
+keydo_splash = { path = "plugins/keydo_splash", version = "0.1.0" }
+keydo_status_line = { path = "plugins/keydo_status_line", version = "0.1.0" }
+keydo_stdx = { path = "crates/keydo_stdx", version = "0.1.0" }
+keydo_theme_picker = { path = "plugins/keydo_theme_picker", version = "0.1.0" }
+keydo_unicode_input = { path = "plugins/keydo_unicode_input", version = "0.1.0" }
 
 # 0.3.26 and 0.3.27 emit an unknown QNX cfg in every plugin registration on Rust 1.95.
 inventory = "=0.3.25"

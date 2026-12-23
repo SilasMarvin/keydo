@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+#MISE description="Publish every crate whose version is not on crates.io yet"
+#USAGE flag "--dry-run" help="Package and build every crate without uploading"
+"""Cargo stops at crates.io's rate limit and will not rerun over versions it already uploaded."""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+# crates.io allows five new crates at once, then one every ten minutes.
+RATE_LIMIT_SECONDS = 10 * 60 + 15
+
+
+def publishable():
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"],
+        cwd=ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    packages = json.loads(metadata.stdout)["packages"]
+    return [(p["name"], p["version"]) for p in packages if p["publish"] != []]
+
+
+def is_published(name, version):
+    # The index shards by name; this layout holds for names of four letters or more.
+    url = f"https://index.crates.io/{name[:2]}/{name[2:4]}/{name}"
+    request = urllib.request.Request(url, headers={"User-Agent": "cargo-publish-task"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return any(json.loads(line)["vers"] == version for line in response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise
+
+
+def cargo_publish(args):
+    """Runs cargo, echoing its output, and returns its exit code and stderr."""
+    command = ["cargo", "publish", "--locked", *args]
+    with subprocess.Popen(command, cwd=ROOT, stderr=subprocess.PIPE, text=True) as cargo:
+        lines = []
+        for line in cargo.stderr:
+            sys.stderr.write(line)
+            lines.append(line)
+    return cargo.returncode, "".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    if parser.parse_args().dry_run:
+        return cargo_publish(["--workspace", "--dry-run", "--allow-dirty"])[0]
+
+    verified = []
+    while pending := [crate for crate in publishable() if not is_published(*crate)]:
+        print(f"{len(pending)} crates to publish", flush=True)
+        packages = [arg for name, _ in pending for arg in ("-p", name)]
+        code, stderr = cargo_publish([*packages, *verified])
+        if code == 0:
+            return 0
+        if "too many" not in stderr.lower():
+            return code
+        # Cargo builds every package before its first upload, so a retry need not build them again.
+        verified = ["--no-verify"]
+        print(f"Rate limited; retrying in {RATE_LIMIT_SECONDS} seconds", flush=True)
+        time.sleep(RATE_LIMIT_SECONDS)
+    print("Every crate is published")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal --component rustfmt
+      - run: mise/tasks/format --check
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
+      - run: mise/tasks/check
+      - run: mise/tasks/clippy
+      - run: cargo doc --locked --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Restore built grammars
+        if: runner.os == 'Linux'
+        id: grammars
+        uses: actions/cache@v6
+        with:
+          path: target/grammars/.cache/keydo/runtime/grammars/*.so
+          key: grammars-${{ runner.os }}-${{ hashFiles('crates/keydo_core/src/syntax/config/**', 'crates/keydo/src/grammars.rs') }}
+      - name: Build grammars
+        if: runner.os == 'Linux' && steps.grammars.outputs.cache-hit != 'true'
+        run: mise/tasks/grammars check
+      - name: Require the grammar tests to run
+        if: runner.os == 'Linux'
+        run: |
+          echo "KEYDO_RUNTIME=$PWD/target/grammars/.cache/keydo/runtime" >> "$GITHUB_ENV"
+          echo "KEYDO_REQUIRE_GRAMMARS=1" >> "$GITHUB_ENV"
+      - run: mise/tasks/test
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select the workspace's rust-version
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --workspace --all-targets
