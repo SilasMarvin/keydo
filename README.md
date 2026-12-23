@@ -43,10 +43,7 @@ Keydo runs as two binaries.
 - **The server** is your editor. You build it from your `main.rs`, and it runs once per project.
 - **The client** is `kdc`. It comes ready to use and connects a terminal pane to the server.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SilasMarvin/keydo/main/docs/assets/architecture-dark.svg">
-  <img alt="Several terminal panes each run kdc, which connects to one server, your editor. The server holds the buffers, undo history, language servers and plugins." src="/docs/assets/architecture-light.svg">
-</picture>
+![Several terminal panes each run kdc, which connects to one server, your editor. The server holds the buffers, undo history, language servers and plugins.](/docs/assets/architecture.svg)
 
 Panes share everything in the server, including unsaved edits. Each has its own cursor and
 view.
