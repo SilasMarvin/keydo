@@ -9,6 +9,7 @@ use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::layout::Size;
+use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::plugin::deps::ratatui::widgets::Row;
@@ -30,6 +31,8 @@ use animation::Animation;
 const MAX_ACTIONS: usize = 8;
 const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
+/// The most rows a backdrop moves the tagline down by.
+const BACKDROP_GAP: u16 = 3;
 
 const HEADER_TEXT: &str = "Keydo";
 const POSITIVE_TEXT: &str = "[ build something awesome ]";
@@ -124,6 +127,7 @@ impl Renderable for SplashWidget {
         }
 
         let theme = ctx.runtime().theme();
+        let backdrop = theme.get(ui::SPLASH_BACKDROP).bg.filter(|color| *color != Color::Reset);
         let animation = self.animation.as_ref().zip(shortcuts.logo_size(area));
         let available = area.height.saturating_sub(shortcuts.height);
         let height = animation.map_or(1, |(_, size)| size.height);
@@ -134,15 +138,25 @@ impl Renderable for SplashWidget {
         let header_height = (area.height / 2).max(block + 1).min(available);
         let [header, actions] =
             Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(area);
-        let [logo, _, message] = Layout::vertical([
+        let [logo, _, mut message] = Layout::vertical([
             Constraint::Length(height),
             Constraint::Length(gap),
             Constraint::Length(u16::from(tagline)),
         ])
         .areas(header.centered_vertically(Constraint::Length(block)));
 
+        let table = actions
+            .centered(Constraint::Length(shortcuts.width), Constraint::Length(shortcuts.height));
+        if animation.is_some() && backdrop.is_some() {
+            // Clears the shape, and stays a row above the shortcuts.
+            message.y += table.y.saturating_sub(message.y + 2).min(BACKDROP_GAP);
+        }
+
         if let Some((animation, size)) = animation {
-            animation.draw(logo.centered_horizontally(Constraint::Length(size.width)), buf);
+            let bottom = if tagline { message.y } else { table.y };
+            let area = Rect { height: bottom - area.y, ..area };
+            let logo = logo.centered_horizontally(Constraint::Length(size.width));
+            animation.draw(logo, area, backdrop, buf);
         } else {
             Line::styled(HEADER_TEXT, theme.get(ui::SPLASH_HEADER)).centered().render(logo, buf);
         }
@@ -151,8 +165,6 @@ impl Renderable for SplashWidget {
                 .centered()
                 .render(message, buf);
         }
-        let table = actions
-            .centered(Constraint::Length(shortcuts.width), Constraint::Length(shortcuts.height));
         (&shortcuts.table).render(table, buf);
     }
 }

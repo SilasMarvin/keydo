@@ -20,7 +20,29 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 | Snakemake queries via Helix | [tree-sitter-snakemake](https://github.com/osthomas/tree-sitter-snakemake) | [MIT](crates/keydo_core/queries/snakemake/LICENSE) |
 | Elvish queries via Helix | Tobias Frilling | 0BSD, in [the file](crates/keydo_core/queries/elvish/highlights.scm) |
 | Lean highlights, injections and locals | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_core/queries/lean/LICENSE) |
+| Catppuccin Mocha, Macchiato, Frappé and Latte | Catppuccin’s themes for [Helix](https://github.com/catppuccin/helix) and [Neovim](https://github.com/catppuccin/nvim) | [MIT](crates/keydo_core/licenses/catppuccin.LICENSE) |
 | Noctis Bordo and Noctis Lux | Liviu Schera’s [Noctis](https://github.com/liviuschera/noctis) | [MIT](crates/keydo_core/licenses/noctis.LICENSE) |
+| Ayu Dark, Mirage and Light | [Ayu](https://github.com/ayu-theme/ayu-colors) | [MIT](crates/keydo_core/licenses/ayu.LICENSE) |
+| Dracula | [Dracula](https://github.com/dracula/visual-studio-code) | [MIT](crates/keydo_core/licenses/dracula.LICENSE) |
+| Everforest Dark and Light | Sainnhe Park’s [Everforest](https://github.com/sainnhe/everforest) | [MIT](crates/keydo_core/licenses/everforest.LICENSE) |
+| Flexoki Dark and Light | Steph Ango’s [Flexoki](https://github.com/kepano/flexoki) | [MIT](crates/keydo_core/licenses/flexoki.LICENSE) |
+| GitHub Dark, Dark Dimmed, Light and both High Contrast | [GitHub’s themes](https://github.com/primer/github-vscode-theme) | [MIT](crates/keydo_core/licenses/github.LICENSE) |
+| Gruvbox Dark, Dark Hard and Light | Pavel Pertsev’s [Gruvbox](https://github.com/morhetz/gruvbox), which names its license without its text | [MIT](crates/keydo_core/licenses/gruvbox.LICENSE) |
+| Gruvbox Material Dark | Sainnhe Park’s [Gruvbox Material](https://github.com/sainnhe/gruvbox-material) | [MIT](crates/keydo_core/licenses/gruvbox_material.LICENSE) |
+| Iceberg Dark and Light | Hiroki Kokubun’s [Iceberg](https://github.com/cocopon/iceberg.vim) | [MIT](crates/keydo_core/licenses/iceberg.LICENSE) |
+| Kanagawa Wave, Dragon and Lotus | Tommaso Laurenzi’s [Kanagawa](https://github.com/rebelot/kanagawa.nvim) | [MIT](crates/keydo_core/licenses/kanagawa.LICENSE) |
+| Material Palenight | Olaolu Olawuyi’s [Palenight](https://github.com/whizkydee/vscode-palenight-theme) | [MIT](crates/keydo_core/licenses/material_palenight.LICENSE) |
+| Monokai and Dark+ | [VS Code](https://github.com/microsoft/vscode) | [MIT](crates/keydo_core/licenses/vscode.LICENSE) |
+| Night Owl | Sarah Drasner’s [Night Owl](https://github.com/sdras/night-owl-vscode-theme) | [MIT](crates/keydo_core/licenses/night_owl.LICENSE) |
+| Nightfox and Carbonfox | James Simpson’s [Nightfox](https://github.com/EdenEast/nightfox.nvim) | [MIT](crates/keydo_core/licenses/nightfox.LICENSE) |
+| Nord | Sven Greb’s [Nord](https://github.com/nordtheme/nord) | [MIT](crates/keydo_core/licenses/nord.LICENSE) |
+| One Dark and One Light | [Atom](https://github.com/atom/one-dark-syntax) | [MIT](crates/keydo_core/licenses/one.LICENSE) |
+| Poimandres | [Poimandres](https://github.com/drcmda/poimandres-theme) | [MIT](crates/keydo_core/licenses/poimandres.LICENSE) |
+| Rosé Pine, Moon and Dawn | [Rosé Pine](https://github.com/rose-pine/neovim) | [MIT](crates/keydo_core/licenses/rose_pine.LICENSE) |
+| Solarized Dark and Light | Ethan Schoonover’s [Solarized](https://github.com/altercation/solarized) | [MIT](crates/keydo_core/licenses/solarized.LICENSE) |
+| Sonokai | Sainnhe Park’s [Sonokai](https://github.com/sainnhe/sonokai) | [MIT](crates/keydo_core/licenses/sonokai.LICENSE) |
+| Tokyo Night, Storm, Moon and Day | Folke Lemaitre’s [Tokyo Night](https://github.com/folke/tokyonight.nvim) | [Apache 2.0](crates/keydo_core/licenses/tokyo_night.LICENSE) |
+| Vesper | Rauno Freiberg’s [Vesper](https://github.com/raunofreiberg/vesper) | [MIT](crates/keydo_core/licenses/vesper.LICENSE) |
 | Unicode input abbreviations | [vscode-lean4](plugins/keydo_unicode_input/data/README.md) | [Apache 2.0](plugins/keydo_unicode_input/data/LICENSE) |
 
 The other languages, their [queries](crates/keydo_core/queries/) and the language server
@@ -30,4 +52,6 @@ also come from Helix. The [rope diff](crates/keydo_core/src/diff.rs) adapts Heli
 
 The [Terminal](crates/keydo_core/src/theme/terminal.rs) and
 [Tokyo Night](crates/keydo_core/src/theme/tokyo_night.rs) themes adapt
-NNB’s Base16 and Paul Graydon’s Tokyo Night themes for Helix respectively.
+NNB’s Base16 and Paul Graydon’s Tokyo Night themes for Helix respectively. Most of the other
+themes also draw on their Helix ports; each file in [`theme/`](crates/keydo_core/src/theme/)
+says so where it does.

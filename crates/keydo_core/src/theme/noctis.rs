@@ -58,6 +58,8 @@ pub struct Noctis {
     pub logo_shadow: Color,
     /// The light that crosses the logo.
     pub logo_light: Color,
+    pub logo_backdrop: Color,
+    pub greeting: Color,
 }
 
 impl Noctis {
@@ -104,6 +106,8 @@ impl Noctis {
             logo: Color::from_u32(0xdf769b),
             logo_shadow: Color::from_u32(0x713d4f),
             logo_light: Color::from_u32(0xddd5d7),
+            logo_backdrop: Color::from_u32(0x262023),
+            greeting: Color::from_u32(0xdf769b),
         }
     }
 
@@ -147,11 +151,11 @@ impl Noctis {
             diff_add_bg: Color::from_u32(0xd8eed8),
             diff_change_bg: Color::from_u32(0xfbebd4),
             diff_delete_bg: Color::from_u32(0xfedcc9),
-            // The logo is drawn in dots, which only a dark color keeps readable on a light
-            // background.
-            logo: Color::from_u32(0x005661),
-            logo_shadow: Color::from_u32(0x004d57),
-            logo_light: Color::from_u32(0x0095a8),
+            logo: Color::from_u32(0xfef8ec),
+            logo_shadow: Color::from_u32(0xfef8ec),
+            logo_light: Color::from_u32(0xbfe3e6),
+            logo_backdrop: Color::from_u32(0x004d57),
+            greeting: Color::from_u32(0x004d57),
         }
     }
 
@@ -188,7 +192,8 @@ impl Noctis {
                 (ui::SPLASH_SHADOW, Style::new().fg(self.logo_shadow)),
                 (ui::SPLASH_HEADER, Style::new().fg(self.logo)),
                 (ui::SPLASH_HIGHLIGHT, Style::new().fg(self.logo_light)),
-                (ui::SPLASH_POSITIVE, Style::new().fg(self.string).bold()),
+                (ui::SPLASH_BACKDROP, Style::new().bg(self.logo_backdrop)),
+                (ui::SPLASH_POSITIVE, Style::new().fg(self.greeting).bold()),
                 (ui::STATUSLINE, Style::new().fg(self.statusline_fg).bg(self.bg_dark)),
                 (ui::STATUSLINE_INACTIVE, Style::new().fg(self.comment).bg(self.bg_dark)),
                 (ui::STATUSLINE_MODE, Style::new().fg(self.bg).bg(self.keyword).bold()),

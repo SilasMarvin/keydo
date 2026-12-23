@@ -61,11 +61,31 @@ fn logo_sizes_keep_the_aspect_ratio_and_fit() {
 
 #[test]
 fn full_size_frames_are_drawn_unchanged() {
-    let frame = &TILT.as_ref().expect("tilt frames")[..FRAME_BYTES];
+    let tilt = TILT.as_ref().expect("tilt frames");
+    let frame = &tilt.bytes[..tilt.frame_bytes()];
     for (index, &[dots, light]) in frame.as_chunks::<2>().0.iter().enumerate() {
-        let (col, row) = (index as u16 % WIDTH, index as u16 / WIDTH);
-        let expected = (dots != 0)
-            .then(|| (char::from_u32(0x2800 + u32::from(dots)).expect("Braille pattern"), light));
-        assert_eq!(scaled_cell(frame, WIDTH, col, row), expected);
+        let (col, row) = (index as i32 % i32::from(WIDTH), index as i32 / i32::from(WIDTH));
+        assert_eq!(tilt.cell(0, WIDTH, col, row), (dots != 0).then_some((dots, light)));
     }
+}
+
+#[test]
+fn the_backdrop_is_solid_behind_every_letter() {
+    let tilt = TILT.as_ref().expect("tilt frames");
+    let backdrop = BACKDROP.as_ref().expect("backdrop frames");
+    for frame in 0..FRAMES {
+        for row in 0..i32::from(HEIGHT) {
+            for col in 0..i32::from(WIDTH) {
+                if tilt.cell(frame, WIDTH, col, row).is_some() {
+                    let behind = backdrop.cell(frame, WIDTH, col, row);
+                    assert_eq!(behind, Some((0xff, SOLID)), "frame {frame}, {col},{row}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn quarter_blocks_match_the_dots_they_replace() {
+    assert_eq!([0x00, 0x03, 0x18, 0x44, 0xa0, 0xff].map(quarters), [' ', '▘', '▝', '▖', '▗', '█']);
 }

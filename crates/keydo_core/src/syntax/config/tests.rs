@@ -96,6 +96,12 @@ fn adapted_queries_and_themes_keep_their_notices() {
     ] {
         assert!(root.join(notice).is_file(), "{notice}");
     }
+    for theme in std::fs::read_dir(root.join("src/theme")).expect("the themes") {
+        let source = std::fs::read_to_string(theme.expect("a theme").path()).expect("its source");
+        for name in source.split("`licenses/").skip(1).filter_map(|rest| rest.split('`').next()) {
+            assert!(root.join("licenses").join(name).is_file(), "{name}");
+        }
+    }
 }
 
 #[test]

@@ -4,10 +4,13 @@ use keydo_core::buffer::core::Buffer as TextBuffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::ThemeConfig;
 use keydo_core::live_config::LiveConfigWriter;
+use keydo_core::plugin::deps::ratatui::buffer::Cell;
+use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
 use keydo_core::test::runtime::Stage;
 use keydo_core::theme::NOCTIS_BORDO;
+use keydo_core::theme::TERMINAL;
 
 use super::*;
 
@@ -17,6 +20,20 @@ fn splash() -> (Stage, LiveConfigWriter) {
     let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
     stage.handle(|ctx| ctx.set_main::<Splash>(SplashWidget::new()));
     (stage, writer)
+}
+
+fn set_theme(stage: &mut Stage, writer: &mut LiveConfigWriter, name: &str) {
+    let snapshot = stage.env().live_config().load();
+    let mut config = (*snapshot.config).clone();
+    config.theme = ThemeConfig::new(name);
+    let runtime = snapshot.runtime.with_theme(&config.theme).expect("a bundled theme");
+    writer.store(Arc::new(config), Arc::new(runtime));
+    stage.settle();
+}
+
+fn backdrop(stage: &Stage) -> Color {
+    let snapshot = stage.env().live_config().load();
+    snapshot.runtime.theme().get(ui::SPLASH_BACKDROP).bg.expect("a backdrop")
 }
 
 fn is_braille(c: char) -> bool {
@@ -64,22 +81,70 @@ fn the_logo_shrinks_to_fit_the_window() {
     assert!(stage.draw().iter().any(|line| line.trim() == POSITIVE_TEXT));
 }
 
+/// The first and last row and column of the logo, given which cells may belong to it.
+fn logo_bounds(cells: &Buffer, in_logo: impl Fn(&Cell) -> bool) -> Option<[usize; 4]> {
+    let width = usize::from(cells.area.width);
+    let logo = cells.content.iter().enumerate();
+    logo.filter(|(_, cell)| cell.symbol().contains(is_braille) && in_logo(cell))
+        .map(|(at, _)| [at / width, at / width, at % width, at % width])
+        .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].max(b[3])])
+}
+
+#[test]
+fn a_backdrop_leaves_the_logo_and_shortcuts_where_they_were() {
+    let (mut stage, mut writer) = splash();
+    let short = (6..=28).map(|height| (80, height));
+    for (width, height) in short.chain([(171, 60), (110, 34), (40, 24)]) {
+        stage.resize(width, height);
+        set_theme(&mut stage, &mut writer, TERMINAL);
+        let before = (stage.draw(), logo_bounds(&stage.draw_cells().0, |_| true));
+        set_theme(&mut stage, &mut writer, NOCTIS_BORDO);
+        let color = backdrop(&stage);
+        let after = (stage.draw(), logo_bounds(&stage.draw_cells().0, |cell| cell.bg == color));
+
+        assert_eq!(before.1, after.1, "{width}x{height}");
+        let row = |lines: &[String], text| lines.iter().position(|line| line.contains(text));
+        let shortcuts = [&before.0, &after.0].map(|lines| row(lines, "Close Window"));
+        assert_eq!(shortcuts[0], shortcuts[1], "{width}x{height}");
+        let taglines = [&before.0, &after.0].map(|lines| row(lines, POSITIVE_TEXT));
+        assert!(taglines[0] <= taglines[1], "{width}x{height}");
+        assert!(height < 28 || taglines[0] < taglines[1], "{width}x{height}");
+    }
+}
+
+#[test]
+fn a_backdrop_never_touches_the_tagline_or_shortcuts() {
+    let (mut stage, mut writer) = splash();
+    set_theme(&mut stage, &mut writer, NOCTIS_BORDO);
+    let color = backdrop(&stage);
+    for (width, height) in (6..60).flat_map(|height| [(171, height), (78, height), (40, height)]) {
+        stage.resize(width, height);
+        let lines = stage.draw();
+        if !lines.iter().any(|line| line.contains(is_braille)) {
+            continue;
+        }
+        let tagline = lines.iter().position(|line| line.contains(POSITIVE_TEXT));
+        let tagline = tagline.unwrap_or_else(|| panic!("{width}x{height}: no tagline"));
+        assert_eq!(lines[tagline].trim(), POSITIVE_TEXT, "{width}x{height}");
+        let below = lines.get(tagline + 1);
+        assert!(below.is_none_or(|line| line.trim().is_empty()), "{width}x{height}");
+        let cells = stage.draw_cells().0;
+        let below = &cells.content[tagline * usize::from(width)..];
+        assert!(below.iter().all(|c| c.bg != color && c.fg != color), "{width}x{height}");
+    }
+}
+
 #[test]
 fn theme_changes_recolor_the_current_frame() {
     let (mut stage, mut writer) = splash();
     let before = stage.draw_cells().0;
-    let snapshot = stage.env().live_config().load();
-    let mut config = (*snapshot.config).clone();
-    config.theme = ThemeConfig::new(NOCTIS_BORDO);
-    let runtime = snapshot.runtime.with_theme(&config.theme).expect("Noctis Bordo");
-    writer.store(Arc::new(config), Arc::new(runtime));
-    stage.settle();
+    set_theme(&mut stage, &mut writer, NOCTIS_BORDO);
     let after = stage.draw_cells().0;
     let mut recolored = 0;
     for (old, new) in before.content.iter().zip(&after.content) {
-        assert_eq!(old.symbol(), new.symbol());
-        if old.symbol().chars().any(is_braille) && old.fg != new.fg {
-            recolored += 1;
+        if old.symbol().contains(is_braille) {
+            assert_eq!(old.symbol(), new.symbol());
+            recolored += usize::from(old.fg != new.fg);
         }
     }
     assert!(recolored > 0);

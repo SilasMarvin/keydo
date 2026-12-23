@@ -101,6 +101,9 @@ pub const SPLASH_SHADOW: StyleKey =
     StyleKey::derived("ui.splash.shadow", &SELECTION_PRIMARY, background_as_text);
 /// The light that crosses the logo.
 pub const SPLASH_HIGHLIGHT: StyleKey = StyleKey::like("ui.splash.highlight", &TEXT);
+/// The ragged shape behind the logo. Only its background is used, and a theme without one draws no
+/// shape.
+pub const SPLASH_BACKDROP: StyleKey = StyleKey::new("ui.splash.backdrop", Style::new());
 /// The splash screen's greeting.
 pub const SPLASH_POSITIVE: StyleKey = StyleKey::like("ui.splash.positive", &TEXT);
 

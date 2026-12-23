@@ -3,9 +3,8 @@
 //! The interface is styled by [`StyleKey`]: Keydo's own are in [`ui`], and a plugin declares any it
 //! adds. Code is styled by scope name, since names come from highlight queries.
 //!
-//! The bundled themes with a palette expose it as a struct of colors, [`Noctis`]
-//! and [`TokyoNight`]. Changing a color there changes every scope drawn
-//! in it.
+//! The Noctis and Tokyo Night themes expose their palettes as structs of colors, [`Noctis`] and
+//! [`TokyoNight`]. Changing a color there changes every scope drawn in it.
 //!
 //! ```
 //! use keydo_core::catalog::Catalog;
@@ -34,18 +33,86 @@ use crate::theme::noctis::Noctis;
 use crate::theme::style_key::Fallback;
 use crate::theme::tokyo_night::TokyoNight;
 
+mod ayu;
+mod catppuccin;
+mod dark_plus;
+mod dracula;
+mod everforest;
+mod flexoki;
+mod github;
+mod gruvbox;
+mod gruvbox_material;
+mod iceberg;
+mod kanagawa;
+mod material_palenight;
+mod monokai;
+mod night_owl;
+mod nightfox;
 pub mod noctis;
+mod nord;
+mod one;
+mod poimandres;
+mod rose_pine;
+mod solarized;
+mod sonokai;
 mod style_key;
 mod terminal;
 pub mod tokyo_night;
 pub mod ui;
+mod vesper;
 
 pub use style_key::StyleKey;
 
+pub const AYU_DARK: &str = "ayu_dark";
+pub const AYU_MIRAGE: &str = "ayu_mirage";
+pub const AYU_LIGHT: &str = "ayu_light";
+pub const CATPPUCCIN_MOCHA: &str = "catppuccin_mocha";
+pub const CATPPUCCIN_MACCHIATO: &str = "catppuccin_macchiato";
+pub const CATPPUCCIN_FRAPPE: &str = "catppuccin_frappe";
+pub const CATPPUCCIN_LATTE: &str = "catppuccin_latte";
+pub const DARK_PLUS: &str = "dark_plus";
+pub const DRACULA: &str = "dracula";
+pub const EVERFOREST_DARK: &str = "everforest_dark";
+pub const EVERFOREST_LIGHT: &str = "everforest_light";
+pub const FLEXOKI_DARK: &str = "flexoki_dark";
+pub const FLEXOKI_LIGHT: &str = "flexoki_light";
+pub const GITHUB_DARK: &str = "github_dark";
+pub const GITHUB_DARK_DIMMED: &str = "github_dark_dimmed";
+pub const GITHUB_DARK_HIGH_CONTRAST: &str = "github_dark_high_contrast";
+pub const GITHUB_LIGHT: &str = "github_light";
+pub const GITHUB_LIGHT_HIGH_CONTRAST: &str = "github_light_high_contrast";
+pub const GRUVBOX_DARK: &str = "gruvbox_dark";
+pub const GRUVBOX_DARK_HARD: &str = "gruvbox_dark_hard";
+pub const GRUVBOX_LIGHT: &str = "gruvbox_light";
+pub const GRUVBOX_MATERIAL_DARK: &str = "gruvbox_material_dark";
+pub const ICEBERG_DARK: &str = "iceberg_dark";
+pub const ICEBERG_LIGHT: &str = "iceberg_light";
+pub const KANAGAWA_WAVE: &str = "kanagawa_wave";
+pub const KANAGAWA_DRAGON: &str = "kanagawa_dragon";
+pub const KANAGAWA_LOTUS: &str = "kanagawa_lotus";
+pub const MATERIAL_PALENIGHT: &str = "material_palenight";
+pub const MONOKAI: &str = "monokai";
+pub const NIGHT_OWL: &str = "night_owl";
+pub const NIGHTFOX: &str = "nightfox";
+pub const CARBONFOX: &str = "carbonfox";
 /// The theme a fresh config uses.
 pub const NOCTIS_BORDO: &str = "noctis_bordo";
 pub const NOCTIS_LUX: &str = "noctis_lux";
+pub const NORD: &str = "nord";
+pub const ONE_DARK: &str = "one_dark";
+pub const ONE_LIGHT: &str = "one_light";
+pub const POIMANDRES: &str = "poimandres";
+pub const ROSE_PINE: &str = "rose_pine";
+pub const ROSE_PINE_MOON: &str = "rose_pine_moon";
+pub const ROSE_PINE_DAWN: &str = "rose_pine_dawn";
+pub const SOLARIZED_DARK: &str = "solarized_dark";
+pub const SOLARIZED_LIGHT: &str = "solarized_light";
+pub const SONOKAI: &str = "sonokai";
 pub const TOKYO_NIGHT: &str = "tokyo_night";
+pub const TOKYO_NIGHT_STORM: &str = "tokyo_night_storm";
+pub const TOKYO_NIGHT_MOON: &str = "tokyo_night_moon";
+pub const TOKYO_NIGHT_DAY: &str = "tokyo_night_day";
+pub const VESPER: &str = "vesper";
 /// Drawn in the terminal's own sixteen colors.
 pub const TERMINAL: &str = "terminal";
 
@@ -57,12 +124,38 @@ impl Entry for Theme {
     }
 
     fn bundled() -> Vec<Self> {
-        vec![
+        let mut themes = vec![
             terminal::theme(),
             Noctis::bordo().theme(NOCTIS_BORDO),
             Noctis::lux().theme(NOCTIS_LUX),
             TokyoNight::default().theme(TOKYO_NIGHT),
-        ]
+            TokyoNight::storm().theme(TOKYO_NIGHT_STORM),
+            TokyoNight::moon().theme(TOKYO_NIGHT_MOON),
+            TokyoNight::day().theme(TOKYO_NIGHT_DAY),
+        ];
+        themes.extend(ayu::themes());
+        themes.extend(catppuccin::themes());
+        themes.extend(dark_plus::themes());
+        themes.extend(dracula::themes());
+        themes.extend(everforest::themes());
+        themes.extend(flexoki::themes());
+        themes.extend(github::themes());
+        themes.extend(gruvbox::themes());
+        themes.extend(gruvbox_material::themes());
+        themes.extend(iceberg::themes());
+        themes.extend(kanagawa::themes());
+        themes.extend(material_palenight::themes());
+        themes.extend(monokai::themes());
+        themes.extend(night_owl::themes());
+        themes.extend(nightfox::themes());
+        themes.extend(nord::themes());
+        themes.extend(one::themes());
+        themes.extend(poimandres::themes());
+        themes.extend(rose_pine::themes());
+        themes.extend(solarized::themes());
+        themes.extend(sonokai::themes());
+        themes.extend(vesper::themes());
+        themes
     }
 }
 
@@ -75,6 +168,19 @@ pub struct Theme {
     modes: HashMap<String, Style>,
     syntax: HashMap<String, Style>,
     resolved: ResolvedScopes,
+}
+
+/// `percent` of `over` on `under`, for a tint a theme's own palette leaves out.
+const fn mix(over: Color, under: Color, percent: u16) -> Color {
+    const fn channel(over: u8, under: u8, percent: u16) -> u8 {
+        ((over as u16 * percent + under as u16 * (100 - percent) + 50) / 100) as u8
+    }
+    match (over, under) {
+        (Color::Rgb(r, g, b), Color::Rgb(ur, ug, ub)) => {
+            Color::Rgb(channel(r, ur, percent), channel(g, ug, percent), channel(b, ub, percent))
+        }
+        _ => under,
+    }
 }
 
 /// What a [`ScopeId`] resolves to in one theme.
