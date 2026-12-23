@@ -118,9 +118,9 @@ layer.group::<EditorNormal>("Leader l", "Language", |language| {
 Groups are open. Bind `Leader g x` in any layer and it joins the group `keydo_git` names, whether you
 write it in full or inside `group`. To rename a plugin's group, name it again in your layer.
 
-`keydo_which_key` lists the keys that can come next while a sequence is unfinished. It works in every
-mode. If you bind a sequence that starts with a letter in a mode where you type, such as `j k`
-above, hide the menu there or it opens at every `j`:
+`keydo_which_key`, which the starter adds, lists the keys that can come next while a sequence is
+unfinished. It works in every mode. If you bind a sequence that starts with a letter in a mode where
+you type, such as `j k` above, hide the menu there or it opens at every `j`:
 
 ```rust
 .add_plugin(WhichKeyPlugin::default().hide_in::<EditorInsert>())?

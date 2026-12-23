@@ -36,6 +36,7 @@ use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
 use keydo_theme_picker::OpenThemePicker;
 use keydo_theme_picker::ThemePickerPlugin;
+use keydo_which_key::WhichKeyPlugin;
 
 mod status_line;
 
@@ -68,6 +69,7 @@ fn build_editor() -> Result<Keydo, Error> {
             show_on_wrapped: false,
         }))?
         .add_plugin(status_line::status_line())?
+        .add_plugin(WhichKeyPlugin::default())?
         .set_splash_factory(build_splash_factory);
 
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);

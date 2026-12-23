@@ -27,4 +27,5 @@ keydo_notification_toast = "0.1.0"
 keydo_splash = "0.1.0"
 keydo_status_line = "0.1.0"
 keydo_theme_picker = "0.1.0"
+keydo_which_key = "0.1.0"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros"] }
