@@ -39,7 +39,20 @@ pub fn move_vertically(
         return range;
     }
 
-    let pos = range.cursor(slice);
+    let from = (range.cursor(slice), range.old_visual_position);
+    let (new_pos, sticky) = textual_target(slice, from, dir, count, text_fmt, annotations);
+    finish(slice, range, behaviour, new_pos, sticky)
+}
+
+/// Where `count` logical lines from a position and the column it keeps is, and the column kept.
+pub(super) fn textual_target(
+    slice: RopeSlice,
+    (pos, kept): (usize, Option<Position>),
+    dir: Direction,
+    count: usize,
+    text_fmt: &TextFormat,
+    annotations: &mut TextAnnotations,
+) -> (usize, Position) {
     let line_idx = slice.char_to_line(pos);
     let line_start = slice.line_to_char(line_idx);
     let mut visual_pos = visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0;
@@ -47,11 +60,11 @@ pub fn move_vertically(
     // lines counts from the line's own first row.
     visual_pos.row -= first_text_row(slice, line_start, text_fmt, annotations);
 
-    let mut sticky = range.old_visual_position.unwrap_or(visual_pos);
+    let mut sticky = kept.unwrap_or(visual_pos);
     sticky.row = sticky.row.max(visual_pos.row);
 
     let new_pos = jump_textual(slice, line_idx, dir, count, sticky, text_fmt, annotations);
-    finish(slice, range, behaviour, new_pos, sticky)
+    (new_pos, sticky)
 }
 
 /// Move by visual rows, preserving the sticky visual column.
@@ -72,14 +85,29 @@ pub fn move_vertically_visual(
         return range;
     }
 
-    let pos = range.cursor(slice);
-    let line_idx = slice.char_to_line(pos);
-    let line_start = slice.line_to_char(line_idx);
+    let from = (range.cursor(slice), range.old_visual_position);
+    let (new_pos, sticky) = visual_target(slice, from, dir, count, text_fmt, annotations);
+    finish(slice, range, behaviour, new_pos, sticky)
+}
+
+/// [`textual_target`], counting the rows soft wrap draws.
+pub(super) fn visual_target(
+    slice: RopeSlice,
+    (pos, kept): (usize, Option<Position>),
+    dir: Direction,
+    count: usize,
+    text_fmt: &TextFormat,
+    annotations: &mut TextAnnotations,
+) -> (usize, Position) {
+    if !text_fmt.soft_wrap {
+        return textual_target(slice, (pos, kept), dir, count, text_fmt, annotations);
+    }
+    let line_start = slice.line_to_char(slice.char_to_line(pos));
     let visual_pos = visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0;
 
-    let sticky_col = range.old_visual_position.map_or(visual_pos.col, |p| p.col);
+    let sticky_col = kept.map_or(visual_pos.col, |p| p.col);
     let new_pos = jump_visual(slice, pos, dir, count, sticky_col, text_fmt, annotations);
-    finish(slice, range, behaviour, new_pos, Position::new(0, sticky_col))
+    (new_pos, Position::new(0, sticky_col))
 }
 
 /// Jump `count` visual rows from the row `pos` is drawn on.

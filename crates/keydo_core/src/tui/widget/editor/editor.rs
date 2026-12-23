@@ -94,8 +94,10 @@ impl Editor {
         layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
     ) -> Self {
+        let mut document = DocumentBuilder::new(buffer, layouts).build();
+        document.set_cursor_between_chars(movement.cursor_between_chars());
         Self {
-            document: DocumentBuilder::new(buffer, layouts).build(),
+            document,
             movement,
             window,
             replacing: None,
@@ -111,10 +113,11 @@ impl Editor {
         layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
     ) -> Self {
-        let document = DocumentBuilder::new(buffer, layouts)
+        let mut document = DocumentBuilder::new(buffer, layouts)
             .selection(selection)
             .center_on_selection()
             .build();
+        document.set_cursor_between_chars(movement.cursor_between_chars());
         Self {
             document,
             movement,

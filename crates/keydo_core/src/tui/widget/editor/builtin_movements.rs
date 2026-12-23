@@ -24,6 +24,8 @@ use crate::mode::ModeId;
 use crate::movement;
 use crate::movement::Direction;
 use crate::movement::Movement;
+use crate::movement::caret;
+use crate::movement::caret::CaretMotion;
 use crate::movement::vertical::VerticalMotion;
 use crate::movement::vertical::move_vertically;
 use crate::movement::vertical::move_vertically_visual;
@@ -74,6 +76,26 @@ impl Editor {
         self.transform_selection(|doc, range| {
             movement::move_horizontally(doc, range, Direction::Forward, count as usize, behaviour)
         });
+    }
+
+    /// Move every caret; see [`caret`](crate::movement::caret) for how it differs from a block
+    /// cursor.
+    pub fn move_caret(&mut self, motion: CaretMotion, behaviour: Movement) {
+        self.transform_selection(|doc, range| caret::move_caret(doc, range, motion, behaviour));
+    }
+
+    /// Move every caret by `count` rows as drawn.
+    pub fn move_caret_vertically(
+        &mut self,
+        dir: Direction,
+        count: u16,
+        behaviour: Movement,
+        area: Rect,
+        mode: Option<ModeId>,
+        ctx: Ctx<'_, InWindow>,
+    ) {
+        let motion = caret::move_caret_vertically;
+        self.move_line(count, dir, behaviour, area, mode, ctx, motion);
     }
 
     /// Apply a vertical motion to every range.

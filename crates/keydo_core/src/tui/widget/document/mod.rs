@@ -101,6 +101,8 @@ pub struct Document {
     view: ViewPosition,
     /// An alignment asked for and not yet settled.
     align: Option<ViewAlign>,
+    /// The cursor is at the primary range's head, not on its last character.
+    cursor_between_chars: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -333,7 +335,12 @@ impl Document {
             layouts,
             view: ViewPosition::default(),
             align: None,
+            cursor_between_chars: false,
         }
+    }
+
+    pub(super) fn set_cursor_between_chars(&mut self, between: bool) {
+        self.cursor_between_chars = between;
     }
 
     /// This document as a frame drawn now in `area` shows it, for a widget in `mode` (`None` for
@@ -452,7 +459,8 @@ impl Document {
     }
 
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
-        self.selection.primary().cursor(doc)
+        let primary = self.selection.primary();
+        if self.cursor_between_chars { primary.head } else { primary.cursor(doc) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -586,6 +594,8 @@ impl Document {
                 } else {
                     let selection = selection_style_cursor.style_for(grapheme.char_idx, doc);
                     let selection_overlay = match selection {
+                        Some((_, true)) if self.cursor_between_chars => primary_selection_style,
+                        Some((_, false)) if self.cursor_between_chars => selection_style,
                         Some((_, true)) => match cursor_style {
                             Some(CursorStyle::Bar) => Style::default(),
                             Some(CursorStyle::Block) => primary_selection_style,

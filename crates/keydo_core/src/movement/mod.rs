@@ -35,6 +35,7 @@ use crate::selection::Range;
 use crate::syntax::Syntax;
 
 pub(crate) mod bracket;
+pub mod caret;
 pub mod case;
 pub mod increment;
 pub mod indent;

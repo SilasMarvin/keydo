@@ -71,6 +71,12 @@ pub trait EditorMovement: Send + Sync + 'static {
         crate::tui::widget::cursor::CursorStyle::Block
     }
 
+    /// Whether the cursor sits between characters, at a range's head, rather than on the last
+    /// character of the range. The selection is then drawn whatever the cursor's style.
+    fn cursor_between_chars(&self) -> bool {
+        false
+    }
+
     /// Bring `selection` back to what `mode` considers well-formed. Defaults to
     /// leaving it alone.
     ///
@@ -110,6 +116,12 @@ pub struct EditorView<'a> {
 }
 
 impl<'a> EditorView<'a> {
+    /// The same view, where an edit replaces the selected text, if any is selected.
+    pub fn replacing_selection(mut self) -> Self {
+        self.replaces_selection |= self.selection.iter().any(|range| !range.is_empty());
+        self
+    }
+
     /// The buffer's text.
     pub fn rope(&self) -> &'a Rope {
         &self.buffer.rope
