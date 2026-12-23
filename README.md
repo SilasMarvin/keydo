@@ -48,6 +48,7 @@ Some example prompts to give you ideas:
 These guides cover the details.
 
 - [Configuration](/docs/guides/configuration.md) covers movement plugins, modes and keybindings.
+- [Writing a plugin](/docs/guides/plugins.md) covers adding features of your own.
 - [Languages and themes](/docs/guides/languages-and-themes.md) covers the bundled themes and
   about 340 languages, and adding your own.
 - [Language servers](/docs/guides/language-servers.md) covers choosing and adding servers.

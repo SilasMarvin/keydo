@@ -57,7 +57,7 @@ fn yes_writes_the_starter_and_runs_every_step() {
         assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), contents);
     }
     assert!(outcome.output.contains(
-        "  Cargo.toml\n  README.md\n  src/main.rs\n  src/status_line.rs\n\nBuild and install"
+        "  Cargo.toml\n  README.md\n  AGENTS.md\n  src/main.rs\n  src/status_line.rs\n\nBuild and install"
     ));
     assert_eq!(outcome.calls, vec![format!("install {}", dir.display()), "grammars".to_string()]);
 }
