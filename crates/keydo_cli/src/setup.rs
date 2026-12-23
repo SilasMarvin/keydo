@@ -20,10 +20,11 @@ use crate::utils::expand_home;
 const STARTER_CARGO_TOML: &str = include_str!("../starter/Cargo.toml.in");
 
 /// The files `kdc --setup` writes, relative to the editor's directory.
-const STARTER_FILES: [(&str, &str); 3] = [
+const STARTER_FILES: [(&str, &str); 4] = [
     ("Cargo.toml", STARTER_CARGO_TOML),
     ("README.md", include_str!("../starter/README.md")),
     ("src/main.rs", include_str!("../starter/src/main.rs")),
+    ("src/status_line.rs", include_str!("../starter/src/status_line.rs")),
 ];
 
 #[derive(Debug, Snafu)]
