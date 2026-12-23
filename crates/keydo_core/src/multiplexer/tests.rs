@@ -36,5 +36,5 @@ fn a_pane_command_sees_only_the_clients_environment() {
 #[test]
 fn a_client_env_keeps_its_values_out_of_debug() {
     let env = ClientEnv::from_iter([("API_TOKEN", "hunter2")]);
-    assert_eq!(format!("{env:?}"), "ClientEnv(1 variables)");
+    assert_eq!(format!("{env:?}"), "ClientEnv(1 vars)");
 }

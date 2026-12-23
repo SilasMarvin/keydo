@@ -44,7 +44,7 @@ impl Multiplexer for Wezterm {
 
 `pane.mode` says whether the pane floats. This example opens every pane as a split.
 
-`pane.command` runs a program with the environment of the client the pane opens for, which is how a multiplexer finds the pane to open from. `Command::new` would use the server's environment, which can name a pane that has closed.
+`pane.command` builds a `Command` with the environment of the client the pane opens for, which is how a multiplexer finds the pane to open from. `Command::new` would use the server's environment, which can name a pane that has closed.
 
 Select the adapter when building your editor.
 

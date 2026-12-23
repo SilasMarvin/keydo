@@ -668,10 +668,8 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     /// The client environment of the window that opened this one, or this window's if it has
     /// closed.
     pub(crate) fn origin_client_env(self) -> &'a ClientEnv {
-        let window = self
-            .window_by_id(self.origin().window_id)
-            .map_or_else(|| self.window(), |origin| origin.window());
-        &window.client_env
+        self.window_by_id(self.origin().window_id)
+            .map_or_else(|| &self.window().client_env, |origin| &origin.window().client_env)
     }
 
     /// The keys typed in this window that have not resolved, or that fired the running action.

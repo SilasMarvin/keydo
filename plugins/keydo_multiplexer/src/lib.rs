@@ -13,8 +13,8 @@ use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
 
-/// A multiplexer that opens each pane in the one the asking client runs in: zellij, then tmux,
-/// then Rex.
+/// Opens each pane in the multiplexer of the client it is for, looking for zellij, then tmux, then
+/// Rex.
 ///
 /// Outside all three, opening a pane fails with an error naming them.
 pub fn detect() -> Arc<dyn Multiplexer> {

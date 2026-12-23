@@ -1858,6 +1858,7 @@ mod tests {
     use keydo_core::tui::widget::DockedEntry;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focus;
+    use keydo_core::tui::widget::FocusEntry;
     use keydo_core::tui::widget::Focusable;
     use keydo_core::tui::widget::RenderOnly;
     use keydo_core::tui::widget::RenderOnlyEntry;
@@ -3713,16 +3714,24 @@ mod tests {
         let socket = dir.path().join("client");
         let _listener = UnixListener::bind(&socket).expect("callback socket");
         let client_env = ClientEnv::from_iter([("REX_BLOCK", "block:1")]);
-        let window_id =
-            runner.handle_init(80, 24, socket, client_env.clone(), None).await.expect("open");
+        let splash: crate::SplashFactory =
+            Arc::new(|| FocusEntry::new::<FloatingMode>(FloatingProbe { hits: Arc::default() }));
 
-        let bus = runner.bus();
-        let window = &runner.windows.get(&window_id).expect("open").window;
-        CtxFactory::new(&runner.env, &bus, &runner.windows)
-            .read(window, |ctx| Command::new("yazi").run_in_pane(ctx, LaunchMode::Float))
-            .expect("pane opens");
+        for splash_factory in [None, Some(splash)] {
+            runner.splash_factory = splash_factory;
+            let window_id = runner
+                .handle_init(80, 24, socket.clone(), client_env.clone(), None)
+                .await
+                .expect("open");
+            let bus = runner.bus();
+            let window = &runner.windows.get(&window_id).expect("open").window;
+            CtxFactory::new(&runner.env, &bus, &runner.windows)
+                .read(window, |ctx| Command::new("yazi").run_in_pane(ctx, LaunchMode::Float))
+                .expect("pane opens");
+        }
 
-        assert_eq!(multiplexer.panes()[0].client_env, client_env);
+        let sent: Vec<_> = multiplexer.panes().into_iter().map(|pane| pane.client_env).collect();
+        assert_eq!(sent, [client_env.clone(), client_env]);
     }
 
     #[tokio::test]

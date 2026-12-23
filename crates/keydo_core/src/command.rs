@@ -57,8 +57,8 @@ pub trait CommandExt: sealed::Sealed {
 
     /// Opens a pane running the command through the configured multiplexer.
     ///
-    /// It opens from the origin window's pane while that window is open, so a picker's new pane
-    /// outlives the float the picker runs in.
+    /// The pane opens from the origin window's client while that window is open, so a split a
+    /// picker asks for does not land in the picker's own float.
     ///
     /// Returns once the pane is requested; the command's own exit is not reported.
     fn run_in_pane(self, ctx: Ctx<'_, InWindow>, mode: LaunchMode) -> Result<(), CommandError>;

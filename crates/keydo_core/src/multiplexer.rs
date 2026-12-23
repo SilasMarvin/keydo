@@ -49,7 +49,7 @@ impl<'a> PaneRequest<'a> {
     }
 
     /// A command for `program`, found on the client's `PATH` and run with only the client's
-    /// environment.
+    /// environment. Its `Debug` prints that environment, so keep it out of logs.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
         command.env_clear().envs(&self.client_env.0);
@@ -77,14 +77,14 @@ impl<K: Into<OsString>, V: Into<OsString>> FromIterator<(K, V)> for ClientEnv {
 
 impl fmt::Debug for ClientEnv {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ClientEnv({} variables)", self.0.len())
+        write!(f, "ClientEnv({} vars)", self.0.len())
     }
 }
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum MultiplexerError {
-    #[snafu(display("Failed to start {program}"))]
+    #[snafu(display("Failed to start {program}: {source}"))]
     #[non_exhaustive]
     Spawn { program: String, source: io::Error },
 

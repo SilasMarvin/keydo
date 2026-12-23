@@ -1,4 +1,7 @@
 use std::ffi::OsStr;
+use std::fs;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -127,6 +130,30 @@ fn detection_order() {
 }
 
 #[test]
+fn detect_opens_each_pane_in_its_clients_multiplexer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let opened = dir.path().join("opened");
+    for program in ["zellij", "tmux", "rex"] {
+        let path = dir.path().join(program);
+        fs::write(&path, format!("#!/bin/sh\necho {program} >> \"$OPENED\"\n")).expect("written");
+        fs::set_permissions(&path, Permissions::from_mode(0o755)).expect("executable");
+    }
+
+    let multiplexer = detect();
+    for variable in ["REX_BLOCK", "ZELLIJ", "TMUX"] {
+        let client_env = ClientEnv::from_iter([
+            ("PATH", dir.path().as_os_str()),
+            ("OPENED", opened.as_os_str()),
+            (variable, OsStr::new("1")),
+        ]);
+        let pane = PaneRequest::new(LaunchMode::NewPane, SCRIPT, &client_env);
+        multiplexer.open_pane(pane).expect("pane opens");
+    }
+
+    assert_eq!(fs::read_to_string(&opened).expect("panes opened"), "rex\nzellij\ntmux\n");
+}
+
+#[test]
 fn a_client_in_no_multiplexer_is_told_the_supported_ones() {
     let error = detect().open_pane(float()).expect_err("no multiplexer");
     assert_eq!(error.to_string(), "keydo opens panes only inside zellij, tmux or Rex");
@@ -135,7 +162,9 @@ fn a_client_in_no_multiplexer_is_told_the_supported_ones() {
 #[test]
 fn run_reports_a_missing_program() {
     let error = run(Command::new("keydo-no-such-multiplexer")).expect_err("missing program");
-    assert!(matches!(error, MultiplexerError::Spawn { .. }), "{error:?}");
+    let MultiplexerError::Spawn { ref source, .. } = error else { panic!("{error:?}") };
+    let expected = format!("Failed to start keydo-no-such-multiplexer: {source}");
+    assert_eq!(error.to_string(), expected);
 }
 
 #[test]
