@@ -166,7 +166,8 @@ struct HeldTimeouts {
 
 impl FormatPort for HeldTimeouts {
     fn send(&self, message: FormatMessage) {
-        self.tx.send(ServerMsg::Format { message }).expect("the channel is open");
+        // Closed only as the bench drops, when a reply still held answers as it goes.
+        let _ = self.tx.send(ServerMsg::Format { message });
     }
 
     fn send_after(&self, _delay: Duration, message: FormatMessage) {
@@ -1022,4 +1023,91 @@ async fn an_on_demand_format_lands_after_its_window_closes() {
     bench.pump().await;
 
     assert_eq!(bench.text(id), "A\n");
+}
+
+#[tokio::test]
+async fn a_request_answered_before_it_is_superseded_is_not_cancelled() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.kfmt", "a\n");
+    bench.type_at(id, 0, "b");
+    bench.act(window, "save").await;
+    let asked = bench.only_asked();
+
+    // The answer is on its way, not yet handled, when the save it answers is overtaken.
+    asked.shout();
+    bench.type_at(id, 0, "c");
+    bench.act(window, "save").await;
+    bench.pump().await;
+
+    assert!(bench.logged("cancelled").is_empty(), "{:?}", bench.log.lock());
+}
+
+#[tokio::test]
+async fn a_reload_drops_a_pending_save_with_a_notice_and_no_continuation() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.kfmt", "a\n");
+    bench.act(window, "save 1").await;
+    let asked = bench.only_asked();
+
+    fs::write(bench.path("a.kfmt"), "changed\n").expect("change it on disk");
+    let buffer = bench.buffer(id);
+    let check = std::thread::scope(|scope| scope.spawn(|| check_disk(&buffer)).join())
+        .expect("looked")
+        .expect("readable")
+        .expect("changed");
+    bench.runner.settle_disk(id, check);
+    bench.until(1, "notified").await;
+    asked.shout();
+    bench.pump().await;
+
+    assert_eq!(bench.logged("notified"), ["notified Not saved: a.kfmt was reloaded from disk"]);
+    assert_eq!(bench.on_disk("a.kfmt"), "changed\n");
+    assert!(bench.logged("then").is_empty());
+}
+
+#[tokio::test]
+async fn saving_all_leaves_out_a_buffer_without_a_file() {
+    let mut bench = Bench::with(FormatConfig::default());
+    let (id, _) = bench.open("a.kfmt", "a\n");
+    bench.type_at(id, 0, "b");
+    let scratch = Buffer::builder().scratch("scratch").build().expect("buffer");
+    let scratch = bench.runner.env.buffers().insert(scratch);
+    let buffers = vec![bench.buffer(scratch.id()), bench.buffer(id)];
+
+    bench.windowless(|ctx| save::request_save_all(buffers, ctx)).await;
+    bench.until(1, "notified").await;
+
+    assert_eq!(bench.logged("notified"), ["notified Saved 1 file"]);
+}
+
+#[tokio::test]
+async fn a_save_as_says_it_cancelled_a_format_on_demand() {
+    let mut bench = Bench::with(FormatConfig::default());
+    let (id, window) = bench.open("a.kfmt", "a\n");
+    bench.act(window, "format").await;
+    let asked = bench.only_asked();
+
+    bench.save_as(id, "b.kfmt", None).await;
+    bench.pump().await;
+
+    assert!(asked.reply.is_cancelled());
+    assert_eq!(
+        bench.logged("notified"),
+        ["notified a.kfmt not formatted: it was saved before first answered"]
+    );
+    assert_eq!(bench.on_disk("b.kfmt"), "a\n");
+}
+
+#[tokio::test]
+async fn shutting_down_has_written_pending_saves_when_it_returns() {
+    let mut bench = Bench::new();
+    let (id, window) = bench.open("a.kfmt", "a\n");
+    bench.type_at(id, 0, "b");
+    bench.act(window, "save").await;
+    let _asked = bench.only_asked();
+
+    bench.run(vec![ServerMsg::Shutdown]).await;
+
+    assert_eq!(bench.on_disk("a.kfmt"), "ba\n", "written before the loop let go");
+    assert!(!bench.buffer(id).read().is_modified());
 }

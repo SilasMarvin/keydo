@@ -1,5 +1,6 @@
 //! Saves waiting for a formatter: what each writes once it answers, times out or is overtaken.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use ropey::Rope;
@@ -13,6 +14,7 @@ use super::take_queued;
 use super::target::Destination;
 use super::target::Finish;
 use crate::buffer::core::Buffer;
+use crate::buffer::disk::QueuedSave;
 use crate::buffer::disk::Snapshot;
 use crate::buffer::shared::SharedBuffer;
 use crate::config::FormatConfig;
@@ -148,8 +150,9 @@ fn write_destination<S: CtxScope>(
     }
 }
 
-/// Writes the text the save was asked for as it was, as a save without a formatter would, with
-/// `why` it was not formatted.
+/// Writes the snapshot the save was asked for exactly as it was, with `why` it was not formatted.
+/// Neither the format nor the whitespace cleanups are applied: the buffer may have moved past
+/// that text, so no edit made from it can be committed.
 pub(crate) fn write_unformatted<S: CtxScope>(
     buffer: &SharedBuffer,
     save: SaveJob,
@@ -203,9 +206,18 @@ fn flush<S: CtxScope>(
         }
         guard.format_job.take().expect("checked above")
     };
-    let why = format!("it was saved again before {} answered", job.formatter());
-    if let Purpose::Save(save) = job.purpose {
-        write_unformatted(buffer, *save, Some(why), ctx);
+    let formatter = job.formatter().to_owned();
+    match job.purpose {
+        Purpose::Save(save) => {
+            let why = format!("it was saved again before {formatter} answered");
+            write_unformatted(buffer, *save, Some(why), ctx);
+        }
+        Purpose::Format(_) => {
+            let path = buffer.read().source.path().map(Path::to_owned);
+            let name = path.as_deref().map_or_else(|| "This buffer".to_owned(), file_name);
+            let message = format!("{name} not formatted: it was saved before {formatter} answered");
+            ctx.dispatch().dispatch_event::<UserNotification>(Notification::warning(message));
+        }
     }
 }
 
@@ -262,12 +274,26 @@ pub(crate) fn join(
     Ok(())
 }
 
-/// Ends a pending format the buffer dropped on reload: a Save As, whose prompt has closed, fails
-/// with a notification; anything else ends silently, as a queued save does.
-pub(crate) fn reloaded(job: FormatJob) {
-    if let Purpose::Save(save) = job.purpose
-        && save.destination.is_some()
+/// Drops the saves a reload of `buffer` overtook, the queued one and any waiting for its format,
+/// with a notification and without their continuations, so a save-then-quit does not wait for a
+/// write that never comes. A format asked for in a window ends silently.
+pub(crate) fn reloaded(buffer: &mut Buffer) {
+    let name = buffer.source.path().map_or_else(String::new, file_name);
+    if let Some(queued) = buffer.queued_save.take()
+        && queued.snapshot.source_generation == buffer.source_generation()
     {
-        save.after.failed(SaveBufferError::Reloaded, &save.dispatch);
+        let QueuedSave { after, dispatch, .. } = *queued;
+        after.discarded(&name, &dispatch);
+    }
+    let Some(job) = buffer.format_job.take() else { return };
+    let Purpose::Save(save) = job.purpose else { return };
+    let SaveJob { after, destination, dispatch, .. } = *save;
+    match destination {
+        None => after.discarded(&name, &dispatch),
+        Some(destination) => {
+            after.failed(SaveBufferError::Reloaded, &dispatch);
+            // The caller holds the buffer's lock, which a handle must not be dropped under.
+            destination.release_later();
+        }
     }
 }

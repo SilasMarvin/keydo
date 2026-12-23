@@ -23,6 +23,7 @@ use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -78,9 +79,11 @@ impl FormatRequestId {
 pub struct FormatRequest {
     /// This request; a fallback to the next formatter is a request of its own.
     pub id: FormatRequestId,
+    /// The buffer to format.
     pub buffer_id: BufferId,
     /// The buffer version `text` is.
     pub epoch: u64,
+    /// The buffer's whole text at `epoch`, to format.
     pub text: Rope,
     /// The file the text is saved to; `None` for a buffer with no file.
     pub path: Option<PathBuf>,
@@ -90,8 +93,12 @@ pub struct FormatRequest {
     pub root: PathBuf,
     /// The language of `path`, whose `formatters` named this one.
     pub language: Arc<LanguageConfig>,
+    /// The indentation the file uses, for a formatter that takes it as an option.
     pub indentation: Indentation,
+    /// The line break the file is written with. Breaks the formatter writes are written as this
+    /// whatever it outputs, so it need not match.
     pub line_ending: LineEnding,
+    /// The column to wrap at, from the language or the editor.
     pub text_width: usize,
 }
 
@@ -144,10 +151,12 @@ pub enum FormatError {
 }
 
 impl FormatError {
+    /// This formatter does not apply, for `reason`; the language's next formatter is tried.
     pub fn unavailable(reason: impl Into<String>) -> Self {
         Self::Unavailable { reason: reason.into() }
     }
 
+    /// The formatter ran and failed with `message`, which the user is shown.
     pub fn failed(message: impl Into<String>) -> Self {
         Self::Failed { message: message.into() }
     }
@@ -162,9 +171,13 @@ pub struct FormatReply {
     /// `None` once the answer is sent.
     pub(crate) port: Option<Arc<dyn FormatPort>>,
     pub(crate) cancelled: watch::Receiver<bool>,
+    /// Set as the answer is sent, before it reaches the main loop.
+    pub(crate) answered: Arc<AtomicBool>,
 }
 
 impl FormatReply {
+    /// Answers the request. An answer for a request that was cancelled, or for text the buffer
+    /// has moved past, is ignored.
     pub fn send(mut self, result: Result<FormatOutput, FormatError>) {
         self.answer(result);
     }
@@ -190,6 +203,7 @@ impl FormatReply {
 
     fn answer(&mut self, result: Result<FormatOutput, FormatError>) {
         if let Some(port) = self.port.take() {
+            self.answered.store(true, Ordering::Release);
             port.send(FormatMessage::answered(self.id, result));
         }
     }
@@ -220,7 +234,7 @@ pub(crate) enum Purpose {
 /// The request a formatter's handler is given, taken by the one registered under `formatter`.
 pub(crate) struct Parcel {
     pub(crate) formatter: Arc<str>,
-    pub(crate) contents: Mutex<Option<(FormatRequest, FormatReply)>>,
+    pub(crate) contents: Arc<Mutex<Option<(FormatRequest, FormatReply)>>>,
 }
 
 /// Asks the formatter the parcel names. Global, so no queued action can overtake it.
@@ -276,7 +290,9 @@ impl<P: Plugin> FormatterRegistration<'_, '_, P> {
 
     /// Calls `handler` on the main loop with a request's id when it is cancelled, as
     /// [`FormatReply::cancelled`] describes, so a formatter whose work lives in its own state can
-    /// stop it there. The request's reply may still be sent; the answer is ignored.
+    /// stop it there. The request's reply may still be sent; the answer is ignored. A request
+    /// whose reply was sent is not cancelled, even if the answer has yet to reach the main loop.
+    /// Each call adds a handler; all of them run.
     pub fn on_cancel(
         self,
         handler: impl Fn(&mut P, FormatRequestId, &mut CtxMut<'_, Global>) + Send + Sync + 'static,
@@ -292,15 +308,18 @@ impl<P: Plugin> FormatterRegistration<'_, '_, P> {
     }
 }
 
+/// Why the editor's formatters do not fit together, found when the editor is built.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum FormattersError {
+    /// A language lists a formatter no plugin registers.
     #[snafu(display(
         "The language {language:?} lists the formatter {name:?}, which no plugin registers"
     ))]
     #[non_exhaustive]
     Unknown { language: String, name: String },
 
+    /// Two registrations, from one plugin or two, use one name.
     #[snafu(display("Two plugins register a formatter named {name:?}"))]
     #[non_exhaustive]
     Duplicate { name: String },

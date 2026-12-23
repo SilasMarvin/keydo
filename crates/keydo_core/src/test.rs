@@ -1080,7 +1080,8 @@ pub mod formatter {
     }
 
     /// Hands `request` to `plugged`'s formatter `formatter` as the editor does, with an id of its
-    /// own, and returns the call to read the answer from.
+    /// own, and returns the call to read the answer from. Panics if `plugged` registers no
+    /// formatter of that name.
     pub fn format<P: Plugin>(
         stage: &mut Stage,
         plugged: &mut Plugged<P>,
@@ -1091,14 +1092,14 @@ pub mod formatter {
         let (answers, answered) = mpsc::unbounded_channel();
         let (cancel, cancelled) = watch::channel(false);
         let port: Arc<dyn FormatPort> = Arc::new(Answers(answers));
-        let reply = FormatReply { id, port: Some(port), cancelled };
+        let reply = FormatReply { id, port: Some(port), cancelled, answered: Arc::default() };
         let request = FormatRequest { id, ..request };
         let formatter: Arc<str> = formatter.into();
-        let contents = Mutex::new(Some((request, reply)));
-        stage.deliver::<FormatRequested, P>(
-            plugged,
-            Parcel { formatter: formatter.clone(), contents },
-        );
+        let contents = Arc::new(Mutex::new(Some((request, reply))));
+        let parcel = Parcel { formatter: formatter.clone(), contents: Arc::clone(&contents) };
+        stage.deliver::<FormatRequested, P>(plugged, parcel);
+        let unclaimed = contents.lock().is_some();
+        assert!(!unclaimed, "the plugin registers no formatter named {formatter:?}");
         FormatCall { id, formatter, cancel, answered }
     }
 
@@ -1111,6 +1112,7 @@ pub mod formatter {
     }
 
     impl FormatCall {
+        /// The id the formatter was given in [`FormatRequest::id`], as its `on_cancel` hears it.
         pub fn id(&self) -> FormatRequestId {
             self.id
         }

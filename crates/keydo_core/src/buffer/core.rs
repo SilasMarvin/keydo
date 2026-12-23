@@ -833,10 +833,7 @@ impl Buffer {
         self.history.mark_saved(reloaded);
         // A queued snapshot or pending format predates the contents and file stamp just
         // accepted from disk.
-        self.queued_save = None;
-        if let Some(job) = self.format_job.take() {
-            pending::reloaded(job);
-        }
+        pending::reloaded(self);
 
         if let BufferSource::File { load, .. } = &mut self.source {
             *load = FileLoad::Complete;

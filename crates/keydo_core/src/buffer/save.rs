@@ -120,9 +120,10 @@ impl AfterSave {
 /// With format-on-save on and a formatter for the buffer's language, first asks the formatter
 /// and waits for its answer; the request carries the text as it is now, and later edits stay
 /// unsaved. The format and the whitespace cleanups [`format_config`] asks for land as one undo
-/// step, and the save writes the text as it then stands. When the formatter fails, times out or
-/// answers for text the buffer has moved past, the save writes the text it was asked for without
-/// that format and says why in a [`UserNotification`]; `then` still runs.
+/// step, and the save writes the text as it then stands. When the formatter fails or times out,
+/// the save writes the text cleaned up but not formatted; when the buffer has moved past the text
+/// by the answer, it writes that text as it was, without the cleanups either. Either way it says
+/// why in a [`UserNotification`], and `then` still runs.
 ///
 /// A newer save of the buffer replaces this one if it has yet to start writing, and runs `then`
 /// after its own write; a newer save of the same text waits for this one's format instead. A save
@@ -144,11 +145,18 @@ pub fn request_save<S: CtxScope>(
 
 /// Saves each of `buffers` as [`request_save`] does, and reports them in one
 /// [`UserNotification`] once every write is done or has failed, rather than one per file.
+/// Buffers without a file are left out, as [`request_save`] leaves them alone.
 pub fn request_save_all<S: CtxScope>(buffers: Vec<SharedBuffer>, ctx: &mut CtxMut<'_, S>) {
-    let names = buffers
-        .iter()
-        .map(|buffer| buffer.read().source.path().map_or_else(String::new, file_name))
-        .collect();
+    let (buffers, names): (Vec<_>, Vec<_>) = buffers
+        .into_iter()
+        .filter_map(|buffer| {
+            let name = buffer.read().source.path().map(file_name)?;
+            Some((buffer, name))
+        })
+        .unzip();
+    if buffers.is_empty() {
+        return;
+    }
     let afters = SaveGroup::of(names, ctx.dispatch().clone());
     for (buffer, after) in buffers.iter().zip(afters) {
         save(buffer, after, ctx);
@@ -253,6 +261,14 @@ pub(crate) fn file_name(path: &Path) -> String {
         .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into())
 }
 
+/// Writes `buffer`'s queued save, if any, here and now rather than on a worker, as a stopping
+/// server must: its runtime drops worker tasks that have yet to start.
+pub(crate) fn write_now(buffer: &SharedBuffer) {
+    let saving = buffer.read().saving();
+    let _writing = saving.lock();
+    write_queued(buffer);
+}
+
 /// Queues `snapshot` for a worker to write, spawning one unless `waiting` says one waits.
 pub(crate) fn queue_write(
     buffer: &SharedBuffer,
@@ -291,7 +307,7 @@ fn write_current(
 }
 
 // The worker and Save As take the same lock before claiming a queued snapshot.
-fn write_queued(buffer: &SharedBuffer) {
+pub(crate) fn write_queued(buffer: &SharedBuffer) {
     let (QueuedSave { snapshot, dispatch, after }, basis) = {
         let mut guard = buffer.write();
         let Some(queued) = guard.queued_save.take() else { return };
@@ -758,8 +774,9 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_drops_a_queued_save_and_its_continuation_silently() {
+    fn a_reload_drops_a_queued_save_and_its_continuation_with_a_notice() {
         let (buffer, path, _dir) = load(b"a");
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let buffer = SharedBuffer::new(buffer);
         let events = Arc::new(Recorder::default());
         with_worker_held(|| {
@@ -768,7 +785,10 @@ mod tests {
             fs::write(&path, b"external").unwrap();
             buffer.write().refresh_from_disk(&LanguageRegistry::default()).unwrap();
         });
-        assert!(events.take().is_empty(), "neither saved nor reported");
+        let notified = events.take_events::<UserNotification>();
+        assert_eq!(notified.len(), 1);
+        assert_eq!(notified[0].message, format!("Not saved: {name} was reloaded from disk"));
+        assert!(events.take().is_empty(), "not saved");
         assert!(steps(&events).is_empty());
         assert_eq!(fs::read(path).unwrap(), b"external");
     }

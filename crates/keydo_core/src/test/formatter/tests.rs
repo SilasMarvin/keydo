@@ -107,3 +107,13 @@ async fn a_reply_dropped_unsent_answers_failed() {
     let answer = call.answer(Duration::from_secs(5)).await.expect("answered");
     assert!(matches!(answer, Err(FormatError::Failed { .. })), "{answer:?}");
 }
+
+#[test]
+#[should_panic(expected = "the plugin registers no formatter named \"absent\"")]
+fn a_formatter_no_plugin_registers_is_a_test_error() {
+    let (mut stage, _dir) = stage();
+    let mut plugged = Plugged::new(Formatters::default(), stage.env());
+    let request = request(&stage);
+
+    format(&mut stage, &mut plugged, "absent", request);
+}

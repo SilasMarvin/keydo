@@ -116,11 +116,7 @@ impl SaveTarget {
         // What is queued or formatting for the original path is written there first. An earlier
         // Save As written now moves the buffer, but this one still follows it.
         pending::flush_pending(&buffer, ctx);
-        {
-            let saving = buffer.read().saving();
-            let _writing = saving.lock();
-            super::write_queued(&buffer);
-        }
+        super::write_now(&buffer);
         self.source_generation = buffer.read().source_generation();
         let editor = &ctx.config().editor;
         let languages = ctx.runtime().languages();
@@ -179,6 +175,11 @@ pub(crate) enum Finish {
 impl Destination {
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Drops this Save As unwritten, its hold on the buffer released once no buffer is locked.
+    pub(crate) fn release_later(self) {
+        self.target.handle.release_later();
     }
 
     /// Writes `text` to the new path, then makes the buffer what `finish` says and moves it

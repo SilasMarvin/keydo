@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use ahash::AHashMap;
+use parking_lot::Mutex;
 use parking_lot::RwLock;
 use snafu::OptionExt;
 use snafu::Snafu;
@@ -72,6 +73,8 @@ pub struct BufferStore {
     saved: RwLock<Vec<SavedFile>>,
     /// Advanced whenever a buffer opens, closes or moves to another path.
     generation: AtomicU64,
+    /// Handles to drop once no buffer is locked; see [`BufferHandle::release_later`].
+    released: Mutex<Vec<BufferHandle>>,
     /// The format requests waiting for a formatter or out with one.
     pub(crate) formatting: Arc<Requests>,
 }
@@ -85,6 +88,7 @@ impl BufferStore {
             retargeted: RwLock::new(Vec::new()),
             saved: RwLock::new(Vec::new()),
             generation: AtomicU64::new(0),
+            released: Mutex::default(),
             formatting: Arc::default(),
         }
     }
@@ -203,6 +207,8 @@ impl BufferStore {
     /// Takes the buffers closed since the last call.
     #[doc(hidden)]
     pub fn take_closed(&self) -> Vec<BufferId> {
+        let released = std::mem::take(&mut *self.released.lock());
+        drop(released);
         std::mem::take(&mut *self.closed.write())
     }
 
@@ -330,6 +336,13 @@ impl Clone for BufferHandle {
 impl BufferHandle {
     pub fn id(&self) -> BufferId {
         self.id
+    }
+
+    /// Drops this handle at the next [`BufferStore::take_closed`], for code holding a buffer's
+    /// lock, under which the store's locks must not be taken.
+    pub(crate) fn release_later(self) {
+        let owner = Arc::clone(&self.owner);
+        owner.released.lock().push(self);
     }
 }
 

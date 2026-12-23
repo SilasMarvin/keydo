@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ahash::AHashMap;
@@ -100,21 +102,17 @@ pub(crate) fn stale(
     }
 }
 
-/// The request a formatter has. Dropping it before the answer cancels the request: the reply and
-/// the formatter's `on_cancel` hear of it, and its formatter takes the next in its place.
+/// The request a formatter has. Dropping it frees its formatter's place for the next request,
+/// and, unless the reply was sent, cancels it: the reply and the formatter's `on_cancel` hear of
+/// it.
 struct Sent {
     id: FormatRequestId,
     formatter: Arc<str>,
     cancelled: watch::Sender<bool>,
+    /// Set by the reply as it sends, so an answer on its way is never cancelled.
+    answered: Arc<AtomicBool>,
     requests: Weak<Requests>,
     dispatch: DispatchBus,
-    answered: bool,
-}
-
-impl Sent {
-    fn answered(mut self) {
-        self.answered = true;
-    }
 }
 
 impl Drop for Sent {
@@ -124,7 +122,7 @@ impl Drop for Sent {
             let freed = requests.finish(self.id);
             drop(freed);
         }
-        if self.answered {
+        if self.answered.load(Ordering::Acquire) {
             return;
         }
         self.cancelled.send_replace(true);
@@ -263,22 +261,24 @@ pub(crate) fn send_requests(port: &Arc<dyn FormatPort>, ctx: &mut CtxMut<'_, Glo
             }
             let id = FormatRequestId::next();
             let (cancel, cancelled) = watch::channel(false);
+            let answered = Arc::new(AtomicBool::new(false));
             job.sent = Some(Sent {
                 id,
                 formatter: Arc::clone(&formatter),
                 cancelled: cancel,
+                answered: Arc::clone(&answered),
                 requests: Arc::downgrade(requests),
                 dispatch: dispatch.clone(),
-                answered: false,
             });
             requests.start(id, Arc::clone(&formatter), buffer.clone());
             let request = FormatRequest { id, ..job.request.clone() };
-            (formatter, request, cancelled, job.timeout)
+            (formatter, request, cancelled, answered, job.timeout)
         };
-        let (formatter, request, cancelled, timeout) = sending;
+        let (formatter, request, cancelled, answered, timeout) = sending;
         port.send_after(timeout, FormatMessage::timed_out(request.id));
-        let reply = FormatReply { id: request.id, port: Some(Arc::clone(port)), cancelled };
-        let contents = Mutex::new(Some((request, reply)));
+        let port = Some(Arc::clone(port));
+        let reply = FormatReply { id: request.id, port, cancelled, answered };
+        let contents = Arc::new(Mutex::new(Some((request, reply))));
         dispatch.dispatch_event::<FormatRequested>(Parcel { formatter, contents });
     }
     requests.hold(held);
@@ -315,31 +315,28 @@ pub(crate) fn take_answer(message: FormatMessage, store: &BufferStore) -> Option
         }
         guard.format_job.take().expect("checked above")
     };
-    let sent = job.sent.take().expect("checked above");
+    // Cancelled here only if it timed out with no answer on its way.
+    drop(job.sent.take());
     let formatter = job.formatters.pop_front().expect("a sent job has its formatter");
     let outcome = match kind {
         MessageKind::TimedOut => {
-            drop(sent);
             Outcome::Failed(format!("{formatter} timed out after {:?}", job.timeout))
         }
-        MessageKind::Answered(answer) => {
-            sent.answered();
-            match answer {
-                Ok(output) => Outcome::Formatted(output),
-                Err(FormatError::Unavailable { reason }) if !job.formatters.is_empty() => {
-                    tracing::debug!(%formatter, "trying the next formatter: {reason}");
-                    buffer.write().format_job = Some(job);
-                    store.formatting.wait(buffer);
-                    return None;
-                }
-                Err(FormatError::Unavailable { reason }) => {
-                    Outcome::Unavailable(format!("{formatter} does not apply: {reason}"))
-                }
-                Err(FormatError::Failed { message }) => {
-                    Outcome::Failed(format!("{formatter} failed: {message}"))
-                }
+        MessageKind::Answered(answer) => match answer {
+            Ok(output) => Outcome::Formatted(output),
+            Err(FormatError::Unavailable { reason }) if !job.formatters.is_empty() => {
+                tracing::debug!(%formatter, "trying the next formatter: {reason}");
+                buffer.write().format_job = Some(job);
+                store.formatting.wait(buffer);
+                return None;
             }
-        }
+            Err(FormatError::Unavailable { reason }) => {
+                Outcome::Unavailable(format!("{formatter} does not apply: {reason}"))
+            }
+            Err(FormatError::Failed { message }) => {
+                Outcome::Failed(format!("{formatter} failed: {message}"))
+            }
+        },
     };
     Some(Answered { buffer, job, formatter, outcome })
 }

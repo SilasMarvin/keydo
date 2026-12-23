@@ -49,6 +49,16 @@ impl AfterWrite {
         }
     }
 
+    /// Reports that the save of the file named `name` was dropped unwritten for a reload, and
+    /// drops every continuation.
+    pub(crate) fn discarded(self, name: &str, dispatch: &DispatchBus) {
+        tracing::warn!(file = name, "a reload dropped a save");
+        if self.alone {
+            let message = format!("Not saved: {name} was reloaded from disk");
+            dispatch.dispatch_event::<UserNotification>(Notification::warning(message));
+        }
+    }
+
     /// Drops the continuations, keeping what reports the outcome.
     pub(crate) fn drop_continuations(&mut self) {
         self.then.clear();

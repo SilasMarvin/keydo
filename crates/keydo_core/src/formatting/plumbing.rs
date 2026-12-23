@@ -19,6 +19,7 @@ use super::jobs;
 use super::jobs::Answered;
 use super::on_demand;
 use crate::buffer::BufferId;
+use crate::buffer::save;
 use crate::buffer::save::pending;
 use crate::catalog::Catalog;
 use crate::context::CtxMut;
@@ -166,7 +167,8 @@ pub fn closed(closed: &[BufferId], ctx: &mut CtxMut<'_, Global>) {
 }
 
 /// Writes every pending save unformatted, for the server to stop without losing what was asked
-/// to be saved, and cancels every other format. Runs no save's continuation: nothing would
+/// to be saved, and cancels every other format. Writes on this thread, before returning, since a
+/// stopping runtime drops worker tasks yet to start. Runs no save's continuation: nothing would
 /// finish what it starts.
 pub fn flush_all(ctx: &mut CtxMut<'_, Global>) {
     let store = Arc::clone(&ctx.buffers().0);
@@ -175,6 +177,7 @@ pub fn flush_all(ctx: &mut CtxMut<'_, Global>) {
         if let Some(Purpose::Save(mut save)) = job.map(|job| job.purpose) {
             save.after.drop_continuations();
             pending::write_unformatted(&buffer, *save, None, ctx);
+            save::write_now(&buffer);
         }
     }
 }
