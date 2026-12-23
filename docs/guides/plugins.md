@@ -3,6 +3,27 @@
 A plugin is a type that implements `Plugin`. It can be a module in your editor project or its own
 crate. Start with a module.
 
+## Start from a similar plugin
+
+The bundled plugins are the best reference. Find the one closest to what you want and see how it
+and its tests work. This guide shows how the parts fit together, and the code has the details.
+
+| To do this | Read |
+| --- | --- |
+| Pick from a list inside the window | [`keydo_theme_picker`](../../plugins/keydo_theme_picker/src/lib.rs) |
+| Pick from a list in a floating pane | [`keydo_buffer_list`](../../plugins/keydo_buffer_list/src/plugin.rs), then its `widget.rs` and `actions.rs` |
+| Search in the background and fill a list | [`keydo_live_grep`](../../plugins/keydo_live_grep/src/lib.rs) |
+| Draw a popup that goes away on a timer | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
+| Run work on a thread and draw in the gutter | [`keydo_git`](../../plugins/keydo_git/src/lib.rs) |
+| Attach messages to lines of text | [`keydo_lsp` diagnostics](../../plugins/keydo_lsp/src/diagnostic/mod.rs) |
+| Add to the status line | [The starter](../../crates/keydo_cli/starter/src/status_line.rs) |
+| Replace how editing works | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) |
+
+The rest are in [`plugins/`](../../plugins/). [Rendering](../rendering.md) covers widgets, inline
+text and decorations in depth.
+
+## A small plugin
+
 This one counts the TODOs in a buffer when you press a key and after every save. Put it in
 `src/todo_count.rs`.
 
@@ -81,22 +102,25 @@ mod todo_count;
 .add_plugin(todo_count::TodoCountPlugin)?
 
 // With your other bindings:
-layer.bind::<EditorNormal>().action::<todo_count::CountTodos>().keys("Leader c");
+layer.bind::<EditorNormal>().action::<todo_count::CountTodos>().keys("Leader T");
 ```
+
+Pick keys that do not start a longer binding. `Leader c` would wait for another key, because Helix
+movement binds `Leader c f`.
 
 ## The parts
 
-- **State** lives in fields of the plugin. Every handler gets `&mut self`.
+- **State** lives in fields of the plugin. Its handlers get `&mut self`.
 - **Actions** are what keys and the command palette run. `PluginTarget` sends one to the plugin. An
-  action can also target a widget; see [`register_action!`](../../crates/keydo_core/src/action/macros.rs).
+  action can also target a widget or an attachment; see [`register_action!`](../../crates/keydo_core/src/action/macros.rs).
 - **Events** report what has happened. `registrar.on` listens for one.
 - **`Requires`** names the plugins yours needs, such as `(LspPlugin,)`. An editor without them does
-  not compile.
+  not compile, or does not build if it uses `unchecked()`.
 - **`ctx`** reaches everything else: buffers, the window, the configuration and
   `ctx.dispatch()`, which sends events and actions.
 
-To find the events, search `keydo_core` for `impl Event for`. The most used are in
-[`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
+Keydo and its plugins each define events, so search the codebase for the one you need. The most used
+are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
 [`window/window.rs`](../../crates/keydo_core/src/window/window.rs).
 
 ## Slow work
@@ -105,20 +129,6 @@ Handlers run on the editor's only loop, so a slow one freezes every window. Clon
 do the work on a thread and send the result back as an event of your own. The buffer can change in
 the meantime, so check that the result still applies. [Dispatch ordering](../architecture.md#dispatch-ordering)
 has the guarantees.
-
-## Plugins to copy from
-
-| To do this | Read |
-| --- | --- |
-| Pick from a list in the window | [`keydo_theme_picker`](../../plugins/keydo_theme_picker/src/lib.rs) |
-| Pick from a list in a floating pane | [`keydo_buffer_list`](../../plugins/keydo_buffer_list/src/lib.rs) |
-| Draw a popup and use timers | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
-| Work in the background and draw in the gutter | [`keydo_git`](../../plugins/keydo_git/src/lib.rs) |
-| Attach marks and messages to text | [`keydo_lsp` diagnostics](../../plugins/keydo_lsp/src/diagnostic/mod.rs) |
-| Add to the status line | [The starter](../../crates/keydo_cli/starter/src/status_line.rs) |
-| Replace how editing works | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) |
-
-[Rendering](../rendering.md) covers widgets, inline text and decorations in depth.
 
 ## Testing
 
@@ -157,5 +167,11 @@ mod tests {
 }
 ```
 
-`Stage` can also press keys, type text, fire timers and return the screen as text. `Plugged` runs a
-plugin's event handlers. Both are in [`test.rs`](../../crates/keydo_core/src/test.rs).
+`Stage` can also press keys, type text and return the screen as text. Three limits to know:
+
+- `press` runs widget actions. It sends a plugin's action to the `Recorder` without running it, so
+  call the handler as above.
+- `press` panics on a key bound with `.func` or to an attachment's action.
+- To test an event handler, wrap the plugin in `Plugged` and pass it to `Stage::deliver`.
+
+All of these are in [`test.rs`](../../crates/keydo_core/src/test.rs).
