@@ -50,3 +50,22 @@ fn columns_are_as_drawn() {
     // Column 1 is inside the wide character.
     check("a#[b|]#\n字\nab", Direction::Forward, 1, "a#(b|)#\n字\na#[b|]#");
 }
+
+#[test]
+fn copies_already_there_count_and_are_not_made_twice() {
+    check("#(a|)#\n#[b|]#\nc\nd\ne", Direction::Forward, 2, "#(a|)#\n#(b|)#\n#(c|)#\n#[d|]#\ne");
+    check("#[a|]#\n#(b|)#\nc\nd\ne", Direction::Forward, 2, "#(a|)#\n#(b|)#\n#[c|]#\n#(d|)#\ne");
+    check("#[a|]#\nb\nc\n#(d|)#\ne", Direction::Forward, 1, "#(a|)#\n#[b|]#\nc\n#(d|)#\n#(e|)#");
+}
+
+#[test]
+fn a_large_count_can_be_repeated_over_many_lines() {
+    let text = Rope::from("let a;\n".repeat(20_000));
+    let mut selection = Selection::single(0, 1);
+    for _ in 0..3 {
+        selection =
+            copy_selection_on_line(text.slice(..), &selection, Direction::Forward, 6_000, 4);
+    }
+    assert_eq!(selection.len(), 18_001);
+    assert_eq!(selection.primary(), Range::new(18_000 * 7, 18_000 * 7 + 1));
+}

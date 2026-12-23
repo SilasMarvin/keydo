@@ -29,6 +29,7 @@ mod bundled;
 ///     "dbff3e8d78c7c2defd727188466fc91d4ee61ca8",
 /// ));
 /// // In a real project, `include_str!("../queries/roc/highlights.scm").into()`.
+/// roc.comment_tokens = vec!["#".into()];
 /// roc.queries.highlights = "(line_comment) @comment".into();
 /// roc.language_servers = vec!["roc-ls".into()];
 /// ```
@@ -117,6 +118,10 @@ impl Entry for LanguageConfig {
         // Grammars are installed by name, so two sources under one would overwrite each other.
         let mut sources = HashMap::new();
         for language in catalog.iter() {
+            let block = language.block_comment_tokens.iter().flat_map(|b| [&b.open, &b.close]);
+            if language.comment_tokens.iter().chain(block).any(String::is_empty) {
+                bail!("{} has an empty comment token", language.name);
+            }
             let Some(grammar) = &language.grammar else { continue };
             let (first, source) =
                 sources.entry(&grammar.name).or_insert((&language.name, &grammar.source));

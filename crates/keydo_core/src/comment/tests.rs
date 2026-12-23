@@ -170,6 +170,75 @@ fn built(languages: &[&str]) -> bool {
 }
 
 #[test]
+fn a_line_that_opens_a_block_comment_has_no_line_comment() {
+    check("lua", Either, "#[--[[ a --]]\n-- b|]#", "#[-- --[[ a --]]\n-- -- b|]#");
+    check_both("lua", Line, "--[[ #[a|]# --]]", "-- --[[ #[a|]# --]]");
+    check("lua", Either, "--[[ #[a|]# ]]", "#[a|]#");
+    check("nim", Line, "#[#[ a ]#|]#", "#[# #[ a ]#|]#");
+}
+
+#[test]
+fn a_token_that_is_a_word_does_not_match_part_of_one() {
+    check_both("batch", Either, "#[R|]#EMOTE=1", "REM #[R|]#EMOTE=1");
+}
+
+#[test]
+fn a_cursor_on_a_character_partly_taken_out_stays_in_the_text() {
+    let text = "// \u{301}";
+    let selection = Selection::single(2, 4);
+    let buffer = buffer("rust", text);
+    let context = IndentContext::new(&buffer, &LANGUAGES, &EditorConfig::default());
+    let txn = context.toggle_comments(&selection, Either).expect("comment tokens");
+    let mut rope = buffer.rope().clone();
+    assert!(txn.apply(&mut rope));
+    assert!(txn.selection().expect("a selection").primary().to() <= rope.len_chars(), "{rope:?}");
+}
+
+/// Toggles the line `at` starts, and back.
+#[track_caller]
+fn check_line(language: &str, text: &str, at: &str, commented: &str) {
+    let cursor = Selection::point(text[..text.find(at).expect("in the text")].chars().count());
+    let toggle = |text: &str, selection: &Selection| {
+        let buffer = buffer(language, text);
+        let context = IndentContext::new(&buffer, &LANGUAGES, &EditorConfig::default());
+        let txn = context.toggle_comments(selection, Either).expect("comment tokens");
+        let mut rope = buffer.rope().clone();
+        assert!(txn.apply(&mut rope));
+        (rope.to_string(), txn.selection().expect("a selection").clone())
+    };
+    let (once, selection) = toggle(text, &cursor);
+    assert_eq!(once, text.replacen(at, commented, 1));
+    assert_eq!(toggle(&once, &selection).0, text, "from {once:?}");
+}
+
+#[test]
+fn the_end_of_embedded_code_is_toggled_back() {
+    if built(&["html", "javascript", "css"]) {
+        let html = "<style>\na { b: c }\n</style>\n<script>\nlet a;\n</script>\n";
+        check_line("html", html, "</style>", "<!-- </style> -->");
+        check_line("html", html, "</script>", "<!-- </script> -->");
+    }
+    if built(&["markdown", "markdown.inline", "rust"]) {
+        check_line("markdown", "```rust\nlet a;\n```\n\nb\n", "```\n\n", "<!-- ``` -->\n\n");
+    }
+}
+
+#[test]
+fn code_embedded_in_part_of_a_line_does_not_decide_its_comment() {
+    if built(&["markdown", "markdown.inline", "latex"]) {
+        check_line("markdown", "$x$ is a\n", "$x$ is a", "<!-- $x$ is a -->");
+    }
+}
+
+#[test]
+fn an_html_macro_is_commented_as_rust() {
+    if built(&["rust", "html"]) {
+        let rust = "fn a() {\n    html! {\n        p { \"x\" }\n    }\n}\n";
+        check_line("rust", rust, "p { \"x\" }", "// p { \"x\" }");
+    }
+}
+
+#[test]
 fn embedded_code_is_commented_in_its_own_language() {
     if !built(&["html", "javascript", "css"]) {
         return;

@@ -160,7 +160,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
-            block_comment_tokens: blocks(&[("/**", "*/"), ("/*", "*/")]),
+            block_comment_tokens: blocks(&[("/*", "*/"), ("/**", "*/")]),
             language_servers: strings(&["intelephense"]),
             ..blank()
         },

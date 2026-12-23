@@ -123,7 +123,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             comment_tokens: strings(&["--"]),
-            block_comment_tokens: blocks(&[("--[[", "--]]")]),
+            block_comment_tokens: blocks(&[("--[[", "--]]"), ("--[[", "]]")]),
             language_servers: strings(&["teal-language-server"]),
             ..blank()
         },

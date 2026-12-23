@@ -8,10 +8,11 @@ use std::fmt;
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 
-use super::IndentContext;
-use super::comment_token;
 use crate::Tendril;
+use crate::chars::char_is_word;
 use crate::graphemes::next_grapheme_boundary;
+use crate::indent::IndentContext;
+use crate::indent::comment_token;
 use crate::selection::Range;
 use crate::selection::Selection;
 use crate::syntax::config::BlockComment;
@@ -32,6 +33,7 @@ pub enum CommentStyle {
 
 /// No language at the selection has comment tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NoCommentTokens;
 
 impl fmt::Display for NoCommentTokens {
@@ -48,6 +50,19 @@ struct Piece<'a> {
     from: usize,
     to: usize,
     config: &'a LanguageConfig,
+}
+
+/// Selected lines next to each other, commented in one language. It has at least one line, and none
+/// is blank.
+struct Group<'a> {
+    config: &'a LanguageConfig,
+    lines: Vec<Piece<'a>>,
+}
+
+impl Group<'_> {
+    fn has_line_tokens(&self) -> bool {
+        !self.config.comment_tokens.is_empty()
+    }
 }
 
 /// A token put in at `from`, or the text from `from` to `to` taken out.
@@ -80,8 +95,8 @@ impl<'a> IndentContext<'a> {
         selection: &Selection,
         style: CommentStyle,
     ) -> Result<Transaction, NoCommentTokens> {
-        let text = self.text;
-        let spans = self.selected_lines(selection)?;
+        let text = self.text();
+        let groups = self.selected_lines(selection)?;
         let regions = self.selected_regions(selection);
         let edits = match style {
             CommentStyle::Block
@@ -89,45 +104,35 @@ impl<'a> IndentContext<'a> {
             {
                 remove_blocks(text, &regions).unwrap_or_else(|| add_blocks(text, &regions))
             }
-            CommentStyle::Either => remove_blocks(text, spans.iter().flatten())
-                .or_else(|| remove_blocks(text, &regions))
-                .unwrap_or_else(|| toggle_lines(text, &spans)),
-            CommentStyle::Line | CommentStyle::Block => toggle_lines(text, &spans),
+            CommentStyle::Either => {
+                remove_blocks(text, groups.iter().flat_map(|group| &group.lines))
+                    .or_else(|| remove_blocks(text, &regions))
+                    .unwrap_or_else(|| toggle_lines(text, &groups))
+            }
+            CommentStyle::Line | CommentStyle::Block => toggle_lines(text, &groups),
         };
         if edits.is_empty() {
             return Ok(Transaction::default());
         }
         let selection = map_selection(text, selection, &edits);
         let changes = edits.into_iter().map(|edit| (edit.from, edit.to, edit.token));
-        Ok(Transaction::change(self.rope, changes).with_selection(selection))
+        Ok(Transaction::change(self.rope(), changes).with_selection(selection))
     }
 
-    /// The selected lines that have text, those of selections on neighboring lines together. Each
-    /// group is in the language its first line starts in.
-    fn selected_lines(
-        &self,
-        selection: &Selection,
-    ) -> Result<Vec<Vec<Piece<'a>>>, NoCommentTokens> {
-        let mut spans: Vec<(usize, usize)> = Vec::new();
-        for range in selection.iter() {
-            let (start, end) = range.line_range(self.text);
-            match spans.last_mut() {
-                Some(last) if start <= last.1 + 1 => last.1 = last.1.max(end),
-                _ => spans.push((start, end)),
-            }
-        }
-
+    /// The lines selected that have text, each group in the language its first line is in.
+    fn selected_lines(&self, selection: &Selection) -> Result<Vec<Group<'a>>, NoCommentTokens> {
         let mut unknown = false;
-        let mut groups = Vec::with_capacity(spans.len());
-        for (start, end) in spans {
+        let mut groups = Vec::new();
+        for (start, end) in selection.line_ranges(self.text()) {
             let lines: Vec<_> =
                 (start..=end).filter_map(|line| self.trimmed(self.line_bounds(line))).collect();
-            let Some(&(first, _)) = lines.first() else { continue };
-            let Some(config) = self.comment_language(first) else {
+            let Some(&(from, to)) = lines.first() else { continue };
+            let Some(config) = self.comment_language(from, to) else {
                 unknown = true;
                 continue;
             };
-            groups.push(lines.into_iter().map(|(from, to)| Piece { from, to, config }).collect());
+            let lines = lines.into_iter().map(|(from, to)| Piece { from, to, config }).collect();
+            groups.push(Group { config, lines });
         }
         if groups.is_empty() && unknown { Err(NoCommentTokens) } else { Ok(groups) }
     }
@@ -137,8 +142,8 @@ impl<'a> IndentContext<'a> {
         let mut bounds: Vec<_> = selection
             .iter()
             .filter_map(|range| {
-                self.trimmed(if is_cursor(self.text, range) {
-                    self.line_bounds(self.text.char_to_line(range.from()))
+                self.trimmed(if is_cursor(self.text(), range) {
+                    self.line_bounds(self.text().char_to_line(range.from()))
                 } else {
                     (range.from(), range.to())
                 })
@@ -151,7 +156,7 @@ impl<'a> IndentContext<'a> {
             match regions.last_mut() {
                 Some(last) if from < last.to => last.to = last.to.max(to),
                 _ => {
-                    let config = self.comment_language(from);
+                    let config = self.comment_language(from, to);
                     regions.extend(config.map(|config| Piece { from, to, config }));
                 }
             }
@@ -159,27 +164,40 @@ impl<'a> IndentContext<'a> {
         regions
     }
 
-    /// The language to comment the text at `pos` in: one whose comment the line already is, since a
-    /// doc comment holds another language, or the innermost with comment tokens.
-    fn comment_language(&self, pos: usize) -> Option<&'a LanguageConfig> {
-        let line = self.text.char_to_line(pos);
-        let mut configs = self.languages_at(self.text.char_to_byte(pos) as u32);
+    /// The language to comment the text between `from` and `to` in: the one it already is a comment
+    /// in, or the innermost that all of it is in, of those with comment tokens.
+    fn comment_language(&self, from: usize, to: usize) -> Option<&'a LanguageConfig> {
+        let text = self.text();
+        let byte = |pos| text.char_to_byte(pos) as u32;
+        let mut configs = self.languages_over(byte(from), byte(to - 1));
         configs.retain(|config| {
             !config.comment_tokens.is_empty() || !config.block_comment_tokens.is_empty()
         });
-        let commented =
-            configs.iter().find(|config| comment_token(self.text, line, config).is_some());
-        commented.or(configs.first()).copied()
+        // Comments can hold another language, as Rust's doc comments do, and commenting the end of
+        // embedded code out puts that line in the code.
+        let line = text.char_to_line(from);
+        let commented = configs.iter().find(|&&config| {
+            line_token(text, line, config).is_some()
+                || block_ends(text, &Piece { from, to, config }).is_some()
+        });
+        if commented.is_some() {
+            return commented.copied();
+        }
+        match configs[..] {
+            // The body of an `html!` macro is highlighted as HTML, but read by Rust.
+            [html, rust, ..] if html.name() == "html" && rust.name() == "rust" => Some(rust),
+            _ => configs.first().copied(),
+        }
     }
 
     fn line_bounds(&self, line: usize) -> (usize, usize) {
-        let start = self.text.line_to_char(line);
-        (start, start + self.text.line(line).len_chars())
+        let start = self.text().line_to_char(line);
+        (start, start + self.text().line(line).len_chars())
     }
 
     /// The text between `from` and `to` without whitespace at either end; `None` when it is blank.
     fn trimmed(&self, (from, to): (usize, usize)) -> Option<(usize, usize)> {
-        let slice = self.text.slice(from..to);
+        let slice = self.text().slice(from..to);
         let start = slice.first_non_whitespace_char()?;
         let end = slice.last_non_whitespace_char()?;
         Some((from + start, from + end + 1))
@@ -190,39 +208,54 @@ fn is_cursor(text: RopeSlice, range: &Range) -> bool {
     range.to() <= next_grapheme_boundary(text, range.from())
 }
 
-/// Uncomments `spans` when every line is commented, and comments them otherwise, with line comments
-/// where the language has them.
-fn toggle_lines(text: RopeSlice, spans: &[Vec<Piece>]) -> Vec<Edit> {
-    let has_line_tokens = |lines: &[Piece]| !lines[0].config.comment_tokens.is_empty();
-    let removed: Option<Vec<_>> = spans
+/// The longest line comment token `line` starts with, unless it is part of what opens a block
+/// comment, as `--` is in Lua's `--[[`, or of a word, as `REM` can be.
+fn line_token<'c>(text: RopeSlice, line: usize, config: &'c LanguageConfig) -> Option<&'c str> {
+    let token = comment_token(text, line, config)?;
+    let slice = text.line(line);
+    let rest = slice.slice(slice.first_non_whitespace_char()?..);
+    let opens_block = config
+        .block_comment_tokens
         .iter()
-        .map(|lines| {
-            if has_line_tokens(lines) {
-                remove_line_tokens(text, lines)
+        .any(|block| block.open.len() > token.len() && rest.starts_with(&block.open));
+    let in_word = token.ends_with(char_is_word)
+        && rest.get_char(token.chars().count()).is_some_and(char_is_word);
+    (!opens_block && !in_word).then_some(token)
+}
+
+/// Uncomments `groups` when every line is commented, and comments them otherwise, with line
+/// comments where the language has them.
+fn toggle_lines(text: RopeSlice, groups: &[Group]) -> Vec<Edit> {
+    let removed: Option<Vec<_>> = groups
+        .iter()
+        .map(|group| {
+            if group.has_line_tokens() {
+                remove_line_tokens(text, group)
             } else {
-                remove_blocks(text, lines)
+                remove_blocks(text, &group.lines)
             }
         })
         .collect();
     let edits = removed.unwrap_or_else(|| {
-        let add = |lines: &Vec<Piece>| {
-            if has_line_tokens(lines) {
-                add_line_tokens(text, lines)
+        let add = |group: &Group| {
+            if group.has_line_tokens() {
+                add_line_tokens(text, group)
             } else {
-                add_blocks(text, lines)
+                add_blocks(text, &group.lines)
             }
         };
-        spans.iter().map(add).collect()
+        groups.iter().map(add).collect()
     });
     edits.into_iter().flatten().collect()
 }
 
 /// `None` when a line has no token.
-fn remove_line_tokens(text: RopeSlice, lines: &[Piece]) -> Option<Vec<Edit>> {
+fn remove_line_tokens(text: RopeSlice, group: &Group) -> Option<Vec<Edit>> {
+    let lines = &group.lines;
     let ends = lines
         .iter()
         .map(|line| {
-            let token = comment_token(text, text.char_to_line(line.from), line.config)?;
+            let token = line_token(text, text.char_to_line(line.from), group.config)?;
             Some(line.from + token.chars().count())
         })
         .collect::<Option<Vec<_>>>()?;
@@ -238,11 +271,12 @@ fn remove_line_tokens(text: RopeSlice, lines: &[Piece]) -> Option<Vec<Edit>> {
     )
 }
 
-/// Puts the tokens in one column, that of the least indented line.
-fn add_line_tokens(text: RopeSlice, lines: &[Piece]) -> Vec<Edit> {
+/// Puts the tokens as many characters into each line as the least indented one is.
+fn add_line_tokens(text: RopeSlice, group: &Group) -> Vec<Edit> {
+    let lines = &group.lines;
     let start = |line: &Piece| text.line_to_char(text.char_to_line(line.from));
     let column = lines.iter().map(|line| line.from - start(line)).min().unwrap_or(0);
-    let token = &lines[0].config.comment_tokens[0];
+    let token = &group.config.comment_tokens[0];
     lines.iter().map(|line| Edit::open(start(line) + column, token)).collect()
 }
 
@@ -312,7 +346,8 @@ fn closes_early(inner: &str, tokens: &BlockComment) -> bool {
 }
 
 /// Keeps a cursor on its character, and has a selection take in the tokens put at its ends, so that
-/// toggling again takes them out.
+/// toggling again takes them out. [`Selection::map`] can't: where two selections touch, it has no
+/// position between the token that closes one and the one that opens the next.
 fn map_selection(text: RopeSlice, selection: &Selection, edits: &[Edit]) -> Selection {
     // How far the text after each edit moves.
     let mut moved = Vec::with_capacity(edits.len() + 1);
@@ -335,9 +370,9 @@ fn map_selection(text: RopeSlice, selection: &Selection, edits: &[Edit]) -> Sele
     let ranges = selection.iter().map(|range| {
         if is_cursor(text, range) {
             let start = map(range.from(), true);
-            let kept = map(range.to(), false) > start;
-            let len = if kept { range.len() } else { 0 };
-            Range::new(start, start + len).with_direction(range.direction())
+            // No further than its character still goes, when some of it was taken out.
+            let end = (start + range.len()).min(map(range.to(), false)).max(start);
+            Range::new(start, end).with_direction(range.direction())
         } else {
             Range::new(map(range.from(), false), map(range.to(), false))
                 .with_direction(range.direction())

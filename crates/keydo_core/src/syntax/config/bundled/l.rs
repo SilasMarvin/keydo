@@ -196,7 +196,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["--", "---"]),
-            block_comment_tokens: blocks(&[("--[[", "--]]")]),
+            block_comment_tokens: blocks(&[("--[[", "--]]"), ("--[[", "]]")]),
             language_servers: strings(&["lua-language-server"]),
             ..blank()
         },

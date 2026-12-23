@@ -1,11 +1,11 @@
 //! Edits on the editor widget that indent as they go, computed by [`IndentContext`] from the
 //! buffer's indentation and syntax tree.
 
+use crate::comment::CommentStyle;
+use crate::comment::NoCommentTokens;
 use crate::config::EditorConfig;
-use crate::indent::CommentStyle;
 use crate::indent::IndentContext;
 use crate::indent::LineEdge;
-use crate::indent::NoCommentTokens;
 use crate::indent::Open;
 use crate::movement::Direction;
 use crate::movement::Movement;

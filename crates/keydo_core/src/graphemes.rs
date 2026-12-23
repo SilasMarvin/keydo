@@ -11,6 +11,7 @@ use std::ptr::NonNull;
 use std::slice;
 use std::str;
 
+use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 use ropey::str_utils::byte_to_char_idx;
 use unicode_segmentation::GraphemeCursor;
@@ -24,6 +25,21 @@ use crate::line_ending::LineEnding;
 #[inline]
 pub fn tab_width_at(visual_x: usize, tab_width: usize) -> usize {
     tab_width - (visual_x % tab_width)
+}
+
+/// The column after `grapheme`, which is drawn at `column`.
+pub(crate) fn next_column(grapheme: RopeSlice, column: usize, tab_width: usize) -> usize {
+    column
+        + if grapheme == "\t" {
+            tab_width_at(column, tab_width)
+        } else {
+            grapheme_width(&Cow::from(grapheme))
+        }
+}
+
+/// The columns `text`, one row without line breaks, takes.
+pub(crate) fn visual_width(text: RopeSlice, tab_width: usize) -> usize {
+    text.graphemes().fold(0, |column, grapheme| next_column(grapheme, column, tab_width))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
