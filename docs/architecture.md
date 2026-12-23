@@ -9,7 +9,9 @@ multiplexer, plugins and keymaps. Cargo links those dependencies into the server
 `kdc` selects a workspace from the first file or the current directory and derives a
 numeric server ID from its canonical path. An explicit `--server` overrides that choice.
 The client connects over a Unix socket, starting `keydo_user_instance` from `PATH` if
-necessary. Each client has its own window and callback socket. The server owns the
+necessary. Each client has its own window and callback socket. It sends its environment when
+it connects, and panes open from the pane that environment names, since the server can outlive
+the pane it was started from. The server owns the
 buffer store, plugin instances and file watcher. The last disconnection shuts it down
 even if a buffer has unsaved changes.
 

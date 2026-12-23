@@ -6,21 +6,18 @@ use std::time::Instant;
 
 use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
-use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
 
-use super::Detected;
 use super::Launch;
 use super::REX_FLOAT_LUA;
 use super::Rex;
+use super::Supported;
 use super::Tmux;
-use super::Unsupported;
 use super::Zellij;
 use super::background;
-use super::detected;
+use super::detect;
 use super::run;
-use super::target_client;
 
 const SCRIPT: &str = "cd '/tmp/a\\b'\nexec 'yazi'";
 
@@ -104,49 +101,34 @@ fn rex_new_pane() {
 }
 
 #[test]
-fn panes_open_from_the_clients_pane() {
-    let client_env = ClientEnv::from_iter([
-        ("REX_BLOCK", "block:1"),
-        ("TMUX", "/tmp/tmux.sock,1,0"),
-        ("TMUX_PANE", "%4"),
-        ("ZELLIJ_SESSION_NAME", "work"),
-        ("API_TOKEN", "hunter2"),
-    ]);
+fn launchers_run_in_the_clients_environment() {
+    let client_env = ClientEnv::from_iter([("PATH", "/client/bin"), ("REX_BLOCK", "block:1")]);
     let pane = PaneRequest::new(LaunchMode::Float, SCRIPT, &client_env);
-    let set = |command: Command| -> Vec<(String, String)> {
-        let text = |value: &OsStr| value.to_string_lossy().into_owned();
-        command.get_envs().filter_map(|(name, value)| Some((text(name), text(value?)))).collect()
-    };
-    let owned = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-    assert_eq!(set(Rex::command(pane)), [owned("REX_BLOCK", "block:1")]);
-    assert_eq!(
-        set(Tmux::command(pane)),
-        [owned("TMUX", "/tmp/tmux.sock,1,0"), owned("TMUX_PANE", "%4")]
-    );
-    assert_eq!(set(Zellij::command(pane)), [owned("ZELLIJ_SESSION_NAME", "work")]);
-}
-
-#[test]
-fn the_servers_own_variables_are_not_inherited() {
-    // Cargo sets this for every test, standing in for a multiplexer's variable.
-    let name = "CARGO_MANIFEST_DIR";
-    let mut command = Command::new("true");
-    target_client(&mut command, name, &NO_ENV);
-    assert!(command.get_envs().any(|(set, value)| set == name && value.is_none()));
+    for command in [Zellij::command(pane), Tmux::command(pane), Rex::command(pane)] {
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            envs,
+            [
+                (OsStr::new("PATH"), Some(OsStr::new("/client/bin"))),
+                (OsStr::new("REX_BLOCK"), Some(OsStr::new("block:1"))),
+            ],
+            "{command:?}"
+        );
+    }
 }
 
 #[test]
 fn detection_order() {
-    let only = |set: &'static [&'static str]| detected(move |name| set.contains(&name));
-    assert_eq!(only(&["ZELLIJ", "TMUX", "REX_BLOCK"]), Some(Detected::Zellij));
-    assert_eq!(only(&["TMUX", "REX_BLOCK"]), Some(Detected::Tmux));
-    assert_eq!(only(&["REX_BLOCK"]), Some(Detected::Rex));
+    let only = |set: &[&str]| Supported::in_env(&set.iter().map(|name| (*name, "1")).collect());
+    assert_eq!(only(&["ZELLIJ", "TMUX", "REX_BLOCK"]), Some(Supported::Zellij));
+    assert_eq!(only(&["TMUX", "REX_BLOCK"]), Some(Supported::Tmux));
+    assert_eq!(only(&["REX_BLOCK"]), Some(Supported::Rex));
     assert_eq!(only(&[]), None);
 }
 
 #[test]
-fn unsupported_names_the_supported_multiplexers() {
-    let error = Unsupported.open_pane(float()).expect_err("no multiplexer");
+fn a_client_in_no_multiplexer_is_told_the_supported_ones() {
+    let error = detect().open_pane(float()).expect_err("no multiplexer");
     assert_eq!(error.to_string(), "keydo opens panes only inside zellij, tmux or Rex");
 }
 

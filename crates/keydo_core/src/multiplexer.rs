@@ -1,4 +1,4 @@
-//! How keydo opens panes in the terminal multiplexer it runs in.
+//! How keydo opens panes in its clients' terminal multiplexers.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
+use std::process::Command;
 use std::process::ExitStatus;
 
 use serde::Deserialize;
@@ -16,6 +17,9 @@ use snafu::Snafu;
 ///
 /// [`open_pane`](Multiplexer::open_pane) runs on the server's event loop, so it must return once
 /// the pane is requested and never wait for the pane's script to exit.
+///
+/// Start programs with [`PaneRequest::command`]. The server outlives the pane it was started from,
+/// so its own environment can name one that has closed.
 pub trait Multiplexer: Send + Sync + 'static {
     fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError>;
 }
@@ -35,16 +39,21 @@ pub struct PaneRequest<'a> {
     pub mode: LaunchMode,
     /// A bash script that changes directory, exports keydo's environment and `exec`s the program.
     pub script: &'a str,
-    /// The environment of the client whose window asked for the pane.
-    ///
-    /// The server outlives the pane it was started from, so take the pane, session or socket to
-    /// open next to from here and never from the server's own environment.
+    /// The environment of the client the pane opens for.
     pub client_env: &'a ClientEnv,
 }
 
 impl<'a> PaneRequest<'a> {
     pub fn new(mode: LaunchMode, script: &'a str, client_env: &'a ClientEnv) -> Self {
         Self { mode, script, client_env }
+    }
+
+    /// A command for `program`, found on the client's `PATH` and run with only the client's
+    /// environment.
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.env_clear().envs(&self.client_env.0);
+        command
     }
 }
 
@@ -57,10 +66,6 @@ pub struct ClientEnv(BTreeMap<OsString, OsString>);
 impl ClientEnv {
     pub fn get(&self, name: impl AsRef<OsStr>) -> Option<&OsStr> {
         self.0.get(name.as_ref()).map(OsString::as_os_str)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
-        self.0.iter().map(|(name, value)| (name.as_os_str(), value.as_os_str()))
     }
 }
 

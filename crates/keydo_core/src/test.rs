@@ -265,29 +265,35 @@ pub mod runtime {
     use crate::window::WindowOp;
     use crate::window::handle::Handle;
 
+    /// A pane a [`RecordingMultiplexer`] was asked for.
+    #[derive(Debug, Clone)]
+    #[non_exhaustive]
+    pub struct RecordedPane {
+        pub mode: LaunchMode,
+        pub script: String,
+        pub client_env: ClientEnv,
+    }
+
     /// A [`Multiplexer`] that opens nothing and records every pane it was asked for.
     #[derive(Debug, Default)]
     pub struct RecordingMultiplexer {
-        panes: Mutex<Vec<(LaunchMode, String)>>,
-        client_envs: Mutex<Vec<ClientEnv>>,
+        panes: Mutex<Vec<RecordedPane>>,
     }
 
     impl RecordingMultiplexer {
-        /// The mode and script of each pane requested so far, oldest first.
-        pub fn panes(&self) -> Vec<(LaunchMode, String)> {
+        /// Each pane requested so far, oldest first.
+        pub fn panes(&self) -> Vec<RecordedPane> {
             self.panes.lock().clone()
-        }
-
-        /// The client environment of each pane requested so far, oldest first.
-        pub fn client_envs(&self) -> Vec<ClientEnv> {
-            self.client_envs.lock().clone()
         }
     }
 
     impl Multiplexer for RecordingMultiplexer {
         fn open_pane(&self, pane: PaneRequest<'_>) -> Result<(), MultiplexerError> {
-            self.panes.lock().push((pane.mode, pane.script.to_owned()));
-            self.client_envs.lock().push(pane.client_env.clone());
+            self.panes.lock().push(RecordedPane {
+                mode: pane.mode,
+                script: pane.script.to_owned(),
+                client_env: pane.client_env.clone(),
+            });
             Ok(())
         }
     }
@@ -569,6 +575,7 @@ pub mod runtime {
                 Arc::clone(&sink),
                 None,
                 None,
+                ClientEnv::default(),
                 &env,
             );
             Self {

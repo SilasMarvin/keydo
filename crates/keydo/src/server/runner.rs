@@ -729,7 +729,7 @@ impl ServerRunner {
             None => None,
         };
 
-        let mut window = if let Some(splash_factory) = self.splash_factory.as_ref() {
+        let window = if let Some(splash_factory) = self.splash_factory.as_ref() {
             let main_widget = (splash_factory)();
             Window::new(
                 width,
@@ -738,6 +738,7 @@ impl ServerRunner {
                 self.dispatch_sink.clone(),
                 origin_window_id,
                 origin_active_widget,
+                client_env,
                 &self.env,
             )
         } else {
@@ -754,10 +755,10 @@ impl ServerRunner {
                 self.dispatch_sink.clone(),
                 origin_window_id,
                 origin_active_widget,
+                client_env,
                 &self.env,
             )
         };
-        window.set_client_env(client_env);
 
         let window_id = window.id();
         self.windows.insert(
@@ -1790,6 +1791,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::Path;
     use std::path::PathBuf;
+    use std::process::Command;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
@@ -1822,6 +1824,7 @@ mod tests {
     use keydo_core::buffer::shared::SharedBuffer;
     use keydo_core::buffer::store::BufferHandle;
     use keydo_core::buffer::store::canonical;
+    use keydo_core::command::CommandExt;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::Ctx;
     use keydo_core::context::CtxMut;
@@ -1839,6 +1842,7 @@ mod tests {
     use keydo_core::keymap::ParamsSource;
     use keydo_core::live_config::LiveConfig;
     use keydo_core::mode::Mode;
+    use keydo_core::multiplexer::LaunchMode;
     use keydo_core::register_mode;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::settings::SettingAction;
@@ -1847,6 +1851,7 @@ mod tests {
     use keydo_core::term::KeyModifiers;
     use keydo_core::term::TerminalInput;
     use keydo_core::test::runtime;
+    use keydo_core::test::runtime::RecordingMultiplexer;
     use keydo_core::theme::NOCTIS_BORDO;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::widget::DockPosition;
@@ -1983,6 +1988,7 @@ mod tests {
             runner.dispatch_sink.clone(),
             None,
             None,
+            ClientEnv::default(),
             &runner.env,
         );
         let window_id = window.id();
@@ -3695,6 +3701,28 @@ mod tests {
 
         assert!(runner.settled.contains(&window_id));
         assert_eq!(runner.settle_written(), HashSet::from([window_id]));
+    }
+
+    #[tokio::test]
+    async fn a_window_opens_panes_with_the_environment_its_client_sent() {
+        let multiplexer = Arc::new(RecordingMultiplexer::default());
+        let env = runtime::env_with_multiplexer(EditorConfig::default(), multiplexer.clone());
+        let (_, writer) = runtime::env_and_writer(EditorConfig::default());
+        let (mut runner, _dispatched) = runner_on(env, writer);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("client");
+        let _listener = UnixListener::bind(&socket).expect("callback socket");
+        let client_env = ClientEnv::from_iter([("REX_BLOCK", "block:1")]);
+        let window_id =
+            runner.handle_init(80, 24, socket, client_env.clone(), None).await.expect("open");
+
+        let bus = runner.bus();
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        CtxFactory::new(&runner.env, &bus, &runner.windows)
+            .read(window, |ctx| Command::new("yazi").run_in_pane(ctx, LaunchMode::Float))
+            .expect("pane opens");
+
+        assert_eq!(multiplexer.panes()[0].client_env, client_env);
     }
 
     #[tokio::test]
