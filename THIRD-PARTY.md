@@ -20,6 +20,7 @@ If you spot a missing or outdated credit, please open an issue or a pull request
 | Snakemake queries via Helix | [tree-sitter-snakemake](https://github.com/osthomas/tree-sitter-snakemake) | [MIT](crates/keydo_core/queries/snakemake/LICENSE) |
 | Elvish queries via Helix | Tobias Frilling | 0BSD, in [the file](crates/keydo_core/queries/elvish/highlights.scm) |
 | Lean highlights, injections and locals | [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean/tree/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94) | [MIT](crates/keydo_core/queries/lean/LICENSE) |
+| Catppuccin Mocha, Macchiato, Frappé and Latte | [Catppuccin](https://github.com/catppuccin/catppuccin) | [MIT](crates/keydo_core/licenses/catppuccin.LICENSE) |
 | Noctis Bordo and Noctis Lux | Liviu Schera’s [Noctis](https://github.com/liviuschera/noctis) | [MIT](crates/keydo_core/licenses/noctis.LICENSE) |
 | Unicode input abbreviations | [vscode-lean4](plugins/keydo_unicode_input/data/README.md) | [Apache 2.0](plugins/keydo_unicode_input/data/LICENSE) |
 

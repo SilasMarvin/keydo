@@ -34,6 +34,7 @@ use crate::theme::noctis::Noctis;
 use crate::theme::style_key::Fallback;
 use crate::theme::tokyo_night::TokyoNight;
 
+mod catppuccin;
 pub mod noctis;
 mod style_key;
 mod terminal;
@@ -44,6 +45,10 @@ pub use style_key::StyleKey;
 
 /// The theme a fresh config uses.
 pub const NOCTIS_BORDO: &str = "noctis_bordo";
+pub const CATPPUCCIN_MOCHA: &str = "catppuccin_mocha";
+pub const CATPPUCCIN_MACCHIATO: &str = "catppuccin_macchiato";
+pub const CATPPUCCIN_FRAPPE: &str = "catppuccin_frappe";
+pub const CATPPUCCIN_LATTE: &str = "catppuccin_latte";
 pub const NOCTIS_LUX: &str = "noctis_lux";
 pub const TOKYO_NIGHT: &str = "tokyo_night";
 /// Drawn in the terminal's own sixteen colors.
@@ -57,12 +62,14 @@ impl Entry for Theme {
     }
 
     fn bundled() -> Vec<Self> {
-        vec![
+        let mut themes = vec![
             terminal::theme(),
             Noctis::bordo().theme(NOCTIS_BORDO),
             Noctis::lux().theme(NOCTIS_LUX),
             TokyoNight::default().theme(TOKYO_NIGHT),
-        ]
+        ];
+        themes.extend(catppuccin::themes());
+        themes
     }
 }
 
@@ -75,6 +82,19 @@ pub struct Theme {
     modes: HashMap<String, Style>,
     syntax: HashMap<String, Style>,
     resolved: ResolvedScopes,
+}
+
+/// `percent` of `over` on `under`, for a tint a theme's own palette leaves out.
+const fn mix(over: Color, under: Color, percent: u16) -> Color {
+    const fn channel(over: u8, under: u8, percent: u16) -> u8 {
+        ((over as u16 * percent + under as u16 * (100 - percent) + 50) / 100) as u8
+    }
+    match (over, under) {
+        (Color::Rgb(r, g, b), Color::Rgb(ur, ug, ub)) => {
+            Color::Rgb(channel(r, ur, percent), channel(g, ug, percent), channel(b, ub, percent))
+        }
+        _ => under,
+    }
 }
 
 /// What a [`ScopeId`] resolves to in one theme.
