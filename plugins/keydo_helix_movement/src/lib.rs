@@ -551,7 +551,14 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
 
 #[cfg(test)]
 mod test {
+    use std::sync::Arc;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::config::EditorConfig;
     use keydo_core::selection::Range;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
     use ropey::Rope;
 
     use super::*;
@@ -591,6 +598,36 @@ mod test {
             normalized("hello", Selection::point(5), EditorNormal::ID).primary(),
             Range::point(5),
         );
+    }
+
+    /// The text selected after pressing `keys` at the start of `text`.
+    fn selected_after(text: &str, keys: &str) -> String {
+        let mut keymaps = KeymapRegistry::new();
+        install_default_keymap(&mut keymaps);
+        let env = runtime::env_with_movement(
+            EditorConfig::default(),
+            Arc::new(HelixMovementFactory),
+            keymaps,
+        );
+        let buffer =
+            Buffer::builder().from_rope("shown", Rope::from(text)).build().expect("a buffer");
+        let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
+        stage.press(keys);
+        stage.act(|editor: &mut Editor, _| {
+            let range = editor.document().selection().primary();
+            text.chars().skip(range.from()).take(range.to() - range.from()).collect()
+        })
+    }
+
+    #[test]
+    fn a_count_selects_that_many_lines() {
+        let text = "one\ntwo\nthree\nfour\nfive\n";
+
+        assert_eq!(selected_after(text, "x"), "one\n");
+        assert_eq!(selected_after(text, "3 x"), "one\ntwo\nthree\n");
+        assert_eq!(selected_after(text, "x 2 x"), "one\ntwo\nthree\n");
+        assert_eq!(selected_after(text, "v 3 x"), "one\ntwo\nthree\n");
+        assert_eq!(selected_after(text, "9 x"), text);
     }
 
     /// Every default binding parses (`KeySequence`'s `From<&str>` panics on

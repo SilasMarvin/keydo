@@ -413,18 +413,16 @@ pub fn till_prev_char(
     find_char(slice, range, ch, n, false, Direction::Backward, behaviour)
 }
 
-/// Select the full line(s) the range covers, line ending included. If the
-/// range already covers exactly those lines, extend it by one more line.
-pub fn extend_line_below(slice: RopeSlice, range: Range) -> Range {
+/// Select the full line(s) the range covers, line ending included, and `count - 1` lines below. If
+/// the range already covers exactly those lines, extend it by `count` lines.
+pub fn extend_line_below(slice: RopeSlice, range: Range, count: usize) -> Range {
+    let line_start = |line: usize| slice.line_to_char(line.min(slice.len_lines()));
     let (start_line, end_line) = range.line_range(slice);
-    let start = slice.line_to_char(start_line);
-    let mut end = slice.line_to_char((end_line + 1).min(slice.len_lines()));
+    let start = line_start(start_line);
+    let covers_lines = range.from() == start && range.to() == line_start(end_line + 1);
+    let last_line = if covers_lines { end_line + count } else { end_line + count.max(1) - 1 };
 
-    if range.from() == start && range.to() == end {
-        end = slice.line_to_char((end_line + 2).min(slice.len_lines()));
-    }
-
-    Range::new(start, end)
+    Range::new(start, line_start(last_line + 1))
 }
 
 /// Collapse the range to a point at its block cursor.
@@ -842,12 +840,26 @@ mod tests {
         let rope = Rope::from("one\ntwo\nthree\n");
         let slice = rope.slice(..);
 
-        let range = extend_line_below(slice, Range::point(1));
+        let range = extend_line_below(slice, Range::point(1), 1);
         assert_eq!((range.from(), range.to()), (0, 4));
 
         // Repeating extends one line further.
-        let range = extend_line_below(slice, range);
+        let range = extend_line_below(slice, range, 1);
         assert_eq!((range.from(), range.to()), (0, 8));
+    }
+
+    #[test]
+    fn extend_line_below_with_a_count_matches_repeating_it() {
+        let rope = Rope::from("one\ntwo\nthree\nfour\nfive");
+        let slice = rope.slice(..);
+
+        for start in [Range::point(1), Range::new(0, 4), Range::new(2, 6), Range::new(6, 2)] {
+            let mut repeated = start;
+            for count in 1..=7 {
+                repeated = extend_line_below(slice, repeated, 1);
+                assert_eq!(extend_line_below(slice, start, count), repeated, "{start:?} x{count}");
+            }
+        }
     }
 
     #[test]

@@ -586,10 +586,12 @@ impl Editor {
         }
     }
 
-    /// Select the current line(s); repeating extends the selection one line
-    /// further down.
-    pub fn extend_line_below(&mut self) {
-        self.transform_selection(movement::extend_line_below);
+    /// Select `count` lines from the current one; repeating extends the selection
+    /// `count` lines further down.
+    pub fn extend_line_below(&mut self, count: u16) {
+        self.transform_selection(|slice, range| {
+            movement::extend_line_below(slice, range, count.into())
+        });
     }
 
     /// Collapse every range to a point at its block cursor.
