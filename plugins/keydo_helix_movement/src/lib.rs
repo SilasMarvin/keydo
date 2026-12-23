@@ -245,8 +245,13 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<GotoWindowBottom>().keys("g b");
     layer.bind::<EditorNormal>().action::<JumpToWord>().keys("g w");
 
-    // Match: the bracket under the cursor.
+    // Match: the bracket under the cursor, text objects and surrounding pairs.
     layer.bind::<EditorNormal>().action::<GotoMatchingBracket>().keys("m m");
+    layer.bind::<EditorNormal>().action::<SelectTextObjectInside>().keys("m i");
+    layer.bind::<EditorNormal>().action::<SelectTextObjectAround>().keys("m a");
+    layer.bind::<EditorNormal>().action::<SurroundAdd>().keys("m s");
+    layer.bind::<EditorNormal>().action::<SurroundReplace>().keys("m r");
+    layer.bind::<EditorNormal>().action::<SurroundDelete>().keys("m d");
 
     // Find/till char: each claims the keystream, so the next key is the target.
     layer.bind::<EditorNormal>().action::<FindNextChar>().keys("f");
@@ -423,6 +428,11 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ExtendWindowBottom>().keys("g b");
     layer.bind::<EditorSelect>().action::<ExtendToWord>().keys("g w");
     layer.bind::<EditorSelect>().action::<ExtendMatchingBracket>().keys("m m");
+    layer.bind::<EditorSelect>().action::<SelectTextObjectInside>().keys("m i");
+    layer.bind::<EditorSelect>().action::<SelectTextObjectAround>().keys("m a");
+    layer.bind::<EditorSelect>().action::<SurroundAdd>().keys("m s");
+    layer.bind::<EditorSelect>().action::<SurroundReplace>().keys("m r");
+    layer.bind::<EditorSelect>().action::<SurroundDelete>().keys("m d");
 
     layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("Ctrl+u");
     layer.bind::<EditorSelect>().action::<ExtendHalfPageDown>().keys("Ctrl+d");
@@ -547,9 +557,12 @@ mod test {
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::keymap::KeymapRegistry;
+    use keydo_core::notification::Notification;
+    use keydo_core::notification::UserNotification;
     use keydo_core::selection::Range;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use ropey::Rope;
 
@@ -592,8 +605,7 @@ mod test {
         );
     }
 
-    /// The text selected after pressing `keys` at the start of `text`.
-    fn selected_after(text: &str, keys: &str) -> String {
+    fn stage(text: &str) -> Stage {
         let mut keymaps = KeymapRegistry::new();
         install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
         let env = runtime::env_with_movement(
@@ -603,12 +615,30 @@ mod test {
         );
         let buffer =
             Buffer::builder().from_rope("shown", Rope::from(text)).build().expect("a buffer");
-        let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
-        stage.press(keys);
+        Stage::new(env, buffer, Arc::new(NoopDispatchSink))
+    }
+
+    /// The text and the part of it selected.
+    fn shown(stage: &mut Stage) -> (String, String) {
         stage.act(|editor: &mut Editor, _| {
+            let text = editor.document().buffer().read().rope().to_string();
             let range = editor.document().selection().primary();
-            text.chars().skip(range.from()).take(range.to() - range.from()).collect()
+            let selected = text.chars().skip(range.from()).take(range.len()).collect();
+            (text, selected)
         })
+    }
+
+    /// The text selected after pressing `keys` at the start of `text`.
+    fn selected_after(text: &str, keys: &str) -> String {
+        let mut stage = stage(text);
+        stage.press(keys);
+        shown(&mut stage).1
+    }
+
+    fn text_after(text: &str, keys: &str) -> String {
+        let mut stage = stage(text);
+        stage.press(keys);
+        shown(&mut stage).0
     }
 
     #[test]
@@ -620,6 +650,89 @@ mod test {
         assert_eq!(selected_after(text, "x 2 x"), "one\ntwo\nthree\n");
         assert_eq!(selected_after(text, "v 3 x"), "one\ntwo\nthree\n");
         assert_eq!(selected_after(text, "9 x"), text);
+    }
+
+    #[test]
+    fn match_mode_selects_the_object_the_next_key_names() {
+        let text = "call(one two, [three]) end\n\nnext\n";
+
+        assert_eq!(selected_after(text, "f o m i w"), "one");
+        assert_eq!(selected_after(text, "f o m a w"), "one ");
+        assert_eq!(selected_after(text, "f o m i W"), "call(one");
+        assert_eq!(selected_after(text, "f o m i ("), "one two, [three]");
+        assert_eq!(selected_after(text, "f o m a )"), "(one two, [three])");
+        assert_eq!(selected_after(text, "f h ; m i m"), "three");
+        assert_eq!(selected_after(text, "f h ; 2 m i m"), "one two, [three]");
+        assert_eq!(selected_after(text, "m i p"), "call(one two, [three]) end\n");
+        assert_eq!(selected_after(text, "m a p"), "call(one two, [three]) end\n\n");
+    }
+
+    #[test]
+    fn an_object_replaces_the_selection_in_select_mode() {
+        assert_eq!(selected_after("one two three", "v w l m i w"), "two");
+    }
+
+    #[test]
+    fn a_key_that_names_no_object_leaves_the_selection_and_ends_the_claim() {
+        let text = "one two";
+        assert_eq!(selected_after(text, "e m i Esc"), "one");
+        assert_eq!(selected_after(text, "e m i z"), "one");
+        assert_eq!(selected_after(text, "e m i z ;"), "e");
+    }
+
+    #[test]
+    fn match_mode_adds_replaces_and_deletes_surrounding_pairs() {
+        assert_eq!(text_after("one two", "e m s ("), "(one) two");
+        assert_eq!(text_after("one two", "e m s *"), "*one* two");
+        assert_eq!(text_after("one two", "e m s Enter"), "\none\n two");
+        assert_eq!(text_after("(one) two", "l m r ( ["), "[one] two");
+        assert_eq!(text_after("(one) two", "l m r m }"), "{one} two");
+        assert_eq!(text_after("([one]) two", "f o ; 2 m d m"), "[one] two");
+        assert_eq!(text_after("(one) two", "l m d )"), "one two");
+    }
+
+    #[test]
+    fn replacing_a_pair_that_is_not_there_gives_the_next_key_back() {
+        assert_eq!(text_after("one", "m r ( d"), "ne");
+        assert_eq!(text_after("(one)", "l m r ( Esc d"), "(ne)");
+    }
+
+    #[test]
+    fn a_pair_that_is_not_there_is_reported() {
+        let mut keymaps = KeymapRegistry::new();
+        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
+        let env = runtime::env_with_movement(
+            EditorConfig::default(),
+            Arc::new(HelixMovementFactory),
+            keymaps,
+        );
+        let sent = Arc::new(Recorder::default());
+        let buffer = Buffer::builder().from_rope("shown", Rope::from("one (two)")).build();
+        let mut stage = Stage::new(env, buffer.expect("a buffer"), sent.clone());
+
+        stage.press("m d (");
+        let none = Notification::warning("No surrounding pair found");
+        assert_eq!(sent.take_events::<UserNotification>(), [none]);
+
+        stage.act(|editor: &mut Editor, _| {
+            let ranges = [Range::new(0, 1), Range::new(5, 6)].into_iter().collect();
+            editor.set_selection(Selection::new(ranges, 0));
+        });
+        stage.press("m d (");
+        let some = Notification::warning("No surrounding pair found for 1 of 2 selections");
+        assert_eq!(sent.take_events::<UserNotification>(), [some]);
+        assert_eq!(shown(&mut stage).0, "one two");
+    }
+
+    #[test]
+    fn editing_a_surrounding_pair_leaves_select_mode() {
+        for keys in ["v m s (", "v m d (", "v m r ( ["] {
+            let mut stage = stage("(one)");
+            stage.press("l");
+            stage.press(keys);
+            let mode = stage.act(|_: &mut Editor, ctx| ctx.mode());
+            assert_eq!(mode, ModeId::of::<EditorNormal>(), "{keys}");
+        }
     }
 
     /// Every default binding parses (`KeySequence`'s `From<&str>` panics on

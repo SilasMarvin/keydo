@@ -13,6 +13,7 @@
 //!   start, last line, matching bracket) no matter where the cursor is. A count never repeats a
 //!   goto; where one applies (`goto_line`, `goto_column`) it selects the landmark instead.
 //! - `extend_*`/`shrink_*`/`collapse_*` reshape the selection rather than move the cursor.
+//! - `select_*` replaces the selection with something at the cursor, such as a word.
 //!
 //! The same prefixes carry through the `Editor` wrappers and the movement
 //! plugins' action names, with `align_*`/`scroll_*` added there for
@@ -39,6 +40,8 @@ pub mod caret;
 pub mod case;
 pub mod increment;
 pub mod indent;
+pub mod pair;
+pub mod textobject;
 pub mod vertical;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

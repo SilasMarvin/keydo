@@ -6,6 +6,8 @@
 
 use keydo_core::context::Ctx;
 use keydo_core::context::Windowed;
+use keydo_core::keymap::KeyChord;
+use keydo_core::term::KeyCode;
 
 pub mod case;
 pub mod edit;
@@ -17,7 +19,9 @@ pub mod modes;
 pub mod movement;
 pub mod replace_char;
 pub mod selection;
+pub mod surround;
 pub mod syntax;
+pub mod textobject;
 pub mod view;
 
 pub use case::*;
@@ -30,7 +34,9 @@ pub use modes::*;
 pub use movement::*;
 pub use replace_char::*;
 pub use selection::*;
+pub use surround::*;
 pub use syntax::*;
+pub use textobject::*;
 pub use view::*;
 
 /// Define a unit-payload editor action, register it for all editor modes,
@@ -84,4 +90,13 @@ pub(crate) use editor_action;
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
 pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
     ctx.pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
+}
+
+/// The character `chord` types, for a key claim that reads one; `None` for any other key, such as
+/// `Esc`, which cancels the claim.
+pub(crate) fn typed_char(chord: KeyChord) -> Option<char> {
+    match chord.code {
+        KeyCode::Char(ch) if chord.modifiers.is_empty() => Some(ch),
+        _ => None,
+    }
 }

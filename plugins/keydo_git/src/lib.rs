@@ -363,8 +363,8 @@ impl Plugin for GitPlugin {
         layer.bind::<EditorNormal>().action::<ToggleInlineDiff>().keys("Leader g d");
         layer.bind::<EditorNormal>().action::<NextHunk>().keys("Leader g n");
         layer.bind::<EditorNormal>().action::<PrevHunk>().keys("Leader g p");
-        layer.bind::<EditorNormal>().action::<NextHunk>().keys("] c");
-        layer.bind::<EditorNormal>().action::<PrevHunk>().keys("[ c");
+        layer.bind::<EditorNormal>().action::<NextHunk>().keys("] g");
+        layer.bind::<EditorNormal>().action::<PrevHunk>().keys("[ g");
         layer.bind::<EditorNormal>().action::<ResetHunk>().keys("Leader g r");
         layer.bind::<EditorNormal>().action::<ToggleBlame>().keys("Leader g a");
         // Comparison pickers default to HEAD (working-tree dirty). Bind a second key with a
