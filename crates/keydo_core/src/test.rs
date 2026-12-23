@@ -234,6 +234,7 @@ pub mod runtime {
     use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
+    use crate::dispatch::OnLoop;
     use crate::event::AnyEvent;
     use crate::event::Event;
     use crate::extensions::GlobalExtensions;
@@ -254,6 +255,8 @@ pub mod runtime {
     use crate::plugin::registrar::PluginRegistrar;
     use crate::plugin::wrapper::PluginWrapper;
     use crate::plugin::wrapper::RunnablePlugin;
+    use crate::provider::AnyRequest;
+    use crate::provider::Registry;
     use crate::runtime::GlobalRuntime;
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
@@ -309,6 +312,29 @@ pub mod runtime {
             });
             Ok(())
         }
+    }
+
+    /// `plugin` set up as the editor sets it up, registering into `registry`.
+    #[cfg(test)]
+    pub(crate) fn set_up<P: Plugin>(
+        plugin: P,
+        registry: &mut Registry,
+    ) -> anyhow::Result<PluginWrapper<P>> {
+        set_up_with(plugin, &env(EditorConfig::default()).live_config().load().config, registry)
+    }
+
+    /// `plugin` set up as the editor sets it up with `config`, registering into `registry`.
+    fn set_up_with<P: Plugin>(
+        plugin: P,
+        config: &GlobalConfig,
+        registry: &mut Registry,
+    ) -> anyhow::Result<PluginWrapper<P>> {
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_linked()?;
+        let (mut keymaps, mut catalogs) = Default::default();
+        let registrar =
+            PluginRegistrar::new(config, &mut actions, &mut keymaps, &mut catalogs, registry);
+        PluginWrapper::set_up(plugin, registrar)
     }
 
     /// A runtime with no plugins, on keydo's own languages and theme, built once per process.
@@ -396,9 +422,7 @@ pub mod runtime {
             live_config,
             actions: Arc::new(widget_actions()),
             keymaps: Arc::new(KeymapRegistry::default()),
-            gutters: Arc::default(),
-            decorations: Arc::default(),
-            layouts: Arc::default(),
+            render: Arc::default(),
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(
                 0,
@@ -423,6 +447,8 @@ pub mod runtime {
         actions: Mutex<Vec<ActionInvocation>>,
         configures: Mutex<Vec<SettingChange>>,
         later: Mutex<Vec<Delayed>>,
+        on_loop: Mutex<Vec<OnLoop>>,
+        requests: Mutex<Vec<AnyRequest>>,
     }
 
     impl Recorder {
@@ -464,6 +490,18 @@ pub mod runtime {
         pub fn take_later(&self) -> Vec<Delayed> {
             mem::take(&mut self.later.lock())
         }
+
+        /// Core's work sent to the loop since last asked, oldest first, for a test to run.
+        #[cfg(test)]
+        pub(crate) fn take_on_loop(&self) -> Vec<OnLoop> {
+            mem::take(&mut self.on_loop.lock())
+        }
+
+        /// The requests for plugins dispatched since last asked, oldest first.
+        #[cfg(test)]
+        pub(crate) fn take_requests(&self) -> Vec<AnyRequest> {
+            mem::take(&mut self.requests.lock())
+        }
     }
 
     impl DispatchSink for Recorder {
@@ -473,6 +511,8 @@ pub mod runtime {
                 DispatchMessage::Action { invocation, .. } => self.actions.lock().push(invocation),
                 DispatchMessage::Configure(change) => self.configures.lock().push(change),
                 DispatchMessage::Later(delayed) => self.later.lock().push(delayed),
+                DispatchMessage::OnLoop(on_loop) => self.on_loop.lock().push(on_loop),
+                DispatchMessage::Request(request) => self.requests.lock().push(request),
                 DispatchMessage::ServerAction { .. } | DispatchMessage::Redraw => {}
             }
         }
@@ -551,22 +591,16 @@ pub mod runtime {
     }
 
     impl<P: Plugin> Plugged<P> {
-        pub fn new(plugin: P, env: &RuntimeEnv) -> Self {
-            let mut actions = ActionRegistryBuilder::new();
-            actions.register_linked().expect("the widget actions register");
-            let mut keymaps = KeymapRegistry::default();
-            let configured = env.live_config.load();
-            let mut catalogs = Catalogs::new();
-            let registrar = PluginRegistrar::<P>::new(
-                configured.config.as_ref(),
-                &mut actions,
-                &mut keymaps,
-                &mut catalogs,
-                Arc::clone(&env.gutters),
-                Arc::clone(&env.decorations),
-                Arc::clone(&env.layouts),
-            );
-            let wrapper = PluginWrapper::set_up(plugin, registrar).expect("the plugin sets up");
+        /// Sets `plugin` up, adding its render providers to `env`.
+        ///
+        /// # Panics
+        ///
+        /// If `env`'s providers `Arc` has been cloned.
+        pub fn new(plugin: P, env: &mut RuntimeEnv) -> Self {
+            let mut registry = Registry::default();
+            let config = Arc::clone(&env.live_config.load().config);
+            let wrapper = set_up_with(plugin, &config, &mut registry).expect("the plugin sets up");
+            env.add_providers(&mut registry);
             Self { wrapper }
         }
 
@@ -630,6 +664,10 @@ pub mod runtime {
 
         pub fn env(&self) -> &RuntimeEnv {
             &self.env
+        }
+
+        pub fn env_mut(&mut self) -> &mut RuntimeEnv {
+            &mut self.env
         }
 
         pub fn window(&self) -> &Window {
@@ -1121,7 +1159,7 @@ pub mod runtime {
             );
             let recorder = Arc::new(Recorder::default());
             let mut stage = Stage::new(env(EditorConfig::default()), buffer, recorder.clone());
-            let mut watcher = Plugged::new(FocusWatcher::default(), stage.env());
+            let mut watcher = Plugged::new(FocusWatcher::default(), stage.env_mut());
             let first = stage.buffer().id();
             let second = stage.env().buffers().insert(Buffer::from_rope_with_source(
                 BufferSource::Memory { name: "second".into() },

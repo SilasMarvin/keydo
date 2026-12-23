@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::sync::OnceLock;
 
 use ropey::Rope;
@@ -49,12 +48,8 @@ fn editor(language: Option<&str>, text: &str) -> Option<Editor> {
         skip_without_grammar(language);
         return None;
     }
-    let mut editor = Editor::new(
-        SharedBuffer::new(buffer),
-        NoopEditorMovementFactory.create(),
-        Arc::default(),
-        WINDOW,
-    );
+    let mut editor =
+        Editor::new(SharedBuffer::new(buffer), NoopEditorMovementFactory.create(), WINDOW);
     if !ranges.is_empty() {
         editor.set_selection(Selection::new(ranges, 0));
     }
@@ -239,12 +234,8 @@ fn an_editor_a_jump_puts_in_place_empties_the_line_the_old_one_indented() {
     let Some(mut editor) = editor(Some("rust"), "fn a() {|\n}\n") else { return };
     input(&mut editor, TextIntent::Enter);
     assert!(!settle(&mut editor, INSERT));
-    let mut jumped = Editor::new(
-        editor.document.buffer.clone(),
-        NoopEditorMovementFactory.create(),
-        Arc::default(),
-        WINDOW,
-    );
+    let mut jumped =
+        Editor::new(editor.document.buffer.clone(), NoopEditorMovementFactory.create(), WINDOW);
     jumped.take_over(&mut editor);
     drop(editor);
     assert!(settle(&mut jumped, NORMAL));

@@ -30,6 +30,7 @@ pub(crate) fn resolve(
         .insert_final_newline
         .or(language.and_then(|format| format.insert_final_newline))
         .unwrap_or(editor.insert_final_newline);
+    format.on_save = language.and_then(|format| format.on_save).unwrap_or(editor.on_save);
     format
 }
 
@@ -47,16 +48,19 @@ pub(crate) fn clean_up(
     }
 }
 
-/// Applies `changes`, measured at `epoch`, as one undo step that no window made.
+/// Applies `changes`, measured at `epoch`, as one undo step that no window made; `false` if the
+/// buffer refused them.
 pub(crate) fn commit(
     buffer: &mut Buffer,
     changes: &ChangeSet,
     epoch: u64,
     languages: &LanguageRegistry,
-) {
-    if let Err(err) = buffer.apply(changes, epoch, languages) {
-        tracing::error!("Could not clean up whitespace before saving: {err}");
+) -> bool {
+    let applied = buffer.apply(changes, epoch, languages);
+    if let Err(err) = &applied {
+        tracing::error!("Could not edit the buffer before saving: {err}");
     }
+    applied.is_ok()
 }
 
 /// The changes that clean up `text` as `format` asks, or `None` when there are none.

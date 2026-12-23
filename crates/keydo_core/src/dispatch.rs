@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -6,10 +7,13 @@ use std::time::Instant;
 
 use crate::action::Action;
 use crate::action::invocation::ActionInvocation;
+use crate::context::CtxMut;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::event::AnyEvent;
 use crate::event::Event;
+use crate::provider::AnyRequest;
+use crate::provider::RequestKind;
 use crate::server::ServerAction;
 use crate::settings::SettingChange;
 use crate::window::WindowId;
@@ -30,6 +34,37 @@ pub enum DispatchMessage {
     Configure(SettingChange),
     /// Its event, sent once it is due unless its [`Timer`] has been cancelled or dropped.
     Later(Delayed),
+    /// Core's own work to finish on the loop, such as applying a format; ordered as an event.
+    #[doc(hidden)]
+    OnLoop(OnLoop),
+    /// For the plugin that serves its kind and name; ordered as an event.
+    #[doc(hidden)]
+    Request(AnyRequest),
+}
+
+/// Work core sent itself to finish on the loop, with a label for logs.
+#[doc(hidden)]
+pub struct OnLoop {
+    label: &'static str,
+    run: OnLoopFn,
+}
+
+type OnLoopFn = Box<dyn FnOnce(&mut CtxMut<'_, Global>) + Send>;
+
+impl OnLoop {
+    pub fn label(&self) -> &'static str {
+        self.label
+    }
+
+    pub fn run(self, ctx: &mut CtxMut<'_, Global>) {
+        (self.run)(ctx);
+    }
+}
+
+impl fmt::Debug for OnLoop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OnLoop({})", self.label)
+    }
 }
 
 /// An event held back until it is due, by [`DispatchBus::dispatch_event_after`].
@@ -170,6 +205,25 @@ impl DispatchBus {
     /// Repaints every window; no handler runs and nothing settles.
     pub fn redraw(&self) {
         self.sink.dispatch(DispatchMessage::Redraw);
+    }
+
+    /// Asks the plugin serving `name` as a `K` to act on `request` and answer through `reply`.
+    pub(crate) fn request<K: RequestKind>(
+        &self,
+        name: Arc<str>,
+        request: K::Request,
+        reply: K::Reply,
+    ) {
+        self.sink.dispatch(DispatchMessage::Request(AnyRequest::new::<K>(name, request, reply)));
+    }
+
+    /// Runs `run` on the loop, as an event is handled; how an async job hands its result back.
+    pub(crate) fn on_loop(
+        &self,
+        label: &'static str,
+        run: impl FnOnce(&mut CtxMut<'_, Global>) + Send + 'static,
+    ) {
+        self.sink.dispatch(DispatchMessage::OnLoop(OnLoop { label, run: Box::new(run) }));
     }
 
     /// Changes a setting for every window; a failure reaches the user.

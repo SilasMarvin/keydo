@@ -315,7 +315,7 @@ impl Servers {
         watcher: &FileWatcher,
     ) -> Result<bool, StartError> {
         // A closed channel is a session that has ended.
-        if self.running.get(key).is_some_and(|sender| !sender.is_closed()) {
+        if self.is_running(key) {
             return Ok(false);
         }
         self.running.remove(key);
@@ -468,9 +468,9 @@ impl Servers {
         received
     }
 
-    #[cfg(test)]
+    /// Whether `key` has a connection that is still open.
     pub(crate) fn is_running(&self, key: &ServerKey) -> bool {
-        self.running.contains_key(key)
+        self.running.get(key).is_some_and(|sender| !sender.is_closed())
     }
 
     #[cfg(test)]

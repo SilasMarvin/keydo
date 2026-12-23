@@ -9,6 +9,8 @@ use keydo_core::context::Ctx;
 use keydo_core::context::Global;
 use keydo_core::keymap::KeyChord;
 use keydo_core::movement::Movement;
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::selection::Selection;
 use keydo_core::term::KeyCode;
 use keydo_core::term::KeyModifiers;
@@ -32,8 +34,8 @@ use crate::labels::ALPHABET;
 
 /// A drawn window showing `text`, with the plugin's labels registered to draw.
 fn stage(text: &str) -> Stage {
-    let env = runtime::env(EditorConfig::default());
-    Plugged::new(FlashPlugin, &env);
+    let mut env = runtime::env(EditorConfig::default());
+    Plugged::new(FlashPlugin, &mut env);
     let buffer = Buffer::from_rope_with_source(
         BufferSource::Memory { name: "shown".into() },
         Rope::from_str(text),
@@ -264,6 +266,18 @@ fn a_jump_can_be_gone_back_from() {
 /// Inline text before one char, as an inlay hint is.
 struct Hint(usize, &'static str);
 
+/// Provides a [`Hint`] of `: u32` before char 5.
+struct Hinted;
+
+impl Plugin for Hinted {
+    type Requires = ();
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+        registrar.register_layout("hint", Hint(5, ": u32"));
+        Ok(())
+    }
+}
+
 impl LayoutProvider for Hint {
     fn layout(
         &self,
@@ -279,7 +293,7 @@ impl LayoutProvider for Hint {
 #[test]
 fn a_label_is_not_split_around_inline_text() {
     let mut stage = stage("let x = total;\n");
-    stage.env().layouts().register(Box::new(Hint(5, ": u32")));
+    Plugged::new(Hinted, stage.env_mut());
     stage.draw();
 
     let _session = begin(&mut stage);

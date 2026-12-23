@@ -1,5 +1,6 @@
 mod buffers;
 mod comment;
+mod format;
 pub mod indent;
 mod redo;
 mod refresh;
@@ -17,6 +18,7 @@ pub use buffers::ShowBufferArgs;
 pub use comment::ToggleBlockComments;
 pub use comment::ToggleComments;
 pub use comment::ToggleLineComments;
+pub use format::FormatBuffer;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 pub use redo::Redo;

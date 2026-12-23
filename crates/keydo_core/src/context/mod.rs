@@ -67,11 +67,15 @@ use crate::event::Event;
 use crate::extensions::ExtensionsMut;
 use crate::extensions::ExtensionsRef;
 use crate::extensions::GlobalExtensions;
+use crate::format;
 use crate::keymap::KeymapRegistry;
 use crate::live_config::ConfigSnapshot;
 use crate::live_config::LiveConfig;
 use crate::mode::ModeId;
 use crate::multiplexer::ClientEnv;
+#[cfg(any(test, feature = "test-support"))]
+use crate::provider::Registry;
+use crate::provider::RenderTables;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::term::TerminalInput;
@@ -83,9 +87,6 @@ use crate::tui::widget::Placed;
 use crate::tui::widget::RenderOnly;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
-use crate::tui::widget::document::gutter::GlobalGutterRegistry;
-use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::erased::Erased;
 use crate::tui::widget::erased::ErasedFocus;
 use crate::tui::widget::sealed::Sealed;
@@ -202,9 +203,7 @@ pub struct RuntimeEnv {
     pub(crate) live_config: LiveConfig,
     pub(crate) actions: Arc<ActionRegistry>,
     pub(crate) keymaps: Arc<KeymapRegistry>,
-    pub(crate) gutters: Arc<GlobalGutterRegistry>,
-    pub(crate) decorations: Arc<GlobalDecorationRegistry>,
-    pub(crate) layouts: Arc<GlobalLayoutRegistry>,
+    pub(crate) render: Arc<RenderTables>,
     pub(crate) globals: GlobalExtensions,
     pub(crate) server_snapshot: ServerSnapshot,
     pub(crate) watcher: FileWatcher,
@@ -219,9 +218,7 @@ pub struct RuntimeParts {
     pub live_config: LiveConfig,
     pub actions: Arc<ActionRegistry>,
     pub keymaps: Arc<KeymapRegistry>,
-    pub gutters: Arc<GlobalGutterRegistry>,
-    pub decorations: Arc<GlobalDecorationRegistry>,
-    pub layouts: Arc<GlobalLayoutRegistry>,
+    pub render: Arc<RenderTables>,
     pub globals: GlobalExtensions,
     pub server_snapshot: ServerSnapshot,
     pub watcher: FileWatcher,
@@ -237,9 +234,7 @@ impl RuntimeEnv {
             live_config,
             actions,
             keymaps,
-            gutters,
-            decorations,
-            layouts,
+            render,
             globals,
             server_snapshot,
             watcher,
@@ -250,9 +245,7 @@ impl RuntimeEnv {
             live_config,
             actions,
             keymaps,
-            gutters,
-            decorations,
-            layouts,
+            render,
             globals,
             server_snapshot,
             watcher,
@@ -269,6 +262,19 @@ impl RuntimeEnv {
     /// The same runtime with `actions` registered.
     pub fn with_actions(self, actions: ActionRegistry) -> Self {
         Self { actions: Arc::new(actions), ..self }
+    }
+
+    /// Adds `registry`'s render providers after this runtime's, without checking their names
+    /// against those already here.
+    ///
+    /// # Panics
+    ///
+    /// If this runtime's providers `Arc` has been cloned.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn add_providers(&mut self, registry: &mut Registry) {
+        let render =
+            Arc::get_mut(&mut self.render).expect("nothing else holds the runtime's providers");
+        render.append(&mut registry.render);
     }
 
     /// The same runtime rooting a window with no file at `cwd`.
@@ -292,16 +298,8 @@ impl RuntimeEnv {
         &self.keymaps
     }
 
-    pub fn gutters(&self) -> &Arc<GlobalGutterRegistry> {
-        &self.gutters
-    }
-
-    pub fn decorations(&self) -> &Arc<GlobalDecorationRegistry> {
-        &self.decorations
-    }
-
-    pub fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
-        &self.layouts
+    pub fn render(&self) -> &Arc<RenderTables> {
+        &self.render
     }
 
     pub fn globals(&self) -> &GlobalExtensions {
@@ -490,19 +488,9 @@ impl<'a, S: CtxScope> Ctx<'a, S> {
         &self.rt.env().cwd
     }
 
-    /// The providers that add virtual lines and text to a document's layout.
-    pub fn layouts(self) -> &'a Arc<GlobalLayoutRegistry> {
-        &self.rt.env().layouts
-    }
-
-    /// The gutter renderers a document can show beside its text.
-    pub fn gutters(self) -> &'a Arc<GlobalGutterRegistry> {
-        &self.rt.env().gutters
-    }
-
-    /// The providers that style ranges of a document's text.
-    pub fn decorations(self) -> &'a Arc<GlobalDecorationRegistry> {
-        &self.rt.env().decorations
+    /// The render providers plugins registered.
+    pub(crate) fn render(self) -> &'a RenderTables {
+        &self.rt.env().render
     }
 
     /// The file watcher; a watch it starts lands at once.
@@ -820,7 +808,12 @@ impl<'a, S: CtxScope> CtxMut<'a, S> {
     /// Closes the buffer `id` names. Lands at once. Fails if it is not open, or a window or a
     /// handle still holds it.
     pub fn remove_buffer(&mut self, id: BufferId) -> Result<(), RemoveBufferError> {
-        self.ctx.rt.env().buffers.0.remove(id)
+        let buffer = self.buffers().get(id);
+        self.ctx.rt.env().buffers.0.remove(id)?;
+        if let Some(buffer) = buffer {
+            format::save_closed(&buffer, self.cwd());
+        }
+        Ok(())
     }
 
     /// Points open buffers at the files they moved to. Lands at once.

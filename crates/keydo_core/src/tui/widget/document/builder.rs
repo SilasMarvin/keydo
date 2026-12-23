@@ -1,10 +1,7 @@
-use std::sync::Arc;
-
 use crate::buffer::shared::SharedBuffer;
 use crate::selection::Selection;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::ViewAlign;
-use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 
 #[derive(Clone)]
 pub struct DocumentBuilder {
@@ -12,18 +9,11 @@ pub struct DocumentBuilder {
     center_on_selection: bool,
     cursor_between_chars: bool,
     buffer: SharedBuffer,
-    layouts: Arc<GlobalLayoutRegistry>,
 }
 
 impl DocumentBuilder {
-    pub fn new(buffer: SharedBuffer, layouts: Arc<GlobalLayoutRegistry>) -> Self {
-        Self {
-            selection: None,
-            center_on_selection: false,
-            cursor_between_chars: false,
-            buffer,
-            layouts,
-        }
+    pub fn new(buffer: SharedBuffer) -> Self {
+        Self { selection: None, center_on_selection: false, cursor_between_chars: false, buffer }
     }
 
     pub fn selection(mut self, selection: Selection) -> Self {
@@ -43,7 +33,7 @@ impl DocumentBuilder {
     }
 
     pub fn build(mut self) -> Document {
-        let mut document = Document::new(self.buffer, self.layouts);
+        let mut document = Document::new(self.buffer);
         if let Some(selection) = self.selection.take() {
             document.set_selection(selection);
         }

@@ -65,6 +65,12 @@ pub struct FormatConfigOverride {
     pub trim_trailing_whitespace: Option<bool>,
     /// Override `FormatConfig::insert_final_newline`.
     pub insert_final_newline: Option<bool>,
+    /// Override `FormatConfig::on_save`.
+    pub on_save: Option<bool>,
+    /// The formatter a plugin registered under this name; `None` formats nothing. Set per
+    /// language only, as `FormatConfig` has no formatter. Building the editor fails on a name
+    /// nobody registered.
+    pub formatter: Option<String>,
 }
 
 /// Optional overrides for [`crate::config::SoftWrapConfig`].

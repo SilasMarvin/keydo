@@ -7,7 +7,7 @@ use crate::config::EditorConfig;
 use crate::editorconfig::EditorConfigProperties;
 
 fn format(trim_trailing_whitespace: bool, insert_final_newline: bool) -> FormatConfig {
-    FormatConfig { trim_trailing_whitespace, insert_final_newline }
+    FormatConfig { trim_trailing_whitespace, insert_final_newline, ..FormatConfig::default() }
 }
 
 /// `text` after the cleanups, or `None` when they change nothing.

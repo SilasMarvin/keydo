@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -23,6 +21,7 @@ use crate::position::coords_at_pos;
 use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
+use crate::provider::Providers;
 use crate::selection::Range;
 use crate::selection::Selection;
 use crate::syntax::Highlighter;
@@ -38,13 +37,12 @@ use crate::tui::widget::document::decoration::Visible;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::gutter::ActiveGutters;
-use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterItem;
 use crate::tui::widget::document::gutter::GutterLine;
 use crate::tui::widget::document::gutter::GutterLines;
+use crate::tui::widget::document::gutter::GutterRenderer;
 use crate::tui::widget::document::gutter::split_gutter_area;
 use crate::tui::widget::document::highlight::SyntaxHighlighter;
-use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::document::layout::ViewLayout;
 use crate::tui::widget::document::provider::DocumentView;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
@@ -96,7 +94,6 @@ pub struct Document {
     pub(crate) buffer: SharedBuffer,
     selection: Selection,
     extensions: Extensions,
-    layouts: Arc<GlobalLayoutRegistry>,
     /// Where the view was last settled or scrolled to. A frame draws [`Laid::view`].
     view: ViewPosition,
     /// An alignment asked for and not yet settled.
@@ -242,7 +239,7 @@ impl Laid<'_> {
             ctx: self.ctx.without_window(),
             doc: self.view_of(),
             lines: GutterLines::new(&self.buffer, self.area, self.mode),
-            registry: self.ctx.gutters(),
+            registry: &self.ctx.render().gutters,
             active: &self.active_gutters,
             area: self.gutter_area,
             top_row: view.vertical_offset,
@@ -266,7 +263,7 @@ impl Laid<'_> {
         let lines = visible_doc_lines(self.text(), self.view, self.text_area.height);
         let visible = Visible::new(lines, self.mode);
         LoweredDecorations::collect(
-            render_ctx.decorations(),
+            &render_ctx.render().decorations,
             render_ctx.without_window(),
             self.view_of(),
             &visible,
@@ -302,7 +299,7 @@ struct GutterPaint<'a> {
     ctx: Ctx<'a, Global>,
     doc: DocumentView<'a>,
     lines: GutterLines,
-    registry: &'a GlobalGutterRegistry,
+    registry: &'a Providers<dyn GutterRenderer>,
     active: &'a ActiveGutters,
     area: Rect,
     /// The first row in view, counted as the text's rows are.
@@ -327,12 +324,11 @@ impl Document {
         &self.buffer
     }
 
-    pub(super) fn new(buffer: SharedBuffer, layouts: Arc<GlobalLayoutRegistry>) -> Self {
+    pub(super) fn new(buffer: SharedBuffer) -> Self {
         Self {
             buffer,
             selection: Selection::point(0),
             extensions: Extensions::new(),
-            layouts,
             view: ViewPosition::default(),
             align: None,
             cursor_between_chars: false,
@@ -354,11 +350,11 @@ impl Document {
         let cursor = self.cursor_char(doc);
         let view = DocumentView::new(&buffer, self.extensions(), cursor, ctx.window_id());
         let lines = GutterLines::new(&buffer, area, mode);
-        let active_gutters = ctx.gutters().active(ctx.without_window(), view, &lines);
+        let active_gutters = ctx.render().gutters.active(ctx.without_window(), view, &lines);
         let (gutter_area, text_area) = split_gutter_area(area, active_gutters.total_width());
         let editor = &ctx.config().editor;
         let format = TextFormat::for_buffer(&buffer, editor, text_area.width);
-        let layout = ViewLayout::collect(&self.layouts, ctx.without_window(), view, format);
+        let layout = ViewLayout::collect(&ctx.render().layouts, ctx.without_window(), view, format);
         let scrolloff = editor.scrolloff as usize;
         let view = resolved_view(self.view, self.align, cursor, doc, text_area, &layout, scrolloff);
         Laid {
@@ -996,7 +992,6 @@ impl Extensible for Document {
 
 #[cfg(test)]
 mod test {
-    use std::sync::Arc;
 
     use ropey::Rope;
     use smallvec::smallvec;
@@ -1082,7 +1077,7 @@ mod test {
             .build()
             .expect("memory buffer build");
         let buffer = SharedBuffer::new(buffer);
-        let mut doc = Document::new(buffer, Arc::default());
+        let mut doc = Document::new(buffer);
         doc.selection = selection;
         doc
     }

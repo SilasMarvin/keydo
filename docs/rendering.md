@@ -286,8 +286,8 @@ Key structs involved:
 - `TextRenderer` (draws graphemes into the TUI buffer)
 - `TextAnnotations` (virtual text: inline annotations, line annotations)
 - `ViewLayout` (the text format plus everything layout providers put into the text)
-- `GlobalLayoutRegistry` (plugin-registered inline text and virtual lines)
-- `GlobalDecorationRegistry` (plugin-registered painting anchored to buffer positions)
+- `LayoutProvider` (plugin-provided inline text and virtual lines)
+- `DecorationProvider` (plugin-provided painting anchored to buffer positions)
 - `SyntaxHighlighter` (maps highlight events to a current style)
 
 ## 2) Document view position and scrolling
@@ -430,8 +430,8 @@ cheap and to answer the same way for the same state.
 `crates/keydo_core/src/tui/widget/document/layout.rs`
 
 - Trait: `LayoutProvider`, with `enabled` as a cheap early-out and `layout` doing the work.
-- Registry: `GlobalLayoutRegistry`, held as an `Arc` by every `Document` (handed over through
-  `DocumentBuilder`) and by `RuntimeEnv`. Plugins register with `PluginRegistrar::register_layout`.
+- Registered with `PluginRegistrar::register_layout`, frozen at build, and called while core
+  lays out a document.
 
 All three provider kinds are handed a `Ctx<'_, Global>` with no window of its own (config,
 theme, global state) and a `DocumentView` (buffer id, rope, mutation epoch, primary cursor,
@@ -467,15 +467,14 @@ diff hunk, and `keydo_lsp` registers `DiagnosticLineLayout` for the message unde
 ## 5.1) Decorations: painting over what layout produced
 
 Decorations paint; they never move text. Plugins register a provider once and it is called
-synchronously every frame — the same pull-registry shape as gutters (section 6).
+synchronously every frame — the same provider shape as gutters (section 6).
 
 `crates/keydo_core/src/tui/widget/document/decoration.rs`
 
 - Trait: `DecorationProvider`, with `enabled` as a cheap early-out and `decorate` doing
   the work.
-- Registry: `GlobalDecorationRegistry`, threaded as an `Arc` and reached from a render
-  context via `Ctx::decorations()`. Plugins register with
-  `PluginRegistrar::register_decoration`.
+- Registered with `PluginRegistrar::register_decoration`, frozen at build, and called while core
+  paints a document.
 
 A provider gets the `Ctx<'_, Global>` and `DocumentView` every provider gets, and `Visible`
 (the doc lines in view and the mode the document is drawn in), and pushes declarative items into
@@ -523,12 +522,12 @@ document text. They are driven by the document renderer and are not part of the 
 layout system.
 
 Key points:
-- Plugins register gutter renderers via `PluginRegistrar::register_gutter(renderer)`.
+- Plugins register gutter renderers via `PluginRegistrar::register_gutter(name, renderer)`.
 - A renderer reads only: `enabled`, `width` and `on_line` all take `&self`. Its width is asked
   whenever a document is laid out, by a handler as well as by a frame, since it decides where
   the text is.
-- `Document::laid` asks the gutters enabled for the buffer how wide they are
-  (`GlobalGutterRegistry::active`) and takes that off the text area.
+- `Document::laid` asks the gutters enabled for the buffer how wide they are and takes that off
+  the text area.
 - For each visual line (including virtual lines inserted by annotations), the paint calls each
   active renderer’s `on_line`.
 - `enabled`, `width` and `on_line` receive the `Ctx<'_, Global>` and `DocumentView` every

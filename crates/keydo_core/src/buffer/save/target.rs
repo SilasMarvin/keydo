@@ -96,10 +96,12 @@ impl SaveTarget {
         let saving = buffer.read().saving();
         let writing = saving.lock();
         let (from, text, cleanup, epoch, encoding, has_bom) = {
-            let guard = buffer.read();
+            let mut guard = buffer.write();
             if guard.source_generation() != source_generation {
                 return SourceChangedSnafu.fail();
             }
+            // Written to the old file below, before the path changes.
+            super::queue_pending(&mut guard);
             let language = language_config_at(languages, &guard.rope, &path);
             let format = cleanup::resolve(
                 config.whitespace,

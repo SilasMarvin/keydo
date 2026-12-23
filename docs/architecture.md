@@ -33,7 +33,8 @@ Every save to a buffer's current path goes through
 [`request_save`](../crates/keydo_core/src/buffer/save.rs), which
 takes the buffer and an optional `then`: an `AfterSave`, naming an action and the window to run
 it in. Save, Save All, the buffer list and Save As to the current path call it. It applies the
-whitespace cleanups, takes a snapshot of the resulting revision and queues it on a worker. Once
+whitespace cleanups, takes a snapshot of the resulting revision and queues it on a worker. With
+[format-on-save](#formatting), it takes the snapshot first, and the cleanups join the format. Once
 the file is written, the worker dispatches `BufferSaved` and then `then`. A failed write sends a
 `UserNotification` instead and drops `then`. Both come from the worker, so they queue behind
 input already waiting.
@@ -112,6 +113,50 @@ check it alongside the buffer ID and text revision before applying a result.
 Closing a window neither requests a save nor waits for background writes. A
 client that exits before a write finishes can miss its notification.
 
+### Formatting
+
+A plugin implements `Formatter` and registers names for it with
+`registrar.register_formatter(name)`, and a language names one in `editor.format.formatter`.
+Building fails on a name nobody serves; a name another plugin serves already fails the second
+plugin's setup. `keydo_lsp` serves `lsp`, which
+formats with the buffer's language server; a language with a server does not use it until its
+`formatter` says `lsp`.
+`editor.format.on_save` on the language, then `EditorConfig::format.on_save`, turns
+format-on-save on; it is off by default. A save waits `FormatConfig::timeout`, 2 s by default,
+for the answer.
+
+`Formatter::format` runs on the main loop and must not block. It gets a `FormatRequest` with the
+formatter's name, the text and its epoch, and a `FormatReply` it may send from any thread:
+`formatted` with the whole new text, or `failed` with a sentence saying why, which follows "Saving
+a.rs unformatted." or "a.rs not formatted." in the notice. Dropping the reply fails the format. A
+save takes its snapshot without cleanups, then:
+
+- an answer after the timeout is ignored, as is any outcome for a format a later one replaced;
+- an answer for the text as it was asked for is applied with the cleanups as one revision no
+  window made, then written; cursors and marks stay on their text;
+- a failure or timeout writes the text with the cleanups, as a save without a formatter does,
+  and tells the user why;
+- an edit made while formatting overrides any outcome: the text is written as it was when
+  saved, without cleanups, and the user is told it was saved unformatted.
+
+`then` runs after a successful write. A second save
+of the same text while the first formats runs its `then` after the same write; one after an edit
+takes over the first save and its `then`s. Reloading the file drops a pending or queued save and
+tells the user. Save As writes a pending save to the old file unformatted, as stopping the server
+does, and the new file is not formatted.
+
+`keydo_core_actions.format_buffer` formats the active buffer without saving or cleaning up, as an
+edit made in its window, so undo restores its selection. It keeps nothing pending: a save and a
+Format Buffer may overlap, and whichever lands second finds the text changed and only tells the
+user. A failure, a timeout or a window that no longer shows the buffer drops the format and tells
+the user too.
+
+### Stopping the server
+
+When the run loop ends, every buffer's queued save is written on the loop before the server
+stops, since a stopping runtime drops writes yet to start; so is a save still formatting,
+unformatted. No `then` runs.
+
 ## Registration
 
 The [builder](../crates/keydo/src/builder.rs) assembles an editor in stages.
@@ -134,6 +179,18 @@ builder, both through `catalog_mut`, in program order. `build` validates every c
 and freezes them into the `GlobalRuntime`, so a plugin reads them from the runtime
 rather than in `setup`. `keydo_core` defines the themes and languages; `keydo_lsp`
 defines the servers, and a language refers to them by name. Core never reads those names.
+
+Plugins register entries for core to call with `register_formatter`, `register_gutter`,
+`register_decoration` and `register_layout`, each under a name unique to its kind. A name is a
+stable identifier reserved for config, made of lowercase words joined by dots, such as
+`lsp.inlay_hints`; a malformed name, or a second registration of one, fails the plugin's setup.
+Core queues a format request as a `DispatchMessage::Request`, and once the current handler
+returns the runner hands it to the plugin's `Formatter` impl, which answers or fails through the
+request's reply, later and from any thread. The result comes back as a `DispatchMessage::OnLoop`:
+a closure core sent itself, which the runner runs on the loop as it would an event. A gutter,
+decoration or layout is a value core calls while it lays out or draws; it reads only what the
+plugin published, never the plugin. `build` freezes them in registration order, so drawing takes
+no lock.
 
 Only the editor knows its languages, so `kdc --grammar` and `kdc --health` run
 `keydo_user_instance` with `--fetch-grammars`, `--build-grammars` or `--health`. It does

@@ -112,7 +112,7 @@ impl Plugin for FlashPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        registrar.register_decoration(LabelProvider);
+        registrar.register_decoration("flash.labels", LabelProvider);
         Ok(())
     }
 }

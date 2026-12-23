@@ -75,6 +75,11 @@ pub(crate) fn changes(
 fn edited_text(text: &str, edits: &[TextEdit]) -> Option<String> {
     let rope = Rope::from_str(text);
     let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
+    edited(rope, line_ending, edits).map(String::from)
+}
+
+/// `rope` with `edits` applied, their new line breaks in `line_ending`.
+pub(crate) fn edited(rope: Rope, line_ending: LineEnding, edits: &[TextEdit]) -> Option<Rope> {
     let changes = changes(rope.slice(..), line_ending, edits)?;
     let mut edited = rope;
     // Back to front: an edit applied at the end cannot move the offsets of one before it.
@@ -84,7 +89,7 @@ fn edited_text(text: &str, edits: &[TextEdit]) -> Option<String> {
             edited.insert(start, &replacement);
         }
     }
-    Some(edited.to_string())
+    Some(edited)
 }
 
 /// What a file nothing has open would become, without writing it. `None` when the edits leave it
@@ -1168,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn formatting_for_an_old_path_is_stale_even_with_the_same_text() {
+    fn edits_for_an_old_path_are_stale_even_with_the_same_text() {
         let rope = Rope::from_str("fn  main() {}\n");
         let mut moved = target(&rope, LineEnding::LF);
         moved.origin.source_generation += 1;

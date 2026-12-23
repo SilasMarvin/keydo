@@ -15,6 +15,7 @@ and its tests work. This guide shows how the parts fit together, and the code ha
 | Search in the background and fill a list | [`keydo_live_grep`](../../plugins/keydo_live_grep/src/lib.rs) |
 | Draw a popup that goes away on a timer | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
 | Run work on a thread and draw in the gutter | [`keydo_git`](../../plugins/keydo_git/src/lib.rs) |
+| Format a buffer for core | [`keydo_lsp` formatting](../../plugins/keydo_lsp/src/format.rs) |
 | Attach messages to lines of text | [`keydo_lsp` diagnostics](../../plugins/keydo_lsp/src/diagnostic/mod.rs) |
 | Add to the status line | [The starter](../../crates/keydo_cli/starter/src/status_line.rs) |
 | Replace how editing works | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) |

@@ -404,7 +404,7 @@ impl Window {
         let movement = snapshot.config.editor_movement.create();
         let editor_mode = snapshot.config.editor_movement.default_mode();
         let active_root = env.roots.root_of(&buffer.read(), &env.cwd);
-        let editor = Editor::new(buffer, movement, Arc::clone(&env.layouts), id);
+        let editor = Editor::new(buffer, movement, id);
         let entry = FocusEntry::in_mode(editor, editor_mode);
 
         let widget_id = WidgetId::fresh();
@@ -1366,11 +1366,10 @@ impl Window {
         let snapshot = env.live_config.load();
         let movement = snapshot.config.editor_movement.create();
         let editor_mode = snapshot.config.editor_movement.default_mode();
-        let layouts = Arc::clone(&env.layouts);
         let active_root = env.roots.root_of(&buffer.read(), &env.cwd);
         let mut editor = match selection {
-            Some(sel) => Editor::with_selection(buffer, movement, sel, layouts, self.id),
-            None => Editor::new(buffer, movement, layouts, self.id),
+            Some(sel) => Editor::with_selection(buffer, movement, sel, self.id),
+            None => Editor::new(buffer, movement, self.id),
         };
         // A jump within the buffer replaces its editor, which hands over what it still owes.
         let replaced = self
@@ -2051,7 +2050,6 @@ mod tests {
             crate::tui::widget::editor::movement::EditorMovementFactory::create(
                 &NoopEditorMovementFactory,
             ),
-            Arc::default(),
             1,
         );
         Window::new(

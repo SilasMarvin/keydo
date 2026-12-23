@@ -35,6 +35,8 @@ use crate::editorconfig::EditorConfigProperties;
 use crate::editorconfig::WhitespaceProperties;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
+use crate::format;
+use crate::format::PendingFormat;
 use crate::history::History;
 use crate::history::Join;
 use crate::history::RevisionSelections;
@@ -47,6 +49,8 @@ use crate::line_ending::auto_detect_line_ending;
 use crate::mark::SalvageEntry;
 use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
+use crate::notification::Notification;
+use crate::notification::UserNotification;
 use crate::selection::Selection;
 use crate::syntax::Language;
 use crate::syntax::LanguageRegistry;
@@ -144,6 +148,10 @@ pub struct Buffer {
     /// Serializes disk checks and writes without holding the text lock during I/O.
     saving: Arc<Mutex<()>>,
     pub(crate) queued_save: Option<Box<QueuedSave>>,
+    /// The save waiting on its formatter.
+    pub(crate) pending_format: Option<Box<PendingFormat>>,
+    /// The last ticket a save's format was given.
+    pub(crate) format_tickets: u64,
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
     /// this buffer.
     announced_modified: bool,
@@ -366,6 +374,8 @@ impl<'a> BufferBuilder<'a, FileSource> {
             lifetime: self.lifetime,
             saving: Arc::default(),
             queued_save: None,
+            pending_format: None,
+            format_tickets: 0,
             announced_modified: false,
         };
         buffer.detect_settings(&editorconfig);
@@ -406,6 +416,8 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             lifetime: self.lifetime,
             saving: Arc::default(),
             queued_save: None,
+            pending_format: None,
+            format_tickets: 0,
             announced_modified: false,
         };
         buffer.detect_settings(&EditorConfigProperties::default());
@@ -602,6 +614,8 @@ impl Buffer {
             lifetime: BufferLifetime::default(),
             saving: Arc::default(),
             queued_save: None,
+            pending_format: None,
+            format_tickets: 0,
             announced_modified: false,
         };
         buffer.detect_settings(&EditorConfigProperties::default());
@@ -806,8 +820,16 @@ impl Buffer {
         };
         let reloaded = self.history.seal_current();
         self.history.mark_saved(reloaded);
-        // A queued snapshot predates the contents and file stamp just accepted from disk.
-        self.queued_save = None;
+        // A save waiting to write predates the contents and file stamp just accepted from disk.
+        let queued = self.queued_save.take().map(|save| save.dispatch);
+        let pending = format::take_pending_save(self).map(|save| save.dispatch);
+        if let Some(dispatch) = queued.or(pending) {
+            let name = self.source.path().and_then(Path::file_name).unwrap_or_default();
+            let name = name.to_string_lossy();
+            let notice =
+                Notification::warning(format!("{name} not saved. It was reloaded from disk"));
+            dispatch.dispatch_event::<UserNotification>(notice);
+        }
 
         if let BufferSource::File { load, .. } = &mut self.source {
             *load = FileLoad::Complete;

@@ -950,7 +950,6 @@ impl Editor {
 
 #[cfg(test)]
 mod test {
-    use std::sync::Arc;
 
     use ratatui::layout::Rect;
     use ropey::Rope;
@@ -979,12 +978,7 @@ mod test {
             Rope::from_str(text),
             None,
         );
-        Editor::new(
-            SharedBuffer::new(buffer),
-            NoopEditorMovementFactory.create(),
-            Arc::default(),
-            1,
-        )
+        Editor::new(SharedBuffer::new(buffer), NoopEditorMovementFactory.create(), 1)
     }
 
     /// Runs `run` with a 20 by 10 area and the view of a window configured with `config`.

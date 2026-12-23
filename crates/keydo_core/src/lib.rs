@@ -12,6 +12,7 @@ pub mod dispatch;
 mod editorconfig;
 pub mod event;
 pub mod extensions;
+pub mod format;
 pub mod graphemes;
 pub mod history;
 pub mod indent;
@@ -29,6 +30,8 @@ pub mod notification;
 pub mod object;
 pub mod plugin;
 pub mod position;
+#[doc(hidden)]
+pub mod provider;
 pub mod runtime;
 pub mod selection;
 pub mod server;
