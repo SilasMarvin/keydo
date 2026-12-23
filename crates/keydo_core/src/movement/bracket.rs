@@ -54,11 +54,12 @@ pub(crate) fn matching_bracket(
 }
 
 fn node_at<'a>(text: RopeSlice, syntax: &'a Syntax, pos: usize) -> Option<Node<'a>> {
-    // An empty range, as a bracket ending an injection would otherwise be looked up outside it.
     let start = text.char_to_byte(pos);
-    let node = syntax.node_for_byte_range(start..start)?;
+    let node = syntax.node_in_layer_at_start(start..start + text.char(pos).len_utf8())?;
     // A token alone in its node, as each is among a comment's words, is that node's text.
-    let alone = |parent: &Node<'_>| is_token(&node) && parent.child_count() == 1;
+    let alone = |parent: &Node<'_>| {
+        is_token(&node) && parent.child_count() == 1 && parent.kind() != "ERROR"
+    };
     Some(node.parent().filter(alone).unwrap_or(node))
 }
 
@@ -75,8 +76,7 @@ fn pair_among_siblings(
     pos: usize,
 ) -> Option<usize> {
     let mut opened = Vec::new();
-    let siblings = node.parent()?.children().take(SEARCH_LIMIT);
-    for token in siblings.filter(|node| is_token(node) && node.kind().contains([open, close])) {
+    for token in node.parent()?.children().take(SEARCH_LIMIT).filter(is_token) {
         let start = text.try_byte_to_char(token.start_byte() as usize).ok()?;
         let end = text.try_byte_to_char(token.end_byte() as usize).ok()?;
         for (at, ch) in (start..end).zip(text.chars_at(start)) {
@@ -132,11 +132,11 @@ mod tests {
         LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages load")
     });
 
-    fn rust(text: &Rope) -> Option<Syntax> {
-        let language = LANGUAGES.language_for_name("rust").expect("a built-in language");
-        let syntax = Syntax::new(text.slice(..), language, &LANGUAGES).ok();
+    fn parse(language: &str, text: &Rope) -> Option<Syntax> {
+        let id = LANGUAGES.language_for_name(language).expect("a built-in language");
+        let syntax = Syntax::new(text.slice(..), id, &LANGUAGES).ok();
         if syntax.is_none() {
-            crate::indent::skip_without_grammar("rust");
+            crate::indent::skip_without_grammar(language);
         }
         syntax
     }
@@ -153,8 +153,13 @@ mod tests {
 
     #[track_caller]
     fn assert_pairs(source: &str) {
+        assert_pairs_in("rust", source);
+    }
+
+    #[track_caller]
+    fn assert_pairs_in(language: &str, source: &str) {
         let (text, at) = marked(source);
-        let Some(syntax) = rust(&text) else { return };
+        let Some(syntax) = parse(language, &text) else { return };
         let [open, close] = at[..] else { panic!("two brackets marked") };
         assert_eq!(matching_bracket(text.slice(..), Some(&syntax), open), Some(close), "{source}");
         assert_eq!(matching_bracket(text.slice(..), Some(&syntax), close), Some(open), "{source}");
@@ -163,7 +168,7 @@ mod tests {
     #[track_caller]
     fn assert_alone(source: &str) {
         let (text, at) = marked(source);
-        let Some(syntax) = rust(&text) else { return };
+        let Some(syntax) = parse("rust", &text) else { return };
         for pos in at {
             assert_eq!(matching_bracket(text.slice(..), Some(&syntax), pos), None, "{source}");
         }
@@ -206,6 +211,13 @@ mod tests {
     #[test]
     fn code_that_does_not_parse_still_matches_by_the_text() {
         assert_pairs("fn f() { let = ¦(1 + ; 2¦) }");
+        assert_pairs("fn f() { matches!(x, A ¦{ b, .. ¦} if b > 1); }");
+    }
+
+    #[test]
+    fn a_bracket_beside_an_empty_node_matches() {
+        assert_pairs_in("typescript", "function f(p: ¦{a: string¦}): void {}");
+        assert_pairs_in("html", "<script src=\"a.js\">¦</script¦>");
     }
 
     #[test]

@@ -1621,6 +1621,7 @@ const CURRENT: Color = Color::Rgb(6, 0, 0);
 /// A runtime whose theme gives each mark of the cursor's place a background of its own.
 fn cursor_marking(config: EditorConfig) -> RuntimeEnv {
     let theme = Theme::new(TERMINAL).with([
+        (ui::TEXT, Style::new().bg(Color::Rgb(7, 0, 0))),
         (ui::CURSORLINE, Style::new().bg(LINE)),
         (ui::CURSOR_MATCH, Style::new().bg(BRACKET)),
         (ui::GUTTER, Style::new().bg(FILL)),
@@ -1668,6 +1669,7 @@ fn every_row_of_the_cursors_line_is_tinted_and_no_other() {
     let on_line: Vec<bool> = frame.rows.iter().map(|row| row.contains("two")).collect();
     assert!(on_line.iter().filter(|on| **on).count() > 1, "the line wraps: {:?}", frame.rows);
     assert_eq!(tinted, on_line, "{:?}", frame.rows);
+    assert_eq!(frame.buf[(1, 1)].bg, LINE, "beneath the text too");
 }
 
 #[test]

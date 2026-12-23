@@ -1103,7 +1103,12 @@ mod tests {
     use keydo_core::buffer::events::BufferOpened;
     use keydo_core::indent::IndentWidth;
     use keydo_core::indent::TabWidth;
+    use keydo_core::plugin::deps::ratatui::style::Color;
+    use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::selection::Selection;
+    use keydo_core::theme::TERMINAL;
+    use keydo_core::theme::Theme;
+    use keydo_core::theme::ui;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::widget::editor::Editor;
@@ -1788,6 +1793,24 @@ mod tests {
         let name = column(&rows[line], "val").expect("the name");
         assert_eq!(column(&rows[first], "value"), Some(name), "below the line");
         assert_eq!(column(&rows[first + 1], "valid"), Some(name));
+    }
+
+    #[tokio::test]
+    async fn the_list_is_filled_with_the_menus_color() {
+        let [popup, menu] = [Color::Rgb(1, 0, 0), Color::Rgb(2, 0, 0)];
+        let mut serving = Serving::with_catalogs("fn main() {}\n", |catalogs| {
+            catalogs.catalog_mut().set(
+                Theme::new(TERMINAL)
+                    .with([(ui::POPUP, Style::new().bg(popup)), (ui::MENU, Style::new().bg(menu))]),
+            );
+        });
+        listing_from(&mut serving, 0, &["value", "valid"]);
+
+        let (cells, _) = serving.stage.draw_cells();
+
+        let filled = |color| cells.content.iter().filter(|cell| cell.bg == color).count();
+        assert!(filled(menu) > 0, "the list is drawn");
+        assert_eq!(filled(popup), 0, "and nothing shows beside it");
     }
 
     #[tokio::test]
