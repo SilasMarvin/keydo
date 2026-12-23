@@ -10,6 +10,8 @@ use keydo_clipboard::ClipboardTarget;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::keymap::KeymapRegistry;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
@@ -402,5 +404,15 @@ fn default_keys_are_each_bound_once() {
     for binding in layer.bindings() {
         let keys = format!("{:?}", binding.sequence);
         assert!(seen.insert((binding.scope, keys.clone())), "{keys} is bound twice");
+    }
+}
+
+#[test]
+fn either_way_a_terminal_sends_ctrl_slash_toggles_comments() {
+    for key in ["Ctrl+/", "Ctrl+7"] {
+        let mut window = window("|text");
+        window.press(key);
+        let warning = Notification::warning("No comment tokens for this language");
+        assert_eq!(window.recorder.take_events::<UserNotification>(), [warning], "{key}");
     }
 }

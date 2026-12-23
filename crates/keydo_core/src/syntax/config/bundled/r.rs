@@ -2,6 +2,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::markdown_grammar;
@@ -50,6 +51,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&[";"]),
+            block_comment_tokens: blocks(&[("#|", "|#")]),
             language_servers: strings(&["racket"]),
             ..blank()
         },
@@ -99,6 +101,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["rescript-language-server"]),
             ..blank()
         },
@@ -121,6 +124,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["ripple-lsp"]),
             ..blank()
         },
@@ -129,6 +133,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             grammar: Some(markdown_grammar()),
             file_types: extensions(&["rmd", "Rmd"]),
             injection_regex: Some("(r|R)md".into()),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             language_id: Some("rmd".into()),
             queries: Queries {
                 highlights: query!(highlights: "markdown", "rmarkdown"),
@@ -193,6 +198,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["ron-lsp"]),
             ..blank()
         },
@@ -310,6 +316,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//", "///", "//!"]),
+            block_comment_tokens: blocks(&[("/*", "*/"), ("/**", "*/"), ("/*!", "*/")]),
             language_servers: strings(&["rust-analyzer"]),
             ..blank()
         },

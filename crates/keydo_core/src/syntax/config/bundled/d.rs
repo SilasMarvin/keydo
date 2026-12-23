@@ -2,6 +2,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::hcl_grammar;
@@ -31,6 +32,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["serve-d"]),
             ..blank()
         },
@@ -50,6 +52,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//", "///"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["dart"]),
             ..blank()
         },
@@ -107,6 +110,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries { highlights: query!(highlights: "devicetree"), ..Queries::default() },
             indent: tabs(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["dts-lsp"]),
             ..blank()
         },
@@ -126,6 +130,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["--"]),
+            block_comment_tokens: blocks(&[("{-", "-}")]),
             language_servers: strings(&["dhall-lsp-server"]),
             ..blank()
         },
@@ -158,6 +163,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("{%", "%}")]),
             ..blank()
         },
         LanguageConfig {
@@ -165,6 +171,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             grammar: Some(hcl_grammar()),
             file_types: files(&[], &["docker-bake.hcl", "docker-bake.override.hcl"]),
             injection_regex: Some("docker-bake".into()),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_id: Some("dockerbake".into()),
             queries: Queries {
                 highlights: query!(highlights: "hcl", "docker-bake"),
@@ -247,6 +254,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["dot-language-server"]),
             ..blank()
         },
@@ -291,6 +299,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             ..blank()
         },
         LanguageConfig {

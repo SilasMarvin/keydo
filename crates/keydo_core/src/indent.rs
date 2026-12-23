@@ -3,6 +3,7 @@
 //!
 //! Partly derived from <https://github.com/helix-editor/helix/blob/master/helix-core/src/indent.rs>
 
+mod comment;
 mod edit;
 mod engine;
 pub(crate) mod query;
@@ -11,6 +12,8 @@ mod sources;
 use std::num::NonZeroU8;
 use std::ops::Range;
 
+pub use comment::CommentStyle;
+pub use comment::NoCommentTokens;
 pub use edit::LineEdge;
 pub(crate) use edit::Open;
 use engine::Target;

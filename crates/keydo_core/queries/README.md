@@ -13,7 +13,8 @@ languages rather than languages themselves.
 
 A language's indent query is the queries its `indents.scm` inherits, each assembled the same way,
 then the file itself; a test checks every definition against that. Its `comment_tokens` are
-`comment-token` or `comment-tokens` in Helix's `languages.toml`, in order.
+`comment-token` or `comment-tokens` in Helix's `languages.toml`, and its `block_comment_tokens` are
+`block-comment-tokens`, in order.
 
 `quarto/` and `rmarkdown/` indent queries only inherit Markdown's, which Helix does not have, so
 those languages have no indent query.

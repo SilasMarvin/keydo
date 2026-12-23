@@ -48,8 +48,11 @@ pub struct LanguageConfig {
     pub editor: EditorConfigOverride,
     /// How it indents, part by part, where a file's `.editorconfig` and text say nothing.
     pub indent: IndentSettings,
-    /// The tokens that start a line comment, for continuing and joining comment lines.
+    /// The tokens that start a line comment. The first is the one put in to comment a line; all
+    /// are recognized when continuing, joining and uncommenting lines.
     pub comment_tokens: Vec<String>,
+    /// The tokens around a block comment. The first pair is the one put in; all are recognized.
+    pub block_comment_tokens: Vec<BlockComment>,
     /// The markers that open a line of a block quote, like Markdown's `>`, which Enter continues
     /// where the language highlights a quote (`@markup.quote`).
     pub(crate) quote_tokens: Vec<String>,
@@ -58,6 +61,20 @@ pub struct LanguageConfig {
     /// The servers to run for it, by name, the preferred first. A language server plugin reads
     /// them; without one they do nothing.
     pub language_servers: Vec<String>,
+}
+
+/// What opens and closes a block comment, like `/*` and `*/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BlockComment {
+    pub open: String,
+    pub close: String,
+}
+
+impl BlockComment {
+    pub fn new(open: impl Into<String>, close: impl Into<String>) -> Self {
+        Self { open: open.into(), close: close.into() }
+    }
 }
 
 impl LanguageConfig {
@@ -73,6 +90,7 @@ impl LanguageConfig {
             editor: EditorConfigOverride::default(),
             indent: IndentSettings::default(),
             comment_tokens: Vec::new(),
+            block_comment_tokens: Vec::new(),
             quote_tokens: Vec::new(),
             language_id: None,
             language_servers: Vec::new(),

@@ -105,8 +105,8 @@ mod todo_count;
 layer.bind::<EditorNormal>().action::<todo_count::CountTodos>().keys("Leader T");
 ```
 
-Pick keys that do not start a longer binding. `Leader c` would wait for another key, because Helix
-movement binds `Leader c f`.
+Pick keys that do not start a longer binding. `Leader g` would wait for another key, because the
+git plugin binds `Leader g n`.
 
 ## The parts
 

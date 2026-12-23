@@ -162,6 +162,9 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_core_actions::ToggleBlockComments;
+    use keydo_core_actions::ToggleComments;
+    use keydo_core_actions::ToggleLineComments;
     use keydo_core_actions::indent::InsertTab;
     use keydo_core_actions::indent::ReindentSelection;
     use keydo_core_actions::indent::SmartTab;
@@ -177,7 +180,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_lsp::completion::CompletionList;
     use keydo_lsp::completion::NextCompletion;
     use keydo_lsp::completion::PrevCompletion;
-    use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
     use keydo_lsp::hover::HoverPopup;
@@ -338,6 +340,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<ReindentSelection>().keys("=");
     layer.bind::<EditorNormal>().action::<JoinSelections>().keys("J");
     layer.bind::<EditorNormal>().action::<JoinSelectionsSpace>().keys("Alt+J");
+    layer.bind::<EditorNormal>().action::<ToggleComments>().keys("Ctrl+c");
+    layer.bind::<EditorNormal>().action::<ToggleComments>().keys("Leader c");
+    layer.bind::<EditorNormal>().action::<ToggleBlockComments>().keys("Leader C");
+    layer.bind::<EditorNormal>().action::<ToggleLineComments>().keys("Leader Alt+c");
 
     // Yank and paste: the bare keys use keydo's own register, the leader keys the system
     // clipboard.
@@ -354,7 +360,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
     layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
-    layer.bind::<EditorNormal>().action::<Format>().keys("Leader c f");
     layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
     layer.bind::<EditorNormal>().action::<CodeActions>().keys("Leader a");
     layer.bind::<EditorNormal>().action::<DocumentSymbols>().keys("Leader s");
@@ -499,6 +504,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ReindentSelection>().keys("=");
     layer.bind::<EditorSelect>().action::<JoinSelections>().keys("J");
     layer.bind::<EditorSelect>().action::<JoinSelectionsSpace>().keys("Alt+J");
+    layer.bind::<EditorSelect>().action::<ToggleComments>().keys("Ctrl+c");
+    layer.bind::<EditorSelect>().action::<ToggleComments>().keys("Leader c");
+    layer.bind::<EditorSelect>().action::<ToggleBlockComments>().keys("Leader C");
+    layer.bind::<EditorSelect>().action::<ToggleLineComments>().keys("Leader Alt+c");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<ChangeSelectionNoYank>().keys("Alt+c");
 
@@ -606,6 +615,11 @@ mod test {
     }
 
     fn stage(text: &str) -> Stage {
+        let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
+        stage_of(buffer.expect("a buffer"))
+    }
+
+    fn stage_of(buffer: Buffer) -> Stage {
         let mut keymaps = KeymapRegistry::new();
         install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
         let env = runtime::env_with_movement(
@@ -613,8 +627,6 @@ mod test {
             Arc::new(HelixMovementFactory),
             keymaps,
         );
-        let buffer =
-            Buffer::builder().from_rope("shown", Rope::from(text)).build().expect("a buffer");
         Stage::new(env, buffer, Arc::new(NoopDispatchSink))
     }
 
@@ -732,6 +744,22 @@ mod test {
             stage.press(keys);
             let mode = stage.act(|_: &mut Editor, ctx| ctx.mode());
             assert_eq!(mode, ModeId::of::<EditorNormal>(), "{keys}");
+        }
+    }
+
+    #[test]
+    fn comments_are_toggled_in_the_buffers_language() {
+        let runtime = stage("").env().live_config().load().runtime.clone();
+        let languages = runtime.languages();
+        let rust = languages.language_for_name("rust").expect("a built-in language");
+        for (keys, expected) in
+            [("Ctrl+c", "// let a;"), ("v e Ctrl+c", "// let a;"), ("Ctrl+c Ctrl+c", "let a;")]
+        {
+            let buffer = Buffer::builder().from_rope("shown", Rope::from("let a;"));
+            let buffer = buffer.with_language(rust).with_languages(languages).build();
+            let mut stage = stage_of(buffer.expect("a buffer"));
+            stage.press(keys);
+            assert_eq!(shown(&mut stage).0, expected, "{keys}");
         }
     }
 

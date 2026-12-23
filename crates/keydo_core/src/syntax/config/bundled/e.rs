@@ -3,6 +3,7 @@ use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::bash_grammar;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::embedded_template_grammar;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
@@ -47,6 +48,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("ebnf".into()),
             queries: Queries { highlights: query!(highlights: "ebnf"), ..Queries::default() },
             indent: spaces(4),
+            block_comment_tokens: blocks(&[("(*", "*)")]),
             language_servers: strings(&["ebnfer"]),
             ..blank()
         },
@@ -82,6 +84,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             ..blank()
         },
         LanguageConfig {
@@ -112,6 +115,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             ..blank()
         },
         LanguageConfig {
@@ -168,6 +172,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["--"]),
+            block_comment_tokens: blocks(&[("{-", "-}")]),
             language_servers: strings(&["elm-language-server"]),
             ..blank()
         },
@@ -246,6 +251,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             ..blank()
         },
         LanguageConfig {

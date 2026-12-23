@@ -3,6 +3,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::gitcommit_grammar;
@@ -288,6 +289,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["vscode-eslint-language-server", "ember-language-server"]),
             ..blank()
         },
@@ -325,6 +327,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "glimmer"),
                 ..Queries::default()
             },
+            block_comment_tokens: blocks(&[("{{!", "}}")]),
             language_servers: strings(&["ember-language-server"]),
             ..blank()
         },
@@ -345,6 +348,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["glsl_analyzer", "glsld"]),
             ..blank()
         },
@@ -397,6 +401,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: tabs(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["gopls", "golangci-lint-lsp"]),
             ..blank()
         },
@@ -464,6 +469,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["gopls"]),
             ..blank()
         },
@@ -517,6 +523,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
+            block_comment_tokens: blocks(&[("\"\"\"", "\"\"\"")]),
             language_servers: strings(&["graphql-language-service"]),
             ..blank()
         },
@@ -536,6 +543,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["--"]),
+            block_comment_tokens: blocks(&[("{-", "-}")]),
             ..blank()
         },
         LanguageConfig {
@@ -576,6 +584,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["vscode-eslint-language-server", "ember-language-server"]),
             ..blank()
         },
