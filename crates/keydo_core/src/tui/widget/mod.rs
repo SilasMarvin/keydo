@@ -246,6 +246,10 @@ impl<'a> FocusEntryRef<'a> {
         self.widget().widget_type()
     }
 
+    pub(crate) fn widget_name(&self) -> &'static str {
+        self.widget().widget_name()
+    }
+
     pub(crate) fn modes(&self) -> &'a ModeStack {
         match *self {
             FocusEntryRef::Standard(entry) => &entry.modes,

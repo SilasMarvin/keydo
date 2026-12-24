@@ -77,7 +77,7 @@ fn one_grammar_from_two_sources_is_an_error() {
 
     other.grammar = Some(Grammar::local("rust", "/elsewhere"));
     catalogs.catalog_mut().set(other);
-    let error = catalogs.validate().unwrap_err().to_string();
+    let error = keydo_stdx::error::with_causes(&catalogs.validate().unwrap_err());
     assert!(error.contains("rust and rust-script build the grammar 'rust'"), "{error}");
 }
 
@@ -88,7 +88,7 @@ fn an_empty_comment_token_is_an_error() {
         let mut language = LanguageConfig::new("roc");
         change(&mut language);
         catalogs.catalog_mut().set(language);
-        catalogs.validate().map_err(|error| error.to_string())
+        catalogs.validate().map_err(|error| keydo_stdx::error::with_causes(&error))
     };
     let error = Err("Invalid language: roc has an empty comment token".to_owned());
     assert_eq!(set(|roc| roc.comment_tokens = vec!["#".into(), String::new()]), error);

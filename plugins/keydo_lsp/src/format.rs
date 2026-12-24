@@ -15,6 +15,7 @@ use keydo_core::format::Formatter;
 use keydo_core::indent::IndentStyle;
 use keydo_core::indent::Indentation;
 use keydo_core::line_ending::LineEnding;
+use keydo_stdx::error::with_causes;
 use ropey::Rope;
 use serde_json::Value;
 
@@ -33,29 +34,31 @@ pub(crate) const FORMATTER: &str = "lsp";
 pub(crate) fn edits_of(result: Value) -> Result<Vec<TextEdit>, Unusable> {
     serde_json::from_value::<Option<Vec<TextEdit>>>(result).map(Option::unwrap_or_default).map_err(
         |err| {
-            tracing::warn!("unreadable formatting answer: {err}");
-            Unusable::Unreadable("a formatting answer keydo could not read")
+            tracing::warn!("Could not read the formatting answer: {}", with_causes(&err));
+            Unusable::Unreadable("a formatting answer Keydo could not read")
         },
     )
 }
 
 /// `text` with a formatting answer's edits applied.
 fn formatted(text: Rope, line_ending: LineEnding, result: Value) -> Result<Rope, String> {
-    let unreadable = |_| "The server sent a formatting answer keydo could not read".to_string();
+    let unreadable = |_| "The server sent a formatting answer Keydo could not read".to_string();
     let edits = edits_of(result).map_err(unreadable)?;
     apply::edited(text, line_ending, &edits).ok_or_else(|| "The server's edits do not fit".into())
 }
 
-/// Why `server` did not format, in one line: busy, or the first line of what it said.
+/// Why `server` did not format, in one line and without the operation, which the notice that
+/// shows it names: busy, or the first line of what it said, or the connection ending.
 fn failure_reason(server: &str, failure: &RequestFailed) -> String {
     if failure.worth_asking_again() {
         return format!("{server} is busy; try again in a moment");
     }
-    let said = match failure {
-        RequestFailed::Server { message, .. } => message.clone(),
-        failure => failure.to_string(),
+    let reason = match failure {
+        RequestFailed::Server { message, .. } => message.lines().next().unwrap_or_default(),
+        RequestFailed::Disconnected { .. } => "The server connection ended",
+        RequestFailed::Cancelled => "A newer request superseded this one",
     };
-    format!("{server} could not format it ({})", said.lines().next().unwrap_or_default())
+    format!("{server}: {reason}")
 }
 
 /// The `FormattingOptions` to ask with, out of the buffer's indentation.
@@ -140,9 +143,9 @@ mod tests {
     use keydo_core::config::EditorConfig;
     use keydo_core::indent::IndentWidth;
     use keydo_core::indent::TabWidth;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Stage;
     use serde_json::json;
     use tokio::sync::oneshot;
 
@@ -232,7 +235,7 @@ mod tests {
             Rope::new(),
             None,
         );
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut stage = Stage::new(env, scratch, Arc::new(NoopDispatchSink));
         stage.handle_windowless(|ctx| plugin.format(request, reply, ctx));
         answer
@@ -287,7 +290,7 @@ mod tests {
             message: "rustfmt failed".into(),
         }));
 
-        let refused = "rust-analyzer could not format it (rustfmt failed)";
+        let refused = "rust-analyzer: rustfmt failed";
         assert_eq!(answer.try_recv(), Ok(Err(refused.into())));
     }
 
@@ -369,6 +372,6 @@ mod tests {
         let refused = failure_reason("rust-analyzer", &failure(-32603, "rustfmt failed\nline 2"));
 
         assert_eq!(busy, "rust-analyzer is busy; try again in a moment");
-        assert_eq!(refused, "rust-analyzer could not format it (rustfmt failed)");
+        assert_eq!(refused, "rust-analyzer: rustfmt failed");
     }
 }

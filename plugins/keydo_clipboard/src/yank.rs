@@ -5,10 +5,11 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::context::Of;
+use keydo_core::dispatch::ClientAction;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::register_action;
-use keydo_core::server::ServerAction;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_stdx::error::with_causes;
 
 use crate::ClipboardCache;
 use crate::ClipboardTarget;
@@ -132,13 +133,13 @@ pub fn write_to_system_clipboard<T: ToString>(
         Ok(WriteOutcome::Written) => {}
         Ok(WriteOutcome::DelegateToTerminal) => {
             let sequence = osc52_sequence(&content, target);
-            dispatch.dispatch_server_action_in(
+            dispatch.dispatch_client_action_in(
                 window_id,
-                ServerAction::WriteTerminal(sequence.into_bytes()),
+                ClientAction::WriteTerminal(sequence.into_bytes()),
             );
         }
         Err(err) => {
-            tracing::error!(provider = %provider().name(), "Failed to set the clipboard: {err}");
+            tracing::error!(provider = %provider().name(), "Could not set the clipboard: {}", with_causes(&err));
         }
     });
 }

@@ -1,5 +1,5 @@
 //! Type erasure for plugins: [`RunnablePlugin`] is the trait-object-safe
-//! interface the runner holds; [`PluginWrapper<P>`] adapts the concrete typed
+//! interface the engine holds; [`PluginWrapper<P>`] adapts the concrete typed
 //! plugin (`P: Plugin`) into that interface.
 
 use std::any::Any;
@@ -20,8 +20,7 @@ use crate::plugin::registrar::PluginRegistrar;
 use crate::provider::AnyRequest;
 
 /// A trait-object-safe interface for the engine to hold plugins.
-#[doc(hidden)]
-pub trait RunnablePlugin: Send + Sync + 'static {
+pub(crate) trait RunnablePlugin: Send + Sync + 'static {
     /// Returns `TypeId::of::<P>()` for the wrapped plugin type `P`.
     fn type_id(&self) -> TypeId;
 
@@ -34,7 +33,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         ctx: EventCtx<'_, '_>,
     ) -> Result<(), PluginDispatchError>;
 
-    /// The runner only ever calls this with an action id the wrapper owns.
+    /// The engine only ever calls this with an action id the wrapper owns.
     fn handle_action(
         &mut self,
         action_id: &ActionId,
@@ -48,8 +47,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
 
 /// Wraps a concrete plugin instance and its listeners/action handlers.
 /// Bridges the typed world (`P`) and the type-erased world (`RunnablePlugin`).
-#[doc(hidden)]
-pub struct PluginWrapper<P: crate::plugin::Plugin> {
+pub(crate) struct PluginWrapper<P: crate::plugin::Plugin> {
     pub(crate) instance: P,
     listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
     action_handlers: PluginHandlers<P>,
@@ -98,7 +96,7 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         let handler = self.action_handlers.get(action_id).unwrap_or_else(|| {
             unreachable!(
                 "handle_action called for an action this plugin does not own: {action_id:?}; \
-                 this is a KeydoBuilder::build invariant violation"
+                 this is an EditorBuilder::build invariant violation"
             )
         });
         (handler)(&mut self.instance, payload, ctx)

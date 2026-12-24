@@ -14,9 +14,17 @@ use crate::event::AnyEvent;
 use crate::event::Event;
 use crate::provider::AnyRequest;
 use crate::provider::RequestKind;
-use crate::server::ServerAction;
 use crate::settings::SettingChange;
 use crate::window::WindowId;
+
+/// What a window asks of the client showing it.
+#[derive(Debug, Clone)]
+pub enum ClientAction {
+    /// Close window `id` and tell its client to exit.
+    CloseWindow { id: WindowId },
+    /// Write these bytes to the client's terminal, such as an OSC 52 copy.
+    WriteTerminal(Vec<u8>),
+}
 
 /// A message on its way to the main loop: an event reports what has happened, and the rest ask
 /// for something to be done.
@@ -27,7 +35,7 @@ pub enum DispatchMessage {
     /// Runs in that window, and dropped once it has closed.
     Action { window_id: WindowId, invocation: ActionInvocation },
     /// Acts on that window, and dropped once it has closed.
-    ServerAction { window_id: WindowId, action: ServerAction },
+    ClientAction { window_id: WindowId, action: ClientAction },
     /// Paint every window again; no handler runs.
     Redraw,
     /// Changes a setting for every window, between handlers.
@@ -35,15 +43,12 @@ pub enum DispatchMessage {
     /// Its event, sent once it is due unless its [`Timer`] has been cancelled or dropped.
     Later(Delayed),
     /// Core's own work to finish on the loop, such as applying a format; ordered as an event.
-    #[doc(hidden)]
     OnLoop(OnLoop),
     /// For the plugin that serves its kind and name; ordered as an event.
-    #[doc(hidden)]
     Request(AnyRequest),
 }
 
-/// Work core sent itself to finish on the loop, with a label for logs.
-#[doc(hidden)]
+/// Work core sent itself to finish on the loop, with a label for logs. Only the engine runs it.
 pub struct OnLoop {
     label: &'static str,
     run: OnLoopFn,
@@ -52,11 +57,11 @@ pub struct OnLoop {
 type OnLoopFn = Box<dyn FnOnce(&mut CtxMut<'_, Global>) + Send>;
 
 impl OnLoop {
-    pub fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         self.label
     }
 
-    pub fn run(self, ctx: &mut CtxMut<'_, Global>) {
+    pub(crate) fn run(self, ctx: &mut CtxMut<'_, Global>) {
         (self.run)(ctx);
     }
 }
@@ -198,8 +203,8 @@ impl DispatchBus {
     }
 
     /// Acts on a named window, dropping it if that window has closed.
-    pub fn dispatch_server_action_in(&self, window_id: WindowId, action: ServerAction) {
-        self.sink.dispatch(DispatchMessage::ServerAction { window_id, action });
+    pub fn dispatch_client_action_in(&self, window_id: WindowId, action: ClientAction) {
+        self.sink.dispatch(DispatchMessage::ClientAction { window_id, action });
     }
 
     /// Repaints every window; no handler runs and nothing settles.

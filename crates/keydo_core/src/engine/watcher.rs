@@ -11,35 +11,36 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
 
-use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::BufferSource;
-use keydo_core::buffer::core::FileLoad;
-use keydo_core::buffer::disk::Basis;
-use keydo_core::buffer::disk::DiskChange;
-use keydo_core::buffer::disk::DiskCheck;
-use keydo_core::buffer::disk::FileStamp;
-use keydo_core::buffer::disk::check_disk;
-use keydo_core::buffer::events::BufferRefreshed;
-use keydo_core::buffer::store::BufferStore;
-use keydo_core::buffer::store::canonical;
-use keydo_core::dispatch::DispatchBus;
-use keydo_core::notification::Notification;
-use keydo_core::notification::UserNotification;
-use keydo_core::syntax::LanguageRegistry;
-use keydo_core::watch::FileWatcher;
-use keydo_core::watch::Watch;
-use keydo_core::watch::WatchEvent;
-use keydo_core::watch::WatchSpec;
+use keydo_stdx::error::with_causes;
 use parking_lot::RwLock;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::server::runner::ServerMsg;
+use crate::buffer::BufferId;
+use crate::buffer::core::BufferSource;
+use crate::buffer::core::FileLoad;
+use crate::buffer::disk::Basis;
+use crate::buffer::disk::DiskChange;
+use crate::buffer::disk::DiskCheck;
+use crate::buffer::disk::FileStamp;
+use crate::buffer::disk::check_disk;
+use crate::buffer::events::BufferRefreshed;
+use crate::buffer::store::BufferStore;
+use crate::buffer::store::canonical;
+use crate::dispatch::DispatchBus;
+use crate::engine::EngineMsg;
+use crate::notification::Notification;
+use crate::notification::UserNotification;
+use crate::syntax::LanguageRegistry;
+use crate::watch::FileWatcher;
+use crate::watch::Watch;
+use crate::watch::WatchEvent;
+use crate::watch::WatchSpec;
 
 /// The files the open buffers hold whole, by canonical path.
 type Watched = Arc<RwLock<HashMap<PathBuf, Vec<BufferId>>>>;
 
 /// Reloads open buffers when their files change, watching each file's directory.
-pub struct BufferWatcher {
+pub(crate) struct BufferWatcher {
     watcher: FileWatcher,
     /// The watch on each directory an open buffer's file is in.
     dirs: HashMap<PathBuf, Watch>,
@@ -70,13 +71,13 @@ enum Told {
 
 impl BufferWatcher {
     /// Fails when the thread that looks at files cannot start.
-    pub fn new(
+    pub(crate) fn new(
         watcher: FileWatcher,
         buffers: Arc<BufferStore>,
-        runner: UnboundedSender<ServerMsg>,
+        engine: UnboundedSender<EngineMsg>,
     ) -> io::Result<Self> {
         let files = Watched::default();
-        let checker = Checker { buffers, files: Arc::clone(&files), runner };
+        let checker = Checker { buffers, files: Arc::clone(&files), engine };
         let (looks, asked) = channel();
         thread::Builder::new().name("keydo-disk-look".into()).spawn(move || {
             while let Ok(look) = asked.recv() {
@@ -95,7 +96,7 @@ impl BufferWatcher {
     }
 
     /// Looks at every open file again off the main loop, for changes a watcher missed.
-    pub fn sweep(&self) {
+    pub(crate) fn sweep(&self) {
         self.ask(Look::Everything);
     }
 
@@ -111,7 +112,7 @@ impl BufferWatcher {
     }
 
     /// Brings the watched directories in line with the open buffers.
-    pub fn follow(&mut self, buffers: &BufferStore) {
+    pub(crate) fn follow(&mut self, buffers: &BufferStore) {
         let generation = buffers.generation();
         if self.generation == Some(generation) {
             return;
@@ -168,7 +169,7 @@ impl BufferWatcher {
     }
 
     /// Acts on what the watcher found on disk for one buffer.
-    pub fn settle(
+    pub(crate) fn settle(
         &mut self,
         buffer_id: BufferId,
         check: DiskCheck,
@@ -202,7 +203,12 @@ impl BufferWatcher {
                                 dispatch.dispatch_event::<BufferRefreshed>(buffer_id);
                             }
                         }
-                        Err(err) => tracing::error!(buffer_id, "reload not applied: {err}"),
+                        Err(err) => {
+                            tracing::error!(
+                                "Could not reload buffer {buffer_id}: {}",
+                                with_causes(&err)
+                            )
+                        }
                     }
                     None
                 }
@@ -250,7 +256,7 @@ fn shown(path: &Path) -> String {
 struct Checker {
     buffers: Arc<BufferStore>,
     files: Watched,
-    runner: UnboundedSender<ServerMsg>,
+    engine: UnboundedSender<EngineMsg>,
 }
 
 impl Checker {
@@ -298,51 +304,21 @@ impl Checker {
             let Some(buffer) = self.buffers.get(buffer_id) else { continue };
             match check_disk(&buffer) {
                 Ok(Some(check)) => {
-                    if self.runner.send(ServerMsg::Disk { buffer_id, check }).is_err() {
+                    if self.engine.send(EngineMsg::Disk { buffer_id, check }).is_err() {
                         return;
                     }
                 }
                 Ok(None) => {}
-                Err(err) => tracing::warn!(buffer_id, "looking at a file on disk: {err}"),
+                Err(err) => {
+                    tracing::warn!(
+                        "Could not check buffer {buffer_id}'s file on disk: {}",
+                        with_causes(&err)
+                    )
+                }
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use keydo_core::buffer::core::Buffer;
-    use tokio::sync::mpsc;
-
-    use super::*;
-
-    #[test]
-    fn only_a_change_to_an_open_file_is_looked_at() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (open, other) = (dir.path().join("open.txt"), dir.path().join("other.txt"));
-        fs::write(&open, "one\n").expect("write");
-        let buffers = Arc::new(BufferStore::default());
-        let buffer = Buffer::builder().from_file(open.clone()).build().expect("buffer");
-        let handle = buffers.insert(buffer);
-        fs::write(&open, "twenty\n").expect("change it on disk");
-        fs::write(&other, "other\n").expect("write other");
-        let (runner, mut sent) = mpsc::unbounded_channel();
-        let files = Watched::default();
-        files.write().insert(canonical(&open), vec![handle.id()]);
-        let checker = Checker { buffers, files, runner };
-
-        checker.answer(
-            [Look::Files(vec![canonical(&other)]), Look::Files(vec![canonical(&open)])].into_iter(),
-        );
-
-        let looked: Vec<BufferId> = iter::from_fn(|| sent.try_recv().ok())
-            .map(|msg| match msg {
-                ServerMsg::Disk { buffer_id, .. } => buffer_id,
-                _ => panic!("only disk changes are sent"),
-            })
-            .collect();
-        assert_eq!(looked, [handle.id()]);
-    }
-}
+mod tests;

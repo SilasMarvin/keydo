@@ -12,6 +12,7 @@ use keydo_core::multiplexer::LaunchMode;
 use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
+use keydo_stdx::error::with_causes;
 
 /// Opens each pane in the multiplexer of the client it is for, looking for zellij, then tmux, then
 /// Rex.
@@ -190,7 +191,7 @@ fn background(mut command: Command) -> Result<(), MultiplexerError> {
     std::thread::spawn(move || {
         let Some(error) = rejection_of(reaped, child) else { return };
         if let Err(mpsc::SendError(error)) = rejected.send(error) {
-            tracing::warn!("{error}");
+            tracing::warn!("{}", with_causes(&error));
         }
     });
     match rejection.recv_timeout(REJECT_WINDOW) {

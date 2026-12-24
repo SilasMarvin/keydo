@@ -20,10 +20,10 @@ use crate::config::GlobalConfig;
 use crate::config::SoftWrapConfig;
 use crate::context::Ctx;
 use crate::context::CtxMut;
+use crate::context::EngineEnv;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::context::Of;
-use crate::context::RuntimeEnv;
 use crate::graphemes::next_grapheme_boundary;
 use crate::mode::Mode;
 use crate::mode::ModeId;
@@ -35,10 +35,10 @@ use crate::provider::Registry;
 use crate::provider::RenderTables;
 use crate::register_mode;
 use crate::selection::Selection;
-use crate::test::runtime;
-use crate::test::runtime::NoopDispatchSink;
-use crate::test::runtime::Stage;
-use crate::test::runtime::set_up;
+use crate::test::engine;
+use crate::test::engine::NoopDispatchSink;
+use crate::test::engine::Stage;
+use crate::test::engine::set_up;
 use crate::theme::StyleKey;
 use crate::theme::TERMINAL;
 use crate::theme::Theme;
@@ -207,7 +207,7 @@ impl DecorationProvider for Overlaid {
     }
 }
 
-/// A window showing one buffer in an editor, driven and drawn as the runner does it.
+/// A window showing one buffer in an editor, driven and drawn as the engine does it.
 struct Screen {
     stage: Stage,
 }
@@ -222,10 +222,10 @@ struct Frame {
 
 impl Screen {
     fn new(text: &str, config: EditorConfig, size: (u16, u16)) -> Self {
-        Self::on(runtime::env(config), text, size)
+        Self::on(engine::env(config), text, size)
     }
 
-    fn on(env: RuntimeEnv, text: &str, (width, height): (u16, u16)) -> Self {
+    fn on(env: EngineEnv, text: &str, (width, height): (u16, u16)) -> Self {
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "screen".into() },
             Rope::from_str(text),
@@ -1602,7 +1602,7 @@ register_mode!(PushedOverEditor);
 fn an_attached_float_reads_its_host_in_the_mode_it_is_in_now() {
     let text = Buffer::builder().scratch("hosted").build().expect("buffer");
     let mut stage =
-        Stage::new(runtime::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink));
+        Stage::new(engine::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink));
     let (attached, loose) = (Arc::default(), Arc::new(Mutex::new(None)));
     let told = Arc::clone(&attached);
     let editor = stage.handle(|ctx| {
@@ -1673,7 +1673,7 @@ const FILL: Color = Color::Rgb(5, 0, 0);
 const CURRENT: Color = Color::Rgb(6, 0, 0);
 
 /// A runtime whose theme gives each mark of the cursor's place a background of its own.
-fn cursor_marking(config: EditorConfig) -> RuntimeEnv {
+fn cursor_marking(config: EditorConfig) -> EngineEnv {
     let theme = Theme::new(TERMINAL).with([
         (ui::TEXT, Style::new().bg(Color::Rgb(7, 0, 0))),
         (ui::CURSORLINE, Style::new().bg(LINE)),
@@ -1683,7 +1683,7 @@ fn cursor_marking(config: EditorConfig) -> RuntimeEnv {
     ]);
     let mut catalogs = Catalogs::new();
     catalogs.catalog_mut().set(theme);
-    runtime::env_with_catalogs(config, catalogs)
+    engine::env_with_catalogs(config, catalogs)
 }
 
 fn cursor_marked(text: &str, config: EditorConfig, size: (u16, u16)) -> Screen {

@@ -8,9 +8,9 @@ use keydo_core::mode::Mode;
 use keydo_core::plugin::deps::ratatui;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::register_mode;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
@@ -64,7 +64,7 @@ fn stage(text: &str) -> Stage {
         Rope::from_str(text),
         None,
     );
-    Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink))
+    Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink))
 }
 
 fn editor(stage: &Stage) -> Handle<Editor> {

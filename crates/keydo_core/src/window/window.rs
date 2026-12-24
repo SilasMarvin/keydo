@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ahash::AHashMap;
 use ahash::RandomState;
 use indexmap::IndexMap;
+use keydo_stdx::error::with_causes;
 use nonempty::NonEmpty;
 use parking_lot::RwLock;
 use ratatui::buffer::Buffer;
@@ -18,7 +19,6 @@ use ratatui::widgets::Clear;
 use ratatui::widgets::Widget;
 use smallvec::SmallVec;
 use snafu::Location;
-use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
@@ -44,14 +44,15 @@ use crate::buffer::events::BufferFocused;
 use crate::buffer::events::BufferUnfocused;
 use crate::buffer::shared::SharedBuffer;
 use crate::buffer::store::BufferHandle;
+use crate::context::EngineEnv;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::context::Own;
 use crate::context::Pass;
 use crate::context::Rt;
-use crate::context::RuntimeEnv;
 use crate::context::WindowAt;
 use crate::context::factory::CtxFactory;
+use crate::dispatch::ClientAction;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchSink;
 use crate::event::AnyEvent;
@@ -68,7 +69,6 @@ use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::multiplexer::ClientEnv;
 use crate::selection::Selection;
-use crate::server::ServerAction;
 use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
@@ -125,7 +125,7 @@ impl FocusId {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum WindowError {
-    #[snafu(display("Cannot focus missing widget {widget_id:?}"))]
+    #[snafu(display("The widget {widget_id} is not open"))]
     #[non_exhaustive]
     MissingFocusWidget {
         #[snafu(implicit)]
@@ -133,34 +133,12 @@ pub enum WindowError {
         widget_id: WidgetId,
     },
 
-    #[snafu(display(
-        "Widget {widget_id:?} has wrong type for mode {mode}: expected {expected:?}, got {actual:?}"
-    ))]
-    #[non_exhaustive]
-    WrongWidgetType {
-        #[snafu(implicit)]
-        location: Location,
-        widget_id: WidgetId,
-        mode: &'static str,
-        expected: TypeId,
-        actual: TypeId,
-    },
-
-    #[snafu(display("Widget {widget_id:?} is attached to another, and never takes focus"))]
+    #[snafu(display("The widget {widget_id} is attached to another and never takes focus"))]
     #[non_exhaustive]
     AttachedFocus {
         #[snafu(implicit)]
         location: Location,
         widget_id: WidgetId,
-    },
-
-    #[snafu(display("Widget {widget_id:?} not found for pushing mode {mode}"))]
-    #[non_exhaustive]
-    MissingWidgetForMode {
-        #[snafu(implicit)]
-        location: Location,
-        widget_id: WidgetId,
-        mode: &'static str,
     },
 }
 
@@ -168,7 +146,7 @@ pub enum WindowError {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum WindowCommandError {
-    #[snafu(display("Failed to set active buffer {buffer_id:?}"))]
+    #[snafu(display("Could not set the active buffer {buffer_id:?}"))]
     #[non_exhaustive]
     SetActiveBuffer {
         #[snafu(implicit)]
@@ -177,7 +155,7 @@ pub enum WindowCommandError {
         source: WindowError,
     },
 
-    #[snafu(display("Failed to apply mode transition"))]
+    #[snafu(display("Could not apply the mode transition"))]
     #[non_exhaustive]
     ModeTransition {
         #[snafu(implicit)]
@@ -190,11 +168,11 @@ pub enum WindowCommandError {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum WindowEventDispatchError {
-    #[snafu(display("Widget event listener failed"))]
+    #[snafu(transparent)]
     #[non_exhaustive]
     Listener { source: EventListenerError },
 
-    #[snafu(display("Window command application failed"))]
+    #[snafu(display("Could not apply the window's commands"))]
     #[non_exhaustive]
     ApplyCommands { source: WindowCommandError },
 }
@@ -331,8 +309,7 @@ impl Window {
         self.height
     }
 
-    #[doc(hidden)]
-    pub fn set_size(&mut self, width: u16, height: u16) {
+    pub(crate) fn set_size(&mut self, width: u16, height: u16) {
         self.width = width;
         self.height = height;
     }
@@ -343,8 +320,7 @@ impl Window {
         self.active
     }
 
-    #[doc(hidden)]
-    pub fn set_active(&mut self, active: bool) {
+    pub(crate) fn set_active(&mut self, active: bool) {
         self.active = active;
     }
 
@@ -353,9 +329,8 @@ impl Window {
         self.active_buffer_handle.as_ref().map(BufferHandle::id)
     }
 
-    #[cfg(any(feature = "runner", feature = "test-support", test))]
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         width: u16,
         height: u16,
         main_widget: FocusEntry,
@@ -363,7 +338,7 @@ impl Window {
         origin_window_id: Option<WindowId>,
         origin_active_widget: Option<ActiveWidget>,
         client_env: ClientEnv,
-        env: &RuntimeEnv,
+        env: &EngineEnv,
     ) -> Self {
         let widget_id = WidgetId::fresh();
         let focus_id = FocusId::new(widget_id);
@@ -394,9 +369,8 @@ impl Window {
         }
     }
 
-    #[cfg(any(feature = "runner", feature = "test-support", test))]
     #[allow(clippy::too_many_arguments)]
-    pub fn new_with_active_buffer(
+    pub(crate) fn new_with_active_buffer(
         width: u16,
         height: u16,
         buffer: SharedBuffer,
@@ -405,7 +379,7 @@ impl Window {
         origin_window_id: Option<WindowId>,
         origin_active_widget: Option<ActiveWidget>,
         client_env: ClientEnv,
-        env: &RuntimeEnv,
+        env: &EngineEnv,
     ) -> Self {
         let id = rand::random();
 
@@ -501,8 +475,7 @@ impl Window {
     }
 
     /// Hands `event` to this window's widgets; `Ok(true)` when one of them took it.
-    #[doc(hidden)]
-    pub fn dispatch_widget_event(
+    pub(crate) fn dispatch_widget_event(
         &mut self,
         event: &AnyEvent,
         factory: &CtxFactory<'_>,
@@ -578,22 +551,21 @@ impl Window {
         let mut heard = false;
         for (widget_id, listener) in listeners {
             let Some((outcome, ops)) = factory.with_widget(self, *widget_id, |widget| {
-                listener.handle_event(widget, event.event_type, &*event.payload)
+                listener.handle_event(widget, &*event.payload)
             }) else {
                 continue;
             };
             heard = true;
             all_ops.extend(ops);
-            outcome.context(ListenerSnafu)?;
+            outcome?;
         }
         Ok(heard)
     }
 
-    #[doc(hidden)]
-    pub fn apply_window_ops(
+    pub(crate) fn apply_window_ops(
         &mut self,
         ops: Vec<WindowOp>,
-        env: &RuntimeEnv,
+        env: &EngineEnv,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
         for op in ops {
@@ -644,12 +616,12 @@ impl Window {
                 }
                 WindowOp::SetFocus { focus_id } => {
                     if let Err(err) = self.set_focus_existing(focus_id) {
-                        tracing::error!("Failed to set focus: {err:#}");
+                        tracing::error!("Could not move focus: {}", with_causes(&err));
                     }
                 }
                 WindowOp::PushMode { focus_id, mode, .. } => {
                     if let Err(err) = self.push_mode_for(focus_id, mode) {
-                        tracing::error!("Failed to push mode: {err:#}");
+                        tracing::error!("Could not push the mode {mode}: {}", with_causes(&err));
                         if error.is_none() {
                             error = Some(WindowCommandError::ModeTransition {
                                 location: location!(),
@@ -660,7 +632,7 @@ impl Window {
                 }
                 WindowOp::SetMode { focus_id, mode, .. } => {
                     if let Err(err) = self.set_mode_for(focus_id, mode) {
-                        tracing::error!("Failed to set mode: {err:#}");
+                        tracing::error!("Could not set the mode {mode}: {}", with_causes(&err));
                         if error.is_none() {
                             error = Some(WindowCommandError::ModeTransition {
                                 location: location!(),
@@ -671,7 +643,7 @@ impl Window {
                 }
                 WindowOp::PopMode { focus_id, .. } => {
                     if let Err(err) = self.pop_mode_for(focus_id) {
-                        tracing::error!("Failed to pop mode: {err:#}");
+                        tracing::error!("Could not pop a mode: {}", with_causes(&err));
                         if error.is_none() {
                             error = Some(WindowCommandError::ModeTransition {
                                 location: location!(),
@@ -697,7 +669,7 @@ impl Window {
                     let buffer_id = handle.id();
                     let buffer = env.buffers.get_from_handle(&handle);
                     if let Err(err) = self.set_active_buffer(buffer, handle, env) {
-                        tracing::error!("Failed to set active buffer: {err:#}");
+                        tracing::error!("Could not set active buffer: {}", with_causes(&err));
                         if error.is_none() {
                             error = Some(WindowCommandError::SetActiveBuffer {
                                 location: location!(),
@@ -713,7 +685,10 @@ impl Window {
                     if let Err(err) =
                         self.set_active_buffer_with_selection(buffer, handle, selection, env)
                     {
-                        tracing::error!("Failed to set active buffer with selection: {err:#}");
+                        tracing::error!(
+                            "Could not set active buffer with selection: {}",
+                            with_causes(&err)
+                        );
                         if error.is_none() {
                             error = Some(WindowCommandError::SetActiveBuffer {
                                 location: location!(),
@@ -730,8 +705,7 @@ impl Window {
         if let Some(error) = error { Err(error) } else { Ok(()) }
     }
 
-    #[doc(hidden)]
-    pub fn add_docked_widget_with_id(
+    pub(crate) fn add_docked_widget_with_id(
         &mut self,
         widget_id: WidgetId,
         widget: DockedEntry,
@@ -835,8 +809,7 @@ impl Window {
     }
 
     /// Takes every attachment off, as the window closes.
-    #[doc(hidden)]
-    pub fn detach_all(&mut self) {
+    pub(crate) fn detach_all(&mut self) {
         while !self.attachments.is_empty() {
             self.retire(self.attachments.len() - 1);
         }
@@ -907,8 +880,7 @@ impl Window {
 
     /// The focused widget's keymap with each live attachment's pinned and laid over it, newest
     /// on top.
-    #[doc(hidden)]
-    pub fn keymap(&self, keymaps: &KeymapRegistry) -> KeymapTrie {
+    pub(crate) fn keymap(&self, keymaps: &KeymapRegistry) -> KeymapTrie {
         let focused = self.focused_widget();
         let mut trie = keymaps
             .build_trie(KeyScope::Mode { widget_type: focused.widget_type, mode: focused.mode });
@@ -964,8 +936,7 @@ impl Window {
     }
 
     /// `host`'s newest attachment of `attachment_type` whose bindings are live now.
-    #[doc(hidden)]
-    pub fn newest_live_attachment(
+    pub(crate) fn newest_live_attachment(
         &self,
         host: WidgetId,
         attachment_type: TypeId,
@@ -1021,8 +992,7 @@ impl Window {
 
     /// Runs `detached` on every state taken off its widget since this last ran, returning what
     /// they queued.
-    #[doc(hidden)]
-    pub fn run_detached(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
+    pub(crate) fn run_detached(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
         let mut all_ops = Vec::new();
         while !self.detached_states.is_empty() {
             let states = std::mem::take(&mut self.detached_states);
@@ -1050,7 +1020,7 @@ impl Window {
         // If we remove the main widget we close the window
         if widget_id == self.main_widget_id() {
             DispatchBus::new(self.dispatch_sink.clone())
-                .dispatch_server_action_in(self.id, ServerAction::CloseWindow { id: self.id });
+                .dispatch_client_action_in(self.id, ClientAction::CloseWindow { id: self.id });
             true
         } else {
             let removed = self.docked_widgets.shift_remove(&widget_id).is_some()
@@ -1160,8 +1130,7 @@ impl Window {
     /// aren't. Each is detached for its own call so it can read the rest of the
     /// window without aliasing itself. Returns what the settles queued, for the caller to
     /// apply once they are all done.
-    #[doc(hidden)]
-    pub fn settle_widgets(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
+    pub(crate) fn settle_widgets(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
         // A float settles after the float it is attached to, as it is placed after it.
         let floats: SmallVec<[WidgetId; 4]> = self.floats_in_order().into_iter().collect();
         let widget_ids: SmallVec<[WidgetId; 4]> = std::iter::once(self.main_widget.0.widget_id())
@@ -1202,8 +1171,7 @@ impl Window {
 
     /// Moves this window's editor through the edits other windows or no window made, `edits`
     /// being every edit its buffer queued since the last drain. Returns whether it moved.
-    #[doc(hidden)]
-    pub fn follow_edits(&mut self, edits: &[BufferEdit]) -> bool {
+    pub(crate) fn follow_edits(&mut self, edits: &[BufferEdit]) -> bool {
         let buffer = self.active_buffer_id();
         let id = self.id;
         let Some(editor) = self
@@ -1261,8 +1229,7 @@ impl Window {
     }
 
     /// What can follow the keys typed so far, or `None` while no sequence is unfinished.
-    #[doc(hidden)]
-    pub fn key_continuations(
+    pub(crate) fn key_continuations(
         &self,
         keymaps: &KeymapRegistry,
         actions: &ActionRegistry,
@@ -1278,15 +1245,13 @@ impl Window {
     }
 
     /// Gives the next key to `claimant`, whose `action` asked for it.
-    #[doc(hidden)]
-    pub fn claim_key(&mut self, claimant: WidgetId, action: ActionId, claim: KeyClaim) {
+    pub(crate) fn claim_key(&mut self, claimant: WidgetId, action: ActionId, claim: KeyClaim) {
         let keys = self.pending_keys.fired().cloned().unwrap_or_default();
         self.claim = Some(ActiveClaim { claimant, action, keys, claim });
     }
 
     /// The action that the next key goes to, and not to the keymap.
-    #[doc(hidden)]
-    pub fn claiming_action(&self) -> Option<ActionId> {
+    pub(crate) fn claiming_action(&self) -> Option<ActionId> {
         self.live_claim().map(|claim| claim.action)
     }
 
@@ -1319,8 +1284,7 @@ impl Window {
 
     /// Feeds one key to this window's keymap, `None` for one keydo has no name for; `counts` is
     /// whether the mode takes count prefixes.
-    #[doc(hidden)]
-    pub fn on_key(
+    pub(crate) fn on_key(
         &mut self,
         chord: Option<KeyChord>,
         event: crossterm::event::Event,
@@ -1340,14 +1304,12 @@ impl Window {
     }
 
     /// What an action that no key fired runs with: the count typed so far, and no keys.
-    #[doc(hidden)]
-    pub fn typed_count(&self) -> PendingKeysSnapshot {
+    pub(crate) fn typed_count(&self) -> PendingKeysSnapshot {
         self.pending_keys.typed_count()
     }
 
     /// Returns what was in effect before, for the caller to put back.
-    #[doc(hidden)]
-    pub fn set_keys_in_flight(
+    pub(crate) fn set_keys_in_flight(
         &mut self,
         keys: Option<PendingKeysSnapshot>,
     ) -> Option<PendingKeysSnapshot> {
@@ -1377,6 +1339,7 @@ impl Window {
         Some(ActiveWidget {
             id: focus_id,
             widget_type: entry.widget_type(),
+            widget_name: entry.widget_name(),
             mode: entry.modes().current(),
         })
     }
@@ -1395,7 +1358,7 @@ impl Window {
         &mut self,
         buffer: SharedBuffer,
         handle: BufferHandle,
-        env: &RuntimeEnv,
+        env: &EngineEnv,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, None, env)
     }
@@ -1405,7 +1368,7 @@ impl Window {
         buffer: SharedBuffer,
         handle: BufferHandle,
         selection: Selection,
-        env: &RuntimeEnv,
+        env: &EngineEnv,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, Some(selection), env)
     }
@@ -1415,7 +1378,7 @@ impl Window {
         buffer: SharedBuffer,
         handle: BufferHandle,
         selection: Option<Selection>,
-        env: &RuntimeEnv,
+        env: &EngineEnv,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
         let previous = self.active_buffer_id();
@@ -1470,8 +1433,7 @@ impl Window {
     }
 
     /// Notes on the buffer shown that it was in use until now, and where.
-    #[doc(hidden)]
-    pub fn record_leaving(&self, env: &RuntimeEnv) {
+    pub(crate) fn record_leaving(&self, env: &EngineEnv) {
         let Some(buffer) = self.active_buffer_id().and_then(|id| env.buffers.get(id)) else {
             return;
         };
@@ -1494,11 +1456,10 @@ impl Window {
     }
 
     /// Roots the window again from its buffer, after the file it shows moved.
-    #[doc(hidden)]
-    pub fn follow_retarget(
+    pub(crate) fn follow_retarget(
         &mut self,
         retarget: &crate::buffer::events::Retarget,
-        env: &RuntimeEnv,
+        env: &EngineEnv,
     ) {
         if self.active_buffer_id() != Some(retarget.buffer_id) {
             return;
@@ -1907,9 +1868,9 @@ mod tests {
     use crate::term::MouseButton;
     use crate::term::MouseEvent;
     use crate::term::TerminalEvent;
-    use crate::test::runtime::NoopDispatchSink;
-    use crate::test::runtime::RecordingMultiplexer;
-    use crate::test::runtime::env_with_multiplexer;
+    use crate::test::engine::NoopDispatchSink;
+    use crate::test::engine::RecordingMultiplexer;
+    use crate::test::engine::env_with_multiplexer;
     use crate::theme::NOCTIS_BORDO;
     use crate::tui::widget::Floatable;
     use crate::tui::widget::FloatingFocusEntry;
@@ -1987,8 +1948,8 @@ mod tests {
 
     register_mode!(Widget2Mode);
 
-    /// Stands in for the runtime, which is what applies a handler's queued writes.
-    fn apply_own(window: &mut Window, ops: Vec<(WindowId, WindowOp)>, env: &RuntimeEnv) {
+    /// Stands in for the engine, which is what applies a handler's queued writes.
+    fn apply_own(window: &mut Window, ops: Vec<(WindowId, WindowOp)>, env: &EngineEnv) {
         assert!(ops.iter().all(|(id, _)| *id == window.id), "every op is for this window");
         let own = ops.into_iter().map(|(_, op)| op).collect();
         window.apply_window_ops(own, env).expect("ops applied");
@@ -2650,7 +2611,7 @@ mod tests {
     fn the_window_is_drawn_on_the_theme_background_and_its_floats_on_the_popup_one() {
         let mut window = window_with_editor_main("text\n");
         mount_floating(&mut window);
-        let env = crate::test::runtime::env(EditorConfig::default());
+        let env = crate::test::engine::env(EditorConfig::default());
         let before = GlobalConfig::clone(&env.live_config().load().config);
         let after = GlobalConfig { theme: ThemeConfig::new(NOCTIS_BORDO), ..before };
         let runtime = GlobalRuntime::built_in().expect("runtime");
@@ -3235,8 +3196,8 @@ mod tests {
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
 
-    fn recorded_window() -> (Window, Arc<crate::test::runtime::Recorder>) {
-        let recorder = Arc::new(crate::test::runtime::Recorder::default());
+    fn recorded_window() -> (Window, Arc<crate::test::engine::Recorder>) {
+        let recorder = Arc::new(crate::test::engine::Recorder::default());
         let window = Window::new(
             100,
             40,
@@ -3340,22 +3301,21 @@ mod tests {
         fn handle_event(
             &self,
             _widget: Taken<'_>,
-            event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
         ) -> Result<(), EventListenerError> {
             Err(EventListenerError::HandlerFailed {
-                event_type,
+                event_name: "the event",
                 source: anyhow::anyhow!("listener failed"),
                 location: snafu::location!(),
             })
         }
     }
 
-    /// A `RuntimeEnv` with empty registries. Built once — `GlobalRuntime::new`
+    /// A `EngineEnv` with empty registries. Built once — `GlobalRuntime::new`
     /// loads the theme and language config from disk.
-    fn test_env() -> &'static RuntimeEnv {
-        static ENV: OnceLock<RuntimeEnv> = OnceLock::new();
-        ENV.get_or_init(|| crate::test::runtime::env(EditorConfig::default()))
+    fn test_env() -> &'static EngineEnv {
+        static ENV: OnceLock<EngineEnv> = OnceLock::new();
+        ENV.get_or_init(|| crate::test::engine::env(EditorConfig::default()))
     }
 
     /// A key event, which `input_target` routes to the focused widget without
@@ -3364,7 +3324,6 @@ mod tests {
         AnyEvent::new_in::<TerminalEvent>(
             window_id,
             TerminalInputEvent {
-                window_id,
                 input: crossterm::event::Event::Key(KeyEvent::new(
                     crossterm::event::KeyCode::Char('a'),
                     crossterm::event::KeyModifiers::NONE,
@@ -3425,7 +3384,7 @@ mod tests {
         assert_eq!(counters(&window), 1, "but the queued op still applied");
     }
 
-    /// Stands in for the runtime's window map.
+    /// Stands in for the engine's window map.
     struct Lookup<'a>(Vec<&'a Window>);
 
     impl WindowLookup for Lookup<'_> {
@@ -3539,7 +3498,7 @@ mod tests {
 
         let env = test_env();
         let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
-        // Held aside by the runner for the call, so it answers from its own borrow.
+        // Held aside by the engine for the call, so it answers from its own borrow.
         let lookup = Lookup(vec![&idle]);
         let factory = CtxFactory::new(env, &bus, &lookup);
 
@@ -3582,7 +3541,7 @@ mod tests {
         let env = test_env();
         let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
 
-        // The lookup is what the runtime still holds; this window is not in it.
+        // The lookup is what the engine still holds; this window is not in it.
         let lookup = Lookup(Vec::new());
         let (found, ops) = CtxFactory::new(env, &bus, &lookup)
             .windowless(|ctx| ctx.window_by_id_mut(window.id).is_some());
@@ -3620,8 +3579,8 @@ mod tests {
     }
 
     #[test]
-    fn a_handler_reaches_its_own_window_while_the_runtime_holds_it_aside() {
-        // The runtime holds this window aside, so the lookup cannot answer for it.
+    fn a_handler_reaches_its_own_window_while_the_engine_holds_it_aside() {
+        // The engine holds this window aside, so the lookup cannot answer for it.
         let window = make_window();
         let window_id = window.id;
         let env = test_env();

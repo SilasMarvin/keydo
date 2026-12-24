@@ -1,16 +1,12 @@
 use crate::context::InWindow;
 use crate::event::Event;
 use crate::keymap::KeyChord;
-use crate::window::WindowId;
 
 /// Input from a terminal, delivered only to the window it happened in.
-#[doc(hidden)]
-pub struct TerminalEvent;
+pub(crate) struct TerminalEvent;
 
-#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub struct TerminalInputEvent {
-    pub window_id: WindowId,
+pub(crate) struct TerminalInputEvent {
     pub input: crossterm::event::Event,
 }
 
@@ -194,8 +190,7 @@ impl KeyChord {
     }
 
     /// The chord a key press or repeat makes; `None` for a release or a key keydo does not name.
-    #[doc(hidden)]
-    pub fn from_crossterm(event: &crossterm::event::KeyEvent) -> Option<Self> {
+    pub(crate) fn from_crossterm(event: &crossterm::event::KeyEvent) -> Option<Self> {
         use crossterm::event::KeyEventKind;
         if event.kind == KeyEventKind::Release {
             return None;

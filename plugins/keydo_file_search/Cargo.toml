@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 keydo_core.workspace = true
+keydo_stdx.workspace = true
 keydo_core_actions.workspace = true
 keydo_picker.workspace = true
 ignore.workspace = true

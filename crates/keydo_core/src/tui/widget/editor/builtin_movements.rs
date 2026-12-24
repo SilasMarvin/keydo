@@ -967,7 +967,7 @@ mod test {
     use crate::indent::Indentation;
     use crate::indent::TabWidth;
     use crate::position::Position;
-    use crate::test::runtime;
+    use crate::test::engine;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
 
@@ -992,7 +992,7 @@ mod test {
         height: u16,
         run: impl FnOnce(Rect, Ctx<'_, InWindow>) -> R,
     ) -> R {
-        runtime::viewing(config.clone(), |view| run(Rect::new(0, 0, width, height), view))
+        engine::viewing(config.clone(), |view| run(Rect::new(0, 0, width, height), view))
     }
 
     fn test_config() -> EditorConfig {

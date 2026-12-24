@@ -666,5 +666,7 @@ fn a_directory_dropped_on_its_own_reaches_only_its_own_watches() {
 #[test]
 fn a_pattern_that_is_not_a_glob_is_refused() {
     let refused = WatchSpec::tree("/r").ignoring(["a[b"]).expect_err("not a glob");
-    assert!(refused.to_string().contains("a[b"), "{refused}");
+    let shown = keydo_stdx::error::with_causes(&refused);
+    assert!(shown.starts_with("Invalid glob: "), "{shown}");
+    assert_eq!(shown.matches("a[b").count(), 1, "the pattern is named once: {shown}");
 }

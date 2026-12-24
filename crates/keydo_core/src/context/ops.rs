@@ -62,7 +62,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         CtxMut { ctx: self.ctx.in_window(), effects: self.effects }
     }
 
-    /// The same call, for the runtime only: what a helper shared with windowless handlers takes.
+    /// The same call, for the engine only: what a helper shared with windowless handlers takes.
     pub fn global_mut(&mut self) -> CtxMut<'_, Global> {
         CtxMut { ctx: self.ctx.global(), effects: self.effects }
     }

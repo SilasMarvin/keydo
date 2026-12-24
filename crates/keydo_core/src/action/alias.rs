@@ -2,8 +2,8 @@
 //!
 //! A plugin adds one with
 //! [`PluginRegistrar::alias`](crate::plugin::registrar::PluginRegistrar::alias) and an editor with
-//! `KeydoBuilder::alias`. Neither compiles for an action whose plugin is missing. The catalog of
-//! [`Alias`] can list and remove them.
+//! [`EditorBuilder::alias`](crate::editor::EditorBuilder::alias). Neither compiles for an action
+//! whose plugin is missing. The catalog of [`Alias`] can list and remove them.
 
 use anyhow::ensure;
 use snafu::Snafu;
@@ -23,8 +23,7 @@ pub struct Alias {
 
 impl Alias {
     /// The `alias` methods call this once they have checked that `A` is there to run.
-    #[doc(hidden)]
-    pub fn unchecked<A: Action>(name: impl Into<String>) -> Self {
+    pub(crate) fn unchecked<A: Action>(name: impl Into<String>) -> Self {
         Self { name: name.into(), action: ActionId::of::<A>() }
     }
 

@@ -21,9 +21,9 @@ use keydo_core::register_mode;
 use keydo_core::term::KeyCode;
 use keydo_core::term::KeyModifiers;
 use keydo_core::term::TerminalInput;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Stage;
-use keydo_core::test::runtime::Timers;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Stage;
+use keydo_core::test::engine::Timers;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::window::WindowId;
 use ropey::Rope;
@@ -169,7 +169,7 @@ fn stage() -> Stage {
         Rope::from_str("text\n"),
         None,
     );
-    Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(Discard))
+    Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(Discard))
 }
 
 #[test]

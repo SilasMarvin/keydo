@@ -10,6 +10,7 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_stdx::error::with_causes;
 
 const CATEGORY: &str = "Editing";
 
@@ -85,7 +86,7 @@ fn toggle(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     if let Err(error) = editor.toggle_comments(style, &ctx.config().editor, ctx.runtime()) {
-        let warning = Notification::warning(error.to_string());
+        let warning = Notification::warning(with_causes(&error));
         ctx.dispatch().dispatch_event::<UserNotification>(warning);
     }
     Ok(WidgetActionOutcome::done())

@@ -49,7 +49,7 @@ fn a_job_the_editor_fails_fails_kdc() {
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.starts_with("broken\n"), "{stderr}");
-    assert!(stderr.contains("--health failed with"), "{stderr}");
+    assert!(stderr.contains("--health, which exited with code "), "{stderr}");
 }
 
 #[test]

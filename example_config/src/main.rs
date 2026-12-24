@@ -3,9 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use keydo::Error;
-use keydo::Keydo;
-use keydo::LoggingConfig;
 use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
@@ -14,6 +11,8 @@ use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
+use keydo_core::editor::Editor;
+use keydo_core::editor::EditorBuilder;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::ModeId;
@@ -54,11 +53,11 @@ mod saved_toast;
 mod status_line;
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    Ok(build_editor()?.run().await?)
+async fn main() -> Result<(), keydo::Error> {
+    keydo::run(build_editor).await
 }
 
-fn build_editor() -> Result<Keydo, Error> {
+fn build_editor() -> Result<Editor, keydo::Error> {
     // Global Config
     let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
@@ -77,7 +76,7 @@ fn build_editor() -> Result<Keydo, Error> {
         show_on_wrapped: false,
     });
 
-    let mut builder = Keydo::builder(config, LoggingConfig::from_env())
+    let mut builder = EditorBuilder::new(config)
         .add_plugin(CoreActionsPlugin::new())?
         .add_plugin(HelixMovementPlugin)?
         .add_plugin(JumpListPlugin)?
@@ -104,7 +103,7 @@ fn build_editor() -> Result<Keydo, Error> {
         // StatusLine. The basic version is the shipped default:
         // `.add_plugin(StatusLinePlugin::default().right(keydo_git::branch()))?`
         .add_plugin(status_line::fancy_status_line())?
-        .set_splash_factory(build_splash_factory);
+        .with_splash_factory(build_splash_factory);
 
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
@@ -142,11 +141,12 @@ fn build_editor() -> Result<Keydo, Error> {
     layer
         .bind::<EditorNormal>()
         .func(|ctx| {
-            let buffer_id = ctx.active_buffer_id().context("Getting active buffer id")?;
-            let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
+            let buffer_id = ctx.active_buffer_id().context("No buffer is active")?;
+            let buffer_arc =
+                ctx.buffers().get(buffer_id).context("The active buffer is not open")?;
             let buffer = buffer_arc.read();
             let Some(path) = buffer.source().path() else { return Ok(()) };
-            let name = path.to_str().context("Invalid path")?.to_string();
+            let name = path.to_str().context("The file path is not UTF-8")?.to_string();
             keydo_clipboard::write_to_system_clipboard(
                 name,
                 ctx,
@@ -172,7 +172,7 @@ fn build_editor() -> Result<Keydo, Error> {
     // helix movement plugin's default layer; rebind any of them here to
     // override.
 
-    builder.build()
+    Ok(builder.build()?)
 }
 
 /// Opens Yazi as a file picker. See `docs/guides/yazi.md`.

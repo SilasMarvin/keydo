@@ -1,5 +1,5 @@
 //! Changing the parts of [`GlobalConfig`] that can change while keydo runs, for the rest of the
-//! session: each has a [`SettingAction`], and the runner applies the [`SettingChange`] it makes.
+//! session: each has a [`SettingAction`], and the engine applies the [`SettingChange`] it makes.
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ pub trait SettingAction: Action {
     fn apply(params: &Self::Params, config: &mut GlobalConfig) -> bool;
 }
 
-/// A setting action and its params, on their way to the runner with
+/// A setting action and its params, on their way to the engine with
 /// [`DispatchBus::configure`](crate::dispatch::DispatchBus::configure).
 #[derive(Clone)]
 pub struct SettingChange {

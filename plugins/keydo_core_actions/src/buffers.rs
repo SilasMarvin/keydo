@@ -109,8 +109,9 @@ pub(crate) fn open_at(ctx: &mut CtxMut<'_, InWindow>, params: &OpenFileArgs) -> 
 
 fn parse_open_url(params: &OpenFileArgs) -> anyhow::Result<Url> {
     let absolute = std::path::absolute(&params.path)
-        .context("Failed to create absolute path for open file")?;
-    Url::from_file_path(absolute).map_err(|_| anyhow::anyhow!("Invalid file path for URL"))
+        .context("Could not create absolute path for open file")?;
+    Url::from_file_path(absolute)
+        .map_err(|_| anyhow::anyhow!("Could not make a URL of the file path"))
 }
 
 pub struct NewScratchBuffer;
@@ -204,10 +205,10 @@ mod tests {
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::buffer::events::BufferOpened;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_jump_list::list::JumpList;
     use ropey::Rope;
 
@@ -233,7 +234,7 @@ mod tests {
 
     fn stage() -> Stage {
         Stage::new(
-            runtime::env(EditorConfig::default()),
+            engine::env(EditorConfig::default()),
             memory("shown"),
             Arc::new(NoopDispatchSink),
         )
@@ -243,7 +244,7 @@ mod tests {
     fn a_new_scratch_buffer_is_empty_and_keeps_the_previous_buffer_open() {
         let events = Arc::new(Recorder::default());
         let mut stage =
-            Stage::new(runtime::env(EditorConfig::default()), memory("shown"), events.clone());
+            Stage::new(engine::env(EditorConfig::default()), memory("shown"), events.clone());
         let previous = stage.buffer().id();
         stage.handle(|ctx| new_scratch_buffer(&mut CoreActionsPlugin, &(), ctx)).unwrap();
 
@@ -262,7 +263,7 @@ mod tests {
     #[test]
     fn showing_another_buffer_records_a_jump() {
         let mut stage = stage();
-        let other = stage.env().buffers().insert(memory("other"));
+        let other = engine::insert(stage.env().buffers(), memory("other"));
 
         assert_eq!(jumps_after_showing(&mut stage, other.id()), 1);
     }

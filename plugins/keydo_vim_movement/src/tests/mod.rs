@@ -14,14 +14,12 @@ use keydo_buffer_search::BufferSearchPlugin;
 use keydo_core::action::ActionId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::config::EditorConfig;
-use keydo_core::context::RuntimeEnv;
-use keydo_core::context::RuntimeParts;
-use keydo_core::extensions::GlobalExtensions;
+use keydo_core::context::EngineEnv;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::selection::Selection;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Recorder;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Recorder;
+use keydo_core::test::engine::Stage;
 use keydo_core::tui::widget::editor::Editor;
 use ropey::Rope;
 
@@ -37,13 +35,15 @@ use crate::tests::differences::known_difference;
 use crate::tests::neovim::Outcome;
 use crate::tests::neovim::Recording;
 
-/// A runtime with the default keys, whose parts [`stage`] shares, as its actions are slow to
+/// An environment with the default keys, whose parts [`stage`] shares, as its actions are slow to
 /// index.
-fn runtime(editor: EditorConfig) -> RuntimeEnv {
+fn runtime(editor: EditorConfig) -> EngineEnv {
     let mut keymaps = KeymapRegistry::new();
-    install_default_keymap(keymaps.default_keys::<VimMovementPlugin>());
-    keydo_buffer_search::install_default_keymap(keymaps.default_keys::<BufferSearchPlugin>());
-    runtime::env_with_movement(editor, Arc::new(VimMovementFactory), keymaps)
+    install_default_keymap(engine::default_keys::<VimMovementPlugin>(&mut keymaps));
+    keydo_buffer_search::install_default_keymap(engine::default_keys::<BufferSearchPlugin>(
+        &mut keymaps,
+    ));
+    engine::env_with_movement(editor, Arc::new(VimMovementFactory), keymaps)
 }
 
 /// A window, and what it dispatched.
@@ -53,23 +53,13 @@ struct Recorded {
 }
 
 /// A window on `text` with nothing left in it, or in the registers, from another.
-fn stage(shared: &RuntimeEnv, text: &str, cursor: usize) -> Recorded {
+fn stage(shared: &EngineEnv, text: &str, cursor: usize) -> Recorded {
     let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
     stage_of(shared, buffer.expect("a buffer"), cursor)
 }
 
-fn stage_of(shared: &RuntimeEnv, buffer: Buffer, cursor: usize) -> Recorded {
-    let env = RuntimeEnv::new(RuntimeParts {
-        buffers: Arc::default(),
-        live_config: shared.live_config().clone(),
-        actions: Arc::clone(shared.actions()),
-        keymaps: Arc::clone(shared.keymaps()),
-        render: Arc::clone(shared.render()),
-        globals: GlobalExtensions::new(),
-        server_snapshot: shared.server_snapshot().clone(),
-        watcher: shared.watcher().clone(),
-        cwd: shared.cwd().to_owned(),
-    });
+fn stage_of(shared: &EngineEnv, buffer: Buffer, cursor: usize) -> Recorded {
+    let env = engine::fresh(shared);
     let sent = Arc::new(Recorder::default());
     let mut stage = Stage::new(env, buffer, sent.clone());
     stage.act(|editor: &mut Editor, ctx| {
@@ -122,7 +112,7 @@ fn outcome(stage: &mut Stage) -> Outcome {
 }
 
 /// What each step of `case` leaves behind here.
-fn play(shared: &RuntimeEnv, case: &Case) -> Vec<Outcome> {
+fn play(shared: &EngineEnv, case: &Case) -> Vec<Outcome> {
     let rope = Rope::from(case.text.as_str());
     let mut stage = stage(shared, &case.text, rope.line_to_char(case.line) + case.column);
     let mut outcomes = Vec::new();
@@ -141,7 +131,7 @@ enum Difference {
 }
 
 /// How `case` goes differently here, or `None` when it does not.
-fn difference(shared: &RuntimeEnv, case: &Case, expected: &[Outcome]) -> Option<Difference> {
+fn difference(shared: &EngineEnv, case: &Case, expected: &[Outcome]) -> Option<Difference> {
     let Ok(outcomes) = catch_unwind(AssertUnwindSafe(|| play(shared, case))) else {
         return Some(Difference::Unexplained(format!("{case}\n  panicked")));
     };

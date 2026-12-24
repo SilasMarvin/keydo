@@ -53,7 +53,7 @@ impl<T: PickerItem> BufferPreviewWidget<T> {
             Some(buffer) => {
                 let builder = DocumentBuilder::new(buffer);
                 let builder = match target.selection.clone() {
-                    Some(selection) => builder.selection(selection).center_on_selection(),
+                    Some(selection) => builder.with_selection(selection).center_on_selection(),
                     None => builder,
                 };
                 PreviewState::Ready(builder.build())

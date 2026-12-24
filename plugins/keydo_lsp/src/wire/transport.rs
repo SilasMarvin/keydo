@@ -1,5 +1,6 @@
 //! The language server base protocol: `Content-Length`-framed JSON over a pair of pipes.
 
+use keydo_stdx::error::with_causes;
 use snafu::ResultExt;
 use snafu::Snafu;
 use tokio::io::AsyncBufReadExt;
@@ -18,15 +19,17 @@ const MAX_CONTENT_LENGTH: usize = 128 * 1024 * 1024;
 /// The longest a single header line may be.
 const MAX_HEADER_LINE: usize = 8 * 1024;
 
+/// Why a message could not be read or written. `Read` and `Write` name the operation; the others
+/// are conditions of what the server sent, which the reader reports as a failed read.
 #[derive(Debug, Snafu)]
 pub enum TransportError {
-    #[snafu(display("Reading from the language server: {source}"))]
+    #[snafu(display("Could not read from the language server"))]
     Read { source: std::io::Error },
 
-    #[snafu(display("Writing to the language server: {source}"))]
+    #[snafu(display("Could not write to the language server"))]
     Write { source: std::io::Error },
 
-    #[snafu(display("Header line is not valid UTF-8: {source}"))]
+    #[snafu(display("A header line is not valid UTF-8"))]
     HeaderEncoding { source: std::string::FromUtf8Error },
 
     #[snafu(display("Content-Length {value:?} is not a length"))]
@@ -38,7 +41,7 @@ pub enum TransportError {
     #[snafu(display("Content-Length {length} exceeds the {MAX_CONTENT_LENGTH} byte limit"))]
     ContentTooLarge { length: usize },
 
-    #[snafu(display("Message body is not valid JSON-RPC: {source}"))]
+    #[snafu(display("A message body is not valid JSON-RPC"))]
     Body { source: serde_json::Error },
 }
 
@@ -67,11 +70,15 @@ where
                 }
                 Ok(None) => return,
                 // The frame said where this message ends, so the next one is still readable.
-                Err(TransportError::Body { source }) => {
-                    tracing::warn!("skipping an unreadable message from the server: {source}");
+                Err(err @ TransportError::Body { .. }) => {
+                    tracing::warn!("Skipping a message from the server: {}", with_causes(&err));
                 }
                 Err(err) => {
-                    tracing::error!("language server transport failed: {err}");
+                    let causes = with_causes(&err);
+                    match err {
+                        TransportError::Read { .. } => tracing::error!("{causes}"),
+                        _ => tracing::error!("Could not read from the language server: {causes}"),
+                    }
                     return;
                 }
             }
@@ -81,7 +88,8 @@ where
     tokio::spawn(async move {
         while let Some(message) = outgoing_rx.recv().await {
             if let Err(err) = write_message(&mut writer, &message).await {
-                tracing::error!("writing to language server: {err}");
+                // `Write` names the operation, and the others cannot come from a write.
+                tracing::error!("{}", with_causes(&err));
                 return;
             }
         }

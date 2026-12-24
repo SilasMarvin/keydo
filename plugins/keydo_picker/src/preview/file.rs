@@ -24,6 +24,7 @@ use keydo_core::selection::Selection;
 use keydo_core::syntax::LanguageRegistry;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
+use keydo_stdx::error::with_causes;
 
 use crate::PickerItem;
 use crate::PickerRefresher;
@@ -155,7 +156,7 @@ fn load_preview(
             });
         }
         Err(err) => {
-            return Some(PreviewResult::error(generation, format!("Failed to read file: {err}")));
+            return Some(PreviewResult::error(generation, with_causes(&err)));
         }
     };
 
@@ -212,8 +213,9 @@ impl<T: PickerItem> FilePreviewWidget<T> {
 
                 let mut builder = DocumentBuilder::new(buffer_arc);
                 if let Some(center_line_char) = center_line_char {
-                    builder =
-                        builder.selection(Selection::point(center_line_char)).center_on_selection();
+                    builder = builder
+                        .with_selection(Selection::point(center_line_char))
+                        .center_on_selection();
                 }
                 let document = builder.build();
                 self.preview_state = PreviewState::Ready { document, _handle: handle };
@@ -237,7 +239,7 @@ impl<T: PickerItem> FilePreviewWidget<T> {
             .spawn(move || {
                 preview_worker_loop(rx, generation_for_worker, shared_for_worker, settings);
             })
-            .expect("failed to spawn preview worker");
+            .expect("Could not spawn preview worker");
 
         Self { tx, item_to_file_target, generation, shared, preview_state: PreviewState::Idle }
     }

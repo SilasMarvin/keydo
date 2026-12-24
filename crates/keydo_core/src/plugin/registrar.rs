@@ -1,10 +1,11 @@
 //! The plugin registrar: every plugin is given a `PluginRegistrar<'_, P>` for
 //! the duration of its `setup` callback. The registrar owns the typed maps of
-//! listeners, action handlers and request handlers; the runner consumes the type-erased version
+//! listeners, action handlers and request handlers; the engine consumes the type-erased version
 //! in `PluginWrapper<P>` (see `super::wrapper`).
 
 use std::any::Any;
 use std::any::TypeId;
+use std::any::type_name;
 use std::marker::PhantomData;
 
 use ahash::HashMap;
@@ -23,6 +24,8 @@ use crate::context::EventCtx;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::context::scope::EventSealed;
+use crate::editor::typestate::Around;
+use crate::editor::typestate::RunsWith;
 use crate::event::Event;
 use crate::format::Formatter;
 use crate::keymap::KeymapLayer;
@@ -34,8 +37,6 @@ use crate::plugin::InvalidNameSnafu;
 use crate::plugin::Plugin;
 use crate::plugin::PluginDispatchError;
 use crate::plugin::RequestFn;
-use crate::plugin::requires::Around;
-use crate::plugin::requires::RunsWith;
 use crate::provider::Formatters;
 use crate::provider::Providers;
 use crate::provider::Registry;
@@ -80,8 +81,7 @@ pub struct PluginRegistrar<'a, P> {
 }
 
 /// A plugin's action handlers, by action.
-#[doc(hidden)]
-pub struct PluginHandlers<P> {
+pub(crate) struct PluginHandlers<P> {
     handlers: HashMap<ActionId, ActionHandlerFn<P>>,
 }
 
@@ -109,8 +109,7 @@ impl<P: Plugin> PluginHandlers<P> {
             let Some(payload) = payload.downcast_ref::<A::Params>() else {
                 return Err(PluginDispatchError::ActionPayloadMismatch {
                     action_id,
-                    expected: TypeId::of::<A::Params>(),
-                    actual: payload.type_id(),
+                    expected: std::any::type_name::<A::Params>(),
                     location: location!(),
                 });
             };
@@ -133,8 +132,7 @@ impl<P: Plugin> PluginHandlers<P> {
 }
 
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {
-    #[doc(hidden)]
-    pub fn new(
+    pub(crate) fn new(
         config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
@@ -345,16 +343,19 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         let trampoline: EventListenerFn<P> = Box::new(
             move |plugin: &mut P, any_payload: &(dyn Any + Send + Sync), ctx: EventCtx<'_, '_>| {
                 let Some(payload) = any_payload.downcast_ref::<E::Payload>() else {
-                    tracing::error!("Payload type mismatch for event {:?}", event_type);
+                    tracing::error!(
+                        "Could not deliver {} with a payload of another type",
+                        type_name::<E>()
+                    );
                     return Ok(());
                 };
                 let Some(ctx) = <E::Scope as EventSealed>::narrow(ctx) else {
-                    tracing::error!("event {:?} delivered with the wrong scope", event_type);
+                    tracing::error!("Could not deliver {} in another scope", type_name::<E>());
                     return Ok(());
                 };
                 handler(plugin, payload, ctx).map_err(|source| {
                     PluginDispatchError::EventHandlerFailed {
-                        event_type,
+                        event_name: type_name::<E>(),
                         source,
                         location: location!(),
                     }
@@ -421,14 +422,14 @@ mod tests {
         let result = register::<CountingAction>(&mut builder, &mut handlers, count);
 
         assert!(result.is_err(), "another plugin's handlers cannot take it");
-        assert!(builder.finish().unwrap().get(&ActionId::of::<CountingAction>()).is_none());
+        assert!(builder.finish().get(&ActionId::of::<CountingAction>()).is_none());
     }
 
     #[test]
     fn a_plugin_action_records_its_plugin_as_owner() {
         let mut builder = ActionRegistryBuilder::new();
         register_counting_into(&mut builder);
-        let registry: ActionRegistry = builder.finish().unwrap();
+        let registry: ActionRegistry = builder.finish();
 
         let registered = registry.get(&ActionId::new("test.counting.action")).unwrap();
         match &registered.kind {

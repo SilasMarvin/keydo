@@ -1,4 +1,4 @@
-//! How the runner makes every context it hands out.
+//! How the engine makes every context it hands out.
 
 use std::any::Any;
 use std::any::TypeId;
@@ -9,10 +9,10 @@ use super::Call;
 use super::Ctx;
 use super::CtxMut;
 use super::Effects;
+use super::EngineEnv;
 use super::Global;
 use super::InWindow;
 use super::Rt;
-use super::RuntimeEnv;
 use super::Taken;
 use super::Target;
 use super::WindowAt;
@@ -30,22 +30,19 @@ use crate::window::WindowLayout;
 use crate::window::WindowOp;
 
 /// What a call queued, for the caller to apply once it is done.
-pub type Queued = Vec<(WindowId, WindowOp)>;
+pub(crate) type Queued = Vec<(WindowId, WindowOp)>;
 
-/// Makes the contexts the runtime hands out. Each runs with the config as it is when the call
-/// starts. Only the runner and the test stage make one, through the `runner` and `test-support`
-/// features; those are enforced when a plugin is checked on its own, not in an assembled build.
-#[doc(hidden)]
-pub struct CtxFactory<'a> {
-    env: &'a RuntimeEnv,
+/// Makes the contexts the engine hands out. Each runs with the config as it is when the call
+/// starts. Only the engine and the test stage make one.
+pub(crate) struct CtxFactory<'a> {
+    env: &'a EngineEnv,
     dispatch: &'a DispatchBus,
     lookup: &'a dyn WindowLookup,
 }
 
 impl<'a> CtxFactory<'a> {
-    #[cfg(any(feature = "runner", feature = "test-support", test))]
-    pub fn new(
-        env: &'a RuntimeEnv,
+    pub(crate) fn new(
+        env: &'a EngineEnv,
         dispatch: &'a DispatchBus,
         lookup: &'a dyn WindowLookup,
     ) -> Self {
@@ -79,6 +76,7 @@ impl<'a> CtxFactory<'a> {
     }
 
     /// What a part in `window` reads, outside any layout pass.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read<R>(&self, window: &Window, run: impl FnOnce(Ctx<'_, InWindow>) -> R) -> R {
         let call = self.call();
         run(Ctx::at(Rt { call: &call }, WindowAt::outside_a_pass(window), ()))
@@ -160,12 +158,6 @@ impl<'a> CtxFactory<'a> {
         };
         window.restore_attached_state(id, state, flow);
         dispatched
-    }
-
-    /// Where everything in `window` goes, as it stands.
-    pub fn layout(&self, window: &Window) -> WindowLayout {
-        let call = self.call();
-        window.layout(Rt { call: &call })
     }
 
     /// Lays `window` out as it stands and draws it into `buffer`, returning the layout it drew.

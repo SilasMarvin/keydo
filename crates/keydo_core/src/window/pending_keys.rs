@@ -45,8 +45,8 @@ pub struct PendingKeysSnapshot {
 }
 
 impl PendingKeysSnapshot {
-    #[doc(hidden)]
-    pub fn new(keys: Vec<KeyChord>, count: Option<NonZeroUsize>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(keys: Vec<KeyChord>, count: Option<NonZeroUsize>) -> Self {
         Self { keys, count }
     }
 
@@ -68,10 +68,9 @@ impl std::fmt::Display for PendingKeysSnapshot {
     }
 }
 
-/// What the runner should do with a resolved key, in order.
-#[doc(hidden)]
+/// What the engine should do with a resolved key, in order.
 #[derive(Debug)]
-pub enum KeyOutcome {
+pub(crate) enum KeyOutcome {
     /// The key is not part of any binding: dispatch the original terminal
     /// event so widgets see exactly what was typed.
     Replay(CrosstermEvent),

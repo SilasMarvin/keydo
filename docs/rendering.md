@@ -91,11 +91,11 @@ An event declares its scope: `type Scope = Global` is dispatched with `dispatch_
 window's widgets and once to plugins with no window; `type Scope = InWindow` is dispatched with
 `dispatch_event_in(window, payload)` to that window only, and dropped if it has closed.
 
-The runner makes contexts through `CtxFactory` (feature `runner`), and tests through
-`test::runtime::Stage` (feature `test-support`). The features keep a plugin from making a context
-when it is checked on its own, which `mise run //:check` does for every plugin. They do not hold in
-the assembled editor: Cargo turns a feature on for every crate in a build, and `keydo` turns on
-`runner`. A plugin that declares either feature outside its dev-dependencies is a review failure.
+The engine makes contexts through `CtxFactory`, which is private to `keydo_core`, and tests through
+`test::engine::Stage` (feature `test-support`). The feature keeps a plugin from making a context
+when it is checked on its own, which `mise run //:check` does for every plugin. It does not hold in
+the assembled editor, since Cargo turns a feature on for every crate in a build. A plugin that
+declares it outside its dev-dependencies is a review failure.
 
 ### 0.2) Where a widget is: its area
 
@@ -132,10 +132,10 @@ the mode and a `Ctx<'_, InWindow>`, so no layout depends on which widget has foc
   frame writes, and only the mouse reads it: a click is aimed at what was on screen, whatever the
   window has become since (`Window::widget_at`).
 
-The runner settles every widget in a window after an action, input or a global event in it, a
+The engine settles every widget in a window after an action, input or a global event in it, a
 config change, an edit from another window, or any event a widget took or a handler wrote into the
-window for (`settle_widgets` in `crates/keydo/src/server/runner.rs`). Settling repeats while it
-queues anything, at most `SETTLE_PASSES` times, then the runner draws. The main widget settles
+window for (`settle_widgets` in `crates/keydo_core/src/engine/runner.rs`). Settling repeats while it
+queues anything, at most `SETTLE_PASSES` times, then the engine draws. The main widget settles
 first, then docked widgets by priority, then floats in placement order, each widget's attachments
 right after it. `DispatchBus::redraw` only draws. A frame
 therefore shows exactly what the last settle left, and drawing it twice, or not at all, changes
@@ -222,7 +222,7 @@ Guaranteed, and by what:
 - **Where a view ends up does not depend on which frames were drawn**, only on the handlers that
   ran, since only `settle` saves it and `settle` runs after each of them.
 - **A timer's event is handled once it is due, or never.** `dispatch_event_after` and
-  `dispatch_event_in_after` return a `Timer`; one cancelled or dropped before the runner comes to
+  `dispatch_event_in_after` return a `Timer`; one cancelled or dropped before the engine comes to
   handle its event never delivers. Tests fire timers with `Stage::fire_timers`.
 
 Not enforced by a type, so held by convention:

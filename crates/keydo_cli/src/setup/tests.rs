@@ -123,7 +123,7 @@ fn a_failed_install_skips_the_grammars_it_would_have_built() {
     let outcome = run_with(&dir, "", true, &steps);
 
     assert!(matches!(outcome.result, Err(SetupError::Install { .. })));
-    assert!(outcome.output.contains("Install failed: "));
+    assert!(outcome.output.contains("\nCould not run cargo locate-project: "));
     assert!(outcome.output.contains("Install your editor with `kdc --install --config"));
     assert!(outcome.output.contains("Fetch and build grammars with `kdc --grammar --fetch`"));
     assert!(outcome.calls.is_empty());

@@ -4,9 +4,9 @@ use super::*;
 use crate::buffer::core::Buffer;
 use crate::buffer::core::BufferSource;
 use crate::config::EditorConfig;
-use crate::test::runtime;
-use crate::test::runtime::NoopDispatchSink;
-use crate::test::runtime::Stage;
+use crate::test::engine;
+use crate::test::engine::NoopDispatchSink;
+use crate::test::engine::Stage;
 
 fn wrapping(live: &LiveConfig) -> Arc<GlobalConfig> {
     let mut config = GlobalConfig::clone(&live.load().config);
@@ -16,7 +16,7 @@ fn wrapping(live: &LiveConfig) -> Arc<GlobalConfig> {
 
 #[test]
 fn a_clone_reads_each_change_with_its_revision() {
-    let (env, mut writer) = runtime::env_and_writer(EditorConfig::default());
+    let (env, mut writer) = engine::env_and_writer(EditorConfig::default());
     let held = env.live_config.clone();
     let runtime = Arc::clone(&held.load().runtime);
 
@@ -30,7 +30,7 @@ fn a_clone_reads_each_change_with_its_revision() {
 
 #[test]
 fn a_snapshot_loaded_before_a_change_keeps_what_it_read() {
-    let (env, mut writer) = runtime::env_and_writer(EditorConfig::default());
+    let (env, mut writer) = engine::env_and_writer(EditorConfig::default());
     let before = env.live_config.load();
     let runtime = Arc::clone(&before.runtime);
 
@@ -42,7 +42,7 @@ fn a_snapshot_loaded_before_a_change_keeps_what_it_read() {
 
 #[test]
 fn a_handler_reads_the_config_it_started_with() {
-    let (env, mut writer) = runtime::env_and_writer(EditorConfig::default());
+    let (env, mut writer) = engine::env_and_writer(EditorConfig::default());
     let wrapped = wrapping(&env.live_config);
     let buffer = Buffer::from_rope_with_source(
         BufferSource::Memory { name: "live".into() },

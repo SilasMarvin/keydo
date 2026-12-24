@@ -13,9 +13,9 @@ use keydo_core::context::Global;
 use keydo_core::movement::Movement;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use ropey::Rope;
@@ -41,14 +41,14 @@ fn memory(name: &str, text: &str) -> Buffer {
 
 fn stage(text: &str) -> Stage {
     Stage::new(
-        runtime::env(EditorConfig::default()),
+        engine::env(EditorConfig::default()),
         memory("shown", text),
         Arc::new(NoopDispatchSink),
     )
 }
 
 fn open(stage: &Stage, text: &str) -> BufferHandle {
-    stage.env().buffers().insert(memory("other", text))
+    engine::insert(stage.env().buffers(), memory("other", text))
 }
 
 fn at(buffer: BufferId, pos: usize) -> Location {

@@ -2,7 +2,7 @@ use keydo_core::config::EditorConfig;
 use keydo_core::extensions::Extensions;
 use keydo_core::mark::store::MarkStore;
 use keydo_core::mode::ModeId;
-use keydo_core::test::runtime;
+use keydo_core::test::engine;
 use keydo_core::transaction::Transaction;
 use keydo_core::window::WindowId;
 use ropey::Rope;
@@ -32,7 +32,7 @@ fn underlined_in(window: WindowId) -> Vec<(usize, usize)> {
     let mut doc = DocumentView::for_test(text.slice(..), &marks, &extensions, 3, window);
     doc.epoch = version;
     let mut sink = DecorationSink::default();
-    runtime::providing(EditorConfig::default(), |ctx| {
+    engine::providing(EditorConfig::default(), |ctx| {
         let visible = Visible::for_test(0..1, Some(INSERT));
         PendingUnderline.decorate(ctx, doc, &visible, &mut sink);
     });

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use clap::ValueEnum;
+use keydo_stdx::error::with_causes;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
@@ -27,19 +28,19 @@ pub enum SetupError {
     #[snafu(display("kdc --setup is interactive; pass --yes to accept every step"))]
     NotInteractive,
 
-    #[snafu(display("Cannot find a home directory; pass --config <PATH>"))]
+    #[snafu(display("Could not find a home directory; pass --config <PATH>"))]
     NoHomeDir,
 
-    #[snafu(display("Cannot resolve {}", path.display()))]
+    #[snafu(display("Could not resolve {}", path.display()))]
     ResolvePath { path: PathBuf, source: io::Error },
 
-    #[snafu(display("Cannot use {} as the editor directory", path.display()))]
+    #[snafu(display("Could not use {} as the editor directory", path.display()))]
     Inspect { path: PathBuf, source: io::Error },
 
-    #[snafu(display("Failed to write {}", path.display()))]
+    #[snafu(display("Could not write {}", path.display()))]
     Write { path: PathBuf, source: io::Error },
 
-    #[snafu(display("Failed to read an answer"))]
+    #[snafu(display("Could not read an answer"))]
     Prompt { source: io::Error },
 
     #[snafu(transparent)]
@@ -153,7 +154,7 @@ fn run<R: BufRead, W: Write>(
     let install = format!("kdc --install --config {shown}");
     let mut installed = prompt.confirm(&format!("Build and install it now? Runs `{install}`."))?;
     if installed && let Err(err) = (steps.install)(path) {
-        prompt.say(&format!("Install failed: {err}"))?;
+        prompt.say(&with_causes(&err))?;
         installed = false;
         failure = Some(SetupError::from(err));
     }
@@ -167,7 +168,7 @@ fn run<R: BufRead, W: Write>(
             "Fetch and build every tree-sitter grammar? Takes about 2 GB. Runs {grammars}."
         ))?;
         if built && let Err(err) = (steps.grammars)() {
-            prompt.say(&format!("Grammars failed: {err}"))?;
+            prompt.say(&with_causes(&err))?;
             built = false;
             failure = Some(SetupError::from(err));
         }

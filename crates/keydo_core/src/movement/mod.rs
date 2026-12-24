@@ -39,7 +39,7 @@ pub mod bracket;
 pub mod caret;
 pub mod case;
 pub mod increment;
-pub mod indent;
+pub(crate) mod indent;
 pub(crate) mod line_copy;
 pub mod pair;
 pub mod textobject;

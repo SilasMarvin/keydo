@@ -217,16 +217,16 @@ mod tests {
 
     use keydo_core::buffer::core::Buffer as TextBuffer;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Stage;
     use keydo_core::window::handle::Handle;
 
     use super::*;
 
     fn stage() -> Stage {
         let buffer = TextBuffer::builder().scratch("toasts").build().expect("buffer");
-        Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink))
+        Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink))
     }
 
     /// Mounts toasts that are up for `duration`, by themselves.

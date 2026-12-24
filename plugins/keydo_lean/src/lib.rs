@@ -155,10 +155,10 @@ mod tests {
     use keydo_core::buffer::save::SaveTarget;
     use keydo_core::config::EditorConfig;
     use keydo_core::selection::Selection;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::Plugged;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::Plugged;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChange;
     use keydo_lsp::extension::Answered;
@@ -186,7 +186,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("A.lean");
         fs::write(&path, text).expect("write");
-        let mut env = runtime::env(EditorConfig::default());
+        let mut env = engine::env(EditorConfig::default());
         let plugged = Plugged::new(LeanPlugin::new().goal_width(30), &mut env);
         let configured = env.live_config().load();
         let buffer = Buffer::builder()

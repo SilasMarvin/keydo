@@ -10,6 +10,8 @@ use keydo_core::multiplexer::ClientEnv;
 use serde::Deserialize;
 use serde::Serialize;
 
+pub mod logging;
+
 fn user_id() -> libc::uid_t {
     // SAFETY: geteuid takes no arguments and has no preconditions.
     unsafe { libc::geteuid() }
@@ -22,8 +24,8 @@ pub fn get_socket_path(server_id: u64) -> PathBuf {
     path
 }
 
-/// Only remove the socket observed before connecting or immediately after binding.
-#[doc(hidden)]
+/// Removes the socket at `path` if it is still the one `expected` describes, as observed before
+/// connecting or immediately after binding. Errors unless `expected` is a socket this user owns.
 pub fn remove_socket(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
     if !expected.file_type().is_socket() || expected.uid() != user_id() {
         return Err(io::Error::new(

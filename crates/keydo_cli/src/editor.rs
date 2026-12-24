@@ -15,15 +15,15 @@ pub const EDITOR: &str = "keydo_user_instance";
 #[derive(Debug, Snafu)]
 pub enum EditorError {
     #[snafu(display(
-        "Cannot find {EDITOR}. Install your editor with `kdc --install --config <PATH>`, and check \
+        "{EDITOR} is not installed. Install your editor with `kdc --install --config <PATH>`, and check \
          that Cargo's bin directory is on your PATH"
     ))]
     NotInstalled,
 
-    #[snafu(display("Failed to run {EDITOR}"))]
+    #[snafu(display("Could not run {EDITOR}"))]
     Spawn { source: io::Error },
 
-    #[snafu(display("{EDITOR} {job} failed with {status}"))]
+    #[snafu(display("Could not run {EDITOR} {job}, which {}", keydo_stdx::process::ended(*status)))]
     Failed { job: &'static str, status: ExitStatus },
 }
 

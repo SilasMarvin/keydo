@@ -62,13 +62,33 @@ API harder to maintain.
 
 - A 0.x crate's types may appear in a public signature only when Keydo cannot sensibly own the
   type. Plugins then reach it through `keydo_core::plugin::deps`.
-- `__private` modules and `#[doc(hidden)]` items exist for macros and the runner. They are outside
-  semver.
+- `__private` exists only for what macro expansions in other crates must name, and is outside
+  semver. It is the one `#[doc(hidden)]` item. Make anything else `pub(crate)`, a `test-support`
+  helper, documented API, or `pub` in a private module when a public bound, a sealed trait or a
+  macro expansion must name it.
 - Mark `#[non_exhaustive]` on public structs that Keydo builds and plugins only read, and on public
   enums that may grow, errors included. Give them a constructor when another crate must build one.
-  Enums the runner must handle in full, which plugins only build, stay exhaustive.
+  Enums the engine must handle in full, which plugins only build, stay exhaustive.
 - The workspace `rust-version` is the minimum supported Rust. Raise it deliberately, never as a side
   effect.
+
+### Errors
+
+- An error's `Display` is a capitalised phrase that never includes its source. Keep the cause as
+  the error's `source`.
+- An error for a failed operation reads "Could not <operation>", such as "Could not save
+  {path}".
+- A leaf error that names a condition states it plainly, such as "The buffer has no file path" or
+  "Git is not available".
+- Never begin a message with "Failed", "Unable", "Cannot" or "Error".
+- Each layer of a chain adds only what its parent does not say. A wrapper names the operation and
+  its subject, as in "Could not save \"/p\"". The cause under it states why, without repeating
+  the operation or the subject, as in "The file is read only" or "Permission denied".
+- A cause that can reach a person on its own must read sensibly alone. Wrap it only where it
+  reaches a person through a wrapper.
+- Name the path the operation acted on, such as a symlink's resolved target.
+- Where an error reaches a person, in a notification, a log, a client reply or `main`, print it
+  with `keydo_stdx::error::with_causes`, which shows each cause once.
 
 ### Tests
 

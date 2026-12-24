@@ -17,6 +17,7 @@ keydo_server_common.workspace = true
 keydo_core.workspace = true
 keydo_loader.workspace = true
 keydo_core_actions.workspace = true
+keydo_stdx.workspace = true
 
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }

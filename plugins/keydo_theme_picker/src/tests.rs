@@ -6,8 +6,8 @@ use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Recorder;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Recorder;
 use keydo_picker::PickerState;
 
 use crate::ThemeItem;
@@ -29,7 +29,7 @@ fn item(name: &str) -> ThemeItem {
 /// The theme each change the trial asked for draws the session in, in order.
 fn themes_asked(recorder: &Recorder) -> Vec<String> {
     let mut config =
-        GlobalConfig::clone(&runtime::env(EditorConfig::default()).live_config().load().config);
+        GlobalConfig::clone(&engine::env(EditorConfig::default()).live_config().load().config);
     let changes = recorder.take_configures();
     changes
         .iter()

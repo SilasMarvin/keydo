@@ -1,5 +1,6 @@
 //! Keys: one chord, a sequence of them, and how both are written.
 
+use keydo_stdx::error::with_causes;
 use snafu::Snafu;
 
 use crate::term::KeyCode;
@@ -176,42 +177,42 @@ impl<const N: usize> From<[KeyChord; N]> for KeySequence {
 
 impl From<&str> for KeySequence {
     fn from(value: &str) -> Self {
-        Self::parse(value).unwrap_or_else(|e| panic!("Invalid key sequence {value:?}: {e}"))
+        Self::parse(value).unwrap_or_else(|e| {
+            panic!("Could not read the key sequence {value:?}: {}", with_causes(&e))
+        })
     }
 }
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum ParseKeySequenceError {
-    #[snafu(display("Invalid key chord: {token}"))]
+    #[snafu(display("Invalid key chord {token}"))]
     #[non_exhaustive]
     InvalidChord { token: String },
 
-    #[snafu(display("Invalid key: {token}"))]
+    #[snafu(display("Unknown key {token}"))]
     #[non_exhaustive]
     InvalidKey { token: String },
 
-    #[snafu(display("Invalid function key: {token}"))]
+    #[snafu(display("Unknown function key {token}"))]
     #[non_exhaustive]
     InvalidFunctionKey { token: String },
 }
 
-// Some control-key chords are collapsed by terminals into non-modified key codes, which makes
-// them effectively unbindable (or indistinguishable from another key). Keep this list small and
-// warn early so users are not surprised when a binding never fires.
-pub fn dangerous_chord_reason(chord: &KeyChord) -> Option<&'static str> {
+/// Why a terminal may not pass `chord` through, which a warning gives after naming it.
+pub(crate) fn dangerous_chord_reason(chord: &KeyChord) -> Option<&'static str> {
     if !chord.modifiers.contains(KeyModifiers::CONTROL) {
         return None;
     }
 
     match chord.code {
-        KeyCode::Char('j') | KeyCode::Char('J') => Some("Ctrl+J is often normalized to Enter."),
-        KeyCode::Char('m') | KeyCode::Char('M') => Some("Ctrl+M is often normalized to Enter."),
-        KeyCode::Char('i') | KeyCode::Char('I') => Some("Ctrl+I is often normalized to Tab."),
-        KeyCode::Char('h') | KeyCode::Char('H') => Some("Ctrl+H is often normalized to Backspace."),
-        KeyCode::Char('[') => Some("Ctrl+[ is often normalized to Esc."),
-        KeyCode::Char(' ') => Some("Ctrl+Space is often normalized to NUL."),
-        KeyCode::Char('?') => Some("Ctrl+? is often normalized to Delete."),
+        KeyCode::Char('j') | KeyCode::Char('J') => Some("Terminals often send it as Enter"),
+        KeyCode::Char('m') | KeyCode::Char('M') => Some("Terminals often send it as Enter"),
+        KeyCode::Char('i') | KeyCode::Char('I') => Some("Terminals often send it as Tab"),
+        KeyCode::Char('h') | KeyCode::Char('H') => Some("Terminals often send it as Backspace"),
+        KeyCode::Char('[') => Some("Terminals often send it as Esc"),
+        KeyCode::Char(' ') => Some("Terminals often send it as NUL"),
+        KeyCode::Char('?') => Some("Terminals often send it as Delete"),
         _ => None,
     }
 }

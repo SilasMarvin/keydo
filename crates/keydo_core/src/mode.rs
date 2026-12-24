@@ -25,14 +25,6 @@ impl ModeId {
         Self(M::ID)
     }
 
-    #[doc(hidden)]
-    pub fn scope_of<M: Mode>() -> crate::keymap::KeyScope {
-        crate::keymap::KeyScope::Mode {
-            widget_type: std::any::TypeId::of::<M::Widget>(),
-            mode: Self::of::<M>(),
-        }
-    }
-
     pub const fn as_str(self) -> &'static str {
         self.0
     }
@@ -86,25 +78,41 @@ pub(crate) struct ModeMetadata {
     pub(crate) counts: bool,
 }
 
-/// What `register_mode!` submits.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy)]
-pub struct ModeRegistration {
-    metadata: ModeMetadata,
-}
+/// What `register_mode!` expands to, reached through `__private`.
+pub(crate) mod registration {
+    use std::any::TypeId;
 
-impl ModeRegistration {
-    pub const fn new<M: Mode>() -> Self {
-        Self {
-            metadata: ModeMetadata {
-                id: ModeId::of::<M>(),
-                title: M::TITLE,
-                description: M::DESCRIPTION,
-                counts: M::COUNTS,
-            },
+    use super::Mode;
+    use super::ModeId;
+    use super::ModeMetadata;
+    use crate::keymap::KeyScope;
+
+    /// What `register_mode!` submits.
+    #[derive(Debug, Clone, Copy)]
+    pub struct ModeRegistration {
+        pub(super) metadata: ModeMetadata,
+    }
+
+    impl ModeRegistration {
+        pub const fn new<M: Mode>() -> Self {
+            Self {
+                metadata: ModeMetadata {
+                    id: ModeId::of::<M>(),
+                    title: M::TITLE,
+                    description: M::DESCRIPTION,
+                    counts: M::COUNTS,
+                },
+            }
         }
     }
+
+    /// The scope the bindings of `M` are live in.
+    pub fn scope_of<M: Mode>() -> KeyScope {
+        KeyScope::Mode { widget_type: TypeId::of::<M::Widget>(), mode: ModeId::of::<M>() }
+    }
 }
+
+use registration::ModeRegistration;
 
 inventory::collect!(ModeRegistration);
 
@@ -131,8 +139,7 @@ impl ModeRegistry {
 }
 
 /// Every mode id two linked modes share.
-#[doc(hidden)]
-pub fn duplicate_modes() -> Vec<ModeId> {
+pub(crate) fn duplicate_modes() -> Vec<ModeId> {
     duplicates(inventory::iter::<ModeRegistration>.into_iter().map(|r| r.metadata.id))
 }
 
@@ -161,14 +168,14 @@ macro_rules! register_mode {
     ($mode:ty) => {
         impl $crate::keymap::BindingScope for $mode {}
 
-        impl $crate::keymap::ScopeOf for $mode {
+        impl $crate::__private::ScopeOf for $mode {
             fn key_scope() -> $crate::keymap::KeyScope {
-                $crate::mode::ModeId::scope_of::<$mode>()
+                $crate::__private::scope_of::<$mode>()
             }
         }
 
         $crate::__private::inventory::submit! {
-            $crate::mode::ModeRegistration::new::<$mode>()
+            $crate::__private::ModeRegistration::new::<$mode>()
         }
     };
 }

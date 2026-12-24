@@ -3,9 +3,9 @@ use std::sync::Arc;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Recorder;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Recorder;
+use keydo_core::test::engine::Stage;
 use ropey::Rope;
 
 use super::*;
@@ -20,7 +20,7 @@ fn stage(text: &str, recorder: Arc<Recorder>) -> Stage {
         Rope::from_str(text),
         None,
     );
-    Stage::new(runtime::env(EditorConfig::default()), buffer, recorder)
+    Stage::new(engine::env(EditorConfig::default()), buffer, recorder)
 }
 
 fn text(stage: &Stage) -> String {

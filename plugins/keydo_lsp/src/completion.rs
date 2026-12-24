@@ -168,7 +168,7 @@ pub(crate) struct ResolvedImports {
 /// The extra edits in a `completionItem/resolve` answer, all refused if the item cannot be read.
 pub(crate) fn extra_edits_of(result: Value) -> Result<Vec<TextEdit>, String> {
     let resolved: CompletionItem = decode::read(result)
-        .ok_or_else(|| "the item it sent back could not be read".to_string())?;
+        .ok_or_else(|| "The server sent back an item Keydo could not read".to_string())?;
     Ok(resolved.additional_text_edits.unwrap_or_default())
 }
 
@@ -971,7 +971,7 @@ impl LspPlugin {
                         })
                     }
                     Err(reason) => dispatch.dispatch_event::<UserNotification>(
-                        Notification::error(format!("Completion's import skipped: {reason}")),
+                        Notification::error(format!("Could not add the completion's import: {reason}")),
                     ),
                 }
             }),
@@ -990,7 +990,8 @@ impl LspPlugin {
         }
         if self.edited_elsewhere(resolved.accepted, ctx.window_id()) {
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
-                "Completion's import skipped: the file was edited while it was fetched".to_string(),
+                "Could not add the completion's import: The file was edited while it was fetched"
+                    .to_string(),
             ));
             return Ok(());
         }
@@ -1023,7 +1024,8 @@ impl LspPlugin {
         }
         if self.edited_elsewhere(asked, window_id) {
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
-                "Completion skipped: the file was edited while the list was open".to_string(),
+                "Could not insert the completion: The file was edited while the list was open"
+                    .to_string(),
             ));
             return Ok(None);
         }

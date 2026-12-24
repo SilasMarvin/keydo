@@ -756,7 +756,7 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
-    use keydo_core::test::runtime::Recorder;
+    use keydo_core::test::engine::Recorder;
     use ropey::Rope;
     use serde_json::json;
 

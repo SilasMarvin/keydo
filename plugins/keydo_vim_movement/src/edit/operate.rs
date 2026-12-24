@@ -7,6 +7,7 @@ use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_stdx::error::with_causes;
 
 use crate::block::char_at_column;
 use crate::block::column_of;
@@ -242,7 +243,7 @@ fn on_lines(
         }
         Operator::Comment(style) => {
             if let Err(error) = editor.toggle_comments(style, &config.editor, ctx.runtime()) {
-                let notice = Notification::info(error.to_string());
+                let notice = Notification::info(with_causes(&error));
                 ctx.dispatch().dispatch_event::<UserNotification>(notice);
             }
         }

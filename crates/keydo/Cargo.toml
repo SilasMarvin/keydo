@@ -9,25 +9,21 @@ repository.workspace = true
 readme = "../../README.md"
 
 [dependencies]
-keydo_core = { workspace = true, features = ["runner"] }
+keydo_core.workspace = true
 keydo_loader.workspace = true
 keydo_server_common.workspace = true
 keydo_stdx.workspace = true
 
 snafu = { workspace = true, features = ["backtrace"] }
-ropey.workspace = true
-ahash.workspace = true
-parking_lot.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "sync", "signal", "fs", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
 clap.workspace = true
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio-serde.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
 ratatui.workspace = true
-crossterm.workspace = true
 anyhow.workspace = true
 cc = "1"
 threadpool = "1.0"

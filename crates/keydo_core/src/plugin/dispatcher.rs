@@ -1,6 +1,5 @@
-//! Plugin dispatch registry: pairs the loaded plugins with an
-//! `ActionId -> plugin slot` table. Built once at startup by
-//! [`PluginRegistry::new`]
+//! Plugin dispatch: pairs the loaded plugins with the actions each one owns, built once when the
+//! editor is assembled.
 
 use std::any::TypeId;
 
@@ -14,10 +13,11 @@ use crate::plugin::wrapper::RunnablePlugin;
 use crate::provider::AnyRequest;
 use crate::provider::Registry;
 
-/// One offending entry returned by [`PluginRegistry::new`] when a registered
-/// `ActionKind::Plugin` action's owner plugin isn't in the loaded set.
+/// A registered plugin action whose plugin was not added, as
+/// [`EditorBuilderError::MissingPluginForAction`](crate::editor::EditorBuilderError::MissingPluginForAction) lists
+/// it.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
+#[non_exhaustive]
 pub struct MissingPluginOwner {
     pub action_id: ActionId,
     pub type_id: TypeId,
@@ -26,8 +26,7 @@ pub struct MissingPluginOwner {
 
 /// The set of loaded plugins paired with a dispatch table that resolves every
 /// registered `ActionKind::Plugin` action to its owner plugin slot.
-#[doc(hidden)]
-pub struct PluginRegistry {
+pub(crate) struct PluginRegistry {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     action_to_plugin: HashMap<ActionId, usize>,
     request_to_plugin: HashMap<TypeId, HashMap<&'static str, usize>>,
@@ -43,7 +42,7 @@ impl PluginRegistry {
         registry: &Registry,
     ) -> Result<Self, Vec<MissingPluginOwner>> {
         // Build a TypeId -> slot map. Duplicate TypeIds are rejected upstream
-        // by `KeydoBuilder::add_plugin`, so collapsing via `insert` is safe.
+        // by `EditorBuilder::add_plugin`, so collapsing via `insert` is safe.
         let mut type_id_to_index: HashMap<TypeId, usize> = HashMap::with_capacity(plugins.len());
         for (idx, plugin) in plugins.iter().enumerate() {
             type_id_to_index.insert(plugin.type_id(), idx);
@@ -81,11 +80,6 @@ impl PluginRegistry {
         }
     }
 
-    /// Borrow the loaded plugins.
-    pub fn plugins(&self) -> &[Box<dyn RunnablePlugin>] {
-        &self.plugins
-    }
-
     /// Mutably borrow the loaded plugins.
     pub fn plugins_mut(&mut self) -> &mut [Box<dyn RunnablePlugin>] {
         &mut self.plugins
@@ -115,11 +109,13 @@ impl PluginRegistry {
     }
 
     /// Number of loaded plugins.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.plugins.len()
     }
 
     /// True if no plugins are loaded.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.plugins.is_empty()
     }
@@ -253,7 +249,7 @@ pub(crate) mod tests {
         let mut builder = ActionRegistryBuilder::new();
         builder.register_plugin_action::<FakePluginAction>().expect("fake action registers");
         builder.register_plugin_action::<OtherFakePluginAction>().expect("other action registers");
-        builder.finish().expect("registry builds")
+        builder.finish()
     }
 
     #[test]
@@ -322,7 +318,7 @@ pub(crate) mod tests {
         builder
             .register_widget_action::<WidgetAction>(None, |_, _, _| Ok(WidgetActionOutcome::done()))
             .expect("widget action registers");
-        let registry = builder.finish().expect("registry builds");
+        let registry = builder.finish();
 
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
         let plugin_registry = PluginRegistry::new(plugins, &registry, &Registry::default())
@@ -363,7 +359,7 @@ pub(crate) mod tests {
     #[test]
     fn plugin_registry_succeeds_when_no_plugin_actions_or_owners() {
         let builder = ActionRegistryBuilder::new();
-        let registry = builder.finish().expect("empty registry builds");
+        let registry = builder.finish();
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![];
 
         let plugin_registry = PluginRegistry::new(plugins, &registry, &Registry::default())

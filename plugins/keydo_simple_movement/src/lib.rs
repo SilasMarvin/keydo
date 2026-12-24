@@ -90,9 +90,8 @@ impl Plugin for SimpleMovementPlugin {
         let default_mode = registrar.config().editor_movement.default_mode();
         if default_mode != ModeId::of::<Editing>() {
             tracing::warn!(
-                %default_mode,
-                "SimpleMovementPlugin is loaded but GlobalConfig::editor_movement is not \
-                 SimpleMovementFactory; its keys will do nothing",
+                "GlobalConfig::editor_movement starts in {default_mode}, not \
+                 SimpleMovementFactory's mode, so its keys will do nothing"
             );
         }
         install_default_keymap(registrar.default_keys());

@@ -15,9 +15,9 @@ use keydo_core::notification::UserNotification;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Recorder;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Recorder;
+use keydo_core::test::engine::Stage;
 use keydo_core::theme::ui;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core_actions::SaveAs;
@@ -54,8 +54,8 @@ fn window_with(marked: &str, editor: EditorConfig) -> Window {
     let head = head.expect("a cursor");
 
     let mut keymaps = KeymapRegistry::new();
-    install_default_keymap(keymaps.default_keys::<SimpleMovementPlugin>());
-    let env = runtime::env_with_movement(editor, Arc::new(SimpleMovementFactory), keymaps);
+    install_default_keymap(engine::default_keys::<SimpleMovementPlugin>(&mut keymaps));
+    let env = engine::env_with_movement(editor, Arc::new(SimpleMovementFactory), keymaps);
     let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build().expect("a buffer");
     let recorder = Arc::new(Recorder::default());
     let mut stage = Stage::new(env, buffer, recorder.clone());
@@ -192,7 +192,7 @@ fn a_buffer_is_left_where_its_caret_is_drawn() {
     let left = window.stage.window().active_buffer_id().expect("a buffer");
     let buffers = window.stage.env().buffers().clone();
     let other = Buffer::builder().from_rope("other", Rope::from("x")).build().expect("a buffer");
-    let other = buffers.insert(other);
+    let other = engine::insert(&buffers, other);
 
     window.stage.handle(|ctx| ctx.set_active_buffer(other));
 
@@ -413,7 +413,7 @@ fn the_view_follows_the_cursor_not_the_character_before_it() {
 #[test]
 fn default_keys_are_each_bound_once() {
     let mut keymaps = KeymapRegistry::new();
-    install_default_keymap(keymaps.default_keys::<SimpleMovementPlugin>());
+    install_default_keymap(engine::default_keys::<SimpleMovementPlugin>(&mut keymaps));
     let layer = &keymaps.layers()[0];
     let mut seen = HashSet::new();
     for binding in layer.bindings() {

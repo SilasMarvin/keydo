@@ -14,8 +14,11 @@ pub struct ActionInvocation {
 }
 
 impl ActionInvocation {
-    #[doc(hidden)]
-    pub fn new(action: ActionId, params: ParamsSource, dispatch: Option<WidgetDispatch>) -> Self {
+    pub(crate) fn new(
+        action: ActionId,
+        params: ParamsSource,
+        dispatch: Option<WidgetDispatch>,
+    ) -> Self {
         Self { action, params, dispatch }
     }
 
@@ -40,8 +43,7 @@ impl ActionInvocation {
         self.params.evaluate().downcast().ok()
     }
 
-    #[doc(hidden)]
-    pub fn dispatch(&self) -> Option<WidgetDispatch> {
+    pub(crate) fn dispatch(&self) -> Option<WidgetDispatch> {
         self.dispatch
     }
 
