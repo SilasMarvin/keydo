@@ -166,3 +166,6 @@ pub enum KeymapEditError {
     #[non_exhaustive]
     EmptyGroup { layer: LayerId, prefix: KeySequence, scope: &'static str },
 }
+
+#[cfg(test)]
+mod tests;
