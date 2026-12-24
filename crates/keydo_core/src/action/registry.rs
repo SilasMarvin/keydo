@@ -16,7 +16,7 @@ use crate::action::ActionParams;
 use crate::action::ActionParamsDecoder;
 use crate::action::ActionParamsHelp;
 use crate::action::ActionParamsParser;
-use crate::action::ErasedWidgetActionOutcome;
+use crate::action::KeyClaim;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetActionOutcome;
 use crate::action::WidgetTargetOf;
@@ -42,10 +42,7 @@ use crate::context::Target;
 type AttachmentOf<A> = <<A as Action>::Target as AttachmentTargetOf>::Attachment;
 
 type WidgetActionFn = Arc<
-    dyn for<'t> Fn(
-            Target<'t, Focus>,
-            &(dyn Any + Send + Sync),
-        ) -> anyhow::Result<ErasedWidgetActionOutcome>
+    dyn for<'t> Fn(Target<'t, Focus>, &(dyn Any + Send + Sync)) -> anyhow::Result<Option<KeyClaim>>
         + Send
         + Sync,
 >;
@@ -165,7 +162,7 @@ impl WidgetActionHandler {
         &self,
         widget: Target<'_, Focus>,
         params: &(dyn Any + Send + Sync),
-    ) -> anyhow::Result<ErasedWidgetActionOutcome> {
+    ) -> anyhow::Result<Option<KeyClaim>> {
         (self.0)(widget, params)
     }
 }
@@ -370,7 +367,7 @@ impl ActionRegistryBuilder {
             let outcome = widget
                 .run::<WidgetOf<A>, _>(|widget, ctx| handler(widget, params, ctx))
                 .ok_or_else(|| anyhow::anyhow!("Widget type mismatch for {}", A::ID))?;
-            Ok(outcome?.erase())
+            Ok(outcome?.into_claim())
         }));
         let id = ActionId::of::<A>();
         let widget_type = TypeId::of::<WidgetOf<A>>();

@@ -1,9 +1,9 @@
 //! Jumping to a word on screen by typing the two-letter label drawn over it.
 //!
 //! [`JumpToWord`](actions::JumpToWord) and [`ExtendToWord`](actions::ExtendToWord) label every
-//! word the editor is showing and claim the next two keys. The labels are a `Session` the key
-//! claim owns, so they are drawn exactly as long as the keys are claimed. The editor's view holds
-//! only a weak handle to it, as `Labels`.
+//! word the editor is showing and wait for the two keys of a label. The labels are a `Session` that
+//! the wait owns, so they are drawn exactly as long as it lasts. The editor's view holds only a
+//! weak handle to it, as `Labels`.
 
 pub mod actions;
 mod labels;
@@ -65,6 +65,16 @@ impl Session {
         Some(session)
     }
 
+    /// Whether the words are where they were, which they may not be once the text has changed.
+    fn fits(&self, editor: &Editor) -> bool {
+        editor.document().buffer().read().history().mutation_epoch() == self.epoch
+    }
+
+    /// Takes the first key of a label, leaving only those it starts. `false` when it starts none.
+    fn start(&self, first: char) -> bool {
+        self.targets.iter().any(|target| target.label[0] == first) && self.first.set(first).is_ok()
+    }
+
     /// The targets a label typed from here can still name.
     fn live(&self) -> impl Iterator<Item = &Target> {
         let first = self.first.get().copied();
@@ -79,7 +89,7 @@ struct LabelProvider;
 
 impl DecorationProvider for LabelProvider {
     fn enabled(&self, _: Ctx<'_, Global>, doc: DocumentView<'_>) -> bool {
-        doc.view_ext.contains::<Labels>()
+        doc.view_ext.get::<Labels>().is_some_and(|labels| labels.0.strong_count() > 0)
     }
 
     fn decorate(

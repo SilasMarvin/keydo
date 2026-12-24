@@ -14,7 +14,7 @@
 //!
 //! | Call | Context |
 //! |---|---|
-//! | widget action, key claim, widget listener, settle | `CtxMut<Of<W>>` |
+//! | widget action, a key it waited for, widget listener, settle | `CtxMut<Of<W>>` |
 //! | plugin action, attachment's detached work | `CtxMut<InWindow>` |
 //! | plugin event handler | `CtxMut<E::Scope>` |
 //! | draw call, part | `Ctx<InWindow>` |
@@ -151,7 +151,8 @@ pub trait EventScope: CtxScope + scope::EventSealed {}
 pub enum Global {}
 /// One window: plugin actions, inline keybinds, window events, parts.
 pub enum InWindow {}
-/// One widget: its draw calls, settle, input, actions, claims, listeners and attachments on it.
+/// One widget: its draw calls, settle, input, actions and the keys they wait for, listeners and
+/// attachments on it.
 pub struct Of<W>(Infallible, PhantomData<fn() -> W>);
 
 impl scope::Sealed for Global {
@@ -667,15 +668,18 @@ impl<'a, S: Windowed> Ctx<'a, S> {
             .map_or_else(|| &self.window().client_env, |origin| &origin.window().client_env)
     }
 
-    /// The keys typed in this window that have not resolved, or that fired the running action.
+    /// The keys typed in this window that have not resolved, or that fired the action that is
+    /// running or waits for another key, then those it has taken since.
     pub fn pending_keys(self) -> PendingKeysSnapshot {
         self.window().pending_keys()
     }
 
-    /// What can follow the keys typed so far in this window, from every binding live in it, or
-    /// `None` while no sequence is unfinished. A count alone, such as `3`, is not a sequence.
+    /// What can follow the keys typed so far in this window: the choices of an action that waits
+    /// for a key, else the keys of every binding live in it. `None` while no sequence is
+    /// unfinished, and while an action waits for any character. A count alone, such as `3`, is not
+    /// a sequence.
     pub fn key_continuations(self) -> Option<KeyContinuations> {
-        self.window().key_continuations(self.keymaps())
+        self.window().key_continuations(self.keymaps(), self.actions())
     }
 
     /// Every attachment of type `A` on `host`, oldest first, leaving out one whose own action or

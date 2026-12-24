@@ -1,12 +1,11 @@
-//! Adding, replacing and deleting the delimiters around a selection (`m s`, `m r` and `m d`) on the
-//! keystream-claim mechanism.
+//! Adding, replacing and deleting the delimiters around a selection (`m s`, `m r` and `m d`).
 //!
-//! Each action claims the keys that name the delimiters: either side of a bracket for both, any
+//! Each action waits for the keys that name the delimiters: either side of a bracket for both, any
 //! other character for itself, or `m` for the closest pair when replacing or deleting. Any other
 //! key cancels.
 
 use keydo_core::action::Action;
-use keydo_core::action::ClaimFlow;
+use keydo_core::action::KeyChoices;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
@@ -20,8 +19,8 @@ use keydo_core::term::KeyCode;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
+use super::list_delimiters;
 use super::modes::exit_select_mode_if_active;
-use super::typed_char;
 
 /// Surround each selection with the delimiters the next key names, or with line breaks for Enter.
 pub struct SurroundAdd;
@@ -43,21 +42,32 @@ fn surround_add(
     _params: &(),
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    Ok(WidgetActionOutcome::claim(|editor: &mut Editor, chord, ctx| {
-        let (open, close) = if chord.code == KeyCode::Enter && chord.modifiers.is_empty() {
-            let line_ending = editor.document().buffer().read().line_ending().as_str();
-            (line_ending.to_string(), line_ending.to_string())
-        } else if let Some(ch) = typed_char(chord) {
-            let (open, close) = delimiters(ch);
-            (open.to_string(), close.to_string())
-        } else {
-            return ClaimFlow::Release;
+    let added = list_delimiters(KeyChoices::new(), Added::Delimiters)
+        .key(KeyCode::Enter, "Line Breaks", Added::LineBreaks)
+        .or_char("Other Character", |ch| Some(Added::Delimiters(ch)));
+    Ok(WidgetActionOutcome::choose_key(added, |editor: &mut Editor, added, ctx| {
+        let (open, close) = match added {
+            Added::LineBreaks => {
+                let line_ending = editor.document().buffer().read().line_ending().as_str();
+                (line_ending.to_string(), line_ending.to_string())
+            }
+            Added::Delimiters(ch) => {
+                let (open, close) = delimiters(ch);
+                (open.to_string(), close.to_string())
+            }
         };
         if editor.surround_add(&open, &close, ctx.runtime()) {
             exit_select_mode_if_active(ctx);
         }
-        ClaimFlow::Release
+        Ok(WidgetActionOutcome::done())
     }))
+}
+
+/// What goes around a selection.
+enum Added {
+    LineBreaks,
+    /// The pair this character belongs to, or the character twice.
+    Delimiters(char),
 }
 
 /// Replace the pair the next key names with the one the key after it names.
@@ -78,25 +88,23 @@ register_action!(SurroundReplace, in *, surround_replace);
 fn surround_replace(
     _editor: &mut Editor,
     _params: &(),
-    ctx: &mut CtxMut<'_, Of<Editor>>,
+    _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    let count = count(ctx.read_only());
-    let mut replaced = None;
-    Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, ctx| {
-        let Some(ch) = typed_char(chord) else { return ClaimFlow::Release };
-        let Some(pair) = replaced else {
-            let pair = pair_named(ch);
-            replaced = Some(pair);
-            // With nothing to replace, the next key is a command again.
-            let found = has_pair(editor, pair, count, ctx);
-            return if found { ClaimFlow::Continue } else { ClaimFlow::Release };
-        };
-        let (open, close) = delimiters(ch);
-        let (open, close) = (open.to_string(), close.to_string());
-        if editor.surround_replace(pair, count, &open, &close, ctx.runtime()) {
-            exit_select_mode_if_active(ctx);
+    Ok(WidgetActionOutcome::choose_key(pairs(), |editor: &mut Editor, pair, ctx| {
+        let count = count(ctx.read_only());
+        // With nothing to replace, the next key is a command again.
+        if !has_pair(editor, pair, count, ctx) {
+            return Ok(WidgetActionOutcome::done());
         }
-        ClaimFlow::Release
+        let new = list_delimiters(KeyChoices::new(), delimiters)
+            .or_char("Other Character", |ch| Some(delimiters(ch)));
+        Ok(WidgetActionOutcome::choose_key(new, move |editor: &mut Editor, (open, close), ctx| {
+            let (open, close) = (open.to_string(), close.to_string());
+            if editor.surround_replace(pair, count, &open, &close, ctx.runtime()) {
+                exit_select_mode_if_active(ctx);
+            }
+            Ok(WidgetActionOutcome::done())
+        }))
     }))
 }
 
@@ -118,22 +126,22 @@ register_action!(SurroundDelete, in *, surround_delete);
 fn surround_delete(
     _editor: &mut Editor,
     _params: &(),
-    ctx: &mut CtxMut<'_, Of<Editor>>,
+    _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    let count = count(ctx.read_only());
-    Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, ctx| {
-        if let Some(pair) = typed_char(chord).map(pair_named)
-            && has_pair(editor, pair, count, ctx)
-            && editor.surround_delete(pair, count, ctx.runtime())
+    Ok(WidgetActionOutcome::choose_key(pairs(), |editor: &mut Editor, pair, ctx| {
+        let count = count(ctx.read_only());
+        if has_pair(editor, pair, count, ctx) && editor.surround_delete(pair, count, ctx.runtime())
         {
             exit_select_mode_if_active(ctx);
         }
-        ClaimFlow::Release
+        Ok(WidgetActionOutcome::done())
     }))
 }
 
-fn pair_named(ch: char) -> Pair {
-    if ch == 'm' { Pair::Closest } else { Pair::Of(ch) }
+/// The pairs around a selection to replace or delete.
+fn pairs() -> KeyChoices<Pair> {
+    let closest = KeyChoices::new().key('m', "Closest Pair", Pair::Closest);
+    list_delimiters(closest, Pair::Of).or_char("Other Character", |ch| Some(Pair::Of(ch)))
 }
 
 /// Whether any selection has the pair, telling the user when some or all do not.

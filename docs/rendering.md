@@ -16,7 +16,7 @@ whose `render(&self, area, buf, ctx)` receives:
 
 Three things happen to a widget, and only the first two can change it:
 
-1. **A handler runs**: an action, an event, input or a key claim, with `&mut self` and a
+1. **A handler runs**: an action, a key it waited for, an event or input, with `&mut self` and a
    `&mut CtxMut<'_, Of<Self>>`.
 2. **It settles**: `Renderable::settle`, with `&mut self` and a `&mut CtxMut<'_, Of<Self>>`, after
    anything that touched its window (0.3). This is where state that depends on where the widget is
@@ -69,7 +69,7 @@ now. A windowed handler sends an action or a window event to its own window with
 | Call | Context |
 | --- | --- |
 | `render`, `Focusable::cursor`, `Floatable::place` | `Ctx<'_, Of<Self>>` |
-| `settle`, `handle_input`, widget action, key claim, widget listener, attachment action and settle | `&mut CtxMut<'_, Of<W>>` |
+| `settle`, `handle_input`, widget action, a key it waited for, widget listener, attachment action and settle | `&mut CtxMut<'_, Of<W>>` |
 | Plugin action, inline key binding, `Attachment::detached` | `&mut CtxMut<'_, InWindow>` |
 | Plugin event handler | `&mut CtxMut<'_, E::Scope>`: `Global` or `InWindow` |
 | Part draw (`Document::laid`, a picker preview), status-line segment, action params | `Ctx<'_, InWindow>` |
