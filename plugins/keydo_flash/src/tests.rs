@@ -170,7 +170,7 @@ fn a_key_that_is_no_label_ends_the_jump_where_the_selection_was() {
 
         assert_eq!(selection(&mut stage), (0, 0), "{keys}");
         assert_eq!(stage.draw()[0], "alpha beta gamma", "{keys}");
-        assert!(stage.window().claiming_action().is_none(), "{keys}");
+        assert!(stage.window().pending_keys().is_empty(), "{keys}");
     }
 }
 
@@ -219,7 +219,7 @@ fn an_edit_from_elsewhere_takes_the_labels_down_and_the_next_key_goes_nowhere() 
         let before = selection(&mut stage);
         stage.press("a");
         assert_eq!(selection(&mut stage), before, "{keys}");
-        assert!(stage.window().claiming_action().is_none(), "{keys}");
+        assert!(stage.window().pending_keys().is_empty(), "{keys}");
     }
 }
 
@@ -229,7 +229,7 @@ fn no_key_is_waited_for_with_no_word_on_screen() {
 
     stage.press("g w");
 
-    assert!(stage.window().claiming_action().is_none());
+    assert!(stage.window().pending_keys().is_empty());
 }
 
 #[test]

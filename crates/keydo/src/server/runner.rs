@@ -642,7 +642,7 @@ impl ServerRunner {
                 let span = tracing::info_span!("window_action", window_id = window_id);
                 let _guard = span.enter();
                 let dispatch = self.bus();
-                if let Err(err) = self.run_action_invocation(window_id, &invocation, &dispatch) {
+                if let Err(err) = self.run_sent_action(window_id, &invocation, &dispatch) {
                     self.report_sent_action_error(window_id, &err);
                 } else if self.windows.contains_key(&window_id) {
                     render_windows.insert(window_id);
@@ -885,7 +885,7 @@ impl ServerRunner {
         };
 
         let dispatch = self.bus();
-        match self.run_action_invocation(window_id, &invocation, &dispatch) {
+        match self.run_sent_action(window_id, &invocation, &dispatch) {
             Ok(()) => ServerResponse::Ok(()),
             Err(err) => ServerResponse::Err(err.to_string()),
         }
@@ -894,6 +894,20 @@ impl ServerRunner {
     fn reject_action_request(&self, message: String) -> ServerResponse<()> {
         self.notify_error(format!("Action failed: {message}"));
         ServerResponse::Err(message)
+    }
+
+    /// Runs an action that no key fired. A count typed so far is its own; that of an action waiting
+    /// for a key is not.
+    fn run_sent_action(
+        &mut self,
+        window_id: WindowId,
+        invocation: &ActionInvocation,
+        dispatch: &DispatchBus,
+    ) -> Result<(), RunnerError> {
+        let count = self.windows.get(&window_id).map(|state| state.window.typed_count());
+        self.with_keys_in_flight(window_id, count.unwrap_or_default(), |runner| {
+            runner.run_action_invocation(window_id, invocation, dispatch)
+        })
     }
 
     /// Run an action invocation, surfacing failures to the user.
@@ -1841,6 +1855,7 @@ mod tests {
     use keydo_core::keymap::Binding;
     use keydo_core::keymap::KeyScope;
     use keydo_core::keymap::KeySequence;
+    use keydo_core::keymap::KeymapMatch;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::keymap::KeymapTrie;
     use keydo_core::keymap::LayerId;
@@ -2056,6 +2071,15 @@ mod tests {
         raw: AtomicUsize,
         poked: AtomicUsize,
         claimed: AtomicUsize,
+        /// The count each poke and each claimed key came with, 0 for none.
+        counts: Mutex<Vec<usize>>,
+    }
+
+    impl ProbeHits {
+        fn note_count(&self, ctx: &CtxMut<'_, Of<FloatingProbe>>) {
+            let count = ctx.pending_keys().count.map_or(0, NonZeroUsize::get);
+            self.counts.lock().expect("not poisoned").push(count);
+        }
     }
 
     struct FloatingProbe {
@@ -2089,6 +2113,18 @@ mod tests {
     }
 
     register_mode!(FloatingMode);
+
+    /// The mode a window's editor starts in, taking counts as Helix's does.
+    struct EditorMode;
+    impl Mode for EditorMode {
+        const ID: &'static str = "core.editor.normal";
+        const TITLE: &'static str = "Editor";
+        const DESCRIPTION: &'static str = "The mode the editor starts in.";
+        const COUNTS: bool = true;
+        type Widget = Editor;
+    }
+
+    register_mode!(EditorMode);
 
     /// Counts a hit on the probe.
     struct Poke;
@@ -2217,14 +2253,16 @@ mod tests {
 
         let mut actions = ActionRegistryBuilder::new();
         actions
-            .register_widget_action::<Poke>(None, |probe, _, _| {
+            .register_widget_action::<Poke>(None, |probe, _, ctx| {
+                probe.hits.note_count(ctx);
                 probe.hits.poked.fetch_add(1, Ordering::SeqCst);
                 Ok(WidgetActionOutcome::done())
             })
             .expect("poke registers");
         actions
             .register_widget_action::<Grab>(None, |_, _, _| {
-                Ok(WidgetActionOutcome::read_char(|probe: &mut FloatingProbe, key, _| {
+                Ok(WidgetActionOutcome::read_char(|probe: &mut FloatingProbe, key, ctx| {
+                    probe.hits.note_count(ctx);
                     probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
                     anyhow::ensure!(key != '!', "no such key");
                     Ok(WidgetActionOutcome::done())
@@ -2683,6 +2721,34 @@ mod tests {
 
         assert_eq!(hits.claimed.load(Ordering::SeqCst), 1);
         assert_eq!(hits.raw.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_action_no_key_fired_has_the_count_typed_so_far_and_not_a_waiting_ones() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let (_, hits) = mount_floating(&mut runner, window_id);
+        let bus = runner.bus();
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        let trie = window.keymap(runner.env.keymaps());
+        let [poke, grab] = ['g', 'c'].map(|key| match trie.match_keys(&[chord(key)]) {
+            KeymapMatch::Exact { invocation: BindingInvocation::Action(action) } => action.clone(),
+            _ => panic!("the probe binds {key}"),
+        });
+
+        press(&mut runner, window_id, '3');
+        press(&mut runner, window_id, 'c');
+        runner.run_sent_action(window_id, &poke, &bus).expect("pokes");
+        press(&mut runner, window_id, 'x');
+        assert_eq!(
+            *hits.counts.lock().expect("not poisoned"),
+            [0, 3],
+            "the 3 is the waiting one's"
+        );
+
+        press(&mut runner, window_id, '4');
+        runner.run_sent_action(window_id, &grab, &bus).expect("waits");
+        press(&mut runner, window_id, 'x');
+        assert_eq!(*hits.counts.lock().expect("not poisoned"), [0, 3, 4]);
     }
 
     #[tokio::test]

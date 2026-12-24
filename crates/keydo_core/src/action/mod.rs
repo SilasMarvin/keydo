@@ -55,8 +55,8 @@ impl<W: Focusable> WidgetActionOutcome<W> {
     ///
     /// Any other key, such as `Esc`, is taken and ends the wait: `f` is dropped, with what it
     /// holds. The wait outlasts a move of focus to another widget, but not a key typed there. Until
-    /// `f` returns, [`Ctx::pending_keys`](crate::context::Ctx::pending_keys) has the action's keys
-    /// and count.
+    /// `f` returns, [`Ctx::pending_keys`](crate::context::Ctx::pending_keys) has the action's count
+    /// and keys, with this one last.
     pub fn read_char(
         f: impl FnOnce(&mut W, char, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<Self> + Send + 'static,
     ) -> Self {

@@ -38,7 +38,7 @@ use crate::term::KeyCode;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PendingKeysSnapshot {
-    /// The chord sequence that resolved; for a fired keybind, the keys that matched it.
+    /// The keys typed so far, or those that fired the action, then any it has taken since.
     pub keys: Vec<KeyChord>,
     /// The count prefix typed before the sequence (`3w`).
     pub count: Option<NonZeroUsize>,
@@ -133,6 +133,11 @@ impl PendingKeys {
     /// What fired the invocation now running; `None` when no key did.
     pub fn fired(&self) -> Option<&PendingKeysSnapshot> {
         self.in_flight.as_ref()
+    }
+
+    /// What an action that no key fired runs with: the count typed so far, and no keys.
+    pub fn typed_count(&self) -> PendingKeysSnapshot {
+        PendingKeysSnapshot { keys: Vec::new(), count: NonZeroUsize::new(self.count as usize) }
     }
 
     /// Returns what was in effect before, for the caller to put back.

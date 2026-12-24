@@ -1337,6 +1337,12 @@ impl Window {
         outcomes
     }
 
+    /// What an action that no key fired runs with: the count typed so far, and no keys.
+    #[doc(hidden)]
+    pub fn typed_count(&self) -> PendingKeysSnapshot {
+        self.pending_keys.typed_count()
+    }
+
     /// Returns what was in effect before, for the caller to put back.
     #[doc(hidden)]
     pub fn set_keys_in_flight(

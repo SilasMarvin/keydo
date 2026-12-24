@@ -151,7 +151,8 @@ pub trait EventScope: CtxScope + scope::EventSealed {}
 pub enum Global {}
 /// One window: plugin actions, inline keybinds, window events, parts.
 pub enum InWindow {}
-/// One widget: its draw calls, settle, input, actions, claims, listeners and attachments on it.
+/// One widget: its draw calls, settle, input, actions and the keys they wait for, listeners and
+/// attachments on it.
 pub struct Of<W>(Infallible, PhantomData<fn() -> W>);
 
 impl scope::Sealed for Global {
@@ -668,7 +669,7 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     }
 
     /// The keys typed in this window that have not resolved, or that fired the action that is
-    /// running or waits for another key.
+    /// running or waits for another key, then those it has taken since.
     pub fn pending_keys(self) -> PendingKeysSnapshot {
         self.window().pending_keys()
     }
