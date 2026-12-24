@@ -99,7 +99,7 @@ pub struct GotoDefinition;
 
 impl Action for GotoDefinition {
     const ID: &'static str = "keydo_lsp.goto_definition";
-    const TITLE: &'static str = "Goto Definition";
+    const TITLE: &'static str = "Go to Definition";
     const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is defined.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();

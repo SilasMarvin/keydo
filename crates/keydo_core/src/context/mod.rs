@@ -69,6 +69,7 @@ use crate::extensions::ExtensionsRef;
 use crate::extensions::GlobalExtensions;
 use crate::format;
 use crate::keymap::KeymapRegistry;
+use crate::keymap::continuation::KeyContinuations;
 use crate::live_config::ConfigSnapshot;
 use crate::live_config::LiveConfig;
 use crate::mode::ModeId;
@@ -669,6 +670,12 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     /// The keys typed in this window that have not resolved, or that fired the running action.
     pub fn pending_keys(self) -> PendingKeysSnapshot {
         self.window().pending_keys()
+    }
+
+    /// What can follow the keys typed so far in this window, from every binding live in it, or
+    /// `None` while no sequence is unfinished. A count alone, such as `3`, is not a sequence.
+    pub fn key_continuations(self) -> Option<KeyContinuations> {
+        self.window().key_continuations(self.keymaps())
     }
 
     /// Every attachment of type `A` on `host`, oldest first, leaving out one whose own action or

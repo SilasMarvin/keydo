@@ -86,11 +86,62 @@ layer
         ctx.dispatch_action_here::<SaveBuffer>(SaveBufferArgs::default());
         Ok(())
     })
+    .title("Save and Exit Insert Mode")
     .keys("j k");
 ```
 
 An action is a type exported by the plugin that provides it, and that plugin must be added. The
 command palette lists actions by title. To find the type, search the plugin’s source for the title.
+
+### Titles
+
+A binding is listed by its action's title, and one that runs code as "Inline Action". Give it a title
+of its own when it runs code, or when its parameters set it apart from the action's other bindings:
+
+```rust
+layer
+    .bind::<EditorNormal>()
+    .action_with::<SetSoftWrap>(Switch::Toggle)
+    .title("Toggle Soft Wrap")
+    .keys("Leader z");
+```
+
+### Groups
+
+Bindings that share a prefix are a group. Give it a title, and bind keys in it without the prefix:
+
+```rust
+let mut windows = layer.group::<EditorNormal>("Leader x").title("Window");
+windows.action::<CloseWindow>().keys("q"); // Leader x q
+
+let mut open = windows.group("o").title("Open");
+open.action::<OpenFileSearch>().keys("f"); // Leader x o f
+```
+
+Groups are open. Any layer can add to one, and a binding written in full, such as `Leader x n`, is in
+the group too. A group belongs to one mode, so give it a title in each mode that has its keys.
+
+```rust
+// Add to a plugin's group.
+layer.group::<EditorNormal>("Leader g").action::<OpenLiveGrep>().keys("/");
+
+// Change its title.
+layer.group::<EditorNormal>("Leader g").title("Version Control");
+```
+
+If the prefix is itself bound, that binding waits for the next key. The starter binds `Leader b`, so
+move that binding before you make a `Leader b` group.
+
+### The key menu
+
+`keydo_which_key`, which the starter adds, lists the keys that can come next while a sequence is
+unfinished. It works in every mode. If you bind a sequence that starts with a letter in a mode where
+you type, such as `j k` above, the menu opens at every `j`. Hide it in that mode by changing the
+starter's line to:
+
+```rust
+.add_plugin(WhichKeyPlugin::default().hide_in::<EditorInsert>())?
+```
 
 ### Keys
 
@@ -115,6 +166,9 @@ let git = builder.default_keys::<GitPlugin, _>();
 // Remove one binding.
 git.unbind::<EditorNormal>("Leader g d")?;
 
+// Remove a group: its title and every binding under the prefix.
+git.unbind_group::<EditorNormal>("Leader g")?;
+
 // Remove every binding in one mode.
 git.clear::<EditorNormal>();
 
@@ -125,9 +179,9 @@ git.clear_all();
 `clear_all` also removes the keys inside the plugin's own widgets, such as `Enter` and `Esc` in a
 picker, so bind replacements. To free only the editor's keys, use `clear` with each editor mode.
 
-`unbind` takes the keys as the plugin wrote them, with `Leader` rather than the key it stands for.
-It fails when the editor is built if the plugin does not bind them, so `cargo test` reports a default
-that changed. Naming a plugin you have not added does not compile.
+`unbind` and `unbind_group` take the keys as the plugin wrote them, with `Leader` rather than the key
+it stands for. They fail when the editor is built if the plugin does not bind them, so `cargo test`
+reports a default that changed. Naming a plugin you have not added does not compile.
 
 ### Which binding wins
 

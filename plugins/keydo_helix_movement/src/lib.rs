@@ -215,24 +215,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<MovePrevLongWordStart>().keys("B");
     layer.bind::<EditorNormal>().action::<MoveNextLongWordEnd>().keys("E");
 
-    // Movement: paragraphs.
-    layer.bind::<EditorNormal>().action::<MoveNextParagraph>().keys("] p");
-    layer.bind::<EditorNormal>().action::<MovePrevParagraph>().keys("[ p");
-
-    // Unimpaired: add a blank line without entering insert mode.
-    layer.bind::<EditorNormal>().action::<InsertNewlineBelow>().keys("] Space");
-    layer.bind::<EditorNormal>().action::<InsertNewlineAbove>().keys("[ Space");
-
-    // Goto: lines and the document.
-    layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("g h");
+    // Goto: lines and the document. The rest are in the `g` group.
     layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("Home");
-    layer.bind::<EditorNormal>().action::<GotoLineEnd>().keys("g l");
     layer.bind::<EditorNormal>().action::<GotoLineEnd>().keys("End");
-    layer.bind::<EditorNormal>().action::<GotoFirstNonWhitespace>().keys("g s");
-    layer.bind::<EditorNormal>().action::<GotoFileStart>().keys("g g");
-    layer.bind::<EditorNormal>().action::<GotoLastLine>().keys("g e");
     layer.bind::<EditorNormal>().action::<GotoLine>().keys("G");
-    layer.bind::<EditorNormal>().action::<GotoColumn>().keys("g |");
 
     // Jump list. Tab is Ctrl+i to a terminal that cannot tell them apart.
     layer.bind::<EditorNormal>().action::<JumpBackward>().keys("Ctrl+o");
@@ -240,24 +226,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<JumpForward>().keys("Tab");
     layer.bind::<EditorNormal>().action::<SaveSelection>().keys("Ctrl+s");
     layer.bind::<EditorNormal>().action::<OpenJumpList>().keys("Leader j");
-
-    // Goto: textual (non-visual) line movement.
-    layer.bind::<EditorNormal>().action::<MoveLineDown>().keys("g j");
-    layer.bind::<EditorNormal>().action::<MoveLineUp>().keys("g k");
-
-    // Goto: the viewport.
-    layer.bind::<EditorNormal>().action::<GotoWindowTop>().keys("g t");
-    layer.bind::<EditorNormal>().action::<GotoWindowCenter>().keys("g c");
-    layer.bind::<EditorNormal>().action::<GotoWindowBottom>().keys("g b");
-    layer.bind::<EditorNormal>().action::<JumpToWord>().keys("g w");
-
-    // Match: the bracket under the cursor, text objects and surrounding pairs.
-    layer.bind::<EditorNormal>().action::<GotoMatchingBracket>().keys("m m");
-    layer.bind::<EditorNormal>().action::<SelectTextObjectInside>().keys("m i");
-    layer.bind::<EditorNormal>().action::<SelectTextObjectAround>().keys("m a");
-    layer.bind::<EditorNormal>().action::<SurroundAdd>().keys("m s");
-    layer.bind::<EditorNormal>().action::<SurroundReplace>().keys("m r");
-    layer.bind::<EditorNormal>().action::<SurroundDelete>().keys("m d");
 
     // Find/till char: each claims the keystream, so the next key is the target.
     layer.bind::<EditorNormal>().action::<FindNextChar>().keys("f");
@@ -275,23 +243,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<MovePageUp>().keys("PageUp");
     layer.bind::<EditorNormal>().action::<MovePageDown>().keys("Ctrl+f");
     layer.bind::<EditorNormal>().action::<MovePageDown>().keys("PageDown");
-
-    // View: alignment and scrolling.
-    layer.bind::<EditorNormal>().action::<AlignViewCenter>().keys("z z");
-    layer.bind::<EditorNormal>().action::<AlignViewCenter>().keys("z c");
-    layer.bind::<EditorNormal>().action::<AlignViewTop>().keys("z t");
-    layer.bind::<EditorNormal>().action::<AlignViewBottom>().keys("z b");
-    layer.bind::<EditorNormal>().action::<AlignViewMiddle>().keys("z m");
-    layer.bind::<EditorNormal>().action::<ScrollDown>().keys("z j");
-    layer.bind::<EditorNormal>().action::<ScrollDown>().keys("z Down");
-    layer.bind::<EditorNormal>().action::<ScrollUp>().keys("z k");
-    layer.bind::<EditorNormal>().action::<ScrollUp>().keys("z Up");
-    layer.bind::<EditorNormal>().action::<MovePageUp>().keys("z Ctrl+b");
-    layer.bind::<EditorNormal>().action::<MovePageUp>().keys("z PageUp");
-    layer.bind::<EditorNormal>().action::<MovePageDown>().keys("z Ctrl+f");
-    layer.bind::<EditorNormal>().action::<MovePageDown>().keys("z PageDown");
-    layer.bind::<EditorNormal>().action::<MoveHalfPageUp>().keys("z Ctrl+u");
-    layer.bind::<EditorNormal>().action::<MoveHalfPageDown>().keys("z Ctrl+d");
 
     // Selection manipulation.
     layer.bind::<EditorNormal>().action::<ExtendLineBelow>().keys("x");
@@ -363,17 +314,66 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
     // Language server.
-    layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
-    layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
-    layer.bind::<EditorNormal>().action::<NextDiagnostic>().keys("] d");
-    layer.bind::<EditorNormal>().action::<PrevDiagnostic>().keys("[ d");
-    layer.bind::<EditorNormal>().action::<LastDiagnostic>().keys("] D");
-    layer.bind::<EditorNormal>().action::<FirstDiagnostic>().keys("[ D");
     layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
     layer.bind::<EditorNormal>().action::<CodeActions>().keys("Leader a");
     layer.bind::<EditorNormal>().action::<DocumentSymbols>().keys("Leader s");
     layer.bind::<EditorNormal>().action::<WorkspaceSymbols>().keys("Leader S");
+
+    // Groups: the keys behind each prefix.
+    let mut goto = layer.group::<EditorNormal>("g").title("Goto");
+    goto.action::<GotoLineStart>().keys("h");
+    goto.action::<GotoLineEnd>().keys("l");
+    goto.action::<GotoFirstNonWhitespace>().keys("s");
+    goto.action::<GotoFileStart>().keys("g");
+    goto.action::<GotoLastLine>().keys("e");
+    goto.action::<GotoColumn>().keys("|");
+    // Textual lines, where bare `j` and `k` move by visual ones.
+    goto.action::<MoveLineDown>().title("Go to Line Below").keys("j");
+    goto.action::<MoveLineUp>().title("Go to Line Above").keys("k");
+    goto.action::<GotoWindowTop>().keys("t");
+    goto.action::<GotoWindowCenter>().keys("c");
+    goto.action::<GotoWindowBottom>().keys("b");
+    goto.action::<JumpToWord>().keys("w");
+    goto.action::<GotoDefinition>().keys("d");
+    goto.action::<FindReferences>().keys("r");
+
+    let mut matching = layer.group::<EditorNormal>("m").title("Match");
+    matching.action::<GotoMatchingBracket>().keys("m");
+    matching.action::<SelectTextObjectInside>().keys("i");
+    matching.action::<SelectTextObjectAround>().keys("a");
+    matching.action::<SurroundAdd>().keys("s");
+    matching.action::<SurroundReplace>().keys("r");
+    matching.action::<SurroundDelete>().keys("d");
+
+    let mut view = layer.group::<EditorNormal>("z").title("View");
+    view.action::<AlignViewCenter>().keys("z");
+    view.action::<AlignViewCenter>().keys("c");
+    view.action::<AlignViewTop>().keys("t");
+    view.action::<AlignViewBottom>().keys("b");
+    view.action::<AlignViewMiddle>().keys("m");
+    view.action::<ScrollDown>().keys("j");
+    view.action::<ScrollDown>().keys("Down");
+    view.action::<ScrollUp>().keys("k");
+    view.action::<ScrollUp>().keys("Up");
+    view.action::<MovePageUp>().keys("Ctrl+b");
+    view.action::<MovePageUp>().keys("PageUp");
+    view.action::<MovePageDown>().keys("Ctrl+f");
+    view.action::<MovePageDown>().keys("PageDown");
+    view.action::<MoveHalfPageUp>().keys("Ctrl+u");
+    view.action::<MoveHalfPageDown>().keys("Ctrl+d");
+
+    let mut next = layer.group::<EditorNormal>("]").title("Next");
+    next.action::<MoveNextParagraph>().keys("p");
+    next.action::<NextDiagnostic>().keys("d");
+    next.action::<LastDiagnostic>().keys("D");
+    next.action::<InsertNewlineBelow>().keys("Space");
+
+    let mut previous = layer.group::<EditorNormal>("[").title("Previous");
+    previous.action::<MovePrevParagraph>().keys("p");
+    previous.action::<PrevDiagnostic>().keys("d");
+    previous.action::<FirstDiagnostic>().keys("D");
+    previous.action::<InsertNewlineAbove>().keys("Space");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
@@ -407,18 +407,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ExtendPrevLongWordStart>().keys("B");
     layer.bind::<EditorSelect>().action::<ExtendNextLongWordEnd>().keys("E");
 
-    layer.bind::<EditorSelect>().action::<ExtendNextParagraph>().keys("] p");
-    layer.bind::<EditorSelect>().action::<ExtendPrevParagraph>().keys("[ p");
-
-    layer.bind::<EditorSelect>().action::<NextDiagnostic>().keys("] d");
-    layer.bind::<EditorSelect>().action::<PrevDiagnostic>().keys("[ d");
-    layer.bind::<EditorSelect>().action::<LastDiagnostic>().keys("] D");
-    layer.bind::<EditorSelect>().action::<FirstDiagnostic>().keys("[ D");
-
-    // Unimpaired: add a blank line without entering insert mode.
-    layer.bind::<EditorSelect>().action::<InsertNewlineBelow>().keys("] Space");
-    layer.bind::<EditorSelect>().action::<InsertNewlineAbove>().keys("[ Space");
-
     // Find/till char: same keystream claim, but extend the selection.
     layer.bind::<EditorSelect>().action::<ExtendFindNextChar>().keys("f");
     layer.bind::<EditorSelect>().action::<ExtendFindPrevChar>().keys("F");
@@ -428,31 +416,13 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     // Replace char
     layer.bind::<EditorSelect>().action::<ReplaceChar>().keys("r");
 
-    layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("g h");
     layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("Home");
-    layer.bind::<EditorSelect>().action::<ExtendLineEnd>().keys("g l");
     layer.bind::<EditorSelect>().action::<ExtendLineEnd>().keys("End");
-    layer.bind::<EditorSelect>().action::<ExtendFirstNonWhitespace>().keys("g s");
-    layer.bind::<EditorSelect>().action::<ExtendFileStart>().keys("g g");
-    layer.bind::<EditorSelect>().action::<ExtendLastLine>().keys("g e");
     layer.bind::<EditorSelect>().action::<ExtendLine>().keys("G");
-    layer.bind::<EditorSelect>().action::<ExtendColumn>().keys("g |");
     layer.bind::<EditorSelect>().action::<JumpBackward>().keys("Ctrl+o");
     layer.bind::<EditorSelect>().action::<JumpForward>().keys("Ctrl+i");
     layer.bind::<EditorSelect>().action::<JumpForward>().keys("Tab");
     layer.bind::<EditorSelect>().action::<SaveSelection>().keys("Ctrl+s");
-    layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("g j");
-    layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("g k");
-    layer.bind::<EditorSelect>().action::<ExtendWindowTop>().keys("g t");
-    layer.bind::<EditorSelect>().action::<ExtendWindowCenter>().keys("g c");
-    layer.bind::<EditorSelect>().action::<ExtendWindowBottom>().keys("g b");
-    layer.bind::<EditorSelect>().action::<ExtendToWord>().keys("g w");
-    layer.bind::<EditorSelect>().action::<ExtendMatchingBracket>().keys("m m");
-    layer.bind::<EditorSelect>().action::<SelectTextObjectInside>().keys("m i");
-    layer.bind::<EditorSelect>().action::<SelectTextObjectAround>().keys("m a");
-    layer.bind::<EditorSelect>().action::<SurroundAdd>().keys("m s");
-    layer.bind::<EditorSelect>().action::<SurroundReplace>().keys("m r");
-    layer.bind::<EditorSelect>().action::<SurroundDelete>().keys("m d");
 
     layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("Ctrl+u");
     layer.bind::<EditorSelect>().action::<ExtendHalfPageDown>().keys("Ctrl+d");
@@ -460,22 +430,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("PageUp");
     layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("Ctrl+f");
     layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("PageDown");
-
-    layer.bind::<EditorSelect>().action::<AlignViewCenter>().keys("z z");
-    layer.bind::<EditorSelect>().action::<AlignViewCenter>().keys("z c");
-    layer.bind::<EditorSelect>().action::<AlignViewTop>().keys("z t");
-    layer.bind::<EditorSelect>().action::<AlignViewBottom>().keys("z b");
-    layer.bind::<EditorSelect>().action::<AlignViewMiddle>().keys("z m");
-    layer.bind::<EditorSelect>().action::<ExtendScrollDown>().keys("z j");
-    layer.bind::<EditorSelect>().action::<ExtendScrollDown>().keys("z Down");
-    layer.bind::<EditorSelect>().action::<ExtendScrollUp>().keys("z k");
-    layer.bind::<EditorSelect>().action::<ExtendScrollUp>().keys("z Up");
-    layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("z Ctrl+b");
-    layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("z PageUp");
-    layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("z Ctrl+f");
-    layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("z PageDown");
-    layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("z Ctrl+u");
-    layer.bind::<EditorSelect>().action::<ExtendHalfPageDown>().keys("z Ctrl+d");
 
     layer.bind::<EditorSelect>().action::<ExtendLineBelow>().keys("x");
     layer.bind::<EditorSelect>().action::<ExtendToLineBounds>().keys("X");
@@ -543,6 +497,58 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<AppendAtLineEnd>().keys("A");
     layer.bind::<EditorSelect>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorSelect>().action::<OpenAbove>().keys("O");
+
+    // The same groups, for select mode.
+    let mut goto = layer.group::<EditorSelect>("g").title("Goto");
+    goto.action::<ExtendLineStart>().keys("h");
+    goto.action::<ExtendLineEnd>().keys("l");
+    goto.action::<ExtendFirstNonWhitespace>().keys("s");
+    goto.action::<ExtendFileStart>().keys("g");
+    goto.action::<ExtendLastLine>().keys("e");
+    goto.action::<ExtendColumn>().keys("|");
+    goto.action::<ExtendLineDown>().keys("j");
+    goto.action::<ExtendLineUp>().keys("k");
+    goto.action::<ExtendWindowTop>().keys("t");
+    goto.action::<ExtendWindowCenter>().keys("c");
+    goto.action::<ExtendWindowBottom>().keys("b");
+    goto.action::<ExtendToWord>().keys("w");
+
+    let mut matching = layer.group::<EditorSelect>("m").title("Match");
+    matching.action::<ExtendMatchingBracket>().keys("m");
+    matching.action::<SelectTextObjectInside>().keys("i");
+    matching.action::<SelectTextObjectAround>().keys("a");
+    matching.action::<SurroundAdd>().keys("s");
+    matching.action::<SurroundReplace>().keys("r");
+    matching.action::<SurroundDelete>().keys("d");
+
+    let mut view = layer.group::<EditorSelect>("z").title("View");
+    view.action::<AlignViewCenter>().keys("z");
+    view.action::<AlignViewCenter>().keys("c");
+    view.action::<AlignViewTop>().keys("t");
+    view.action::<AlignViewBottom>().keys("b");
+    view.action::<AlignViewMiddle>().keys("m");
+    view.action::<ExtendScrollDown>().keys("j");
+    view.action::<ExtendScrollDown>().keys("Down");
+    view.action::<ExtendScrollUp>().keys("k");
+    view.action::<ExtendScrollUp>().keys("Up");
+    view.action::<ExtendPageUp>().keys("Ctrl+b");
+    view.action::<ExtendPageUp>().keys("PageUp");
+    view.action::<ExtendPageDown>().keys("Ctrl+f");
+    view.action::<ExtendPageDown>().keys("PageDown");
+    view.action::<ExtendHalfPageUp>().keys("Ctrl+u");
+    view.action::<ExtendHalfPageDown>().keys("Ctrl+d");
+
+    let mut next = layer.group::<EditorSelect>("]").title("Next");
+    next.action::<ExtendNextParagraph>().keys("p");
+    next.action::<NextDiagnostic>().keys("d");
+    next.action::<LastDiagnostic>().keys("D");
+    next.action::<InsertNewlineBelow>().keys("Space");
+
+    let mut previous = layer.group::<EditorSelect>("[").title("Previous");
+    previous.action::<ExtendPrevParagraph>().keys("p");
+    previous.action::<PrevDiagnostic>().keys("d");
+    previous.action::<FirstDiagnostic>().keys("D");
+    previous.action::<InsertNewlineAbove>().keys("Space");
 
     // Movement keys stay available while inserting.
     layer.bind::<EditorInsert>().action::<MoveCharLeft>().keys("Left");

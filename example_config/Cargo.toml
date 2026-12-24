@@ -32,5 +32,6 @@ keydo_splash.workspace = true
 keydo_clipboard.workspace = true
 keydo_theme_picker.workspace = true
 keydo_unicode_input.workspace = true
+keydo_which_key.workspace = true
 
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

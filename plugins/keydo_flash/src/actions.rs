@@ -24,7 +24,7 @@ pub struct JumpToWord;
 
 impl Action for JumpToWord {
     const ID: &'static str = "keydo_flash.jump_to_word";
-    const TITLE: &'static str = "Jump To Word";
+    const TITLE: &'static str = "Jump to Word";
     const DESCRIPTION: &'static str =
         "Label every word on screen and select the one whose label is typed.";
     const CATEGORY: &'static str = "Movement";
@@ -46,7 +46,7 @@ pub struct ExtendToWord;
 
 impl Action for ExtendToWord {
     const ID: &'static str = "keydo_flash.extend_to_word";
-    const TITLE: &'static str = "Extend To Word";
+    const TITLE: &'static str = "Extend to Word";
     const DESCRIPTION: &'static str =
         "Label every word on screen and extend the selection to the one whose label is typed.";
     const CATEGORY: &'static str = "Movement";

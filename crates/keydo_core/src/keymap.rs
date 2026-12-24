@@ -13,6 +13,7 @@ use crate::action::ActionId;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
 use crate::action::invocation::ActionInvocation;
+use crate::action::registry::ActionRegistry;
 use crate::action::registry::WidgetDispatch;
 use crate::action::sealed::TargetSealed;
 use crate::attachment::Attachment;
@@ -25,6 +26,18 @@ use crate::plugin::Plugin;
 use crate::term::KeyCode;
 use crate::term::KeyModifiers;
 use crate::tui::widget::Renderable;
+
+pub mod continuation;
+pub mod group;
+
+use continuation::ContinuedGroup;
+use continuation::KeyContinuation;
+use continuation::KeyContinuations;
+use group::KeyGroup;
+use group::KeyGroupBuilder;
+
+/// What a binding that runs code is called when it has no title.
+const INLINE_TITLE: &str = "Inline Action";
 
 type InlineActionHandler =
     Arc<dyn for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync>;
@@ -135,6 +148,20 @@ impl KeySequence {
         Some(chords)
     }
 
+    /// These keys, as a group's prefix, then `rest`.
+    ///
+    /// # Panics
+    ///
+    /// If both start with `Leader` and `rest` goes on: it was written in full by mistake.
+    fn join(&self, rest: &Self) -> Self {
+        let leads = |keys: &Self| keys.0.first() == Some(&KeySequenceToken::Leader);
+        assert!(
+            !(leads(self) && leads(rest) && rest.0.len() > 1),
+            "'{rest}' is bound in the group '{self}', so write only the keys after '{self}'"
+        );
+        Self(self.0.iter().chain(&rest.0).cloned().collect())
+    }
+
     pub fn expand_with_leader(&self, leader: &[KeyChord]) -> Vec<KeyChord> {
         let mut expanded = Vec::new();
         for token in &self.0 {
@@ -213,6 +240,10 @@ pub enum KeymapEditError {
     #[snafu(display("Keymap layer '{layer}' does not bind '{keys}' in {scope}"))]
     #[non_exhaustive]
     NotBound { layer: LayerId, keys: KeySequence, scope: &'static str },
+
+    #[snafu(display("Keymap layer '{layer}' binds nothing under '{prefix}' in {scope}"))]
+    #[non_exhaustive]
+    EmptyGroup { layer: LayerId, prefix: KeySequence, scope: &'static str },
 }
 
 // Some control-key chords are collapsed by terminals into non-modified key codes, which makes
@@ -423,13 +454,29 @@ impl<A: Attachment> ScopeOf for A {
 pub struct Binding {
     pub scope: KeyScope,
     pub sequence: KeySequence,
+    /// What this binding is called in place of its action's title.
+    pub title: Option<Tendril>,
     pub invocation: BindingInvocation,
 }
 
 impl Binding {
     #[doc(hidden)]
     pub fn new(scope: KeyScope, sequence: KeySequence, invocation: BindingInvocation) -> Self {
-        Self { scope, sequence, invocation }
+        Self { scope, sequence, title: None, invocation }
+    }
+
+    /// What to call this binding: its own title, else its action's.
+    pub fn title_in<'a>(&'a self, actions: &'a ActionRegistry) -> &'a str {
+        if let Some(title) = &self.title {
+            return title;
+        }
+        match &self.invocation {
+            BindingInvocation::Action(invocation) => {
+                let id = invocation.action();
+                actions.get(&id).map_or(id.as_str(), |action| action.metadata.title.as_str())
+            }
+            BindingInvocation::Inline(_) => INLINE_TITLE,
+        }
     }
 }
 
@@ -491,6 +538,7 @@ pub struct KeymapLayer {
     pub(crate) priority: i32,
     pub(crate) ordinal: u64,
     pub(crate) bindings: Vec<Binding>,
+    groups: Vec<KeyGroup>,
     /// The plugin whose default keys these are.
     owner: Option<TypeId>,
 }
@@ -521,7 +569,14 @@ impl KeymapRegistry {
     pub fn push_layer(&mut self, id: LayerId, priority: i32) -> &mut KeymapLayer {
         let ordinal = self.next_ordinal;
         self.next_ordinal = self.next_ordinal.wrapping_add(1);
-        self.layers.push(KeymapLayer { id, priority, ordinal, bindings: Vec::new(), owner: None });
+        self.layers.push(KeymapLayer {
+            id,
+            priority,
+            ordinal,
+            bindings: Vec::new(),
+            groups: Vec::new(),
+            owner: None,
+        });
         self.layers.last_mut().expect("just pushed")
     }
 
@@ -564,21 +619,23 @@ impl KeymapRegistry {
     }
 
     pub fn build_trie(&self, scope: KeyScope) -> KeymapTrie {
-        let mut layers: Vec<&KeymapLayer> = self
-            .layers
-            .iter()
-            .filter(|layer| layer.bindings.iter().any(|b| b.scope == scope))
-            .collect();
+        let mut layers: Vec<&KeymapLayer> = self.layers.iter().collect();
         layers.sort_by(|a, b| binding_precedence_cmp(a, b));
 
         let mut trie = KeymapTrie::default();
-        for layer in layers {
+        for layer in &layers {
             for binding in &layer.bindings {
                 if binding.scope != scope {
                     continue;
                 }
                 let sequence = binding.sequence.expand_with_leader(&self.leader);
-                trie.insert(&sequence, binding.invocation.clone());
+                trie.insert(&sequence, binding.clone());
+            }
+        }
+        // Titles go on last, as one with no keys under its prefix is dropped.
+        for group in layers.iter().flat_map(|layer| &layer.groups) {
+            if group.scope == scope {
+                trie.set_title(&group.prefix.expand_with_leader(&self.leader), &group.title);
             }
         }
 
@@ -597,12 +654,14 @@ impl Default for KeymapRegistry {
 
 pub struct KeyBindingBuilder<'a, M: BindingScope> {
     layer: &'a mut KeymapLayer,
+    /// What the keys go after: the prefix of the group they are bound in, or nothing.
+    prefix: KeySequence,
     _marker: std::marker::PhantomData<M>,
 }
 
 impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
     /// Binds `A` with its default params.
-    pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
+    pub fn action<A>(self) -> UnkeyedBinding<'a>
     where
         A: Action,
         A::Params: Default,
@@ -612,70 +671,56 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
     }
 
     /// Binds `A` with `params`.
-    pub fn action_with<A>(self, params: impl Into<A::Params>) -> KeyBindingActionBuilder<'a, M, A>
+    pub fn action_with<A>(self, params: impl Into<A::Params>) -> UnkeyedBinding<'a>
     where
         A: Action,
         A::Target: BindsIn<M, A>,
     {
-        KeyBindingActionBuilder {
-            layer: self.layer,
-            params: ParamsSource::static_value(params.into()),
-            _marker: std::marker::PhantomData,
-        }
+        self.invoking(BindingInvocation::Action(ActionInvocation::new(
+            ActionId::of::<A>(),
+            ParamsSource::static_value(params.into()),
+            Some(WidgetDispatch::Focused),
+        )))
     }
 
-    pub fn func<F>(self, f: F) -> KeyBindingFnBuilder<'a, M>
+    /// Binds code. Give it a [`title`](UnkeyedBinding::title), as it has none of its own.
+    pub fn func<F>(self, f: F) -> UnkeyedBinding<'a>
     where
         F: for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync + 'static,
     {
-        KeyBindingFnBuilder {
-            layer: self.layer,
-            handler: Arc::new(f),
-            _marker: std::marker::PhantomData,
-        }
+        self.invoking(BindingInvocation::Inline(Arc::new(f)))
+    }
+
+    fn invoking(self, invocation: BindingInvocation) -> UnkeyedBinding<'a> {
+        let binding = Binding::new(M::key_scope(), self.prefix, invocation);
+        UnkeyedBinding { layer: self.layer, binding }
     }
 }
 
-pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: Action> {
+/// What to run, still to be given its keys.
+#[must_use = "nothing is bound until `keys`"]
+pub struct UnkeyedBinding<'a> {
     layer: &'a mut KeymapLayer,
-    params: ParamsSource,
-    _marker: std::marker::PhantomData<(M, A)>,
+    /// Its sequence is the prefix of the group it is bound in, until `keys` completes it.
+    binding: Binding,
 }
 
-impl<'a, M, A> KeyBindingActionBuilder<'a, M, A>
-where
-    M: BindingScope,
-    A: Action,
-    A::Target: BindsIn<M, A>,
-{
-    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
-        self.layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence: sequence.into(),
-            invocation: BindingInvocation::Action(ActionInvocation::new(
-                ActionId::of::<A>(),
-                self.params,
-                Some(WidgetDispatch::Focused),
-            )),
-        });
-        self.layer
+impl UnkeyedBinding<'_> {
+    /// Calls this binding `title` where bindings are listed, in place of its action's own title.
+    pub fn title(mut self, title: impl Into<Tendril>) -> Self {
+        self.binding.title = Some(title.into());
+        self
     }
-}
 
-pub struct KeyBindingFnBuilder<'a, M: BindingScope> {
-    layer: &'a mut KeymapLayer,
-    handler: InlineActionHandler,
-    _marker: std::marker::PhantomData<M>,
-}
-
-impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
-    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
-        self.layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence: sequence.into(),
-            invocation: BindingInvocation::Inline(self.handler),
-        });
-        self.layer
+    /// Binds it to `sequence`, which goes after the group's prefix when bound in one.
+    ///
+    /// # Panics
+    ///
+    /// If a string is not a valid sequence, or is written in full, from `Leader`, in a group whose
+    /// prefix starts with it.
+    pub fn keys(mut self, sequence: impl Into<KeySequence>) {
+        self.binding.sequence = self.binding.sequence.join(&sequence.into());
+        self.layer.bindings.push(self.binding);
     }
 }
 
@@ -723,8 +768,39 @@ impl KeymapLayer {
         self.bindings.push(binding);
     }
 
+    /// Binds keys in `M`, written in full.
     pub fn bind<M: BindingScope>(&mut self) -> KeyBindingBuilder<'_, M> {
-        KeyBindingBuilder { layer: self, _marker: std::marker::PhantomData }
+        KeyBindingBuilder {
+            layer: self,
+            prefix: KeySequence(Vec::new()),
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    /// The group of keys under `prefix` in `M`, to title it or bind keys in it.
+    ///
+    /// Groups are open: a binding under the prefix is in the group whichever layer makes it, and
+    /// whether it is made here or in full with [`bind`](Self::bind). Where layers give a group
+    /// different titles, the precedence of bindings decides.
+    ///
+    /// ```
+    /// # use keydo_core::keymap::BindingScope;
+    /// # use keydo_core::keymap::KeymapLayer;
+    /// # fn bind<Normal: BindingScope>(layer: &mut KeymapLayer) {
+    /// let mut git = layer.group::<Normal>("Leader g").title("Git");
+    /// git.func(|_ctx| Ok(())).title("Fetch").keys("f"); // `Leader g f`
+    ///
+    /// let mut main = git.group("m").title("Against main");
+    /// main.func(|_ctx| Ok(())).title("Log").keys("l"); // `Leader g m l`
+    ///
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn group<M: BindingScope>(
+        &mut self,
+        prefix: impl Into<KeySequence>,
+    ) -> KeyGroupBuilder<'_, M> {
+        KeyGroupBuilder::new(self, prefix.into())
     }
 
     /// Removes this layer's binding of `sequence` in `M`. Other layers keep theirs.
@@ -745,19 +821,43 @@ impl KeymapLayer {
         Ok(self)
     }
 
-    /// Removes every binding this layer has in `M`, if any.
+    /// Removes this layer's bindings under `prefix` in `M`, and its titles for the groups there.
+    /// Other layers keep theirs, and a binding of `prefix` itself stays.
+    ///
+    /// Write the prefix as the layer does, as for [`unbind`](Self::unbind).
+    pub fn unbind_group<M: BindingScope>(
+        &mut self,
+        prefix: impl Into<KeySequence>,
+    ) -> Result<&mut Self, KeymapEditError> {
+        let scope = M::key_scope();
+        let prefix = prefix.into();
+        let under = |keys: &KeySequence| keys.0.starts_with(&prefix.0);
+        let before = self.bindings.len() + self.groups.len();
+        self.bindings.retain(|Binding { scope: bound, sequence, .. }| {
+            *bound != scope || *sequence == prefix || !under(sequence)
+        });
+        self.groups.retain(|group| group.scope != scope || !under(&group.prefix));
+        if self.bindings.len() + self.groups.len() == before {
+            return EmptyGroupSnafu { layer: self.id.clone(), prefix, scope: scope.title() }.fail();
+        }
+        Ok(self)
+    }
+
+    /// Removes every binding and group title this layer has in `M`, if any.
     pub fn clear<M: BindingScope>(&mut self) -> &mut Self {
         let scope = M::key_scope();
         self.bindings.retain(|binding| binding.scope != scope);
+        self.groups.retain(|group| group.scope != scope);
         self
     }
 
-    /// Removes every binding in this layer, in every mode.
+    /// Removes every binding and group title in this layer, in every mode.
     ///
     /// For a plugin with its own widget, that includes the keys that accept and close it. To free
     /// only the editor's keys, use [`clear`](Self::clear).
     pub fn clear_all(&mut self) -> &mut Self {
         self.bindings.clear();
+        self.groups.clear();
         self
     }
 }
@@ -770,7 +870,9 @@ fn binding_precedence_cmp(a: &KeymapLayer, b: &KeymapLayer) -> Ordering {
 
 #[derive(Default)]
 struct TrieNode {
-    invocation: Option<BindingInvocation>,
+    binding: Option<Binding>,
+    /// The title of the group of keys below. Kept only while there are some.
+    title: Option<Tendril>,
     children: AHashMap<KeyChord, TrieNode>,
 }
 
@@ -780,23 +882,42 @@ pub struct KeymapTrie {
 }
 
 impl KeymapTrie {
-    pub fn insert(&mut self, chords: &[KeyChord], invocation: BindingInvocation) {
+    /// Binds `chords`, which are the binding's sequence with the leader's own keys in place of
+    /// `Leader`.
+    pub(crate) fn insert(&mut self, chords: &[KeyChord], binding: Binding) {
         let mut node = &mut self.root;
         for chord in chords {
             node = node.children.entry(chord.clone()).or_default();
         }
-        node.invocation = Some(invocation);
+        node.binding = Some(binding);
+    }
+
+    /// Titles the group under `prefix`. Does nothing when no key is bound there, so that a title
+    /// never makes a key wait for another.
+    fn set_title(&mut self, prefix: &[KeyChord], title: &Tendril) {
+        let mut node = &mut self.root;
+        for chord in prefix {
+            let Some(next) = node.children.get_mut(chord) else { return };
+            node = next;
+        }
+        if !node.children.is_empty() {
+            node.title = Some(title.clone());
+        }
     }
 
     /// Lays `top` over this trie: its bindings win, and its leaves cut off longer sequences
     /// through them.
-    pub fn merge_over(&mut self, top: KeymapTrie) {
+    pub(crate) fn merge_over(&mut self, top: KeymapTrie) {
         fn merge(base: &mut TrieNode, top: TrieNode) {
-            if let Some(invocation) = top.invocation {
-                base.invocation = Some(invocation);
+            if let Some(binding) = top.binding {
+                base.binding = Some(binding);
                 if top.children.is_empty() {
                     base.children.clear();
+                    base.title = None;
                 }
+            }
+            if top.title.is_some() {
+                base.title = top.title;
             }
             for (chord, child) in top.children {
                 merge(base.children.entry(chord).or_default(), child);
@@ -810,7 +931,8 @@ impl KeymapTrie {
     pub(crate) fn pin_to(&mut self, target: WidgetDispatch) {
         let mut stack = vec![&mut self.root];
         while let Some(node) = stack.pop() {
-            if let Some(BindingInvocation::Action(invocation)) = &mut node.invocation
+            if let Some(Binding { invocation: BindingInvocation::Action(invocation), .. }) =
+                &mut node.binding
                 && matches!(invocation.dispatch(), Some(WidgetDispatch::Focused))
             {
                 invocation.set_dispatch(Some(target));
@@ -819,13 +941,13 @@ impl KeymapTrie {
         }
     }
 
-    pub fn flatten(&self) -> Vec<(Vec<KeyChord>, BindingInvocation)> {
+    pub fn flatten(&self) -> Vec<(Vec<KeyChord>, Binding)> {
         let mut flat = vec![];
         let mut stack: Vec<(Vec<KeyChord>, &TrieNode)> = vec![(vec![], &self.root)];
 
         while let Some((prefix, item)) = stack.pop() {
-            if let Some(binding_invocation) = &item.invocation {
-                flat.push((prefix.clone(), binding_invocation.clone()));
+            if let Some(binding) = &item.binding {
+                flat.push((prefix.clone(), binding.clone()));
             }
             for (chord, node) in &item.children {
                 stack.push((prefix.clone().into_iter().chain([chord.clone()]).collect(), node));
@@ -836,27 +958,51 @@ impl KeymapTrie {
     }
 
     pub fn match_keys<'a>(&'a self, prefix: &[KeyChord]) -> KeymapMatch<'a> {
-        let mut node = &self.root;
-        for chord in prefix {
-            let Some(next) = node.children.get(chord) else {
-                return KeymapMatch::NoMatch;
-            };
-            node = next;
-        }
+        let Some(node) = self.node(prefix) else { return KeymapMatch::NoMatch };
 
         let has_children = !node.children.is_empty();
-        match node.invocation.as_ref() {
+        match node.binding.as_ref().map(|binding| &binding.invocation) {
             None if has_children => KeymapMatch::Prefix,
             None => KeymapMatch::NoMatch,
             Some(invocation) if has_children => KeymapMatch::ExactAndPrefix { invocation },
             Some(invocation) => KeymapMatch::Exact { invocation },
         }
     }
+
+    /// The keys that can follow `prefix`, or `None` when none can.
+    pub fn continuations(&self, prefix: &[KeyChord]) -> Option<KeyContinuations> {
+        let node = self.node(prefix)?;
+        if node.children.is_empty() {
+            return None;
+        }
+        let mut keys: Vec<KeyContinuation> = node
+            .children
+            .iter()
+            .map(|(chord, child)| KeyContinuation {
+                chord: chord.clone(),
+                binding: child.binding.clone(),
+                group: (!child.children.is_empty()).then(|| ContinuedGroup {
+                    title: child.title.clone(),
+                    key_count: child.children.len(),
+                }),
+            })
+            .collect();
+        keys.sort_by_cached_key(|key| continuation::sort_key(&key.chord));
+        Some(KeyContinuations { typed: prefix.to_vec(), title: node.title.clone(), keys })
+    }
+
+    fn node(&self, prefix: &[KeyChord]) -> Option<&TrieNode> {
+        prefix.iter().try_fold(&self.root, |node, chord| node.children.get(chord))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::Action;
+    use crate::action::PluginTarget;
+    use crate::action::registry::ActionRegistryBuilder;
+    use crate::plugin::Plugin;
     use crate::tui::widget::WidgetId;
     use crate::tui::widget::editor::Editor;
     use crate::window::FocusId;
@@ -867,12 +1013,13 @@ mod tests {
             .collect()
     }
 
-    fn action(id: &'static str) -> BindingInvocation {
-        BindingInvocation::Action(ActionInvocation::new(
+    fn action(id: &'static str) -> Binding {
+        let invocation = BindingInvocation::Action(ActionInvocation::new(
             ActionId::new(id),
             ParamsSource::Unit,
             Some(WidgetDispatch::Focused),
-        ))
+        ));
+        Binding::new(First::key_scope(), KeySequence::new([]), invocation)
     }
 
     fn trie_of(bindings: &[(&str, &'static str)]) -> KeymapTrie {
@@ -1030,8 +1177,10 @@ mod tests {
         trie.pin_to(WidgetDispatch::Widget(FocusId::new(WidgetId::from_raw(42))));
 
         let pinned = FocusId::new(WidgetId::from_raw(42));
-        for (_, invocation) in trie.flatten() {
-            let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
+        for (_, binding) in trie.flatten() {
+            let BindingInvocation::Action(invocation) = binding.invocation else {
+                panic!("an action")
+            };
             assert!(
                 matches!(invocation.dispatch(), Some(WidgetDispatch::Widget(id)) if id == pinned),
                 "{:?} still targets {:?}",
@@ -1170,5 +1319,34 @@ mod tests {
         assert_eq!(parse_key_code("a").unwrap(), KeyCode::Char('a'));
         assert_eq!(parse_key_code("Z").unwrap(), KeyCode::Char('Z'));
         assert!(matches!(parse_key_code("ab"), Err(ParseKeySequenceError::InvalidKey { .. })));
+    }
+
+    #[test]
+    fn a_binding_goes_by_its_own_title_then_its_actions() {
+        struct Named;
+        impl Action for Named {
+            const ID: &'static str = "test.named";
+            const TITLE: &'static str = "The Action";
+            const DESCRIPTION: &'static str = "";
+            const CATEGORY: &'static str = "";
+            type Params = ();
+            type Target = PluginTarget<Owner>;
+        }
+        struct Owner;
+        impl Plugin for Owner {
+            type Requires = ();
+        }
+
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_plugin_action::<Named>().expect("it registers");
+        let actions = actions.finish().expect("the registry builds");
+        let mut keymaps = KeymapRegistry::new();
+        let user = keymaps.push_layer(LayerId::new("user"), 0);
+        user.bind::<First>().action::<Named>().keys("a");
+        user.bind::<First>().action::<Named>().title("Its Own").keys("b");
+        user.bind::<First>().func(|_| Ok(())).keys("c");
+
+        let titles: Vec<&str> = user.bindings().iter().map(|it| it.title_in(&actions)).collect();
+        assert_eq!(titles, ["The Action", "Its Own", "Inline Action"]);
     }
 }

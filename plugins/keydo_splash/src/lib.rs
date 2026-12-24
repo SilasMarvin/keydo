@@ -1,7 +1,6 @@
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
-use keydo_core::keymap::BindingInvocation;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
@@ -29,7 +28,6 @@ mod tests;
 use animation::Animation;
 
 const MAX_ACTIONS: usize = 8;
-const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
 /// The most rows a backdrop moves the tagline down by.
 const BACKDROP_GAP: u16 = 3;
@@ -84,11 +82,7 @@ impl Shortcuts {
             .flatten();
         let mut actions = Vec::new();
         for (chords, binding) in keybindings {
-            let action = match binding {
-                BindingInvocation::Action(invocation) => ctx.actions().get(&invocation.action()),
-                _ => None,
-            };
-            let title = action.map(|a| a.metadata.title.as_str()).unwrap_or(INLINE_ACTION_TITLE);
+            let title = binding.title_in(ctx.actions());
             let keys = chords.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
             actions.push((Span::raw(title.to_owned()), Span::raw(keys)));
         }

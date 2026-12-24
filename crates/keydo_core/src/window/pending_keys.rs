@@ -121,6 +121,15 @@ impl PendingKeys {
         !self.buffer.is_empty()
     }
 
+    /// The keys waiting on another to finish a sequence in `mode`. Empty when there are none, or
+    /// they were typed in another mode and the next key will drop them.
+    pub fn unfinished(&self, mode: ModeId) -> Vec<KeyChord> {
+        if self.mode != Some(mode) {
+            return Vec::new();
+        }
+        self.buffer.iter().filter_map(|key| key.chord.clone()).collect()
+    }
+
     /// Returns what was in effect before, for the caller to put back.
     pub fn set_in_flight(
         &mut self,
@@ -265,11 +274,16 @@ impl PendingKeys {
 
 #[cfg(test)]
 mod test {
+    use std::any::TypeId;
+
     use crossterm::event::KeyEvent;
 
     use super::*;
     use crate::action::ActionId;
     use crate::action::invocation::ActionInvocation;
+    use crate::keymap::Binding;
+    use crate::keymap::KeyScope;
+    use crate::keymap::KeySequence;
     use crate::keymap::ParamsSource;
     use crate::term::KeyModifiers;
 
@@ -289,7 +303,9 @@ mod test {
         let mut trie = KeymapTrie::default();
         for (keys, action) in bindings {
             let chords: Vec<KeyChord> = keys.chars().map(chord).collect();
-            trie.insert(&chords, invocation(action));
+            let scope = KeyScope::Mode { widget_type: TypeId::of::<()>(), mode: MODE };
+            let sequence = KeySequence::new(chords.clone());
+            trie.insert(&chords, Binding::new(scope, sequence, invocation(action)));
         }
         trie
     }
@@ -685,6 +701,8 @@ mod test {
         // The withheld j belonged to the old mode: the k matches from the
         // root alone instead of completing jk.
         let other = ModeId::new("test.select");
+        assert_eq!(pending.unfinished(MODE), [chord('j')]);
+        assert!(pending.unfinished(other).is_empty(), "so nothing is offered to follow it");
         assert_eq!(press_in_mode(&mut pending, &trie, 'k', other, true), ["replay:k"]);
     }
 

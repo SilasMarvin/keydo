@@ -105,6 +105,12 @@ pub fn bottom_left(bounds: Rect, size: Size) -> Rect {
     Rect { x: bounds.x, y: bounds.bottom() - height, width: size.width.min(bounds.width), height }
 }
 
+/// `size` in the bottom-right corner of `bounds`, no wider or taller than it.
+pub fn bottom_right(bounds: Rect, size: Size) -> Rect {
+    let (width, height) = (size.width.min(bounds.width), size.height.min(bounds.height));
+    Rect { x: bounds.right() - width, y: bounds.bottom() - height, width, height }
+}
+
 /// The frame popups are drawn in: a rounded border and a column of padding inside it.
 pub struct PopupFrame;
 

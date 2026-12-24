@@ -48,6 +48,7 @@ use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
 use keydo_theme_picker::ThemePickerPlugin;
 use keydo_unicode_input::UnicodeInputPlugin;
+use keydo_which_key::WhichKeyPlugin;
 
 mod saved_toast;
 mod status_line;
@@ -99,6 +100,9 @@ fn build_editor() -> Result<Keydo, Error> {
         .add_plugin(LiveGrepPlugin::new())?
         .add_plugin(CommandPalettePlugin::new())?
         .add_plugin(line_numbers)?
+        // Lists what can follow an unfinished key sequence. Hidden while inserting, where `j k`
+        // below would open it at every `j`.
+        .add_plugin(WhichKeyPlugin::default().hide_in::<EditorInsert>())?
         // StatusLine. The basic version is the shipped default:
         // `.add_plugin(StatusLinePlugin::default().right(keydo_git::branch()))?`
         .add_plugin(status_line::fancy_status_line())?
@@ -111,7 +115,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("/");
     layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
     layer.bind::<Splash>().action::<OpenChangedFiles>().keys("s");
-    layer.bind::<Splash>().func(open_yazi).keys("e");
+    layer.bind::<Splash>().func(open_yazi).title("Open Yazi").keys("e");
     layer.bind::<Splash>().action::<keydo_core_actions::CloseWindow>().keys("q");
 
     // Leave insert mode and save with j k.
@@ -122,18 +126,23 @@ fn build_editor() -> Result<Keydo, Error> {
             ctx.dispatch_action_here::<SaveBuffer>(SaveBufferArgs::default());
             Ok(())
         })
+        .title("Save and Exit Insert Mode")
         .keys("j k");
 
     // Close
     layer.bind::<EditorNormal>().action::<keydo_core_actions::CloseWindow>().keys("Ctrl+q");
 
     // Keymaps: Editor UI
-    layer.bind::<EditorNormal>().func(open_yazi).keys("Leader e");
+    layer.bind::<EditorNormal>().func(open_yazi).title("Open Yazi").keys("Leader e");
 
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_buffer_list::OpenBufferList>().keys("Leader b");
     layer.bind::<EditorNormal>().action::<keydo_theme_picker::OpenThemePicker>().keys("Leader t");
-    layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle).keys("Leader w");
+    layer
+        .bind::<EditorNormal>()
+        .action_with::<SetSoftWrap>(Switch::Toggle)
+        .title("Toggle Soft Wrap")
+        .keys("Leader w");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
@@ -152,23 +161,19 @@ fn build_editor() -> Result<Keydo, Error> {
             );
             Ok(())
         })
+        .title("Copy File Path")
         .keys("Leader p");
 
-    // Keymaps: Git
-    layer
-        .bind::<EditorNormal>()
-        .action_with::<OpenChangedFiles>(BaseArgs { base: "branch:main".to_string() })
-        .keys("Leader g m s");
-    layer
-        .bind::<EditorNormal>()
-        .action_with::<OpenHunks>(BaseArgs { base: "branch:main".to_string() })
-        .keys("Leader g m h");
+    // Keymaps: Git. This group is inside the git plugin's.
+    let against_main = || BaseArgs { base: "branch:main".to_string() };
+    let mut main = layer.group::<EditorNormal>("Leader g m").title("Against main");
+    main.action_with::<OpenChangedFiles>(against_main()).keys("s");
+    main.action_with::<OpenHunks>(against_main()).keys("h");
 
-    // Keymaps: LSP
-    layer.bind::<EditorNormal>().action_with::<SetInlayHints>(Switch::Toggle).keys("Leader l i");
-
-    // Keymaps: Lean
-    layer.bind::<EditorNormal>().action::<keydo_lean::goal::ToggleGoals>().keys("Leader l g");
+    // Keymaps: LSP and Lean
+    let mut language = layer.group::<EditorNormal>("Leader l").title("Language");
+    language.action_with::<SetInlayHints>(Switch::Toggle).title("Toggle Inlay Hints").keys("i");
+    language.action::<keydo_lean::goal::ToggleGoals>().keys("g");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to

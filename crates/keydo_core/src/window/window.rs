@@ -59,6 +59,7 @@ use crate::keymap::KeyChord;
 use crate::keymap::KeyScope;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::KeymapTrie;
+use crate::keymap::continuation::KeyContinuations;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::multiplexer::ClientEnv;
@@ -1242,6 +1243,16 @@ impl Window {
     /// The keys in effect in this window: what fired the running invocation, else what is typed.
     pub fn pending_keys(&self) -> PendingKeysSnapshot {
         self.pending_keys.snapshot()
+    }
+
+    /// What can follow the keys typed so far, or `None` while no sequence is unfinished.
+    #[doc(hidden)]
+    pub fn key_continuations(&self, keymaps: &KeymapRegistry) -> Option<KeyContinuations> {
+        let typed = self.pending_keys.unfinished(self.focused_widget().mode());
+        if typed.is_empty() {
+            return None;
+        }
+        self.keymap(keymaps).continuations(&typed)
     }
 
     /// The window's plugin state to read, or `None`, logged, while a writer holds it.

@@ -14,6 +14,7 @@ and its tests work. This guide shows how the parts fit together, and the code ha
 | Pick from a list in a floating pane | [`keydo_buffer_list`](../../plugins/keydo_buffer_list/src/plugin.rs), then its `widget.rs` and `actions.rs` |
 | Search in the background and fill a list | [`keydo_live_grep`](../../plugins/keydo_live_grep/src/lib.rs) |
 | Draw a popup that goes away on a timer | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
+| Show the keys that can come next, or draw a popup from the window's state alone | [`keydo_which_key`](../../plugins/keydo_which_key/src/lib.rs) |
 | Run work on a thread and draw in the gutter | [`keydo_git`](../../plugins/keydo_git/src/lib.rs) |
 | Format a buffer for core | [`keydo_lsp` formatting](../../plugins/keydo_lsp/src/format.rs) |
 | Attach messages to lines of text | [`keydo_lsp` diagnostics](../../plugins/keydo_lsp/src/diagnostic/mod.rs) |
@@ -137,6 +138,21 @@ Users can [remove](configuration.md#removing-default-keys) any of them, and thei
 Bind what your own widgets need, such as `Enter` and `Esc` in a picker. Bind in the editor's modes
 only when the keys are the point of the plugin, as in `keydo_buffer_search`. Otherwise export the
 action and let the user choose its keys.
+
+Put several keys under one prefix in a [group](configuration.md#groups). If your plugin does bind in
+the editor's modes, and the keys are the same in each, write them once:
+
+```rust
+fn bind_keys<M: BindingScope>(layer: &mut KeymapLayer) {
+    let mut notes = layer.group::<M>("Leader n").title("Notes");
+    notes.action::<NewNote>().keys("n");
+    notes.action::<FindNote>().keys("f");
+}
+
+// In `setup`:
+bind_keys::<EditorNormal>(registrar.default_keys());
+bind_keys::<EditorSelect>(registrar.default_keys());
+```
 
 ## Slow work
 

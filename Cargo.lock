@@ -2822,7 +2822,16 @@ dependencies = [
  "keydo_status_line",
  "keydo_theme_picker",
  "keydo_unicode_input",
+ "keydo_which_key",
  "tokio",
+]
+
+[[package]]
+name = "keydo_which_key"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "keydo_core",
 ]
 
 [[package]]
