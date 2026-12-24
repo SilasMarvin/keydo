@@ -45,6 +45,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "tablegen"),
                 injections: query!(injections: "tablegen"),
                 indents: query!(indents: "tablegen"),
+                textobjects: query!(textobjects: "tablegen"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -66,6 +67,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "tact"),
                 locals: query!(locals: "tact"),
                 indents: query!(indents: "tact"),
+                textobjects: query!(textobjects: "tact"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
@@ -138,6 +140,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "go", "templ"),
                 injections: query!(injections: "go", "templ"),
+                textobjects: query!(textobjects: "go", "templ"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -179,6 +182,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "textproto"),
                 indents: query!(indents: "textproto"),
+                textobjects: query!(textobjects: "textproto"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -230,6 +234,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "python", "tilt"),
                 injections: query!(injections: "tilt"),
                 indents: query!(indents: "python", "tilt"),
+                textobjects: query!(textobjects: "python", "tilt"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -314,6 +319,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "toml"),
                 injections: query!(injections: "toml"),
                 indents: query!(indents: "toml"),
+                textobjects: query!(textobjects: "toml"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -388,6 +394,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ecma", "tsx"),
                 locals: query!(locals: "_typescript", "ecma", "tsx"),
                 indents: query!(indents: "_jsx", "_typescript", "ecma", "tsx"),
+                textobjects: query!(textobjects: "_jsx", "_typescript", "ecma", "tsx"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -430,6 +437,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ecma", "typescript"),
                 locals: query!(locals: "_typescript", "ecma", "typescript"),
                 indents: query!(indents: "_typescript", "ecma", "typescript"),
+                textobjects: query!(textobjects: "_typescript", "ecma", "typescript"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -450,6 +458,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "typespec"),
                 injections: query!(injections: "typespec"),
                 indents: query!(indents: "typespec"),
+                textobjects: query!(textobjects: "typespec"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -470,6 +479,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "typst"),
                 injections: query!(injections: "typst"),
+                textobjects: query!(textobjects: "typst"),
                 ..Queries::default()
             },
             indent: spaces(2),

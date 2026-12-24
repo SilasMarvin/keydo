@@ -40,6 +40,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "kconfig"),
                 locals: query!(locals: "kconfig"),
                 indents: query!(indents: "kconfig"),
+                ..Queries::default()
             },
             ..blank()
         },
@@ -56,6 +57,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "kdl"),
                 injections: query!(injections: "kdl"),
                 indents: query!(indents: "kdl"),
+                textobjects: query!(textobjects: "kdl"),
                 ..Queries::default()
             },
             comment_tokens: strings(&["//"]),
@@ -108,6 +110,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "kotlin"),
                 locals: query!(locals: "kotlin"),
                 indents: query!(indents: "kotlin"),
+                textobjects: query!(textobjects: "kotlin"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
@@ -129,6 +132,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "koto"),
                 locals: query!(locals: "koto"),
                 indents: query!(indents: "koto"),
+                textobjects: query!(textobjects: "koto"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),

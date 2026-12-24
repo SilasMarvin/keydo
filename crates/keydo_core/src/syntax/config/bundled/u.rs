@@ -37,6 +37,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "unison"),
                 injections: query!(injections: "unison"),
                 indents: query!(indents: "unison"),
+                textobjects: query!(textobjects: "unison"),
                 ..Queries::default()
             },
             indent: spaces(4),

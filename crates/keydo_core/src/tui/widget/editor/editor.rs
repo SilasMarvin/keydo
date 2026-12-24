@@ -462,7 +462,7 @@ mod tests {
             .expect("a memory buffer builds");
         drop(configured);
         if text.syntax().is_none() {
-            crate::indent::skip_without_grammar("rust");
+            crate::test::skip_without_grammar("rust");
             return;
         }
         let mut stage = Stage::new(env, text, Arc::new(Recorder::default()));
@@ -493,7 +493,7 @@ mod tests {
             .expect("a memory buffer builds");
         drop(configured);
         if text.syntax().is_none() {
-            crate::indent::skip_without_grammar("rust");
+            crate::test::skip_without_grammar("rust");
             return;
         }
         let recorder = Arc::new(Recorder::default());

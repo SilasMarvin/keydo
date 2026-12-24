@@ -44,6 +44,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "pascal"),
                 injections: query!(injections: "pascal"),
                 locals: query!(locals: "pascal"),
+                textobjects: query!(textobjects: "pascal"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -86,6 +87,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "penrose"),
                 injections: query!(injections: "penrose"),
+                textobjects: query!(textobjects: "penrose"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -111,6 +113,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "perl"),
                 injections: query!(injections: "perl"),
                 indents: query!(indents: "perl"),
+                textobjects: query!(textobjects: "perl"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -131,6 +134,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "pest"),
                 injections: query!(injections: "pest"),
                 indents: query!(indents: "pest"),
+                textobjects: query!(textobjects: "pest"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -157,6 +161,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "php"),
                 locals: query!(locals: "php"),
                 indents: query!(indents: "php"),
+                textobjects: query!(textobjects: "php"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
@@ -198,6 +203,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "picat"),
                 locals: query!(locals: "picat"),
                 indents: query!(indents: "picat"),
+                textobjects: query!(textobjects: "picat"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -229,6 +235,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "bash", "pkgbuild"),
                 injections: query!(injections: "bash", "pkgbuild"),
                 indents: query!(indents: "bash", "pkgbuild"),
+                textobjects: query!(textobjects: "bash", "pkgbuild"),
                 ..Queries::default()
             },
             comment_tokens: strings(&["#"]),
@@ -263,7 +270,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 "417cee9abb2053ed26b19e7de972398f2da9b29e",
             )),
             file_types: extensions(&["po", "pot"]),
-            queries: Queries { highlights: query!(highlights: "po"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "po"),
+                textobjects: query!(textobjects: "po"),
+                ..Queries::default()
+            },
             comment_tokens: strings(&["#"]),
             ..blank()
         },
@@ -292,6 +303,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ponylang"),
                 locals: query!(locals: "ponylang"),
                 indents: query!(indents: "ponylang"),
+                textobjects: query!(textobjects: "ponylang"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -329,7 +341,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["prisma"]),
             injection_regex: Some("prisma".into()),
-            queries: Queries { highlights: query!(highlights: "prisma"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "prisma"),
+                textobjects: query!(textobjects: "prisma"),
+                ..Queries::default()
+            },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
             language_servers: strings(&["prisma-language-server"]),
@@ -371,6 +387,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "properties"),
                 injections: query!(injections: "properties"),
                 locals: query!(locals: "properties"),
+                textobjects: query!(textobjects: "properties"),
                 ..Queries::default()
             },
             comment_tokens: strings(&["#"]),
@@ -389,6 +406,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "protobuf"),
                 injections: query!(injections: "protobuf"),
                 indents: query!(indents: "protobuf"),
+                textobjects: query!(textobjects: "protobuf"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -479,6 +497,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "puppet"),
                 locals: query!(locals: "puppet"),
                 indents: query!(indents: "puppet"),
+                ..Queries::default()
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -499,6 +518,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "purescript"),
                 injections: query!(injections: "purescript"),
                 locals: query!(locals: "purescript"),
+                textobjects: query!(textobjects: "purescript"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -528,6 +548,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "python"),
                 locals: query!(locals: "python"),
                 indents: query!(indents: "python"),
+                textobjects: query!(textobjects: "python"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),

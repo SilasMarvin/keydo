@@ -118,6 +118,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "xml"),
                 injections: query!(injections: "xml"),
                 indents: query!(indents: "xml"),
+                textobjects: query!(textobjects: "xml"),
                 ..Queries::default()
             },
             indent: spaces(2),

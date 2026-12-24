@@ -13,6 +13,7 @@ pub mod case;
 pub mod edit;
 pub mod extend;
 pub mod find_char;
+pub mod goto_object;
 pub mod increment;
 pub mod indent;
 pub mod modes;
@@ -28,6 +29,7 @@ pub use case::*;
 pub use edit::*;
 pub use extend::*;
 pub use find_char::*;
+pub use goto_object::*;
 pub use increment::*;
 pub use indent::*;
 pub use modes::*;
@@ -45,7 +47,7 @@ pub use view::*;
 #[rustfmt::skip] // rustfmt mis-indents the `register_action!` statement.
 macro_rules! editor_action {
     // Two more names take where the editor is drawn and its mode; drawn nowhere, it does nothing.
-    ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
+    ($action:ident, $id:expr, $title:expr, $desc:expr, $category:expr,
      |$editor:ident, $ctx:ident, $area:ident, $mode:ident| $body:expr) => {
         $crate::actions::editor_action!($action, $id, $title, $desc, $category, |$editor, $ctx| {
             let $mode = Some($ctx.mode());
@@ -54,7 +56,7 @@ macro_rules! editor_action {
             }
         });
     };
-    ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
+    ($action:ident, $id:expr, $title:expr, $desc:expr, $category:expr,
      |$editor:ident, $ctx:ident| $body:expr) => {
         pub struct $action;
 

@@ -644,17 +644,6 @@ pub(crate) fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
     }
 }
 
-/// Says a test is skipped because `what`'s grammar isn't built, or fails it when
-/// `KEYDO_REQUIRE_GRAMMARS` is set, so a run that means to test with grammars cannot skip.
-#[cfg(test)]
-pub(crate) fn skip_without_grammar(what: &str) {
-    assert!(
-        std::env::var_os("KEYDO_REQUIRE_GRAMMARS").is_none(),
-        "the {what} grammar isn't built, and KEYDO_REQUIRE_GRAMMARS is set"
-    );
-    eprintln!("skipping: the {what} grammar isn't built; `kdc --grammar --build` builds it");
-}
-
 #[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]

@@ -87,6 +87,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ink"),
                 locals: query!(locals: "ink"),
                 indents: query!(indents: "ink"),
+                textobjects: query!(textobjects: "ink"),
                 ..Queries::default()
             },
             editor: EditorConfigOverride {
@@ -115,6 +116,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "inko"),
                 locals: query!(locals: "inko"),
                 indents: query!(indents: "inko"),
+                textobjects: query!(textobjects: "inko"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),

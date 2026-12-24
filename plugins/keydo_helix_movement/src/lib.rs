@@ -367,12 +367,26 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     next.action::<MoveNextParagraph>().keys("p");
     next.action::<NextDiagnostic>().keys("d");
     next.action::<LastDiagnostic>().keys("D");
+    next.action::<GotoNextFunction>().keys("f");
+    next.action::<GotoNextType>().keys("t");
+    next.action::<GotoNextParameter>().keys("a");
+    next.action::<GotoNextComment>().keys("c");
+    next.action::<GotoNextTest>().keys("T");
+    next.action::<GotoNextEntry>().keys("e");
+    next.action::<GotoNextElement>().keys("x");
     next.action::<InsertNewlineBelow>().keys("Space");
 
     let mut previous = layer.group::<EditorNormal>("[").title("Previous");
     previous.action::<MovePrevParagraph>().keys("p");
     previous.action::<PrevDiagnostic>().keys("d");
     previous.action::<FirstDiagnostic>().keys("D");
+    previous.action::<GotoPrevFunction>().keys("f");
+    previous.action::<GotoPrevType>().keys("t");
+    previous.action::<GotoPrevParameter>().keys("a");
+    previous.action::<GotoPrevComment>().keys("c");
+    previous.action::<GotoPrevTest>().keys("T");
+    previous.action::<GotoPrevEntry>().keys("e");
+    previous.action::<GotoPrevElement>().keys("x");
     previous.action::<InsertNewlineAbove>().keys("Space");
 
     // Mode changes.
@@ -542,12 +556,26 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     next.action::<ExtendNextParagraph>().keys("p");
     next.action::<NextDiagnostic>().keys("d");
     next.action::<LastDiagnostic>().keys("D");
+    next.action::<ExtendNextFunction>().keys("f");
+    next.action::<ExtendNextType>().keys("t");
+    next.action::<ExtendNextParameter>().keys("a");
+    next.action::<ExtendNextComment>().keys("c");
+    next.action::<ExtendNextTest>().keys("T");
+    next.action::<ExtendNextEntry>().keys("e");
+    next.action::<ExtendNextElement>().keys("x");
     next.action::<InsertNewlineBelow>().keys("Space");
 
     let mut previous = layer.group::<EditorSelect>("[").title("Previous");
     previous.action::<ExtendPrevParagraph>().keys("p");
     previous.action::<PrevDiagnostic>().keys("d");
     previous.action::<FirstDiagnostic>().keys("D");
+    previous.action::<ExtendPrevFunction>().keys("f");
+    previous.action::<ExtendPrevType>().keys("t");
+    previous.action::<ExtendPrevParameter>().keys("a");
+    previous.action::<ExtendPrevComment>().keys("c");
+    previous.action::<ExtendPrevTest>().keys("T");
+    previous.action::<ExtendPrevEntry>().keys("e");
+    previous.action::<ExtendPrevElement>().keys("x");
     previous.action::<InsertNewlineAbove>().keys("Space");
 
     // Movement keys stay available while inserting.
@@ -596,6 +624,7 @@ mod test {
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::test::skip_without_grammar;
     use ropey::Rope;
 
     use super::*;
@@ -786,8 +815,8 @@ mod test {
     #[test]
     fn an_action_that_takes_the_next_key_lists_its_choices() {
         for (keys, heading, choices) in [
-            ("m i", "m i > Select Inside Text Object", "w W p m ( [ { < \" ' `"),
-            ("v m a", "m a > Select Around Text Object", "w W p m ( [ { < \" ' `"),
+            ("m i", "m i > Select Inside Text Object", "w W p f t a c T e x m ( [ { < \" ' `"),
+            ("v m a", "m a > Select Around Text Object", "w W p f t a c T e x m ( [ { < \" ' `"),
             ("m s", "m s > Surround Selection", "( [ { < \" ' ` Enter"),
             ("m d", "m d > Delete Surrounding Pair", "m ( [ { < \" ' `"),
             ("l m r", "m r > Replace Surrounding Pair", "m ( [ { < \" ' `"),
@@ -815,6 +844,68 @@ mod test {
             stage.press(keys);
             assert_eq!(shown(&mut stage).0, expected, "{keys}");
         }
+    }
+
+    const RUST: &str = "struct S;\n\nfn a(b: u8) { c(1, 2) }\n\nfn d() {}\n";
+
+    /// A stage showing [`RUST`], or `None` when its grammar isn't built.
+    fn rust_stage(sent: Arc<Recorder>) -> Option<Stage> {
+        let mut keymaps = KeymapRegistry::new();
+        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
+        let env = runtime::env_with_movement(
+            EditorConfig::default(),
+            Arc::new(HelixMovementFactory),
+            keymaps,
+        );
+        let runtime = env.live_config().load().runtime.clone();
+        let languages = runtime.languages();
+        let rust = languages.language_for_name("rust").expect("a built-in language");
+        let buffer = Buffer::builder().from_rope("shown", Rope::from(RUST));
+        let buffer = buffer.with_language(rust).with_languages(languages).build();
+        let buffer = buffer.expect("a buffer");
+        if buffer.syntax().is_none() {
+            skip_without_grammar("rust");
+            return None;
+        }
+        Some(Stage::new(env, buffer, sent))
+    }
+
+    #[test]
+    fn syntax_objects_are_selected_and_moved_between() {
+        for (keys, expected) in [
+            ("] f", "fn a(b: u8) { c(1, 2) }"),
+            ("2 ] f", "fn d() {}"),
+            ("2 ] f [ f", "fn a(b: u8) { c(1, 2) }"),
+            ("] f m i f", "{ c(1, 2) }"),
+            ("] a", "b: u8"),
+            ("2 ] a", "1,"),
+            ("2 ] a h m i a", "1"),
+            ("] f v ] f", "fn a(b: u8) { c(1, 2) }\n\nfn d() {}"),
+            ("] f v 2 ] a", "fn a(b: u8) { c(1, 2) }"),
+            ("2 ] f ; v [ f", "fn a(b: u8) { c(1, 2) }\n\nfn d() {}"),
+            ("2 ] f Ctrl+o", "s"),
+        ] {
+            let Some(mut stage) = rust_stage(Arc::default()) else { return };
+            stage.press(keys);
+            assert_eq!(shown(&mut stage).1, expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn objects_the_language_does_not_mark_are_reported() {
+        let sent = Arc::new(Recorder::default());
+        let Some(mut stage) = rust_stage(Arc::clone(&sent)) else { return };
+        for (keys, unmarked) in
+            [("m i x", "the inside of elements"), ("m a x", "elements"), ("] x", "elements")]
+        {
+            stage.press(keys);
+            assert_eq!(shown(&mut stage).1, "s");
+            let message = format!("This language's queries don't mark {unmarked}");
+            assert_eq!(sent.take_events::<UserNotification>(), [Notification::info(message)]);
+        }
+        stage.press("m i f");
+        let sent = sent.take_events::<UserNotification>();
+        assert!(sent.is_empty(), "Rust marks functions, though none is at the cursor: {sent:?}");
     }
 
     #[test]

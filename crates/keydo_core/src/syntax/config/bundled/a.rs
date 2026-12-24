@@ -23,6 +23,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ada"),
                 injections: query!(injections: "ada"),
                 locals: query!(locals: "ada"),
+                textobjects: query!(textobjects: "ada"),
                 ..Queries::default()
             },
             indent: spaces(3),
@@ -42,6 +43,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "adl"),
                 indents: query!(indents: "adl"),
+                textobjects: query!(textobjects: "adl"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -89,6 +91,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "amber"),
                 injections: query!(injections: "amber"),
                 indents: query!(indents: "amber"),
+                textobjects: query!(textobjects: "amber"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -128,6 +131,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "awk"),
                 injections: query!(injections: "awk"),
                 locals: query!(locals: "awk"),
+                textobjects: query!(textobjects: "awk"),
                 ..Queries::default()
             },
             indent: spaces(2),
