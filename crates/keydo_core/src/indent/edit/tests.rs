@@ -13,12 +13,12 @@ use crate::config::EditorConfig;
 use crate::indent::IndentWidth;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
-use crate::indent::skip_without_grammar;
 use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::config::LanguageConfig;
 use crate::test::plain;
 use crate::test::print;
+use crate::test::skip_without_grammar;
 
 static LANGUAGES: LazyLock<LanguageRegistry> = LazyLock::new(|| {
     LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages load")

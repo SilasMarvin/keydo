@@ -8,6 +8,16 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::selection::Range;
 use crate::selection::Selection;
 
+/// Says a test is skipped because `what`'s grammar isn't built, or fails it when
+/// `KEYDO_REQUIRE_GRAMMARS` is set, so a run that means to test with grammars cannot skip.
+pub fn skip_without_grammar(what: &str) {
+    assert!(
+        std::env::var_os("KEYDO_REQUIRE_GRAMMARS").is_none(),
+        "the {what} grammar isn't built, and KEYDO_REQUIRE_GRAMMARS is set"
+    );
+    eprintln!("skipping: the {what} grammar isn't built; `kdc --grammar --build` builds it");
+}
+
 /// Convert annotated test string to test string and selection.
 ///
 /// `#[|` for primary selection with head before anchor followed by `]#`.

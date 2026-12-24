@@ -32,6 +32,7 @@ use tree_house::tree_sitter::Tree;
 
 pub mod config;
 pub mod scope;
+pub mod textobject;
 
 pub(crate) use tree_house::highlighter::Highlight;
 pub(crate) use tree_house::highlighter::HighlightEvent;
@@ -40,6 +41,7 @@ use crate::indent::query::IndentQuery;
 use crate::syntax::config::FileType;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::scope::ScopeId;
+use crate::syntax::textobject::TextObjectQuery;
 use crate::transaction::ChangeSet;
 use crate::transaction::Operation;
 
@@ -274,6 +276,7 @@ pub struct LanguageData {
     injection_regex: Option<Regex>,
     syntax: OnceLock<Option<SyntaxConfig>>,
     indent_query: OnceLock<Option<IndentQuery>>,
+    textobject_query: OnceLock<Option<TextObjectQuery>>,
 }
 
 impl LanguageData {
@@ -291,6 +294,7 @@ impl LanguageData {
             injection_regex,
             syntax: OnceLock::new(),
             indent_query: OnceLock::new(),
+            textobject_query: OnceLock::new(),
         })
     }
 
@@ -337,6 +341,7 @@ impl LanguageData {
     pub fn check_syntax(&self) -> Result<bool, SyntaxConfigError> {
         let Some(syntax) = Self::compile_syntax_config(&self.config)? else { return Ok(false) };
         Self::compile_indent_query(syntax.grammar, &self.config)?;
+        Self::compile_textobject_query(syntax.grammar, &self.config)?;
         Ok(true)
     }
 
@@ -375,6 +380,36 @@ impl LanguageData {
             .get_or_init(|| {
                 let grammar = self.syntax_config()?.grammar;
                 Self::compile_indent_query(grammar, &self.config)
+                    .map_err(|err| tracing::error!("{err:?}"))
+                    .ok()
+                    .flatten()
+            })
+            .as_ref()
+    }
+
+    /// Compiles the language's text object query; `None` when it is empty.
+    fn compile_textobject_query(
+        grammar: Grammar,
+        config: &LanguageConfig,
+    ) -> Result<Option<TextObjectQuery>, SyntaxConfigError> {
+        let text = config.queries.textobjects.as_str();
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        TextObjectQuery::new(grammar, text).map(Some).map_err(|e| {
+            SyntaxConfigError::CompileTextObjects {
+                name: config.name.clone(),
+                error: e.to_string(),
+                location: location!(),
+            }
+        })
+    }
+
+    fn textobject_query(&self) -> Option<&TextObjectQuery> {
+        self.textobject_query
+            .get_or_init(|| {
+                let grammar = self.syntax_config()?.grammar;
+                Self::compile_textobject_query(grammar, &self.config)
                     .map_err(|err| tracing::error!("{err:?}"))
                     .ok()
                     .flatten()
@@ -444,6 +479,15 @@ pub enum SyntaxConfigError {
         #[snafu(implicit)]
         location: Location,
     },
+
+    #[snafu(display("Failed to compile the text object query for '{name}': {error}"))]
+    #[non_exhaustive]
+    CompileTextObjects {
+        name: String,
+        error: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -478,6 +522,10 @@ impl LanguageRegistry {
 
     pub(crate) fn indent_query(&self, lang: Language) -> Option<&IndentQuery> {
         self.0.language(lang).indent_query()
+    }
+
+    pub(crate) fn textobject_query(&self, lang: Language) -> Option<&TextObjectQuery> {
+        self.0.language(lang).textobject_query()
     }
 }
 

@@ -25,10 +25,10 @@ use super::TabWidth;
 use crate::buffer::core::Buffer;
 use crate::catalog::Entry;
 use crate::config::EditorConfig;
-use crate::indent::skip_without_grammar;
 use crate::syntax::Language;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::config::LanguageConfig;
+use crate::test::skip_without_grammar;
 
 const TAB_WIDTH: usize = 4;
 

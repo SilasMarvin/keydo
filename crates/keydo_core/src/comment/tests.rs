@@ -6,10 +6,10 @@ use super::*;
 use crate::buffer::core::Buffer;
 use crate::catalog::Entry;
 use crate::config::EditorConfig;
-use crate::indent::skip_without_grammar;
 use crate::syntax::LanguageRegistry;
 use crate::test::plain;
 use crate::test::print;
+use crate::test::skip_without_grammar;
 
 static LANGUAGES: LazyLock<LanguageRegistry> = LazyLock::new(|| {
     LanguageRegistry::new(LanguageConfig::bundled()).expect("the bundled languages load")

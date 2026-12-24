@@ -9,7 +9,16 @@ use crate::test::print;
 fn assert_selects(before: &str, object: TextObject, extent: Extent, count: usize, after: &str) {
     let (text, selection) = print(before);
     let rope = Rope::from(text.as_str());
-    let selected = select_textobject(rope.slice(..), None, selection, object, extent, count);
+    let selected = select_textobject(
+        rope.slice(..),
+        None,
+        &LanguageRegistry::default(),
+        selection,
+        object,
+        extent,
+        count,
+    )
+    .expect("not a syntax object");
     assert_eq!(plain(text.as_str(), &selected), after, "{before:?}");
 }
 
@@ -17,7 +26,17 @@ fn assert_selects(before: &str, object: TextObject, extent: Extent, count: usize
 fn span(text: &str, cursor: usize, object: TextObject, extent: Extent) -> (usize, usize) {
     let rope = Rope::from(text);
     let selection = Selection::single(cursor, cursor + 1);
-    let range = select_textobject(rope.slice(..), None, selection, object, extent, 1).primary();
+    let range = select_textobject(
+        rope.slice(..),
+        None,
+        &LanguageRegistry::default(),
+        selection,
+        object,
+        extent,
+        1,
+    )
+    .expect("not a syntax object")
+    .primary();
     (range.anchor, range.head)
 }
 

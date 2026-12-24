@@ -184,6 +184,19 @@ rust.queries.injections = include_str!("../queries/rust/injections.scm").into();
 
 A language's `indents` query computes new lines' indentation; see [Indentation](indentation.md).
 
+Its `textobjects` query marks the functions, types, arguments and so on that `m i f` selects and `] f`
+goes to in Helix movement. Capture the whole of one as `around` and its body as `inside`:
+
+```scheme
+(function_definition
+  body: (_) @function.inside) @function.around
+```
+
+The names are `function`, `class` (the `t` key), `parameter` (`a`), `comment`, `test` (`T`), `entry`
+and `xml-element`. `inside` is what `m i` selects and `around` what `m a` does, and a key says so
+when the query lacks its part. Jumps stop at `movement` if the query has it, then `around`, then
+`inside`. Nodes captured by one name in one match are one object.
+
 While working on a query, read it when the editor starts instead of building it in. Then a
 restart of the workspace server is enough to see a change.
 

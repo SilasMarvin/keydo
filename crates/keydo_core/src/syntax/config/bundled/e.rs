@@ -27,6 +27,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "earthfile"),
                 injections: query!(injections: "earthfile"),
                 indents: query!(indents: "earthfile"),
+                textobjects: query!(textobjects: "earthfile"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -98,6 +99,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "eiffel"),
                 indents: query!(indents: "eiffel"),
+                textobjects: query!(textobjects: "eiffel"),
                 ..Queries::default()
             },
             comment_tokens: strings(&["--"]),
@@ -149,6 +151,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "elixir"),
                 locals: query!(locals: "elixir"),
                 indents: query!(indents: "elixir"),
+                textobjects: query!(textobjects: "elixir"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -168,6 +171,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "elm"),
                 injections: query!(injections: "elm"),
                 locals: query!(locals: "elm"),
+                textobjects: query!(textobjects: "elm"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -234,6 +238,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("env".into()),
             queries: Queries {
                 highlights: query!(highlights: "bash", "env"),
+                textobjects: query!(textobjects: "env"),
                 ..Queries::default()
             },
             indent: tabs(4),
@@ -269,6 +274,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "erlang"),
                 locals: query!(locals: "erlang"),
                 indents: query!(indents: "erlang"),
+                textobjects: query!(textobjects: "erlang"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["%%"]),

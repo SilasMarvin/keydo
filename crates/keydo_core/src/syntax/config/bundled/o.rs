@@ -29,6 +29,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ocaml"),
                 locals: query!(locals: "ocaml"),
                 indents: query!(indents: "ocaml"),
+                textobjects: query!(textobjects: "ocaml"),
             },
             indent: spaces(2),
             block_comment_tokens: blocks(&[("(*", "*)")]),
@@ -69,6 +70,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "odin"),
                 injections: query!(injections: "odin"),
                 indents: query!(indents: "odin"),
+                textobjects: query!(textobjects: "odin"),
                 ..Queries::default()
             },
             indent: tabs(4),
@@ -90,6 +92,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "ohm"),
                 injections: query!(injections: "ohm"),
                 indents: query!(indents: "ohm"),
+                textobjects: query!(textobjects: "ohm"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -110,6 +113,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "opencl"),
                 injections: query!(injections: "c", "opencl"),
                 indents: query!(indents: "c", "opencl"),
+                textobjects: query!(textobjects: "c", "opencl"),
                 ..Queries::default()
             },
             comment_tokens: strings(&["//"]),

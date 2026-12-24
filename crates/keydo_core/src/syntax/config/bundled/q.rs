@@ -26,6 +26,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "qml"),
                 injections: query!(injections: "qml"),
                 indents: query!(indents: "qml"),
+                textobjects: query!(textobjects: "qml"),
                 ..Queries::default()
             },
             indent: spaces(4),

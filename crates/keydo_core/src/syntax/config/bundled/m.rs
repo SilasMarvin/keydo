@@ -26,7 +26,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["eml"]),
             injection_regex: Some("mail|eml|email".into()),
-            queries: Queries { highlights: query!(highlights: "mail"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "mail"),
+                textobjects: query!(textobjects: "mail"),
+                ..Queries::default()
+            },
             ..blank()
         },
         LanguageConfig {
@@ -144,6 +148,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "matlab"),
                 locals: query!(locals: "matlab"),
                 indents: query!(indents: "matlab"),
+                textobjects: query!(textobjects: "matlab"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["%"]),
@@ -237,6 +242,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "toml", "miseconfig"),
                 injections: query!(injections: "toml", "miseconfig"),
                 indents: query!(indents: "toml", "miseconfig"),
+                textobjects: query!(textobjects: "toml", "miseconfig"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -258,6 +264,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "python", "mojo"),
                 locals: query!(locals: "python", "mojo"),
                 indents: query!(indents: "python", "mojo"),
+                textobjects: query!(textobjects: "python", "mojo"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),
@@ -278,6 +285,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "moonbit"),
                 locals: query!(locals: "moonbit"),
                 indents: query!(indents: "moonbit"),
+                textobjects: query!(textobjects: "moonbit"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//", "///"]),

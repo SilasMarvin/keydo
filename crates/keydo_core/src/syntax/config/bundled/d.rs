@@ -29,6 +29,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "d"),
                 locals: query!(locals: "d"),
                 indents: query!(indents: "d"),
+                textobjects: query!(textobjects: "d"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
@@ -49,6 +50,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "dart"),
                 locals: query!(locals: "dart"),
                 indents: query!(indents: "dart"),
+                textobjects: query!(textobjects: "dart"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//", "///"]),
@@ -126,6 +128,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "dhall"),
                 injections: query!(injections: "dhall"),
+                textobjects: query!(textobjects: "dhall"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -177,6 +180,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "hcl", "docker-bake"),
                 injections: query!(injections: "docker-bake"),
                 indents: query!(indents: "hcl", "docker-bake"),
+                textobjects: query!(textobjects: "hcl", "docker-bake"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -196,6 +200,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "yaml", "docker-compose"),
                 injections: query!(injections: "yaml", "docker-compose"),
                 indents: query!(indents: "yaml", "docker-compose"),
+                textobjects: query!(textobjects: "yaml", "docker-compose"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -231,6 +236,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "dockerfile"),
                 injections: query!(injections: "dockerfile"),
+                textobjects: query!(textobjects: "dockerfile"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -271,6 +277,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "doxyfile"),
                 injections: query!(injections: "doxyfile"),
                 indents: query!(indents: "doxyfile"),
+                textobjects: query!(textobjects: "doxyfile"),
                 ..Queries::default()
             },
             indent: spaces(4),

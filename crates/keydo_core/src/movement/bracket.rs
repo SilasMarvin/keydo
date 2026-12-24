@@ -179,7 +179,7 @@ mod tests {
         let id = LANGUAGES.language_for_name(language).expect("a built-in language");
         let syntax = Syntax::new(text.slice(..), id, &LANGUAGES).ok();
         if syntax.is_none() {
-            crate::indent::skip_without_grammar(language);
+            crate::test::skip_without_grammar(language);
         }
         syntax
     }

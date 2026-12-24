@@ -29,6 +29,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "hare"),
                 injections: query!(injections: "hare"),
                 locals: query!(locals: "hare"),
+                textobjects: query!(textobjects: "hare"),
                 ..Queries::default()
             },
             indent: tabs(8),
@@ -49,6 +50,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "haskell"),
                 injections: query!(injections: "haskell"),
                 locals: query!(locals: "haskell"),
+                textobjects: query!(textobjects: "haskell"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -124,6 +126,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "hcl"),
                 injections: query!(injections: "hcl"),
                 indents: query!(indents: "hcl"),
+                textobjects: query!(textobjects: "hcl"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -161,6 +164,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "heex"),
                 injections: query!(injections: "heex"),
+                textobjects: query!(textobjects: "heex"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -198,6 +202,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "hocon"),
                 indents: query!(indents: "hocon"),
+                textobjects: query!(textobjects: "hocon"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -242,6 +247,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "html"),
                 injections: query!(injections: "html"),
                 indents: query!(indents: "html"),
+                textobjects: query!(textobjects: "html"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -278,6 +284,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "hurl"),
                 injections: query!(injections: "hurl"),
                 indents: query!(indents: "hurl"),
+                textobjects: query!(textobjects: "hurl"),
                 ..Queries::default()
             },
             indent: spaces(2),

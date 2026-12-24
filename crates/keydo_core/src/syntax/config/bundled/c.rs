@@ -27,6 +27,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "c"),
                 locals: query!(locals: "c"),
                 indents: query!(indents: "c"),
+                textobjects: query!(textobjects: "c"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -48,6 +49,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "c-sharp"),
                 locals: query!(locals: "c-sharp"),
                 indents: query!(indents: "c-sharp"),
+                textobjects: query!(textobjects: "c-sharp"),
             },
             indent: tabs(4),
             comment_tokens: strings(&["//", "///"]),
@@ -100,6 +102,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "caddyfile"),
                 locals: query!(locals: "caddyfile"),
                 indents: query!(indents: "caddyfile"),
+                textobjects: query!(textobjects: "caddyfile"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),
@@ -119,6 +122,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "cairo"),
                 locals: query!(locals: "cairo"),
                 indents: query!(indents: "cairo"),
+                textobjects: query!(textobjects: "cairo"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
@@ -139,6 +143,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "capnp"),
                 locals: query!(locals: "capnp"),
                 indents: query!(indents: "capnp"),
+                ..Queries::default()
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -205,6 +210,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "clarity"),
                 locals: query!(locals: "clarity"),
                 indents: query!(indents: "clarity"),
+                textobjects: query!(textobjects: "clarity"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -225,6 +231,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "clojure"),
                 injections: query!(injections: "clojure"),
                 indents: query!(indents: "clojure"),
+                textobjects: query!(textobjects: "clojure"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -245,6 +252,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "cmake"),
                 injections: query!(injections: "cmake"),
                 indents: query!(indents: "cmake"),
+                textobjects: query!(textobjects: "cmake"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -262,7 +270,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["ql", "qll"]),
             injection_regex: Some("codeql".into()),
-            queries: Queries { highlights: query!(highlights: "codeql"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "codeql"),
+                textobjects: query!(textobjects: "codeql"),
+                ..Queries::default()
+            },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
             block_comment_tokens: blocks(&[("/*", "*/")]),
@@ -292,6 +304,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "common-lisp"),
                 injections: query!(injections: "common-lisp"),
+                textobjects: query!(textobjects: "common-lisp"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -312,6 +325,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "concerto"),
                 locals: query!(locals: "concerto"),
                 indents: query!(indents: "concerto"),
+                textobjects: query!(textobjects: "concerto"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -357,6 +371,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "c", "cpp"),
                 locals: query!(locals: "c", "cpp"),
                 indents: query!(indents: "c", "cpp"),
+                textobjects: query!(textobjects: "c", "cpp"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -372,6 +387,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "toml", "cross-config"),
                 injections: query!(injections: "cross-config"),
+                textobjects: query!(textobjects: "toml", "cross-config"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -392,6 +408,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "crystal"),
                 locals: query!(locals: "crystal"),
                 indents: query!(indents: "crystal"),
+                textobjects: query!(textobjects: "crystal"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -411,6 +428,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "css"),
                 injections: query!(injections: "css"),
                 indents: query!(indents: "css"),
+                textobjects: query!(textobjects: "css"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -457,6 +475,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "cylc"),
                 injections: query!(injections: "cylc"),
                 indents: query!(indents: "cylc"),
+                textobjects: query!(textobjects: "cylc"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -476,6 +495,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "cython"),
                 locals: query!(locals: "cython"),
                 indents: query!(indents: "cython"),
+                ..Queries::default()
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),

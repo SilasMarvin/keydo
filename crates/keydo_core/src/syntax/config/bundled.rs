@@ -275,6 +275,7 @@ fn lean() -> LanguageConfig {
             injections: query!(injections: "lean"),
             locals: query!(locals: "lean"),
             indents: query!(indents: "lean"),
+            ..Queries::default()
         },
         editor: EditorConfigOverride { text_width: Some(100), ..EditorConfigOverride::default() },
         indent: spaces(2),
