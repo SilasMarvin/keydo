@@ -557,6 +557,55 @@ mod tests {
     }
 
     #[test]
+    fn a_path_from_the_home_directory_is_found() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let file = dir.path().canonicalize().expect("a path").join("a.rs");
+        fs::write(&file, "").expect("written");
+        // Nothing is written to the real home, so the path climbs out of it.
+        let home = expand_tilde(Path::new("~")).canonicalize().expect("a home");
+        let up = "/..".repeat(home.components().count() - 1);
+
+        let found = file_in(&[dir.path().to_path_buf()], &format!("~{up}{}", file.display()));
+
+        let found = found.expect("found").canonicalize().expect("a path");
+        assert_eq!(found, file);
+    }
+
+    #[test]
+    fn a_parent_of_a_symlink_is_the_one_it_leads_to() {
+        let dir = tempfile::tempdir().expect("a directory");
+        fs::create_dir_all(dir.path().join("real/sub")).expect("made");
+        std::os::unix::fs::symlink("real/sub", dir.path().join("link")).expect("linked");
+        for file in ["a.rs", "real/a.rs"] {
+            fs::write(dir.path().join(file), file).expect("written");
+        }
+
+        let found = file_in(&[dir.path().to_path_buf()], "link/../a.rs").expect("found");
+
+        assert_eq!(fs::read_to_string(found).expect("read"), "real/a.rs");
+    }
+
+    #[test]
+    fn only_so_much_of_a_long_line_or_selection_is_read() {
+        let recorder = Arc::new(Recorder::default());
+        let env = runtime::env(EditorConfig::default());
+        let source = BufferSource::Memory { name: "long".into() };
+        let text = Rope::from_str(&"x".repeat(5000));
+        let buffer = Buffer::from_rope_with_source(source, text, None);
+        let mut stage = Stage::new(env, buffer, recorder.clone());
+
+        select(&mut stage, Selection::point(2500));
+        run(&mut stage, goto_file);
+        let read = "x".repeat(2 * LOOKAROUND);
+        assert_eq!(told(&recorder), [format!("`{read}` is not a file")]);
+
+        let long = [Range::new(0, 2000), Range::new(2500, 4500)].into_iter().collect();
+        select(&mut stage, Selection::new(long, 0));
+        run(&mut stage, goto_file);
+        assert_eq!(told(&recorder), ["No path under the cursor"]);
+    }
+
+    #[test]
     fn a_message_names_the_path_without_its_position() {
         for (text, path) in [
             ("src/no.rs:12:5", "src/no.rs"),
@@ -627,6 +676,7 @@ mod tests {
         assert_eq!(found("sr|c"), None, "a directory");
         assert_eq!(found("|"), None);
         assert_eq!(found("it|'s.md"), at("it's.md"));
+        assert_eq!(found("(app/[sl|ug]/page.tsx)"), at("app/[slug]/page.tsx"));
         assert_eq!(found("<a href=https://a.b/c>a|.rs</a>"), at("a.rs"), "after a link");
         assert_eq!(found("file:etc/ho|sts"), None, "not `/etc/hosts`");
         assert_eq!(found("“a|.rs”"), at("a.rs"));
