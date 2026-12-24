@@ -1,22 +1,15 @@
-//! The actions that label the words on screen, and the key claim that reads a label.
-
-use std::sync::Arc;
+//! The actions that label the words on screen and go to the one whose label is typed.
 
 use keydo_core::action::Action;
-use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
-use keydo_core::extensions::Extensible;
-use keydo_core::keymap::KeyChord;
 use keydo_core::movement::Movement;
 use keydo_core::register_action;
 use keydo_core::selection::Selection;
-use keydo_core::term::KeyCode;
 use keydo_core::tui::widget::editor::Editor;
 
-use crate::Labels;
 use crate::Session;
 use crate::labels::Target;
 
@@ -64,7 +57,7 @@ fn extend_to_word(
     Ok(label_words(editor, ctx, Movement::Extend))
 }
 
-/// Draws the labels and claims the keys that pick one; does nothing with no word on screen.
+/// Draws the labels and waits for one to be typed; does nothing with no word on screen.
 fn label_words(
     editor: &mut Editor,
     ctx: &mut CtxMut<'_, Of<Editor>>,
@@ -74,56 +67,19 @@ fn label_words(
     let Some(session) = Session::begin(editor, area, ctx.mode(), ctx.in_window()) else {
         return WidgetActionOutcome::done();
     };
-    WidgetActionOutcome::claim(move |editor, chord, ctx| {
-        session.key(editor, ctx, &chord, behaviour)
-    })
-}
-
-impl Session {
-    /// Takes one key of a label: the first narrows the labels to those it starts, the second
-    /// goes to the word it names. Any other key ends the jump where the selection is.
-    pub(crate) fn key(
-        self: &Arc<Self>,
-        editor: &mut Editor,
-        ctx: &mut CtxMut<'_, Of<Editor>>,
-        chord: &KeyChord,
-        behaviour: Movement,
-    ) -> ClaimFlow {
-        let flow = self.read(editor, ctx, chord, behaviour);
-        if flow == ClaimFlow::Release {
-            editor.document_mut().extensions_mut().remove::<Labels>();
+    WidgetActionOutcome::read_char(move |editor: &mut Editor, first, _| {
+        if !session.fits(editor) || !session.start(first) {
+            return Ok(WidgetActionOutcome::done());
         }
-        flow
-    }
-
-    fn read(
-        &self,
-        editor: &mut Editor,
-        ctx: &mut CtxMut<'_, Of<Editor>>,
-        chord: &KeyChord,
-        behaviour: Movement,
-    ) -> ClaimFlow {
-        let KeyCode::Char(key) = chord.code else {
-            return ClaimFlow::Release;
-        };
-        // The words are not where they were once the text has changed.
-        let moved = editor.document().buffer().read().history().mutation_epoch() != self.epoch;
-        if moved || !chord.modifiers.is_empty() {
-            return ClaimFlow::Release;
-        }
-        let Some(&first) = self.first.get() else {
-            if !self.targets.iter().any(|target| target.label[0] == key) {
-                return ClaimFlow::Release;
+        Ok(WidgetActionOutcome::read_char(move |editor: &mut Editor, second, ctx| {
+            if session.fits(editor)
+                && let Some(target) = session.live().find(|target| target.label[1] == second)
+            {
+                go_to(editor, ctx, target, behaviour);
             }
-            // Only this claim sets it, and it gets here once.
-            let _ = self.first.set(key);
-            return ClaimFlow::Continue;
-        };
-        if let Some(target) = self.targets.iter().find(|target| target.label == [first, key]) {
-            go_to(editor, ctx, target, behaviour);
-        }
-        ClaimFlow::Release
-    }
+            Ok(WidgetActionOutcome::done())
+        }))
+    })
 }
 
 /// Selects the word, or extends the primary selection to take it in, recording the jump.

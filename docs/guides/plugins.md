@@ -115,6 +115,10 @@ git plugin binds `Leader g n`.
 - **State** lives in fields of the plugin. Its handlers get `&mut self`.
 - **Actions** are what keys and the command palette run. `PluginTarget` sends one to the plugin. An
   action can also target a widget or an attachment; see [`register_action!`](../../crates/keydo_core/src/action/macros.rs).
+  A widget's action can also wait for the next key. Return `WidgetActionOutcome::choose_key` to take
+  one of several keys, which the key menu lists, as `m i` does for a
+  [text object](../../plugins/keydo_helix_movement/src/actions/textobject.rs). Return `read_char` to
+  take any character, as `f` does.
 - **Events** report what has happened. `registrar.on` listens for one.
 - **`Requires`** names the plugins yours needs, such as `(LspPlugin,)`. An editor without them does
   not compile, or does not build if it uses `unchecked()`.
@@ -198,8 +202,8 @@ mod tests {
 }
 ```
 
-`Stage` can also press keys, type text and return the screen as text. A key claim that an action
-makes takes the keys after it, as in the editor. Three limits to know:
+`Stage` can also press keys, type text and return the screen as text. An action that
+waits for a key gets the next one, as in the editor. Three limits to know:
 
 - `press` runs widget actions. It sends a plugin's action to the `Recorder` without running it, so
   call the handler as above.

@@ -1,19 +1,19 @@
 use std::sync::Arc;
 
 use keydo_core::Tendril;
-use keydo_core::action::ClaimFlow;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
 use keydo_core::context::Ctx;
 use keydo_core::context::Global;
-use keydo_core::keymap::KeyChord;
+use keydo_core::keymap::KeymapRegistry;
+use keydo_core::keymap::LayerId;
+use keydo_core::mode::Mode;
 use keydo_core::movement::Movement;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
+use keydo_core::register_mode;
 use keydo_core::selection::Selection;
-use keydo_core::term::KeyCode;
-use keydo_core::term::KeyModifiers;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
 use keydo_core::test::runtime::Plugged;
@@ -25,16 +25,40 @@ use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
 use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 use keydo_jump_list::Location;
 use ropey::Rope;
 
 use crate::FlashPlugin;
 use crate::Session;
+use crate::actions::ExtendToWord;
+use crate::actions::JumpToWord;
 use crate::labels::ALPHABET;
 
-/// A drawn window showing `text`, with the plugin's labels registered to draw.
+/// The mode the stage's editor is in.
+struct Editing;
+
+impl Mode for Editing {
+    const ID: &'static str = "core.editor.normal";
+    const TITLE: &'static str = "Editing";
+    const DESCRIPTION: &'static str = "";
+    type Widget = Editor;
+}
+
+register_mode!(Editing);
+
+/// A drawn window showing `text`, with the plugin's labels registered to draw. `g w` jumps to a
+/// word and `g e` extends to one.
 fn stage(text: &str) -> Stage {
-    let mut env = runtime::env(EditorConfig::default());
+    let mut keymaps = KeymapRegistry::new();
+    let layer = keymaps.push_layer(LayerId::new("test"), 0);
+    layer.bind::<Editing>().action::<JumpToWord>().keys("g w");
+    layer.bind::<Editing>().action::<ExtendToWord>().keys("g e");
+    let mut env = runtime::env_with_movement(
+        EditorConfig::default(),
+        Arc::new(NoopEditorMovementFactory),
+        keymaps,
+    );
     Plugged::new(FlashPlugin, &mut env);
     let buffer = Buffer::from_rope_with_source(
         BufferSource::Memory { name: "shown".into() },
@@ -51,7 +75,7 @@ fn select(stage: &mut Stage, anchor: usize, head: usize) {
     stage.draw();
 }
 
-/// Labels the words, as the action does before it claims the keys.
+/// Labels the words, as the actions do before they wait for a key.
 fn begin(stage: &mut Stage) -> Arc<Session> {
     stage
         .act(|editor: &mut Editor, ctx| {
@@ -63,27 +87,6 @@ fn begin(stage: &mut Stage) -> Arc<Session> {
             )
         })
         .expect("a word on screen")
-}
-
-fn key(code: KeyCode) -> KeyChord {
-    KeyChord { code, modifiers: KeyModifiers::NONE }
-}
-
-fn press(
-    stage: &mut Stage,
-    session: &Arc<Session>,
-    code: KeyCode,
-    behaviour: Movement,
-) -> ClaimFlow {
-    stage.act(|editor: &mut Editor, ctx| session.key(editor, ctx, &key(code), behaviour))
-}
-
-/// Types `label` into a jump over the words on screen.
-fn jump(stage: &mut Stage, label: &str, behaviour: Movement) {
-    let session = begin(stage);
-    for typed in label.chars() {
-        press(stage, &session, KeyCode::Char(typed), behaviour);
-    }
 }
 
 fn selection(stage: &mut Stage) -> (usize, usize) {
@@ -137,7 +140,7 @@ fn the_words_labelled_are_those_of_the_next_frame_and_not_of_the_last() {
 fn typing_a_label_selects_its_word_and_draws_the_text_again() {
     let mut stage = stage("alpha beta gamma\n");
 
-    jump(&mut stage, "ab", Movement::Move);
+    stage.press("g w a b");
 
     assert_eq!(selection(&mut stage), (6, 10));
     assert_eq!(stage.draw()[0], "alpha beta gamma");
@@ -149,11 +152,9 @@ fn the_first_key_leaves_only_the_labels_it_starts() {
     let words: Vec<String> = (0..ALPHABET.len() + 2).map(|i| format!("w{i:02}")).collect();
     let lines: Vec<String> = words.chunks(7).map(|line| line.join(" ")).collect();
     let mut stage = stage(&format!("{}\n", lines.join("\n")));
-    let session = begin(&mut stage);
 
-    let flow = press(&mut stage, &session, KeyCode::Char('b'), Movement::Move);
+    stage.press("g w b");
 
-    assert_eq!(flow, ClaimFlow::Continue);
     let rows = stage.draw();
     assert_eq!(rows[..3], lines[..3], "the `a` labels are gone");
     assert_eq!(rows[3], "w21 w22 w23 w24 w25 ba6 bb7");
@@ -161,32 +162,16 @@ fn the_first_key_leaves_only_the_labels_it_starts() {
 
 #[test]
 fn a_key_that_is_no_label_ends_the_jump_where_the_selection_was() {
-    for keys in
-        [vec![KeyCode::Esc], vec![KeyCode::Char('z')], vec![KeyCode::Char('a'), KeyCode::Char('z')]]
-    {
+    for keys in ["Esc", "z", "Ctrl+a", "a z", "a Esc", "a Ctrl+b"] {
         let mut stage = stage("alpha beta gamma\n");
-        let session = begin(&mut stage);
 
-        let flows: Vec<ClaimFlow> =
-            keys.iter().map(|&code| press(&mut stage, &session, code, Movement::Move)).collect();
+        stage.press("g w");
+        stage.press(keys);
 
-        assert_eq!(flows.last(), Some(&ClaimFlow::Release), "{keys:?}");
-        assert_eq!(selection(&mut stage), (0, 0), "{keys:?}");
-        assert_eq!(stage.draw()[0], "alpha beta gamma", "{keys:?}");
+        assert_eq!(selection(&mut stage), (0, 0), "{keys}");
+        assert_eq!(stage.draw()[0], "alpha beta gamma", "{keys}");
+        assert!(stage.window().pending_keys().is_empty(), "{keys}");
     }
-}
-
-#[test]
-fn a_label_key_held_with_a_modifier_ends_the_jump() {
-    let mut stage = stage("alpha beta gamma\n");
-    let session = begin(&mut stage);
-    let chord = KeyChord { code: KeyCode::Char('a'), modifiers: KeyModifiers::CONTROL };
-
-    let flow =
-        stage.act(|editor: &mut Editor, ctx| session.key(editor, ctx, &chord, Movement::Move));
-
-    assert_eq!(flow, ClaimFlow::Release);
-    assert_eq!(stage.draw()[0], "alpha beta gamma");
 }
 
 #[test]
@@ -195,7 +180,7 @@ fn extending_takes_in_everything_from_the_selection_to_the_word() {
     select(&mut stage, 6, 10);
 
     // Nearest first from the end of `beta`: `gamma`, then `beta`, then `alpha`.
-    jump(&mut stage, "aa", Movement::Extend);
+    stage.press("g e a a");
 
     assert_eq!(selection(&mut stage), (6, 16));
 }
@@ -205,13 +190,13 @@ fn extending_to_a_word_before_the_selection_turns_it_around() {
     let mut stage = stage("alpha beta gamma\n");
     select(&mut stage, 6, 10);
 
-    jump(&mut stage, "ac", Movement::Extend);
+    stage.press("g e a c");
 
     assert_eq!(selection(&mut stage), (10, 0));
 }
 
 #[test]
-fn the_labels_go_when_the_key_claim_is_dropped() {
+fn the_labels_go_with_the_session() {
     let mut stage = stage("alpha beta gamma\n");
     let session = begin(&mut stage);
     assert_eq!(stage.draw()[0], "aapha abta acmma");
@@ -223,32 +208,28 @@ fn the_labels_go_when_the_key_claim_is_dropped() {
 
 #[test]
 fn an_edit_from_elsewhere_takes_the_labels_down_and_the_next_key_goes_nowhere() {
-    let mut stage = stage("alpha beta gamma\n");
-    let session = begin(&mut stage);
+    for keys in ["g w", "g w a"] {
+        let mut stage = stage("alpha beta gamma\n");
+        stage.press(keys);
 
-    insert(&stage, 0, "new ");
-    stage.settle();
+        insert(&stage, 0, "new ");
+        stage.settle();
 
-    assert_eq!(stage.draw()[0], "new alpha beta gamma");
-    let before = selection(&mut stage);
-    assert_eq!(press(&mut stage, &session, KeyCode::Char('a'), Movement::Move), ClaimFlow::Release);
-    assert_eq!(selection(&mut stage), before);
+        assert_eq!(stage.draw()[0], "new alpha beta gamma");
+        let before = selection(&mut stage);
+        stage.press("a");
+        assert_eq!(selection(&mut stage), before, "{keys}");
+        assert!(stage.window().pending_keys().is_empty(), "{keys}");
+    }
 }
 
 #[test]
-fn nothing_is_claimed_with_no_word_on_screen() {
+fn no_key_is_waited_for_with_no_word_on_screen() {
     let mut stage = stage("  ;; ()\n");
 
-    let session = stage.act(|editor: &mut Editor, ctx| {
-        Session::begin(
-            editor,
-            ctx.area().expect("the editor is shown"),
-            ctx.mode(),
-            ctx.in_window(),
-        )
-    });
+    stage.press("g w");
 
-    assert!(session.is_none());
+    assert!(stage.window().pending_keys().is_empty());
 }
 
 #[test]
@@ -256,7 +237,7 @@ fn a_jump_can_be_gone_back_from() {
     let mut stage = stage("alpha beta gamma\n");
     let shown = stage.buffer().id();
 
-    jump(&mut stage, "ac", Movement::Move);
+    stage.press("g w a c");
 
     let here = Location { buffer: shown, selection: Selection::single(11, 16) };
     let back = stage.handle(|ctx| keydo_jump_list::backward(ctx, here, 1));

@@ -4,10 +4,9 @@
 //! modes (the mode-gating happens in the keymap layer), so users can rebind
 //! any of them in whichever mode they like.
 
+use keydo_core::action::KeyChoices;
 use keydo_core::context::Ctx;
 use keydo_core::context::Windowed;
-use keydo_core::keymap::KeyChord;
-use keydo_core::term::KeyCode;
 
 pub mod case;
 pub mod edit;
@@ -94,11 +93,20 @@ pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
     ctx.pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
 }
 
-/// The character `chord` types, for a key claim that reads one; `None` for any other key, such as
-/// `Esc`, which cancels the claim.
-pub(crate) fn typed_char(chord: KeyChord) -> Option<char> {
-    match chord.code {
-        KeyCode::Char(ch) if chord.modifiers.is_empty() => Some(ch),
-        _ => None,
-    }
+/// Lists the delimiters typed most often, each standing for what `value` makes of it.
+pub(crate) fn list_delimiters<T>(
+    choices: KeyChoices<T>,
+    value: impl Fn(char) -> T,
+) -> KeyChoices<T> {
+    [
+        ('(', "Parentheses"),
+        ('[', "Square Brackets"),
+        ('{', "Curly Braces"),
+        ('<', "Angle Brackets"),
+        ('"', "Double Quotes"),
+        ('\'', "Single Quotes"),
+        ('`', "Backticks"),
+    ]
+    .into_iter()
+    .fold(choices, |choices, (delimiter, title)| choices.key(delimiter, title, value(delimiter)))
 }

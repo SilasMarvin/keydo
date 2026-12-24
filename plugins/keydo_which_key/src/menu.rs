@@ -1,6 +1,6 @@
 //! The menu itself: a row for each key, in as many columns as it takes to stay short.
 
-use keydo_core::action::registry::ActionRegistry;
+use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::continuation::ContinuedGroup;
 use keydo_core::keymap::continuation::KeyContinuation;
@@ -39,19 +39,23 @@ struct Row {
 }
 
 impl Row {
-    fn new(key: &KeyContinuation, actions: &ActionRegistry) -> Self {
-        let binding = key.binding.as_ref().map(|binding| binding.title_in(actions));
+    fn new(key: &KeyContinuation) -> Self {
         let group = key.group.as_ref().map(group_text);
-        let label = match (binding, group) {
+        let label = match (key.title.as_deref(), group) {
             // The group is kept whole: it says that the key waits for another.
-            (Some(binding), Some(group)) => {
+            (Some(title), Some(group)) => {
                 let room = MAX_LABEL_WIDTH.saturating_sub(width(&group).saturating_add(1));
-                format!("{} {group}", fit(binding, room)).trim_start().to_owned()
+                format!("{} {group}", fit(title, room)).trim_start().to_owned()
             }
-            (Some(binding), None) => binding.to_owned(),
+            (Some(title), None) => title.to_owned(),
             (None, group) => group.unwrap_or_default(),
         };
         Self { key: key.chord.to_string(), label: fit(&label, MAX_LABEL_WIDTH) }
+    }
+
+    /// For every character that has no row of its own.
+    fn other(title: &str) -> Self {
+        Self { key: "…".to_owned(), label: fit(title, MAX_LABEL_WIDTH) }
     }
 }
 
@@ -76,6 +80,16 @@ fn group_text(group: &ContinuedGroup) -> String {
     }
 }
 
+/// The keys typed and what they lead to. An action that no key ran has only its title.
+pub(crate) fn heading(typed: &[KeyChord], title: Option<&str>) -> String {
+    let keys = KeySequence::from(typed);
+    match title {
+        Some(title) if typed.is_empty() => format!(" {title} "),
+        Some(title) => format!(" {keys} > {title} "),
+        None => format!(" {keys} "),
+    }
+}
+
 fn width(text: &str) -> u16 {
     Span::raw(text).width().try_into().unwrap_or(u16::MAX)
 }
@@ -85,13 +99,10 @@ fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> u16 {
 }
 
 impl Menu {
-    pub(crate) fn new(continuations: &KeyContinuations, actions: &ActionRegistry) -> Self {
-        let typed = KeySequence::from(continuations.typed.as_slice());
-        let heading = match &continuations.title {
-            Some(title) => format!(" {typed} > {title} "),
-            None => format!(" {typed} "),
-        };
-        let rows: Vec<Row> = continuations.keys.iter().map(|key| Row::new(key, actions)).collect();
+    pub(crate) fn new(continuations: &KeyContinuations) -> Self {
+        let heading = heading(&continuations.typed, continuations.title.as_deref());
+        let other = continuations.other.as_deref().map(Row::other);
+        let rows: Vec<Row> = continuations.keys.iter().map(Row::new).chain(other).collect();
         let key_width = widest(rows.iter().map(|row| &row.key));
         let label_width = widest(rows.iter().map(|row| &row.label));
         let column_width = key_width.saturating_add(KEY_GAP).saturating_add(label_width);

@@ -5,13 +5,11 @@ use cursor::Cursor;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::action::ClaimFlow;
 use crate::context::Ctx;
 use crate::context::CtxMut;
 use crate::context::Of;
 use crate::context::Taken;
 use crate::context::Target;
-use crate::keymap::KeyChord;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
@@ -49,25 +47,6 @@ impl std::fmt::Display for WidgetId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
-}
-
-/// A handler that has claimed the keystream: it is handed each subsequent key
-/// synchronously (before the next key is interpreted against the keymap) and
-/// returns a [`ClaimFlow`] verdict.
-///
-/// Build one with [`widget_claim`] to operate on a concrete widget type.
-#[doc(hidden)]
-pub type KeyClaim = Box<dyn for<'a> FnMut(Target<'a, Focus>, KeyChord) -> ClaimFlow + Send>;
-
-/// Build a [`KeyClaim`] that operates on the claiming widget as a `W`, mirroring a widget action
-/// handler. The claim releases with [`ClaimFlow::Release`] if the widget is not a `W`.
-#[doc(hidden)]
-pub fn widget_claim<W: Focusable>(
-    mut f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
-) -> KeyClaim {
-    Box::new(move |target, chord| {
-        target.run::<W, _>(|w, ctx| f(w, chord, ctx)).unwrap_or(ClaimFlow::Release)
-    })
 }
 
 pub(crate) mod sealed {

@@ -227,7 +227,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<SaveSelection>().keys("Ctrl+s");
     layer.bind::<EditorNormal>().action::<OpenJumpList>().keys("Leader j");
 
-    // Find/till char: each claims the keystream, so the next key is the target.
+    // Find/till char: the next key is the target.
     layer.bind::<EditorNormal>().action::<FindNextChar>().keys("f");
     layer.bind::<EditorNormal>().action::<FindPrevChar>().keys("F");
     layer.bind::<EditorNormal>().action::<FindTillChar>().keys("t");
@@ -421,7 +421,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ExtendPrevLongWordStart>().keys("B");
     layer.bind::<EditorSelect>().action::<ExtendNextLongWordEnd>().keys("E");
 
-    // Find/till char: same keystream claim, but extend the selection.
+    // Find/till char: the same, but extend the selection.
     layer.bind::<EditorSelect>().action::<ExtendFindNextChar>().keys("f");
     layer.bind::<EditorSelect>().action::<ExtendFindPrevChar>().keys("F");
     layer.bind::<EditorSelect>().action::<ExtendFindTillChar>().keys("t");
@@ -737,7 +737,7 @@ mod test {
     }
 
     #[test]
-    fn a_key_that_names_no_object_leaves_the_selection_and_ends_the_claim() {
+    fn a_key_that_names_no_object_leaves_the_selection_and_ends_the_wait() {
         let text = "one two";
         assert_eq!(selected_after(text, "e m i Esc"), "one");
         assert_eq!(selected_after(text, "e m i z"), "one");
@@ -797,6 +797,59 @@ mod test {
             let mode = stage.act(|_: &mut Editor, ctx| ctx.mode());
             assert_eq!(mode, ModeId::of::<EditorNormal>(), "{keys}");
         }
+    }
+
+    /// The heading and keys a menu would show after pressing `keys`, then its title for the rest.
+    fn menu_after(keys: &str) -> Option<(String, Vec<String>)> {
+        let mut stage = stage("(one) two");
+        stage.press(keys);
+        stage.read_only(|ctx| {
+            let menu = ctx.key_continuations()?;
+            let typed: Vec<String> = menu.typed.iter().map(ToString::to_string).collect();
+            let heading = format!("{} > {}", typed.join(" "), menu.title.unwrap_or_default());
+            let keys = menu.keys.iter().map(|key| key.chord.to_string());
+            Some((heading, keys.chain(menu.other.map(|title| title.to_string())).collect()))
+        })
+    }
+
+    #[test]
+    fn an_action_that_takes_the_next_key_lists_its_choices() {
+        for (keys, heading, choices) in [
+            (
+                "m i",
+                "m i > Select Inside Text Object",
+                "w W p f t a c T e x m ( [ { < \" ' ` Other Delimiter",
+            ),
+            (
+                "v m a",
+                "m a > Select Around Text Object",
+                "w W p f t a c T e x m ( [ { < \" ' ` Other Delimiter",
+            ),
+            ("m s", "m s > Surround Selection", "( [ { < \" ' ` Enter Other Character"),
+            ("m d", "m d > Delete Surrounding Pair", "m ( [ { < \" ' ` Other Character"),
+            ("l m r", "m r > Replace Surrounding Pair", "m ( [ { < \" ' ` Other Character"),
+            ("l m r (", "m r ( > Replace Surrounding Pair", "( [ { < \" ' ` Other Character"),
+        ] {
+            let (shown, listed) = menu_after(keys).unwrap_or_else(|| panic!("{keys} lists none"));
+            assert_eq!((shown.as_str(), listed.join(" ").as_str()), (heading, choices), "{keys}");
+        }
+        for keys in ["m i w", "m i Esc", "l m r ( [", "f", "r"] {
+            assert_eq!(menu_after(keys), None, "{keys}");
+        }
+    }
+
+    #[test]
+    fn an_action_keeps_its_count_and_keys_while_it_waits() {
+        let pending_after = |keys| {
+            let mut stage = stage("(one) two");
+            stage.press(keys);
+            stage.read_only(|ctx| ctx.pending_keys().to_string())
+        };
+        assert_eq!(pending_after("3 f"), "3f");
+        assert_eq!(pending_after("l 1 m r ("), "1mr(");
+        assert_eq!(pending_after("3 f o"), "");
+        assert_eq!(selected_after("a b a b a b", "2 f b ;"), "b");
+        assert_eq!(text_after("((one))", "3 l 2 m r ( ["), "[(one)]");
     }
 
     #[test]

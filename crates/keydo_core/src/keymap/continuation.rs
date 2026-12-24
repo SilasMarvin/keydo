@@ -1,6 +1,5 @@
 //! What can follow the keys typed so far, for a menu of them.
 
-use super::Binding;
 use super::KeyChord;
 use crate::Tendril;
 use crate::term::KeyCode;
@@ -9,21 +8,26 @@ use crate::term::KeyCode;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct KeyContinuations {
-    /// The sequence so far.
+    /// The sequence so far. Empty when an action that no key ran waits for the next one.
     pub typed: Vec<KeyChord>,
-    /// The title of the group the sequence is the prefix of, if it has one.
+    /// The title of the group the sequence is the prefix of, or of the action that waits
+    /// for the next key. `None` for a group no layer has titled.
     pub title: Option<Tendril>,
-    /// Never empty. Letters first, then other characters, then named keys, with chords that hold
-    /// a modifier after those that do not.
+    /// Bound keys have letters first, then other characters, then named keys, with chords that
+    /// hold a modifier after those that do not. The choices of an action are in its own order.
     pub keys: Vec<KeyContinuation>,
+    /// What any other character does, when an action takes one. `keys` is empty only if this is
+    /// not `None`.
+    pub other: Option<Tendril>,
 }
 
-/// One key that continues a sequence: it completes a binding, starts a group, or both.
+/// One key that continues a sequence: it does something, starts a group, or both.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct KeyContinuation {
     pub chord: KeyChord,
-    pub binding: Option<Binding>,
+    /// What the key does: the title of the binding it completes, or the one its action gives it.
+    pub title: Option<Tendril>,
     pub group: Option<ContinuedGroup>,
 }
 

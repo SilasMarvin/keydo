@@ -20,8 +20,10 @@ use super::WindowLookup;
 use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::dispatch::DispatchBus;
+use crate::keymap::KeyChord;
 use crate::tui::widget::Focus;
 use crate::tui::widget::WidgetId;
+use crate::window::ActiveClaim;
 use crate::window::Window;
 use crate::window::WindowId;
 use crate::window::WindowLayout;
@@ -112,6 +114,31 @@ impl<'a> CtxFactory<'a> {
         })?;
         // `ops` is empty on the render-only path: `run` never ran.
         Some((result?, ops))
+    }
+
+    /// Hands `chord` to the claim on `window`'s next key, which may claim the one after.
+    pub fn feed_claim(&self, window: &mut Window, chord: KeyChord) -> (anyhow::Result<()>, Queued) {
+        let Some(ActiveClaim { claimant, action, mut keys, claim }) = window.take_claim() else {
+            return (Ok(()), Queued::new());
+        };
+        keys.keys.push(chord.clone());
+        let displaced = window.set_keys_in_flight(Some(keys));
+        let taken = self.with_focus_widget(window, claimant, |widget| (claim.take)(widget, chord));
+        let fed = match taken {
+            Some((Ok(next), ops)) => {
+                if let Some(next) = next {
+                    window.claim_key(claimant, action, next);
+                }
+                (Ok(()), ops)
+            }
+            Some((Err(err), ops)) => (Err(err), ops),
+            None => {
+                tracing::warn!(widget_id = %claimant, "claim dropped: its widget is gone");
+                (Ok(()), Queued::new())
+            }
+        };
+        window.set_keys_in_flight(displaced);
+        fed
     }
 
     /// Runs `run` on the attachment `id` names and on its widget, taking it off when `run`

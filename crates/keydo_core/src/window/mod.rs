@@ -1,3 +1,4 @@
+mod claim;
 mod commands;
 mod cursor;
 mod detach;
@@ -10,6 +11,7 @@ mod window;
 /// How many settle passes run in a row before a settle that never stops writing is given up on.
 pub const SETTLE_PASSES: usize = 4;
 
+pub(crate) use claim::ActiveClaim;
 pub use commands::ReachFn;
 pub use commands::WindowOp;
 pub use cursor::CursorRenderInfo;

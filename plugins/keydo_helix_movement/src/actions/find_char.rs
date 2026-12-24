@@ -1,26 +1,13 @@
-//! Find-char motions (`f`/`t`/`F`/`T`) on the keystream-claim mechanism.
-//!
-//! Each motion is a single **trigger** action (e.g. [`FindNextChar`]) bound to
-//! the key. The runner runs it synchronously the instant its binding resolves,
-//! and it returns [`WidgetActionOutcome::claim`] to claim the keystream: the next
-//! key becomes the target char. The claim mirrors a widget action handler — it
-//! receives `&mut Editor` and performs the motion directly, synchronously, in
-//! input order (the runner runs it like any other key-derived effect, so it
-//! stays correctly ordered against surrounding keys). The count prefix (`3f`) is
-//! captured at trigger time and moved into the claim.
+//! Find-char motions (`f`/`t`/`F`/`T`): the character typed next is the target.
 //!
 //! Each motion comes in two flavors: a normal-mode `Find*`/`Till*` that moves
 //! the cursor ([`Movement::Move`]) and a select-mode `Extend*` that keeps the
 //! anchor and extends the selection ([`Movement::Extend`]). The flavor is fixed
 //! at the binding (one action type per mode), mirroring the rest of the keymap.
 //!
-//! Only a bare character is a valid target. A modified chord (`Ctrl+c`, which
-//! arrives as `Char('c')` since only Shift is folded into the char) or a
-//! non-char key (`Esc`) cancels, like vim's `f<Esc>`. One key resolves a find
-//! either way.
+//! A key that types no character, such as `Esc` or `Ctrl+c`, cancels, like vim's `f<Esc>`.
 
 use keydo_core::action::Action;
-use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
@@ -30,10 +17,9 @@ use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
-use super::typed_char;
 
-/// Defines a find-char trigger action: it claims the keystream, then applies the
-/// `$method` editor motion to the next bare char with the given `$behaviour`.
+/// Defines an action that applies the `$method` editor motion to the next character typed, with the
+/// given `$behaviour`.
 macro_rules! find_char_action {
     ($action:ident, $id:literal, $title:literal, $desc:literal, $behaviour:expr, $method:ident) => {
         #[doc = $desc]
@@ -52,14 +38,11 @@ macro_rules! find_char_action {
             fn handler(
                 _editor: &mut Editor,
                 _params: &(),
-                ctx: &mut CtxMut<'_, Of<Editor>>,
+                _ctx: &mut CtxMut<'_, Of<Editor>>,
             ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-                let count = count(ctx.read_only());
-                Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, _ctx| {
-                    if let Some(ch) = typed_char(chord) {
-                        editor.$method(ch, count, $behaviour);
-                    }
-                    ClaimFlow::Release
+                Ok(WidgetActionOutcome::read_char(|editor: &mut Editor, ch, ctx| {
+                    editor.$method(ch, count(ctx.read_only()), $behaviour);
+                    Ok(WidgetActionOutcome::done())
                 }))
             }
     register_action!($action, in *, handler);

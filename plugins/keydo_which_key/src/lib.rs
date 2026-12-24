@@ -64,7 +64,7 @@ impl WhichKeyWidget {
         if self.hidden_in.contains(&ctx.focused_widget().mode()) {
             return None;
         }
-        Some(Menu::new(&ctx.key_continuations()?, ctx.actions()))
+        Some(Menu::new(&ctx.key_continuations()?))
     }
 }
 

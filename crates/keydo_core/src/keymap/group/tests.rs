@@ -1,4 +1,6 @@
 use super::*;
+use crate::action::registry::ActionRegistry;
+use crate::action::registry::ActionRegistryBuilder;
 use crate::attachment::Attachment;
 use crate::keymap::KeyChord;
 use crate::keymap::KeymapMatch;
@@ -26,6 +28,10 @@ fn chords(keys: &str) -> Vec<KeyChord> {
     KeySequence::from(keys).chords_only().expect("keys with no leader")
 }
 
+fn no_actions() -> ActionRegistry {
+    ActionRegistryBuilder::new().finish().expect("an empty registry builds")
+}
+
 fn noop(_: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
     Ok(())
 }
@@ -49,9 +55,11 @@ fn git() -> KeymapRegistry {
 /// Each key that can follow `prefix`, as `key:binding+group/keys`.
 fn after(keymaps: &KeymapRegistry, prefix: &str) -> Vec<String> {
     let trie = keymaps.build_trie(Scope::key_scope());
-    let Some(continuations) = trie.continuations(&chords(prefix)) else { return Vec::new() };
+    let Some(continuations) = trie.continuations(&chords(prefix), &no_actions()) else {
+        return Vec::new();
+    };
     let describe = |key: &KeyContinuation| {
-        let binding = key.binding.as_ref().and_then(|it| it.title.as_deref()).unwrap_or("");
+        let binding = key.title.as_deref().unwrap_or("");
         let group = key.group.as_ref().map_or(String::new(), |group| {
             format!("+{}/{}", group.title.as_deref().unwrap_or(""), group.key_count)
         });
@@ -62,7 +70,7 @@ fn after(keymaps: &KeymapRegistry, prefix: &str) -> Vec<String> {
 
 fn title_of(keymaps: &KeymapRegistry, prefix: &str) -> Option<String> {
     let trie = keymaps.build_trie(Scope::key_scope());
-    trie.continuations(&chords(prefix))?.title.map(|title| title.to_string())
+    trie.continuations(&chords(prefix), &no_actions())?.title.map(|title| title.to_string())
 }
 
 #[test]
@@ -167,7 +175,7 @@ fn a_binding_laid_over_a_group_takes_its_title_too() {
     layer(&mut again, "again", 0).bind::<Scope>().func(noop).keys("Space g z");
     trie.merge_over(again.build_trie(Scope::key_scope()));
 
-    let under = trie.continuations(&chords("Space g")).expect("`z` follows");
+    let under = trie.continuations(&chords("Space g"), &no_actions()).expect("`z` follows");
     assert_eq!(under.keys.len(), 1);
     assert_eq!(under.title, None, "the group the binding cut off does not come back");
 }
@@ -184,7 +192,7 @@ fn a_group_laid_over_another_keeps_its_title_unless_it_has_its_own() {
         group.func(noop).keys("z");
         let mut trie = git().build_trie(Scope::key_scope());
         trie.merge_over(top.build_trie(Scope::key_scope()));
-        trie.continuations(&chords("Space g")).expect("keys follow").title
+        trie.continuations(&chords("Space g"), &no_actions()).expect("keys follow").title
     };
     assert_eq!(laid_over(None).as_deref(), Some("Git"));
     assert_eq!(laid_over(Some("Popup")).as_deref(), Some("Popup"));

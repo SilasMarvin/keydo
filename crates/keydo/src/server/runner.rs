@@ -11,8 +11,6 @@ use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
 use crossterm::event::KeyEventKind;
 use keydo_core::action::ActionId;
-use keydo_core::action::ClaimFlow;
-use keydo_core::action::ErasedWidgetActionOutcome;
 use keydo_core::action::invocation::ActionInvocation;
 use keydo_core::action::registry::ActionKind;
 use keydo_core::action::registry::WidgetDispatch;
@@ -56,7 +54,6 @@ use keydo_core::server::ServerAction;
 use keydo_core::settings::SettingChange;
 use keydo_core::term::TerminalEvent;
 use keydo_core::term::TerminalInputEvent;
-use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::KeyOutcome;
 use keydo_core::window::PendingKeysSnapshot;
@@ -372,8 +369,6 @@ pub struct WindowState {
     pub window: Window,
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
-    /// The widget taking the keystream, and the claim feeding it.
-    pub active_claim: Option<(WidgetId, KeyClaim)>,
 }
 
 pub struct ServerRunner {
@@ -647,7 +642,7 @@ impl ServerRunner {
                 let span = tracing::info_span!("window_action", window_id = window_id);
                 let _guard = span.enter();
                 let dispatch = self.bus();
-                if let Err(err) = self.run_action_invocation(window_id, &invocation, &dispatch) {
+                if let Err(err) = self.run_sent_action(window_id, &invocation, &dispatch) {
                     self.report_sent_action_error(window_id, &err);
                 } else if self.windows.contains_key(&window_id) {
                     render_windows.insert(window_id);
@@ -799,10 +794,7 @@ impl ServerRunner {
         };
 
         let window_id = window.id();
-        self.windows.insert(
-            window_id,
-            WindowState { window, client, last_buffer: None, active_claim: None },
-        );
+        self.windows.insert(window_id, WindowState { window, client, last_buffer: None });
         // The initial widget needs a settle even when nobody handles WindowOpened.
         self.written_to.insert(window_id);
         self.deliver_addressed(window_id, &AnyEvent::new_in::<WindowOpened>(window_id, ()));
@@ -893,7 +885,7 @@ impl ServerRunner {
         };
 
         let dispatch = self.bus();
-        match self.run_action_invocation(window_id, &invocation, &dispatch) {
+        match self.run_sent_action(window_id, &invocation, &dispatch) {
             Ok(()) => ServerResponse::Ok(()),
             Err(err) => ServerResponse::Err(err.to_string()),
         }
@@ -902,6 +894,20 @@ impl ServerRunner {
     fn reject_action_request(&self, message: String) -> ServerResponse<()> {
         self.notify_error(format!("Action failed: {message}"));
         ServerResponse::Err(message)
+    }
+
+    /// Runs an action that no key fired. A count typed so far is its own; that of an action waiting
+    /// for a key is not.
+    fn run_sent_action(
+        &mut self,
+        window_id: WindowId,
+        invocation: &ActionInvocation,
+        dispatch: &DispatchBus,
+    ) -> Result<(), RunnerError> {
+        let count = self.windows.get(&window_id).map(|state| state.window.typed_count());
+        self.with_keys_in_flight(window_id, count.unwrap_or_default(), |runner| {
+            runner.run_action_invocation(window_id, invocation, dispatch)
+        })
     }
 
     /// Run an action invocation, surfacing failures to the user.
@@ -979,29 +985,21 @@ impl ServerRunner {
         };
         let chord = KeyChord::from_crossterm(&key);
 
-        if let Some(state) = self.windows.get_mut(&window_id) {
-            // A claim lasts only while its widget would get the key anyway.
-            if state
-                .active_claim
-                .as_ref()
-                .is_some_and(|(claimant, _)| !state.window.takes_keys(*claimant))
-            {
-                state.active_claim = None;
-            }
-            if state.active_claim.is_some() {
-                match chord {
-                    Some(chord) => self.run_active_claim(window_id, chord, &dispatch)?,
-                    None => self.process_event(
+        let claiming =
+            self.windows.get(&window_id).and_then(|state| state.window.claiming_action());
+        if let Some(action) = claiming {
+            match chord {
+                Some(chord) => self.run_active_claim(window_id, action, chord, &dispatch)?,
+                None => self.process_event(
+                    window_id,
+                    &AnyEvent::new_in::<TerminalEvent>(
                         window_id,
-                        &AnyEvent::new_in::<TerminalEvent>(
-                            window_id,
-                            TerminalInputEvent { window_id, input: term_event },
-                        ),
-                        &dispatch,
-                    )?,
-                }
-                return Ok(());
+                        TerminalInputEvent { window_id, input: term_event },
+                    ),
+                    &dispatch,
+                )?,
             }
+            return Ok(());
         }
 
         let outcomes = {
@@ -1299,9 +1297,11 @@ impl ServerRunner {
                 };
 
                 queued.extend(ops);
-                let outcome = result.context(WidgetActionSnafu { action: invocation.action() })?;
+                let claim = result.context(WidgetActionSnafu { action: invocation.action() })?;
 
-                Self::apply_action_outcome(window_state, target.id(), outcome);
+                if let Some(claim) = claim {
+                    window_state.window.claim_key(target.id(), invocation.action(), claim);
+                }
 
                 Ok(())
             }
@@ -1348,65 +1348,26 @@ impl ServerRunner {
         }
     }
 
-    fn apply_action_outcome(
-        window_state: &mut WindowState,
-        claimant: WidgetId,
-        outcome: ErasedWidgetActionOutcome,
-    ) {
-        match outcome {
-            ErasedWidgetActionOutcome::Done => {}
-            ErasedWidgetActionOutcome::ClaimKeys(claim) => {
-                window_state.active_claim = Some((claimant, claim));
-            }
-        }
-    }
-
+    /// Hands `chord` to `action`, which waits for it, surfacing failures to the user.
     fn run_active_claim(
         &mut self,
         window_id: WindowId,
+        action: ActionId,
         chord: KeyChord,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
-        let result = self.deliver_active_claim(window_id, chord, dispatch);
-        self.settle_widgets(window_id);
-        result
-    }
-
-    fn deliver_active_claim(
-        &mut self,
-        window_id: WindowId,
-        chord: KeyChord,
-        dispatch: &DispatchBus,
-    ) -> Result<(), RunnerError> {
-        // Held aside for the call: the claimed widget is detached while it runs.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
-        let Some((claimant, mut claim)) = window_state.active_claim.take() else {
-            self.windows.insert(window_id, window_state);
-            return Ok(());
-        };
-        let widget_id = claimant;
-
-        let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
-        let dispatched = factory
-            .with_focus_widget(&mut window_state.window, widget_id, |widget| claim(widget, chord));
-        let Some((flow, ops)) = dispatched else {
-            tracing::warn!(
-                window_id,
-                %widget_id,
-                "active claim dropped: claiming widget vanished before the next key"
-            );
-            self.windows.insert(window_id, window_state);
-            return Ok(());
-        };
-
-        if flow == ClaimFlow::Continue {
-            window_state.active_claim = Some((claimant, claim));
-        }
+        let (result, ops) = CtxFactory::new(&self.env, dispatch, &self.windows)
+            .feed_claim(&mut window_state.window, chord);
         self.windows.insert(window_id, window_state);
-        self.apply_queued_ops(ops).context(WindowCommandsSnafu)?;
-
-        Ok(())
+        let applied = self.apply_queued_ops(ops).context(WindowCommandsSnafu);
+        self.settle_widgets(window_id);
+        let result = result.context(WidgetActionSnafu { action }).and(applied);
+        if let Err(err) = &result {
+            self.notify_error(format!("Action failed: {err}"));
+        }
+        result
     }
 
     /// Delivers an event that named no window to every window's widgets, and once to plugins.
@@ -1894,6 +1855,7 @@ mod tests {
     use keydo_core::keymap::Binding;
     use keydo_core::keymap::KeyScope;
     use keydo_core::keymap::KeySequence;
+    use keydo_core::keymap::KeymapMatch;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::keymap::KeymapTrie;
     use keydo_core::keymap::LayerId;
@@ -2056,10 +2018,7 @@ mod tests {
             &runner.env,
         );
         let window_id = window.id();
-        runner.windows.insert(
-            window_id,
-            WindowState { window, client, last_buffer: None, active_claim: None },
-        );
+        runner.windows.insert(window_id, WindowState { window, client, last_buffer: None });
         window_id
     }
 
@@ -2112,6 +2071,15 @@ mod tests {
         raw: AtomicUsize,
         poked: AtomicUsize,
         claimed: AtomicUsize,
+        /// The count each poke and each claimed key came with, 0 for none.
+        counts: Mutex<Vec<usize>>,
+    }
+
+    impl ProbeHits {
+        fn note_count(&self, ctx: &CtxMut<'_, Of<FloatingProbe>>) {
+            let count = ctx.pending_keys().count.map_or(0, NonZeroUsize::get);
+            self.counts.lock().expect("not poisoned").push(count);
+        }
     }
 
     struct FloatingProbe {
@@ -2145,6 +2113,18 @@ mod tests {
     }
 
     register_mode!(FloatingMode);
+
+    /// The mode a window's editor starts in, taking counts as Helix's does.
+    struct EditorMode;
+    impl Mode for EditorMode {
+        const ID: &'static str = "core.editor.normal";
+        const TITLE: &'static str = "Editor";
+        const DESCRIPTION: &'static str = "The mode the editor starts in.";
+        const COUNTS: bool = true;
+        type Widget = Editor;
+    }
+
+    register_mode!(EditorMode);
 
     /// Counts a hit on the probe.
     struct Poke;
@@ -2245,7 +2225,15 @@ mod tests {
     /// probe's `g` pokes it and its `c` claims the next key, and where a tally attached to the
     /// editor counts `g` and detaches on `d`.
     fn attachment_runner(editor_keys: &[(&str, &Arc<AtomicUsize>)]) -> (ServerRunner, WindowId) {
-        let (mut runner, _dispatched) = test_runner();
+        let (runner, window_id, _dispatched) = attachment_runner_dispatching(editor_keys);
+        (runner, window_id)
+    }
+
+    /// [`attachment_runner`], with the channel its dispatches land on.
+    fn attachment_runner_dispatching(
+        editor_keys: &[(&str, &Arc<AtomicUsize>)],
+    ) -> (ServerRunner, WindowId, mpsc::UnboundedReceiver<ServerMsg>) {
+        let (mut runner, dispatched) = test_runner();
         let window_id = open_window(&mut runner);
         let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
 
@@ -2265,16 +2253,19 @@ mod tests {
 
         let mut actions = ActionRegistryBuilder::new();
         actions
-            .register_widget_action::<Poke>(None, |probe, _, _| {
+            .register_widget_action::<Poke>(None, |probe, _, ctx| {
+                probe.hits.note_count(ctx);
                 probe.hits.poked.fetch_add(1, Ordering::SeqCst);
                 Ok(WidgetActionOutcome::done())
             })
             .expect("poke registers");
         actions
             .register_widget_action::<Grab>(None, |_, _, _| {
-                Ok(WidgetActionOutcome::claim(|probe: &mut FloatingProbe, _, _| {
+                Ok(WidgetActionOutcome::read_char(|probe: &mut FloatingProbe, key, ctx| {
+                    probe.hits.note_count(ctx);
                     probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
-                    ClaimFlow::Release
+                    anyhow::ensure!(key != '!', "no such key");
+                    Ok(WidgetActionOutcome::done())
                 }))
             })
             .expect("grab registers");
@@ -2290,7 +2281,7 @@ mod tests {
         let actions = actions.finish().expect("action registry");
         runner.env = reassembled(&runner.env, keymaps, actions);
 
-        (runner, window_id)
+        (runner, window_id, dispatched)
     }
 
     /// Notes its name in the log, then does what the table lists for that name.
@@ -2730,6 +2721,49 @@ mod tests {
 
         assert_eq!(hits.claimed.load(Ordering::SeqCst), 1);
         assert_eq!(hits.raw.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_action_no_key_fired_has_the_count_typed_so_far_and_not_a_waiting_ones() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let (_, hits) = mount_floating(&mut runner, window_id);
+        let bus = runner.bus();
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        let trie = window.keymap(runner.env.keymaps());
+        let [poke, grab] = ['g', 'c'].map(|key| match trie.match_keys(&[chord(key)]) {
+            KeymapMatch::Exact { invocation: BindingInvocation::Action(action) } => action.clone(),
+            _ => panic!("the probe binds {key}"),
+        });
+
+        press(&mut runner, window_id, '3');
+        press(&mut runner, window_id, 'c');
+        runner.run_sent_action(window_id, &poke, &bus).expect("pokes");
+        press(&mut runner, window_id, 'x');
+        assert_eq!(
+            *hits.counts.lock().expect("not poisoned"),
+            [0, 3],
+            "the 3 is the waiting one's"
+        );
+
+        press(&mut runner, window_id, '4');
+        runner.run_sent_action(window_id, &grab, &bus).expect("waits");
+        press(&mut runner, window_id, 'x');
+        assert_eq!(*hits.counts.lock().expect("not poisoned"), [0, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn an_action_that_fails_on_the_key_it_waited_for_tells_the_user_and_ends() {
+        let (mut runner, window_id, mut dispatched) = attachment_runner_dispatching(&[]);
+        mount_floating(&mut runner, window_id);
+        press(&mut runner, window_id, 'c');
+
+        let key = CrosstermEvent::Key(KeyEvent::from(crossterm::event::KeyCode::Char('!')));
+        runner.handle_term(window_id, key).expect_err("the action fails");
+
+        let failed = Notification::error("Action failed: no such key (test.runner.grab)");
+        assert_eq!(announced::<UserNotification>(&mut dispatched), [failed]);
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        assert_eq!(window.claiming_action(), None);
     }
 
     /// What a tally attached to the editor has seen, and the handle to it.
