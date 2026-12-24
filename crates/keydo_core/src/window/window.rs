@@ -1279,7 +1279,7 @@ impl Window {
         next: KeyList,
         feed: KeyClaim,
     ) {
-        let typed = self.pending_keys().keys;
+        let typed = self.pending_keys.fired();
         self.claim = Some(ActiveClaim { claimant, action, typed, next, feed });
     }
 
@@ -1854,11 +1854,13 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
+    use crossterm::event::Event as CrosstermEvent;
     use crossterm::event::KeyEvent;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
     use super::*;
+    use crate::action::ClaimFlow;
     use crate::command::CommandExt;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
@@ -1868,8 +1870,10 @@ mod tests {
     use crate::context::CtxMut;
     use crate::context::Of;
     use crate::context::Taken;
+    use crate::context::Target;
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
+    use crate::keymap::LayerId;
     use crate::live_config::LiveConfig;
     use crate::multiplexer::LaunchMode;
     use crate::register_mode;
@@ -3442,6 +3446,56 @@ mod tests {
         let opened_from: Vec<_> =
             multiplexer.panes().into_iter().map(|pane| pane.client_env).collect();
         assert_eq!(opened_from, [origin.client_env, picker.client_env]);
+    }
+
+    #[test]
+    fn a_claim_waits_while_focus_is_away_and_ends_at_a_key_typed_there() {
+        let mut window = make_window();
+        let main = window.focused_widget().id();
+        let action = ActionId::new("test.claim");
+        let claim = Box::new(|_: Target<'_, Focus>, _: KeyChord| ClaimFlow::Release);
+        window.claim_keys(main, action, KeyList::default(), claim);
+        assert!(window.keys_claimed());
+
+        for typed in [false, true] {
+            let focus_id = FocusId::new(WidgetId::fresh());
+            let widget = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
+            apply(&mut window, WindowOp::AddFloatingFocus { focus_id, widget, z_index: 10 });
+            apply(&mut window, WindowOp::SetFocus { focus_id });
+            assert!(!window.keys_claimed(), "the float takes the keys");
+
+            if typed {
+                let key = KeyChord::from("x");
+                let event = CrosstermEvent::Key(key.to_crossterm());
+                let mode = window.focused_widget().mode();
+                window.on_key(Some(key), event, &KeymapTrie::default(), mode, false);
+            }
+            apply(&mut window, WindowOp::RemoveWidget { widget_id: focus_id.widget_id() });
+            assert_eq!(window.keys_claimed(), !typed);
+        }
+    }
+
+    #[test]
+    fn a_claim_starts_from_the_keys_that_fired_it_and_no_others() {
+        let mut window = make_window();
+        let main = window.focused_widget().id();
+        let typed_so_far = |window: &mut Window| {
+            let claim = Box::new(|_: Target<'_, Focus>, _: KeyChord| ClaimFlow::Release);
+            window.claim_keys(main, ActionId::new("test.claim"), KeyList::default(), claim);
+            window.take_claim().expect("just made").typed
+        };
+        let mut keymaps = KeymapRegistry::new();
+        let layer = keymaps.push_layer(LayerId::new("test"), 0);
+        layer.bind::<OtherWidgetMode>().func(|_| Ok(())).keys("z z");
+        let trie = window.keymap(&keymaps);
+        let key = KeyChord::from("z");
+        let event = CrosstermEvent::Key(key.to_crossterm());
+        window.on_key(Some(key), event, &trie, window.focused_widget().mode(), false);
+        assert_eq!(typed_so_far(&mut window), [], "`z` is unfinished, and fired nothing");
+
+        let fired = PendingKeysSnapshot::new(vec![KeyChord::from("m")], None);
+        window.set_keys_in_flight(Some(fired));
+        assert_eq!(typed_so_far(&mut window), [KeyChord::from("m")]);
     }
 
     #[test]

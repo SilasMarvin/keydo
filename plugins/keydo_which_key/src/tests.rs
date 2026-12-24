@@ -297,4 +297,7 @@ fn keys_that_a_claim_will_take_are_not_listed_as_bound() {
     stage.press("g p z");
     assert!(shows(&mut stage, "t  This Thing"));
     assert!(!shows(&mut stage, "Bound"));
+
+    stage.press("t");
+    assert!(!shows(&mut stage, "╭"), "nor when the claim lists nothing");
 }
