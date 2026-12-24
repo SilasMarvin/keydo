@@ -10,7 +10,6 @@
 //! moves under its new line on the next frame. Styles are named by [`StyleKey`] and resolved
 //! only when drawn.
 
-use parking_lot::RwLock;
 use ropey::RopeSlice;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -21,6 +20,7 @@ use crate::graphemes::Grapheme;
 use crate::graphemes::ensure_grapheme_boundary_prev;
 use crate::line_ending;
 use crate::position::Position;
+use crate::provider::Providers;
 use crate::theme::StyleKey;
 use crate::theme::Theme;
 use crate::tui::widget::document::LinePos;
@@ -120,20 +120,7 @@ impl LayoutSink {
     }
 }
 
-#[derive(Default)]
-pub struct GlobalLayoutRegistry {
-    providers: RwLock<Vec<Box<dyn LayoutProvider>>>,
-}
-
-impl GlobalLayoutRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn register(&self, provider: Box<dyn LayoutProvider>) {
-        self.providers.write().push(provider);
-    }
-
+impl Providers<dyn LayoutProvider> {
     fn collect(
         &self,
         ctx: Ctx<'_, Global>,
@@ -141,7 +128,7 @@ impl GlobalLayoutRegistry {
         format: &TextFormat,
         sink: &mut LayoutSink,
     ) {
-        for provider in self.providers.read().iter() {
+        for provider in self.iter() {
             if provider.enabled(ctx, doc) {
                 provider.layout(ctx, doc, format, sink);
             }
@@ -171,7 +158,7 @@ struct VirtBlock {
 
 impl ViewLayout {
     pub(super) fn collect(
-        registry: &GlobalLayoutRegistry,
+        registry: &Providers<dyn LayoutProvider>,
         ctx: Ctx<'_, Global>,
         doc: DocumentView<'_>,
         format: TextFormat,

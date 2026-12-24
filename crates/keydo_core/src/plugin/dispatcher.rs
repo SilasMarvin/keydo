@@ -11,6 +11,8 @@ use crate::action::ActionId;
 use crate::action::registry::ActionKind;
 use crate::action::registry::ActionRegistry;
 use crate::plugin::wrapper::RunnablePlugin;
+use crate::provider::AnyRequest;
+use crate::provider::Registry;
 
 /// One offending entry returned by [`PluginRegistry::new`] when a registered
 /// `ActionKind::Plugin` action's owner plugin isn't in the loaded set.
@@ -28,6 +30,7 @@ pub struct MissingPluginOwner {
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     action_to_plugin: HashMap<ActionId, usize>,
+    request_to_plugin: HashMap<TypeId, HashMap<&'static str, usize>>,
 }
 
 impl PluginRegistry {
@@ -37,6 +40,7 @@ impl PluginRegistry {
     pub fn new(
         plugins: Vec<Box<dyn RunnablePlugin>>,
         actions: &ActionRegistry,
+        registry: &Registry,
     ) -> Result<Self, Vec<MissingPluginOwner>> {
         // Build a TypeId -> slot map. Duplicate TypeIds are rejected upstream
         // by `KeydoBuilder::add_plugin`, so collapsing via `insert` is safe.
@@ -62,7 +66,19 @@ impl PluginRegistry {
             }
         }
 
-        if missing.is_empty() { Ok(Self { plugins, action_to_plugin }) } else { Err(missing) }
+        let request_to_plugin = registry.served.iter().map(|(kind, names)| {
+            let owners = names
+                .iter()
+                .filter_map(|(name, (owner, _))| Some((*name, *type_id_to_index.get(owner)?)));
+            (*kind, owners.collect())
+        });
+        let request_to_plugin = request_to_plugin.collect();
+
+        if missing.is_empty() {
+            Ok(Self { plugins, action_to_plugin, request_to_plugin })
+        } else {
+            Err(missing)
+        }
     }
 
     /// Borrow the loaded plugins.
@@ -81,6 +97,15 @@ impl PluginRegistry {
         action: ActionId,
     ) -> Option<&mut Box<dyn RunnablePlugin>> {
         self.dispatch(action).and_then(|index| self.plugins.get_mut(index))
+    }
+
+    /// Mutably borrow the plugin that serves `request`.
+    pub fn plugin_mut_for_request(
+        &mut self,
+        request: &AnyRequest,
+    ) -> Option<&mut Box<dyn RunnablePlugin>> {
+        let index = *self.request_to_plugin.get(&request.kind)?.get(&*request.name)?;
+        self.plugins.get_mut(index)
     }
 
     /// Returns the index of the plugin that owns `action`, or `None` if
@@ -117,12 +142,15 @@ pub(crate) mod tests {
     use crate::context::Ctx;
     use crate::context::CtxMut;
     use crate::context::EventCtx;
+    use crate::context::Global;
     use crate::context::InWindow;
     use crate::context::Of;
     use crate::plugin::Plugin;
     use crate::plugin::PluginDispatchError;
     use crate::plugin::dispatcher::PluginRegistry;
     use crate::plugin::wrapper::RunnablePlugin;
+    use crate::provider::AnyRequest;
+    use crate::provider::Registry;
     use crate::tui::widget;
     use crate::tui::widget::Focus;
 
@@ -156,6 +184,8 @@ pub(crate) mod tests {
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
+
+        fn handle_request(&mut self, _request: AnyRequest, _ctx: &mut CtxMut<'_, Global>) {}
     }
 
     /// Second mock plugin, used to verify routing respects slot order.
@@ -187,6 +217,8 @@ pub(crate) mod tests {
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
+
+        fn handle_request(&mut self, _request: AnyRequest, _ctx: &mut CtxMut<'_, Global>) {}
     }
 
     struct FakePluginAction;
@@ -229,7 +261,8 @@ pub(crate) mod tests {
         let registry = registry_with_two_plugin_actions();
         let plugins = plugins_x_then_y();
 
-        let plugin_registry = PluginRegistry::new(plugins, &registry).expect("owners are loaded");
+        let plugin_registry = PluginRegistry::new(plugins, &registry, &Registry::default())
+            .expect("owners are loaded");
 
         assert_eq!(
             plugin_registry.dispatch(ActionId::new("test.fake.action")),
@@ -249,7 +282,8 @@ pub(crate) mod tests {
         let registry = registry_with_two_plugin_actions();
         let plugins = plugins_y_then_x();
 
-        let plugin_registry = PluginRegistry::new(plugins, &registry).expect("owners are loaded");
+        let plugin_registry = PluginRegistry::new(plugins, &registry, &Registry::default())
+            .expect("owners are loaded");
 
         assert_eq!(
             plugin_registry.dispatch(ActionId::new("test.fake.action")),
@@ -291,7 +325,8 @@ pub(crate) mod tests {
         let registry = builder.finish().expect("registry builds");
 
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
-        let plugin_registry = PluginRegistry::new(plugins, &registry).expect("owners are loaded");
+        let plugin_registry = PluginRegistry::new(plugins, &registry, &Registry::default())
+            .expect("owners are loaded");
 
         assert_eq!(plugin_registry.dispatch(ActionId::new("test.fake.action")), Some(0),);
         assert_eq!(
@@ -306,7 +341,7 @@ pub(crate) mod tests {
         let registry = registry_with_two_plugin_actions();
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
 
-        let missing = match PluginRegistry::new(plugins, &registry) {
+        let missing = match PluginRegistry::new(plugins, &registry, &Registry::default()) {
             Ok(_) => panic!("OtherFakePlugin's action should have no loaded owner"),
             Err(missing) => missing,
         };
@@ -331,8 +366,8 @@ pub(crate) mod tests {
         let registry = builder.finish().expect("empty registry builds");
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![];
 
-        let plugin_registry =
-            PluginRegistry::new(plugins, &registry).expect("empty inputs validate");
+        let plugin_registry = PluginRegistry::new(plugins, &registry, &Registry::default())
+            .expect("empty inputs validate");
 
         assert!(plugin_registry.is_empty());
         assert!(plugin_registry.dispatch(ActionId::new("any.action")).is_none());

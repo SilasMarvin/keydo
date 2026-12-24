@@ -47,8 +47,8 @@ struct Fixture {
 }
 
 fn fixture_with(plugin: UnicodeInputPlugin, text: &str, language: Option<&str>) -> Fixture {
-    let env = runtime::env(EditorConfig::default());
-    let plugged = Plugged::new(plugin, &env);
+    let mut env = runtime::env(EditorConfig::default());
+    let plugged = Plugged::new(plugin, &mut env);
     let configured = env.live_config().load();
     let languages = configured.runtime.languages();
     let mut builder = Buffer::builder().with_languages(languages).from_rope("shown", text.into());

@@ -19,6 +19,7 @@ use keydo_core::logging::open_log_file;
 use keydo_core::plugin::dispatcher::MissingPluginOwner;
 use keydo_core::plugin::dispatcher::PluginRegistry;
 use keydo_core::plugin::requires::PluginRequirement;
+use keydo_core::provider::RenderTables;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::watch::FileWatcher;
@@ -132,6 +133,15 @@ pub enum Error {
         location: snafu::Location,
         #[snafu(source(false))]
         source: anyhow::Error,
+    },
+
+    /// A language names a formatter no plugin serves.
+    #[snafu(display("{language} names the formatter '{formatter}', which no plugin serves"))]
+    UnknownFormatter {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        language: String,
+        formatter: String,
     },
 
     #[snafu(display("Mode ids registered more than once: {modes:?}"))]
@@ -262,9 +272,7 @@ pub struct Keydo {
     keymaps: Arc<KeymapRegistry>,
     logging: LoggingInfo,
     splash_factory: Option<SplashFactory>,
-    gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,
-    decorations: Arc<keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry>,
-    layouts: Arc<keydo_core::tui::widget::document::layout::GlobalLayoutRegistry>,
+    render: Arc<RenderTables>,
 }
 
 impl Keydo {
@@ -306,9 +314,7 @@ impl Keydo {
             live_config,
             actions: self.actions,
             keymaps: self.keymaps,
-            gutters: self.gutters,
-            decorations: self.decorations,
-            layouts: self.layouts,
+            render: self.render,
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(server, self.logging),
             watcher: FileWatcher::new().context(StartingWatcherSnafu)?,

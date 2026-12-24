@@ -25,11 +25,10 @@ use keydo_core::plugin::requires::Typed;
 use keydo_core::plugin::requires::Unchecked;
 use keydo_core::plugin::wrapper::PluginWrapper;
 use keydo_core::plugin::wrapper::RunnablePlugin;
+use keydo_core::provider;
+use keydo_core::provider::Registry;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::theme::Theme;
-use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
-use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
-use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
 use snafu::ResultExt;
 
 use crate::Error;
@@ -89,9 +88,7 @@ struct Parts {
     catalogs: Catalogs,
     logging: keydo_core::server::LoggingInfo,
     splash_factory: Option<crate::SplashFactory>,
-    gutters: Arc<GlobalGutterRegistry>,
-    decorations: Arc<GlobalDecorationRegistry>,
-    layouts: Arc<GlobalLayoutRegistry>,
+    registry: Registry,
 }
 
 impl KeydoBuilder {
@@ -112,9 +109,7 @@ impl KeydoBuilder {
             catalogs: Catalogs::new(),
             logging,
             splash_factory: None,
-            gutters: Arc::new(GlobalGutterRegistry::new()),
-            decorations: Arc::new(GlobalDecorationRegistry::new()),
-            layouts: Arc::new(GlobalLayoutRegistry::new()),
+            registry: Registry::default(),
         };
         Self { parts, tracking: PhantomData }
     }
@@ -139,6 +134,7 @@ impl<T: Tracking> KeydoBuilder<T> {
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
     /// - [`Error::Runtime`] if a catalog is invalid, or has neither the configured theme nor its
     ///   fallback.
+    /// - [`Error::UnknownFormatter`] if a language names a formatter no plugin serves.
     pub fn build<Indices>(self) -> Result<Keydo, Error>
     where
         T: Complete<Indices>,
@@ -164,12 +160,17 @@ impl<T: Tracking> KeydoBuilder<T> {
 
         actions.validate_keymaps(&parts.keymaps)?;
 
-        let plugins = PluginRegistry::new(parts.plugins, &actions).map_err(
+        let plugins = PluginRegistry::new(parts.plugins, &actions, &parts.registry).map_err(
             |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
         )?;
 
         settle_theme(&mut Arc::make_mut(&mut parts.config).theme, &mut parts.catalogs);
         let runtime = GlobalRuntime::new(&parts.config.theme, parts.catalogs)?;
+        if let Some((language, formatter)) = provider::unknown_formatter(&parts.registry, &runtime)
+        {
+            let location = snafu::location!();
+            return Err(Error::UnknownFormatter { language, formatter, location });
+        }
 
         Ok(Keydo {
             plugins,
@@ -179,9 +180,7 @@ impl<T: Tracking> KeydoBuilder<T> {
             keymaps: Arc::new(parts.keymaps),
             logging: parts.logging,
             splash_factory: parts.splash_factory,
-            gutters: parts.gutters,
-            decorations: parts.decorations,
-            layouts: parts.layouts,
+            render: Arc::new(parts.registry.into_render()),
         })
     }
 
@@ -219,7 +218,8 @@ impl<T: Tracking> KeydoBuilder<T> {
     }
 
     /// Each plugin type may be added at most once; a second call with the same `P` returns
-    /// [`Error::DuplicatePluginType`].
+    /// [`Error::DuplicatePluginType`]. A setup that registers an entry under a kind and name
+    /// already taken returns [`Error::PluginSetup`].
     pub fn add_plugin<P: Plugin>(mut self, plugin: P) -> Result<KeydoBuilder<T::Add<P>>, Error> {
         let parts = &mut self.parts;
         let type_id = TypeId::of::<P>();
@@ -234,9 +234,7 @@ impl<T: Tracking> KeydoBuilder<T> {
             &mut parts.actions,
             &mut parts.keymaps,
             &mut parts.catalogs,
-            Arc::clone(&parts.gutters),
-            Arc::clone(&parts.decorations),
-            Arc::clone(&parts.layouts),
+            &mut parts.registry,
         );
 
         let wrapper = PluginWrapper::set_up(plugin, registrar)
@@ -274,6 +272,7 @@ mod tests {
     use keydo_core::config::GlobalConfig;
     use keydo_core::config::ThemeConfig;
     use keydo_core::plugin::Plugin;
+    use keydo_core::syntax::config::LanguageConfig;
     use keydo_core::test::runtime::RecordingMultiplexer;
     use keydo_core::theme::NOCTIS_BORDO;
     use keydo_core::theme::Theme;
@@ -385,6 +384,19 @@ mod tests {
         let keydo = builder.build().expect("has the theme");
         assert_eq!(keydo.config.theme, ThemeConfig::new("mine"));
         assert_eq!(keydo.runtime.theme().name(), "mine");
+    }
+
+    #[test]
+    fn a_language_naming_a_formatter_nobody_registered_does_not_build() {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
+        let mut language = LanguageConfig::new("formatted");
+        language.editor.format.formatter = Some("nope".into());
+        builder.catalog_mut().add(language).expect("a new name");
+
+        let Err(Error::UnknownFormatter { language, formatter, .. }) = builder.build() else {
+            panic!("an unknown formatter fails the build");
+        };
+        assert_eq!((language.as_str(), formatter.as_str()), ("formatted", "nope"));
     }
 
     #[test]

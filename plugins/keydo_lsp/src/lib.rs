@@ -7,7 +7,7 @@ pub mod completion;
 pub mod config;
 mod diagnostic;
 pub mod extension;
-pub mod format;
+mod format;
 pub mod goto;
 pub mod hover;
 mod inlay;
@@ -95,7 +95,6 @@ use crate::extension::ServerStarted;
 use crate::extension::ServerStopped;
 use crate::extension::Started;
 use crate::extension::Stopped;
-use crate::format::FormattingResolved;
 use crate::goto::DefinitionResolved;
 use crate::goto::ParkedLocations;
 use crate::hover::HoverResolved;
@@ -116,7 +115,6 @@ use crate::servers::StartError;
 use crate::servers::status;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
-use crate::servers::status::State;
 use crate::signature::ResolvedSignature;
 use crate::signature::SignatureResolved;
 use crate::signature::panel::SignaturePanel;
@@ -918,8 +916,15 @@ impl LspPlugin {
     /// Why nothing was asked: a server that has not finished starting has not said what it does,
     /// which is a different answer from one that has said it cannot.
     fn why_not(&self, attached: &[ServerKey], feature: Feature) -> anyhow::Error {
-        match still_starting(attached) {
-            Some(key) => anyhow::anyhow!("{} is still starting", key.name),
+        if let Some(key) = still_starting(attached) {
+            return anyhow::anyhow!("{} is still starting", key.name);
+        }
+        // A stopped server is the reason only when no attached server is running to ask.
+        if attached.iter().any(|key| self.servers.is_running(key)) {
+            return nobody_offers(feature);
+        }
+        match attached.first() {
+            Some(key) => anyhow::anyhow!("{} is not running", key.name),
             None => nobody_offers(feature),
         }
     }
@@ -1117,9 +1122,7 @@ impl LspPlugin {
 /// The first of `attached` that has not finished starting.
 fn still_starting<'a>(attached: impl IntoIterator<Item = &'a ServerKey>) -> Option<&'a ServerKey> {
     let states = status::server_states();
-    attached
-        .into_iter()
-        .find(|key| states.state_of(key).is_some_and(|state| !matches!(state, State::Ready)))
+    attached.into_iter().find(|key| states.state_of(key).is_some_and(|state| state.is_loading()))
 }
 
 /// Diagnostic counts for the focused buffer.
@@ -1133,6 +1136,8 @@ impl Plugin for LspPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         // The servers are edited until the editor is built, so they are read as buffers open.
         registrar.catalog_mut::<ServerConfig>();
+
+        registrar.register_formatter(format::FORMATTER);
 
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         registrar.on::<WindowClosed>().call(|lsp, window, _| lsp.on_window_closed(window));
@@ -1153,7 +1158,6 @@ impl Plugin for LspPlugin {
         registrar.on::<SelectionChanged>().call(Self::on_selection_changed);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
-        registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
         registrar.on::<code_action::CodeActionResolved>().call(Self::on_code_action_resolved);
         registrar.on::<apply::EditRequested>().call(Self::apply_workspace_edit);
@@ -1172,11 +1176,11 @@ impl Plugin for LspPlugin {
         registrar.on::<TokensStale>().call(Self::on_tokens_stale);
         registrar.on::<extension::AskResolved>().call(Self::on_ask_resolved);
 
-        registrar.register_decoration(DiagnosticDecorationProvider);
-        registrar.register_decoration(TokenDecoration);
-        registrar.register_layout(DiagnosticLineLayout);
-        registrar.register_layout(inlay::InlayLayout);
-        registrar.register_gutter(DiagnosticGutter);
+        registrar.register_decoration("lsp.diagnostics", DiagnosticDecorationProvider);
+        registrar.register_decoration("lsp.tokens", TokenDecoration);
+        registrar.register_layout("lsp.diagnostic_lines", DiagnosticLineLayout);
+        registrar.register_layout("lsp.inlay_hints", inlay::InlayLayout);
+        registrar.register_gutter("lsp.diagnostics", DiagnosticGutter);
 
         // The prompt's and the pickers' own keys.
         let layer = registrar.default_keys();
@@ -1749,8 +1753,8 @@ mod sync_tests {
             let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").expect("bundled");
             rust.language_servers = vec!["fake".into()];
             edit(&mut catalogs);
-            let env = runtime::env_with_catalogs(EditorConfig::default(), catalogs);
-            let mut plugged = Plugged::new(LspPlugin::default(), &env);
+            let mut env = runtime::env_with_catalogs(EditorConfig::default(), catalogs);
+            let mut plugged = Plugged::new(LspPlugin::default(), &mut env);
             let plugin = plugged.plugin();
             let server = ServerKey { name: "fake".into(), root: root.clone() };
             let received = plugin.servers.connect(server.clone());
@@ -2690,7 +2694,11 @@ mod ask_tests {
     fn nothing_found_while_a_server_is_still_starting_says_so() {
         // Named for this test alone: server states are shared by every test.
         let (starting, second) = (key("gather-still-starting"), key("ruff"));
-        status::server_states().set(starting.clone(), status::SessionId(0), State::Starting);
+        status::server_states().set(
+            starting.clone(),
+            status::SessionId(0),
+            status::State::Starting,
+        );
         let mut plugin = LspPlugin::default();
         let mut to_second = plugin.servers.connect(second.clone());
         defining(&mut plugin, &second);

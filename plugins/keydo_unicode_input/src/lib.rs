@@ -269,7 +269,7 @@ impl Plugin for UnicodeInputPlugin {
         registrar.on::<ModeChanged>().call(Self::on_mode_changed);
         registrar.on::<WindowClosed>().call(Self::on_window_closed);
         registrar.on::<BufferUnfocused>().call(Self::on_buffer_unfocused);
-        registrar.register_decoration(PendingUnderline);
+        registrar.register_decoration("unicode_input.pending", PendingUnderline);
         Ok(())
     }
 }

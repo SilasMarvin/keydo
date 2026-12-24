@@ -76,6 +76,21 @@ nonempty answer in configuration order.
 Order also matters for rename, formatting, signature help and semantic highlighting.
 Keydo chooses one capable server for each of those features. Put the preferred server first.
 
+## Formatting
+
+A language with a server is not formatted until it sets `formatter` to `lsp`, even with
+format-on-save on. Turn on format-on-save for it there too, or for every language in
+`EditorConfig::format`:
+
+```rust
+let rust = builder.catalog_mut::<LanguageConfig>().get_mut("rust")?;
+rust.editor.format.formatter = Some("lsp".into());
+rust.editor.format.on_save = Some(true);
+```
+
+A save waits `FormatConfig::timeout`, 2 s by default, for the server, then saves unformatted.
+`keydo_core_actions.format_buffer` formats without saving.
+
 ## Semantic highlighting
 
 A server that offers semantic tokens colours what it knows each name to be: a parameter, a field,

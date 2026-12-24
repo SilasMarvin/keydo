@@ -28,8 +28,11 @@ use keydo_core::buffer::events::BufferModifiedChanged;
 use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::ModifiedChange;
+use keydo_core::buffer::save;
 use keydo_core::config::GlobalConfig;
+use keydo_core::context::CtxMut;
 use keydo_core::context::EventCtx;
+use keydo_core::context::Global;
 use keydo_core::context::RuntimeEnv;
 use keydo_core::context::WindowLookup;
 use keydo_core::context::factory::CtxFactory;
@@ -47,6 +50,7 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
 use keydo_core::plugin::dispatcher::PluginRegistry;
+use keydo_core::provider::AnyRequest;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::server::ServerAction;
 use keydo_core::settings::SettingChange;
@@ -462,6 +466,7 @@ impl ServerRunner {
                 break;
             }
         }
+        save::write_before_exit(self.env.buffers());
     }
 
     /// Handles `batch`, each message with everything it leads to before the next, then paints.
@@ -620,6 +625,13 @@ impl ServerRunner {
                     }
                 }
             }
+            ServerMsg::Dispatch { message: DispatchMessage::OnLoop(on_loop) } => {
+                let _span = tracing::info_span!("on_loop", label = on_loop.label()).entered();
+                self.windowless("work on the loop", |ctx, _| on_loop.run(ctx));
+            }
+            ServerMsg::Dispatch { message: DispatchMessage::Request(request) } => {
+                self.serve(request);
+            }
             ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
                 self.handle_event(&event, render_windows);
             }
@@ -691,6 +703,32 @@ impl ServerRunner {
                 // Any window could be showing what this was about.
                 render_windows.extend(self.windows.ids());
             }
+        }
+        self.flush_buffer_events();
+    }
+
+    /// Hands `request` to the plugin that serves it, then follows what it did.
+    fn serve(&mut self, request: AnyRequest) {
+        self.windowless("a request", |ctx, plugins| {
+            match plugins.plugin_mut_for_request(&request) {
+                Some(plugin) => plugin.handle_request(request, ctx),
+                None => tracing::error!("No plugin serves {request:?}; dropped it"),
+            }
+        });
+    }
+
+    /// Runs `run` with no window, then applies the ops it queued and follows its buffer events.
+    fn windowless(
+        &mut self,
+        what: &str,
+        run: impl FnOnce(&mut CtxMut<'_, Global>, &mut PluginRegistry),
+    ) {
+        let bus = self.bus();
+        let factory = CtxFactory::new(&self.env, &bus, &self.windows);
+        let plugins = &mut self.plugins;
+        let ((), queued) = factory.windowless(|ctx| run(ctx, plugins));
+        if let Err(err) = self.apply_queued_ops(queued) {
+            tracing::error!("Applying the ops of {what} failed: {err:#}");
         }
         self.flush_buffer_events();
     }
@@ -1712,7 +1750,11 @@ impl Unhandled {
     fn send(&mut self, message: DispatchMessage) {
         let sent = Sent { depth: self.depth + 1, message };
         match sent.message {
-            DispatchMessage::Event(_) | DispatchMessage::Redraw | DispatchMessage::Later(_) => {
+            DispatchMessage::Event(_)
+            | DispatchMessage::Redraw
+            | DispatchMessage::Later(_)
+            | DispatchMessage::OnLoop(_)
+            | DispatchMessage::Request(_) => {
                 self.events.push_back(sent);
             }
             DispatchMessage::Action { .. }
@@ -1831,18 +1873,24 @@ mod tests {
     use keydo_core::buffer::disk::check_disk;
     use keydo_core::buffer::events::BufferRefreshed;
     use keydo_core::buffer::events::Retarget;
+    use keydo_core::buffer::save::AfterSave;
     use keydo_core::buffer::shared::SharedBuffer;
     use keydo_core::buffer::store::BufferHandle;
     use keydo_core::buffer::store::canonical;
+    use keydo_core::catalog::Catalogs;
     use keydo_core::command::CommandExt;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::Ctx;
     use keydo_core::context::CtxMut;
+    use keydo_core::context::Global;
     use keydo_core::context::InWindow;
     use keydo_core::context::Of;
     use keydo_core::context::RuntimeParts;
     use keydo_core::dispatch::Timer;
     use keydo_core::event::Event;
+    use keydo_core::format::FormatReply;
+    use keydo_core::format::FormatRequest;
+    use keydo_core::format::Formatter;
     use keydo_core::keymap::Binding;
     use keydo_core::keymap::KeyScope;
     use keydo_core::keymap::KeySequence;
@@ -1853,10 +1901,16 @@ mod tests {
     use keydo_core::live_config::LiveConfig;
     use keydo_core::mode::Mode;
     use keydo_core::multiplexer::LaunchMode;
+    use keydo_core::plugin::Plugin;
+    use keydo_core::plugin::registrar::PluginRegistrar;
+    use keydo_core::plugin::wrapper::PluginWrapper;
+    use keydo_core::plugin::wrapper::RunnablePlugin;
+    use keydo_core::provider::Registry;
     use keydo_core::register_mode;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::settings::SettingAction;
     use keydo_core::syntax::LanguageRegistry;
+    use keydo_core::syntax::config::LanguageConfig;
     use keydo_core::term::KeyCode;
     use keydo_core::term::KeyModifiers;
     use keydo_core::term::TerminalInput;
@@ -1899,7 +1953,8 @@ mod tests {
     ) -> (ServerRunner, mpsc::UnboundedReceiver<ServerMsg>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let actions = ActionRegistryBuilder::new().finish().expect("action registry");
-        let plugins = PluginRegistry::new(Vec::new(), &actions).expect("no plugins");
+        let plugins =
+            PluginRegistry::new(Vec::new(), &actions, &Registry::default()).expect("no plugins");
         (ServerRunner::new(env, writer, plugins, tx, None).expect("runner"), rx)
     }
 
@@ -1914,9 +1969,7 @@ mod tests {
             live_config: env.live_config().clone(),
             actions: Arc::new(actions),
             keymaps: Arc::new(keymaps),
-            gutters: Arc::clone(env.gutters()),
-            decorations: Arc::clone(env.decorations()),
-            layouts: Arc::clone(env.layouts()),
+            render: Arc::clone(env.render()),
             globals: env.globals().clone(),
             server_snapshot: env.server_snapshot().clone(),
             watcher: env.watcher().clone(),
@@ -3931,5 +3984,104 @@ mod tests {
         type Mount = RenderOnly;
 
         fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
+    }
+
+    /// Formats by putting `z` on a line of its own before the text.
+    struct Prepend;
+
+    impl Plugin for Prepend {
+        type Requires = ();
+
+        fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+            registrar.register_formatter("prepend");
+            Ok(())
+        }
+    }
+
+    impl Formatter for Prepend {
+        fn format(
+            &mut self,
+            request: FormatRequest,
+            reply: FormatReply,
+            _: &mut CtxMut<'_, Global>,
+        ) {
+            let mut text = request.text;
+            text.insert(0, "z\n");
+            reply.formatted(text);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_format_on_save_is_written_then_runs_and_every_window_follows_it() {
+        // The format waits on the real clock, so a slow machine must not time it out.
+        let mut editor = EditorConfig::default();
+        editor.format.timeout = Duration::from_secs(3600);
+        let env = runtime::env(editor);
+        let mut catalogs = Catalogs::new();
+        let mut actions = ActionRegistryBuilder::new();
+        let mut keymaps = KeymapRegistry::default();
+        let mut registry = Registry::default();
+        let config = env.live_config().load().config.clone();
+        let registrar =
+            PluginRegistrar::new(&config, &mut actions, &mut keymaps, &mut catalogs, &mut registry);
+        let plugin: Box<dyn RunnablePlugin> =
+            Box::new(PluginWrapper::set_up(Prepend, registrar).expect("sets up"));
+        let mut language = LanguageConfig::new("prepended");
+        language.file_types = vec!["pre".into()];
+        language.editor.format.formatter = Some("prepend".into());
+        language.editor.format.on_save = Some(true);
+        catalogs.catalog_mut::<LanguageConfig>().add(language).expect("added");
+        let runtime = Arc::new(GlobalRuntime::new(&config.theme, catalogs).expect("runtime"));
+        let (live_config, writer) = LiveConfig::new(Arc::clone(&config), Arc::clone(&runtime));
+        let plugins =
+            PluginRegistry::new(vec![plugin], &actions.finish().expect("actions"), &registry);
+        let (tx, mut dispatched) = mpsc::unbounded_channel();
+        let env = env.with_live_config(live_config);
+        let mut runner = ServerRunner::new(env, writer, plugins.expect("owned"), tx, None).unwrap();
+
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("a.pre");
+        fs::write(&path, "a\n").expect("written");
+        let buffer = BufferBuilder::new()
+            .from_file(path.clone())
+            .with_languages(runtime.languages())
+            .build()
+            .expect("buffer");
+        let handle = runner.env.buffers().insert(buffer);
+        let saving = open_window_on(&mut runner, handle.clone());
+        let following = open_window_on(&mut runner, handle.clone());
+        let shared = runner.env.buffers().get_from_handle(&handle);
+        let then = ActionInvocation::new(ActionId::new("test.then"), ParamsSource::Unit, None);
+        let bus = runner.bus();
+        let factory = CtxFactory::new(&runner.env, &bus, &runner.windows);
+        let window = &runner.windows.get(&saving).expect("open").window;
+        factory.in_window(window, |ctx| {
+            save::request_save(&shared, Some(AfterSave::new(saving, then)), ctx);
+        });
+
+        let mut followed = None;
+        for handled in 0.. {
+            assert!(handled < 100, "the save's `then` arrives within 100 messages");
+            let msg = tokio::time::timeout(Duration::from_secs(10), dispatched.recv())
+                .await
+                .expect("the save's `then` arrives in time")
+                .expect("the runner holds a sender");
+            let formatted =
+                matches!(msg, ServerMsg::Dispatch { message: DispatchMessage::OnLoop(_) });
+            match msg {
+                ServerMsg::Dispatch { message: DispatchMessage::Action { invocation, .. } }
+                    if invocation.action() == ActionId::new("test.then") =>
+                {
+                    break;
+                }
+                msg => runner.handle_message(msg, &mut VecDeque::new(), &mut HashSet::new()).await,
+            }
+            if formatted {
+                followed = Some(cursor(&runner, following));
+            }
+        }
+
+        assert_eq!(fs::read_to_string(&path).expect("read"), "z\na\n");
+        assert_eq!(followed, Some(2), "on the `a` as soon as the format applies");
     }
 }

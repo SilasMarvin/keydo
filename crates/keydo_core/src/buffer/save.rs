@@ -16,6 +16,7 @@ use snafu::Snafu;
 use tempfile::NamedTempFile;
 
 use crate::action::invocation::ActionInvocation;
+use crate::buffer::core::Buffer;
 use crate::buffer::disk::Basis;
 use crate::buffer::disk::FileStamp;
 use crate::buffer::disk::QueuedSave;
@@ -24,10 +25,13 @@ use crate::buffer::disk::destination;
 use crate::buffer::events::BufferSaved;
 use crate::buffer::events::SavedFile;
 use crate::buffer::shared::SharedBuffer;
+use crate::buffer::store::BufferStore;
 use crate::config::EditorConfig;
+use crate::config::FormatConfig;
 use crate::context::CtxMut;
 use crate::context::CtxScope;
 use crate::dispatch::DispatchBus;
+use crate::format;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
 use crate::syntax::LanguageRegistry;
@@ -102,9 +106,15 @@ impl AfterSave {
 
 /// Saves `buffer`'s whole file in the background, then runs `then`.
 ///
-/// First applies the whitespace cleanups [`format_config`] asks for, as one undo step, and takes
-/// the text as it then stands; later edits stay unsaved. A newer save of the buffer replaces this
-/// one if it has yet to start writing, and runs `then` after its own write.
+/// With format-on-save on and a formatter named for the buffer's language, first has the text
+/// formatted, with the cleanups, as one undo step. If the formatter fails or takes longer than
+/// [`FormatConfig::timeout`], only the cleanups apply; if the text changed meanwhile, the text as
+/// asked for is written. A second save while the first is formatting joins it, or takes it over
+/// after an edit.
+///
+/// Otherwise first applies the whitespace cleanups [`format_config`] asks for, as one undo step,
+/// and takes the text as it then stands; later edits stay unsaved. A newer save of the buffer
+/// replaces this one if it has yet to start writing, and runs `then` after its own write.
 ///
 /// Once the file is written, sends [`BufferSaved`] and then `then`. A failed write sends a
 /// [`UserNotification`] instead and drops `then`, as does a reload that discards the queued text.
@@ -127,36 +137,90 @@ fn queue_save(
     languages: &LanguageRegistry,
     dispatch: DispatchBus,
 ) {
-    let saving = {
-        let mut guard = buffer.write();
-        if guard.source.path().is_none() {
-            tracing::warn!("Skipping save for non-file buffer {}", guard.id);
-            return;
-        }
-        if !guard.holds_whole_file() {
-            drop(guard);
-            return failed(&dispatch, SaveBufferError::PartialFile);
-        }
-        let format = guard.format_config(editor);
-        let line_ending = guard.line_ending;
-        cleanup::clean_up(&mut guard, &format, line_ending, languages);
+    let mut guard = buffer.write();
+    if guard.source.path().is_none() {
+        tracing::warn!("Skipping save for non-file buffer {}", guard.id);
+        return;
+    }
+    if !guard.holds_whole_file() {
+        drop(guard);
+        return failed(&dispatch, SaveBufferError::PartialFile);
+    }
+    let Some(then) = format::join_pending(&mut guard, then.into_iter().collect()) else { return };
+    let format = guard.format_config(editor);
+    if format.on_save
+        && let Some(formatter) = format::formatter_of(&guard)
+    {
         let snapshot = Snapshot::take(&mut guard);
-        let superseded = guard.queued_save.take().map(|queued| queued.then);
-        let waiting = superseded.is_some();
-        let mut pending = superseded.unwrap_or_default();
-        pending.extend(then);
-        guard.queued_save = Some(Box::new(QueuedSave { snapshot, dispatch, then: pending }));
-        // The worker already waiting for the lock writes the newer snapshot.
-        if waiting {
-            return;
-        }
-        guard.saving()
-    };
+        let save = QueuedSave { snapshot, dispatch: dispatch.clone(), then };
+        return format::start_save(buffer, &mut guard, formatter, format, save, editor, &dispatch);
+    }
+    save_now(buffer, &mut guard, &format, then, languages, dispatch);
+}
+
+/// Applies the cleanups `format` asks for and queues the text as it then stands.
+pub(crate) fn save_now(
+    buffer: &SharedBuffer,
+    guard: &mut Buffer,
+    format: &FormatConfig,
+    then: Vec<AfterSave>,
+    languages: &LanguageRegistry,
+    dispatch: DispatchBus,
+) {
+    let line_ending = guard.line_ending;
+    cleanup::clean_up(guard, format, line_ending, languages);
+    let snapshot = Snapshot::take(guard);
+    enqueue(buffer, guard, QueuedSave { snapshot, dispatch, then });
+}
+
+/// Queues `save` for a worker to write, in place of a queued save whose `then`s it runs after.
+pub(crate) fn enqueue(buffer: &SharedBuffer, guard: &mut Buffer, save: QueuedSave) {
+    // The worker already waiting for the lock writes the newer snapshot.
+    if replace_queued(guard, save) {
+        return;
+    }
+    let saving = guard.saving();
     let buffer = buffer.clone();
     tokio::task::spawn_blocking(move || {
         let _saving = saving.lock();
         write_queued(&buffer);
     });
+}
+
+/// Queues `save` in place of the queued one, taking over its `then`s; `true` if there was one.
+fn replace_queued(guard: &mut Buffer, mut save: QueuedSave) -> bool {
+    let superseded = guard.queued_save.take();
+    let waiting = superseded.is_some();
+    if let Some(superseded) = superseded {
+        save.then.splice(0..0, superseded.then);
+    }
+    guard.queued_save = Some(Box::new(save));
+    waiting
+}
+
+/// Queues the save waiting on `guard`'s formatter as it was asked for, unformatted.
+pub(crate) fn queue_pending(guard: &mut Buffer) {
+    if let Some(save) = format::take_pending_save(guard) {
+        replace_queued(guard, save);
+    }
+}
+
+/// Writes every buffer's pending and queued saves on this thread, for the server to stop without
+/// losing them: a stopping runtime drops writes yet to start. The pending ones are unformatted.
+/// Runs no `then`.
+#[doc(hidden)]
+pub fn write_before_exit(buffers: &BufferStore) {
+    for buffer in buffers.values() {
+        {
+            let mut guard = buffer.write();
+            queue_pending(&mut guard);
+            let Some(queued) = guard.queued_save.as_mut() else { continue };
+            queued.then.clear();
+        }
+        let saving = buffer.read().saving();
+        let _saving = saving.lock();
+        write_queued(&buffer);
+    }
 }
 
 fn write_current(
@@ -503,7 +567,11 @@ mod tests {
     }
 
     fn cleanups() -> FormatConfig {
-        FormatConfig { trim_trailing_whitespace: true, insert_final_newline: true }
+        FormatConfig {
+            trim_trailing_whitespace: true,
+            insert_final_newline: true,
+            ..FormatConfig::default()
+        }
     }
 
     struct Owner;
@@ -634,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_drops_a_queued_save_and_its_continuation_silently() {
+    fn a_reload_drops_a_queued_save_and_its_continuation_and_says_so() {
         let (buffer, path, _dir) = load(b"a");
         let buffer = SharedBuffer::new(buffer);
         let events = Arc::new(Recorder::default());
@@ -644,7 +712,14 @@ mod tests {
             fs::write(&path, b"external").unwrap();
             buffer.write().refresh_from_disk(&LanguageRegistry::default()).unwrap();
         });
-        assert!(events.take().is_empty(), "neither saved nor reported");
+        let notices = events.take_events::<UserNotification>();
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].message.ends_with("not saved. It was reloaded from disk"),
+            "{}",
+            notices[0].message
+        );
+        assert!(events.take_events::<BufferSaved>().is_empty());
         assert!(steps(&events).is_empty());
         assert_eq!(fs::read(path).unwrap(), b"external");
     }

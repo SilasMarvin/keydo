@@ -1,12 +1,11 @@
 //! The plugin registrar: every plugin is given a `PluginRegistrar<'_, P>` for
 //! the duration of its `setup` callback. The registrar owns the typed maps of
-//! listeners and action handlers; the runner consumes the type-erased version
+//! listeners, action handlers and request handlers; the runner consumes the type-erased version
 //! in `PluginWrapper<P>` (see `super::wrapper`).
 
 use std::any::Any;
 use std::any::TypeId;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use ahash::HashMap;
 use snafu::location;
@@ -20,20 +19,28 @@ use crate::catalog::Entry;
 use crate::config::GlobalConfig;
 use crate::context::CtxMut;
 use crate::context::EventCtx;
+use crate::context::Global;
 use crate::context::InWindow;
 use crate::context::scope::EventSealed;
 use crate::event::Event;
+use crate::format::Formatter;
 use crate::keymap::KeymapLayer;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
+use crate::plugin::DuplicateNameSnafu;
 use crate::plugin::EventListenerFn;
+use crate::plugin::InvalidNameSnafu;
 use crate::plugin::Plugin;
 use crate::plugin::PluginDispatchError;
+use crate::plugin::RequestFn;
+use crate::provider::Formatters;
+use crate::provider::Providers;
+use crate::provider::Registry;
+use crate::provider::RenderTables;
+use crate::provider::RequestKind;
+use crate::provider::is_valid_name;
 use crate::tui::widget::document::decoration::DecorationProvider;
-use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
-use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterRenderer;
-use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::document::layout::LayoutProvider;
 
 /// Chains registration for an event via `registrar.on::<E>().call(handler)`.
@@ -61,11 +68,12 @@ pub struct PluginRegistrar<'a, P> {
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
     catalogs: &'a mut Catalogs,
-    gutters: Arc<GlobalGutterRegistry>,
-    decorations: Arc<GlobalDecorationRegistry>,
-    layouts: Arc<GlobalLayoutRegistry>,
+    registry: &'a mut Registry,
     pub(crate) listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
     pub(crate) action_handlers: PluginHandlers<P>,
+    pub(crate) requests: HashMap<TypeId, RequestFn<P>>,
+    /// The first name that failed to register, which fails the setup.
+    pub(crate) error: Option<PluginDispatchError>,
 }
 
 /// A plugin's action handlers, by action.
@@ -128,20 +136,18 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
         catalogs: &'a mut Catalogs,
-        gutters: Arc<GlobalGutterRegistry>,
-        decorations: Arc<GlobalDecorationRegistry>,
-        layouts: Arc<GlobalLayoutRegistry>,
+        registry: &'a mut Registry,
     ) -> Self {
         Self {
             config,
             actions,
             keymaps,
             catalogs,
-            gutters,
-            decorations,
-            layouts,
+            registry,
             listeners: HashMap::default(),
             action_handlers: PluginHandlers::default(),
+            requests: HashMap::default(),
+            error: None,
         }
     }
 
@@ -164,25 +170,105 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.catalogs.catalog_mut()
     }
 
-    pub fn register_gutter<R>(&mut self, renderer: R)
+    /// Routes formatting requests for `name` to `P`'s [`Formatter`] impl, which may serve several
+    /// names; a language names one in `editor.format.formatter`. No other plugin may serve `name`.
+    ///
+    /// `name` is a stable identifier that config refers to: lowercase words of a-z, 0-9 and `_`
+    /// joined by dots, such as `lsp`.
+    /// An invalid name, or one already taken, fails the plugin's setup.
+    pub fn register_formatter(&mut self, name: &'static str)
     where
-        R: GutterRenderer + 'static,
+        P: Formatter,
     {
-        self.gutters.register(Box::new(renderer));
+        self.serve::<Formatters>(name, P::format);
     }
 
-    pub fn register_decoration<D>(&mut self, provider: D)
-    where
-        D: DecorationProvider + 'static,
-    {
-        self.decorations.register(Box::new(provider));
+    /// Adds `renderer` beside the text of every document, under `name`, which no other gutter may
+    /// have. Gutters run in the order they were registered.
+    ///
+    /// `name` is a stable identifier reserved for config: lowercase words of a-z, 0-9 and `_`
+    /// joined by dots, such as `git.signs`.
+    /// An invalid name, or one already taken, fails the plugin's setup.
+    pub fn register_gutter(&mut self, name: &'static str, renderer: impl GutterRenderer + 'static) {
+        self.provide::<dyn GutterRenderer>("gutter", name, Box::new(renderer), |render| {
+            &mut render.gutters
+        });
     }
 
-    pub fn register_layout<L>(&mut self, provider: L)
-    where
-        L: LayoutProvider + 'static,
-    {
-        self.layouts.register(Box::new(provider));
+    /// Adds `provider` to style the text of every document, under `name`, as
+    /// [`register_gutter`](Self::register_gutter) adds a gutter.
+    /// An invalid name, or one already taken, fails the plugin's setup.
+    pub fn register_decoration(
+        &mut self,
+        name: &'static str,
+        provider: impl DecorationProvider + 'static,
+    ) {
+        self.provide::<dyn DecorationProvider>("decoration", name, Box::new(provider), |render| {
+            &mut render.decorations
+        });
+    }
+
+    /// Adds `provider` to put virtual text into every document's layout, under `name`, as
+    /// [`register_gutter`](Self::register_gutter) adds a gutter.
+    /// An invalid name, or one already taken, fails the plugin's setup.
+    pub fn register_layout(&mut self, name: &'static str, provider: impl LayoutProvider + 'static) {
+        self.provide::<dyn LayoutProvider>("layout", name, Box::new(provider), |render| {
+            &mut render.layouts
+        });
+    }
+
+    fn serve<K: RequestKind>(
+        &mut self,
+        name: &'static str,
+        handler: impl Fn(&mut P, K::Request, K::Reply, &mut CtxMut<'_, Global>) + Send + Sync + 'static,
+    ) {
+        if !self.claim(K::KIND, name, |registry, owner| {
+            registry.serve::<K>(name, (TypeId::of::<P>(), owner))
+        }) {
+            return;
+        }
+        let trampoline: RequestFn<P> = Box::new(move |plugin, payload, ctx| {
+            match payload.downcast::<(K::Request, K::Reply)>() {
+                Ok(payload) => {
+                    let (request, reply) = *payload;
+                    handler(plugin, request, reply, ctx);
+                }
+                Err(_) => tracing::error!("A {} request had another payload", K::KIND),
+            }
+        });
+        self.requests.insert(TypeId::of::<K>(), trampoline);
+    }
+
+    fn provide<T: ?Sized>(
+        &mut self,
+        kind: &'static str,
+        name: &'static str,
+        provider: Box<T>,
+        table: impl FnOnce(&mut RenderTables) -> &mut Providers<T>,
+    ) {
+        self.claim(kind, name, |registry, owner| {
+            table(&mut registry.render).add(name, owner, provider)
+        });
+    }
+
+    /// Registers `name` with `register`, or keeps why it can't, to fail the setup with.
+    fn claim(
+        &mut self,
+        kind: &'static str,
+        name: &'static str,
+        register: impl FnOnce(&mut Registry, &'static str) -> Result<(), &'static str>,
+    ) -> bool {
+        let owner = std::any::type_name::<P>();
+        let error = if !is_valid_name(name) {
+            InvalidNameSnafu { kind, name }.build()
+        } else {
+            match register(self.registry, owner) {
+                Ok(()) => return true,
+                Err(first) => DuplicateNameSnafu { kind, name, first, owner }.build(),
+            }
+        };
+        self.error.get_or_insert(error);
+        false
     }
 
     /// Registers `P`'s actions linked into the binary.

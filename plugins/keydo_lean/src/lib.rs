@@ -140,7 +140,7 @@ impl Plugin for LeanPlugin {
             lean.on_window_closed(window_id);
             Ok(())
         });
-        registrar.register_gutter(ProgressGutter);
+        registrar.register_gutter("lean.progress", ProgressGutter);
         Ok(())
     }
 }
@@ -186,8 +186,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("A.lean");
         fs::write(&path, text).expect("write");
-        let env = runtime::env(EditorConfig::default());
-        let plugged = Plugged::new(LeanPlugin::new().goal_width(30), &env);
+        let mut env = runtime::env(EditorConfig::default());
+        let plugged = Plugged::new(LeanPlugin::new().goal_width(30), &mut env);
         let configured = env.live_config().load();
         let buffer = Buffer::builder()
             .with_languages(configured.runtime.languages())

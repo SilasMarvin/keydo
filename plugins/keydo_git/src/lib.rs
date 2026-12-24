@@ -15,6 +15,7 @@ mod toggle;
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 
@@ -61,8 +62,8 @@ use crate::repo::BlameLineInfo;
 use crate::signs::GitSignsGutter;
 use crate::state::BlameJob;
 use crate::state::DiffJob;
+use crate::state::GitShared;
 use crate::state::GitState;
-use crate::state::shared;
 pub use crate::statusline::branch;
 pub use crate::statusline::branch_text;
 pub use crate::statusline::dirty;
@@ -115,7 +116,9 @@ impl Event for BlameResolved {
     type Scope = Global;
 }
 
-pub struct GitPlugin;
+pub struct GitPlugin {
+    shared: Arc<GitShared>,
+}
 
 impl Default for GitPlugin {
     fn default() -> Self {
@@ -125,7 +128,51 @@ impl Default for GitPlugin {
 
 impl GitPlugin {
     pub fn new() -> Self {
-        Self
+        Self { shared: Arc::default() }
+    }
+
+    /// Spawn a blame worker for one buffer, if blame is currently shown. No-op when blame is
+    /// toggled off (blame is expensive — never compute it invisibly) or already in flight
+    /// (coalesced like [`request_diff`], re-run once when the worker returns).
+    fn request_blame(&self, buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
+        if !self.shared.blame_visible.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+            return;
+        };
+        let path = {
+            let mut buffer = buffer_arc.write();
+            let Some(path) = buffer.source().path().map(Path::to_path_buf) else { return };
+            let job = buffer.extensions_mut().get_or_default::<BlameJob>();
+            if job.in_flight {
+                job.dirty = true;
+                return;
+            }
+            job.in_flight = true;
+            path
+        };
+
+        let dispatch = ctx.dispatch().clone();
+        let spawned = thread::Builder::new().name("keydo.git-blame".into()).spawn(move || {
+            let blame = repo::blame_for_path(&path).unwrap_or_default();
+            dispatch.dispatch_event::<BlameResolved>(ResolvedBlame { buffer_id, path, blame });
+        });
+        if let Err(err) = spawned {
+            tracing::error!("failed to spawn git blame thread: {err}");
+            if let Some(buffer_arc) = ctx.buffers().get(buffer_id) {
+                buffer_arc.write().extensions_mut().get_or_default::<BlameJob>().in_flight = false;
+            }
+        }
+    }
+
+    /// Recompute blame for every open buffer — used when blame is toggled on.
+    pub(crate) fn recompute_all_blame(&self, ctx: &CtxMut<'_, Global>) {
+        let ids: Vec<BufferId> =
+            ctx.buffers().values().iter().map(|buffer| buffer.read().id()).collect();
+        for id in ids {
+            self.request_blame(id, ctx);
+        }
     }
 
     /// Refresh the branch name and request a diff.
@@ -164,7 +211,7 @@ impl GitPlugin {
         }
 
         request_diff(*buffer_id, ctx);
-        request_blame(*buffer_id, ctx);
+        self.request_blame(*buffer_id, ctx);
         Ok(())
     }
 
@@ -248,7 +295,7 @@ impl GitPlugin {
             std::mem::take(&mut job.dirty)
         };
         if dirty {
-            request_blame(resolved.buffer_id, ctx);
+            self.request_blame(resolved.buffer_id, ctx);
         }
         Ok(())
     }
@@ -291,50 +338,6 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
     }
 }
 
-/// Spawn a blame worker for one buffer, if blame is currently shown. No-op when blame is
-/// toggled off (blame is expensive — never compute it invisibly) or already in flight
-/// (coalesced like [`request_diff`], re-run once when the worker returns).
-pub(crate) fn request_blame(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
-    if !shared().blame_visible.load(Ordering::Relaxed) {
-        return;
-    }
-    let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-        return;
-    };
-    let path = {
-        let mut buffer = buffer_arc.write();
-        let Some(path) = buffer.source().path().map(Path::to_path_buf) else { return };
-        let job = buffer.extensions_mut().get_or_default::<BlameJob>();
-        if job.in_flight {
-            job.dirty = true;
-            return;
-        }
-        job.in_flight = true;
-        path
-    };
-
-    let dispatch = ctx.dispatch().clone();
-    let spawned = thread::Builder::new().name("keydo.git-blame".into()).spawn(move || {
-        let blame = repo::blame_for_path(&path).unwrap_or_default();
-        dispatch.dispatch_event::<BlameResolved>(ResolvedBlame { buffer_id, path, blame });
-    });
-    if let Err(err) = spawned {
-        tracing::error!("failed to spawn git blame thread: {err}");
-        if let Some(buffer_arc) = ctx.buffers().get(buffer_id) {
-            buffer_arc.write().extensions_mut().get_or_default::<BlameJob>().in_flight = false;
-        }
-    }
-}
-
-/// Recompute blame for every open buffer — used when blame is toggled on.
-pub(crate) fn recompute_all_blame(ctx: &CtxMut<'_, Global>) {
-    let ids: Vec<BufferId> =
-        ctx.buffers().values().iter().map(|buffer| buffer.read().id()).collect();
-    for id in ids {
-        request_blame(id, ctx);
-    }
-}
-
 impl Plugin for GitPlugin {
     type Requires = (CoreActionsPlugin,);
 
@@ -353,10 +356,11 @@ impl Plugin for GitPlugin {
         registrar.on::<BranchResolved>().call(Self::on_branch_resolved);
         registrar.on::<DiffResolved>().call(Self::on_diff_resolved);
         registrar.on::<BlameResolved>().call(Self::on_blame_resolved);
-        registrar.register_decoration(DiffDecorationProvider::new(shared()));
-        registrar.register_layout(RemovedLinesLayout::new(shared()));
-        registrar.register_gutter(GitSignsGutter::new());
-        registrar.register_gutter(BlameGutter::new());
+        let shared = &self.shared;
+        registrar.register_decoration("git.diff", DiffDecorationProvider::new(Arc::clone(shared)));
+        registrar.register_layout("git.removed_lines", RemovedLinesLayout::new(Arc::clone(shared)));
+        registrar.register_gutter("git.signs", GitSignsGutter::new());
+        registrar.register_gutter("git.blame", BlameGutter::new(Arc::clone(shared)));
 
         // Default bindings under a `Leader g` git submap; override in the user keymap.
         let layer = registrar.default_keys();

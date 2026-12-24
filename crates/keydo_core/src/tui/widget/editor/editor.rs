@@ -22,7 +22,6 @@ use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
-use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::editor::auto_indent::AutoIndent;
 use crate::tui::widget::editor::events::SelectionChange;
 use crate::tui::widget::editor::events::SelectionChanged;
@@ -91,10 +90,9 @@ impl Editor {
     pub(crate) fn new(
         buffer: SharedBuffer,
         movement: Box<dyn EditorMovement>,
-        layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
     ) -> Self {
-        let builder = DocumentBuilder::new(buffer, layouts);
+        let builder = DocumentBuilder::new(buffer);
         Self::showing(builder, movement, window)
     }
 
@@ -102,11 +100,9 @@ impl Editor {
         buffer: SharedBuffer,
         movement: Box<dyn EditorMovement>,
         selection: Selection,
-        layouts: Arc<GlobalLayoutRegistry>,
         window: WindowId,
     ) -> Self {
-        let builder =
-            DocumentBuilder::new(buffer, layouts).selection(selection).center_on_selection();
+        let builder = DocumentBuilder::new(buffer).selection(selection).center_on_selection();
         Self::showing(builder, movement, window)
     }
 
@@ -591,12 +587,7 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Editor::new(
-            SharedBuffer::new(buffer),
-            NoopEditorMovementFactory.create(),
-            Arc::default(),
-            WINDOW,
-        )
+        Editor::new(SharedBuffer::new(buffer), NoopEditorMovementFactory.create(), WINDOW)
     }
 
     /// The window every test editor is in.
@@ -639,12 +630,7 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Editor::new(
-            SharedBuffer::new(buffer),
-            Box::new(BlockCursorMovement),
-            Arc::default(),
-            WINDOW,
-        )
+        Editor::new(SharedBuffer::new(buffer), Box::new(BlockCursorMovement), WINDOW)
     }
 
     /// Two editors on one buffer, each in a window of its own.
@@ -654,10 +640,8 @@ mod tests {
             Rope::from_str(text),
             None,
         ));
-        let left =
-            Editor::new(buffer.clone(), NoopEditorMovementFactory.create(), Arc::default(), WINDOW);
-        let right =
-            Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default(), OTHER_WINDOW);
+        let left = Editor::new(buffer.clone(), NoopEditorMovementFactory.create(), WINDOW);
+        let right = Editor::new(buffer, NoopEditorMovementFactory.create(), OTHER_WINDOW);
         (left, right)
     }
 
@@ -1416,12 +1400,8 @@ mod tests {
         editor.set_selection(Selection::point(5));
         let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
         assert!(apply(&mut editor, txn));
-        let mut replacement = Editor::new(
-            editor.document.buffer.clone(),
-            NoopEditorMovementFactory.create(),
-            Arc::default(),
-            WINDOW,
-        );
+        let mut replacement =
+            Editor::new(editor.document.buffer.clone(), NoopEditorMovementFactory.create(), WINDOW);
         drop(editor);
 
         replacement.set_selection(Selection::point(0));
@@ -1438,12 +1418,8 @@ mod tests {
         editor.set_selection(Selection::point(5));
         let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
         assert!(apply(&mut editor, txn));
-        let mut replacement = Editor::new(
-            editor.document.buffer.clone(),
-            NoopEditorMovementFactory.create(),
-            Arc::default(),
-            WINDOW,
-        );
+        let mut replacement =
+            Editor::new(editor.document.buffer.clone(), NoopEditorMovementFactory.create(), WINDOW);
         drop(editor);
         replacement.set_selection(Selection::point(2));
         buffer_insert(&mut replacement, 0, "X");

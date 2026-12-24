@@ -29,11 +29,16 @@ use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::movement::Direction;
 use crate::movement::Movement;
+use crate::plugin::Plugin;
+use crate::plugin::registrar::PluginRegistrar;
+use crate::provider::Registry;
+use crate::provider::RenderTables;
 use crate::register_mode;
 use crate::selection::Selection;
 use crate::test::runtime;
 use crate::test::runtime::NoopDispatchSink;
 use crate::test::runtime::Stage;
+use crate::test::runtime::set_up;
 use crate::theme::StyleKey;
 use crate::theme::TERMINAL;
 use crate::theme::Theme;
@@ -231,8 +236,8 @@ impl Screen {
         Self { stage }
     }
 
-    fn laid_out(self, provider: impl LayoutProvider + 'static) -> Self {
-        self.stage.env().layouts().register(Box::new(provider));
+    fn laid_out(mut self, provider: impl LayoutProvider + 'static) -> Self {
+        self.provide(|render| render.layouts.push(Box::new(provider)));
         self
     }
 
@@ -278,8 +283,11 @@ impl Screen {
         self.stage.window_mut()
     }
 
-    fn env(&self) -> &RuntimeEnv {
-        self.stage.env()
+    /// Adds the providers `add` puts in after the others.
+    fn provide(&mut self, add: impl FnOnce(&mut RenderTables)) {
+        let mut registry = Registry::default();
+        add(&mut registry.render);
+        self.stage.env_mut().add_providers(&mut registry);
     }
 
     fn config(&self) -> Arc<GlobalConfig> {
@@ -482,7 +490,7 @@ fn aligning_near_the_end_counts_the_virtual_rows_below() {
 #[test]
 fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
     let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10));
-    screen.env().decorations().register(Box::new(PaintVisible));
+    screen.provide(|render| render.decorations.push(Box::new(PaintVisible)));
     screen.draw();
 
     screen.act(|editor, _, _, _| editor.goto_line(81, Movement::Move));
@@ -497,7 +505,7 @@ fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
 fn lines_below_a_view_that_starts_inside_virtual_rows_are_painted() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(0, 4));
-    screen.env().decorations().register(Box::new(PaintVisible));
+    screen.provide(|render| render.decorations.push(Box::new(PaintVisible)));
     screen.draw();
 
     // The last of the four rows after line 0 at the top.
@@ -691,11 +699,57 @@ fn virtual_lines_scroll_sideways_with_the_text() {
     assert_eq!(frame.rows[1], frame.rows[0], "the virtual copy lines up with the text");
 }
 
+/// Draws its letter beside every row.
+struct Letter(&'static str);
+
+impl GutterRenderer for Letter {
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
+        1
+    }
+
+    fn on_line(
+        &self,
+        _: Ctx<'_, Global>,
+        _: DocumentView<'_>,
+        _: &GutterLines,
+        _: &GutterLine,
+        items: &mut Vec<GutterItem>,
+    ) {
+        items.push(GutterItem { order: 0, span: Span::raw(self.0) });
+    }
+}
+
+/// Registers the gutters `b`, `a` and `c`, in that order.
+struct Letters;
+
+impl Plugin for Letters {
+    type Requires = ();
+
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+        for name in ["b", "a", "c"] {
+            registrar.register_gutter(name, Letter(name));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn gutters_draw_in_the_order_they_were_registered() {
+    let mut screen = Screen::new("x", EditorConfig::default(), (10, 2));
+    let mut registry = Registry::default();
+    set_up(Letters, &mut registry).unwrap();
+    screen.stage.env_mut().add_providers(&mut registry);
+
+    let frame = screen.draw();
+
+    assert!(frame.rows[0].starts_with("bacx"), "{:?}", frame.rows[0]);
+}
+
 #[test]
 fn the_gutter_marks_virtual_rows_down_to_the_bottom_of_the_view() {
     let mut screen = Screen::new(&numbered_lines(3), EditorConfig::default(), (20, 6))
         .laid_out(rows_after(0, 20));
-    screen.env().gutters().register(Box::new(MarkVirtualRows));
+    screen.provide(|render| render.gutters.push(Box::new(MarkVirtualRows)));
 
     let frame = screen.draw();
 
@@ -706,7 +760,7 @@ fn the_gutter_marks_virtual_rows_down_to_the_bottom_of_the_view() {
 #[test]
 fn the_gutter_marks_virtual_rows_after_the_last_line() {
     let mut screen = Screen::new("a", EditorConfig::default(), (20, 6)).laid_out(rows_after(0, 3));
-    screen.env().gutters().register(Box::new(MarkVirtualRows));
+    screen.provide(|render| render.gutters.push(Box::new(MarkVirtualRows)));
 
     let frame = screen.draw();
 
@@ -1194,7 +1248,7 @@ fn an_alignment_asked_for_is_told_before_any_frame_shows_it() {
 #[test]
 fn the_text_beside_a_gutter_is_told_where_the_gutter_leaves_it() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 6));
-    screen.env().gutters().register(Box::new(MarkVirtualRows));
+    screen.provide(|render| render.gutters.push(Box::new(MarkVirtualRows)));
     screen.draw();
 
     screen.act(|editor, _, _, _| editor.goto_line(21, Movement::Move));
@@ -1243,7 +1297,7 @@ fn an_overlay_is_drawn_in_place_of_a_grapheme_and_moves_nothing() {
     let mut screen = Screen::new("let value = 1;\n", EditorConfig::default(), (20, 3));
     screen.act(|editor, _, _, _| editor.goto_line_end(Movement::Move));
     let plain = screen.draw();
-    screen.env().decorations().register(Box::new(Overlaid(vec![(4, "a"), (5, "b")])));
+    screen.provide(|render| render.decorations.push(Box::new(Overlaid(vec![(4, "a"), (5, "b")]))));
 
     let frame = screen.draw();
 
@@ -1261,7 +1315,7 @@ fn an_overlay_narrower_than_its_grapheme_blanks_the_columns_left_over() {
     let config = EditorConfig::default();
     // The tab takes columns 1 to 3 and `中` columns 6 and 7.
     let mut screen = Screen::new("x\ty 中z\n", config, (20, 3));
-    screen.env().decorations().register(Box::new(Overlaid(vec![(1, "a"), (4, "b")])));
+    screen.provide(|render| render.decorations.push(Box::new(Overlaid(vec![(1, "a"), (4, "b")]))));
 
     let frame = screen.draw();
 
@@ -1275,7 +1329,7 @@ fn an_overlay_on_a_row_above_the_view_draws_nothing() {
     let text = format!("\tline 0\n{}", numbered_lines(30));
     let mut screen =
         Screen::new(&text, EditorConfig::default(), (20, 10)).laid_out(rows_after(0, 4));
-    screen.env().decorations().register(Box::new(Overlaid(vec![(0, "a")])));
+    screen.provide(|render| render.decorations.push(Box::new(Overlaid(vec![(0, "a")]))));
     screen.draw();
 
     // The view starts inside the rows after line 0, which the walk still passes through.
@@ -1291,7 +1345,7 @@ fn an_overlay_on_a_row_above_the_view_draws_nothing() {
 #[test]
 fn an_overlay_wider_than_its_grapheme_is_not_drawn() {
     let mut screen = Screen::new("abc\n", EditorConfig::default(), (20, 3));
-    screen.env().decorations().register(Box::new(Overlaid(vec![(1, "中")])));
+    screen.provide(|render| render.decorations.push(Box::new(Overlaid(vec![(1, "中")]))));
 
     let frame = screen.draw();
 
@@ -1316,7 +1370,7 @@ fn a_page_is_as_tall_as_the_window_is_now_whatever_the_last_frame_drew() {
 fn text_a_wider_gutter_pushes_over_is_told_before_any_frame_draws_it_there() {
     // Nine lines, and the tenth takes a second column of gutter.
     let mut screen = Screen::new(&numbered_lines(8), EditorConfig::default(), (20, 12));
-    screen.env().gutters().register(Box::new(LineCountWide));
+    screen.provide(|render| render.gutters.push(Box::new(LineCountWide)));
     assert_eq!(screen.draw().cursor, Some((1, 0)));
 
     screen.stage.type_text("\n");
@@ -1491,7 +1545,7 @@ impl GutterRenderer for ModeSeen {
 fn the_editor_is_laid_out_for_its_own_mode_while_another_widget_has_focus() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
     let seen = Arc::new(Mutex::new(Vec::new()));
-    screen.env().gutters().register(Box::new(ModeSeen(Arc::clone(&seen))));
+    screen.provide(|render| render.gutters.push(Box::new(ModeSeen(Arc::clone(&seen)))));
     let editor_mode = screen.window().main_widget_info().mode();
     let (float, _) = float_with_id(&mut screen, Rect::new(0, 0, 4, 1), 1);
     let float = Handle::<Placed>::new(float);
@@ -1602,8 +1656,8 @@ impl DecorationProvider for SeesWindow {
 fn providers_are_told_the_window_the_document_is_drawn_in() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (20, 5));
     let seen = SeesWindow::default();
-    screen.env().layouts().register(Box::new(seen.clone()));
-    screen.env().decorations().register(Box::new(seen.clone()));
+    screen.provide(|render| render.layouts.push(Box::new(seen.clone())));
+    screen.provide(|render| render.decorations.push(Box::new(seen.clone())));
 
     screen.draw();
 
@@ -1676,20 +1730,20 @@ fn every_row_of_the_cursors_line_is_tinted_and_no_other() {
 fn the_cursors_line_is_plain_with_the_setting_off_and_beneath_a_highlight() {
     let config = EditorConfig { cursorline: false, ..EditorConfig::default() };
     let mut off = cursor_marked("one\n", config, (12, 2));
-    off.env().gutters().register(Box::new(Marks));
+    off.provide(|render| render.gutters.push(Box::new(Marks)));
     let frame = off.draw();
     assert_ne!(frame.backgrounds[0], LINE);
     assert_eq!(frame.buf[(0, 0)].bg, FILL, "nor is the gutter marked");
 
     let mut highlighted = cursor_marked("one\n", EditorConfig::default(), (12, 2));
-    highlighted.env().decorations().register(Box::new(PaintVisible));
+    highlighted.provide(|render| render.decorations.push(Box::new(PaintVisible)));
     assert_eq!(highlighted.draw().backgrounds[0], PAINTED);
 }
 
 #[test]
 fn the_gutter_is_filled_to_the_bottom_and_marked_beside_the_cursors_line() {
     let mut screen = cursor_marked("one\ntwo\n", EditorConfig::default(), (12, 5));
-    screen.env().gutters().register(Box::new(Marks));
+    screen.provide(|render| render.gutters.push(Box::new(Marks)));
     screen.act(|editor, _, _, _| editor.set_selection(Selection::point(4)));
 
     let buf = screen.draw().buf;

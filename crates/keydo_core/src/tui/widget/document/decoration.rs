@@ -1,8 +1,9 @@
-//! The decoration seam: a pull-provider registry plugins use to paint over the text render and
-//! to name scopes the syntax highlighting draws.
+//! The decoration seam: providers plugins register to paint over the text render and to name
+//! scopes the syntax highlighting draws.
 //!
-//! A provider is registered once (mirroring [`GlobalGutterRegistry`]) and called
-//! synchronously while a frame is painted, told where the view sits. It reads state from
+//! A provider is registered once, with
+//! [`register_decoration`](crate::plugin::registrar::PluginRegistrar::register_decoration), and
+//! called synchronously while a frame is painted, told where the view sits. It reads state from
 //! per-scope [`Extensions`](crate::extensions::Extensions) bags and emits declarative items into a
 //! [`DecorationSink`], in **buffer coordinates** (doc line / char index). Decorations only paint:
 //! anything that takes room on screen is a [`LayoutProvider`](super::layout::LayoutProvider)
@@ -10,13 +11,10 @@
 //!
 //! Providers only add; none reads another's output. Overlaps resolve by `priority` at
 //! lowering.
-//!
-//! [`GlobalGutterRegistry`]: super::gutter::GlobalGutterRegistry
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use parking_lot::RwLock;
 use ratatui::style::Style;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -25,6 +23,7 @@ use crate::context::Ctx;
 use crate::context::Global;
 use crate::graphemes::grapheme_width;
 use crate::mode::ModeId;
+use crate::provider::Providers;
 use crate::syntax::scope::ScopeId;
 use crate::theme::Theme;
 use crate::tui::widget::document::provider::DocumentView;
@@ -174,40 +173,20 @@ impl DecorationSink {
     }
 }
 
-/// Append-only registry of decoration providers, threaded as an `Arc` exactly like
-/// [`GlobalGutterRegistry`](super::gutter::GlobalGutterRegistry).
-pub struct GlobalDecorationRegistry {
-    providers: RwLock<Vec<Box<dyn DecorationProvider>>>,
-}
-
-impl GlobalDecorationRegistry {
-    pub fn new() -> Self {
-        Self { providers: RwLock::new(Vec::new()) }
-    }
-
-    pub fn register(&self, provider: Box<dyn DecorationProvider>) {
-        self.providers.write().push(provider);
-    }
-
+impl Providers<dyn DecorationProvider> {
     /// Run every enabled provider into `sink`.
-    pub fn collect(
+    pub(crate) fn collect(
         &self,
         ctx: Ctx<'_, Global>,
         doc: DocumentView<'_>,
         visible: &Visible,
         sink: &mut DecorationSink,
     ) {
-        for provider in self.providers.read().iter() {
+        for provider in self.iter() {
             if provider.enabled(ctx, doc) {
                 provider.decorate(ctx, doc, visible, sink);
             }
         }
-    }
-}
-
-impl Default for GlobalDecorationRegistry {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -233,7 +212,7 @@ pub struct LoweredDecorations {
 impl LoweredDecorations {
     /// Runs providers into `sink`, after what the host put there, and lowers the result.
     pub(crate) fn collect(
-        registry: &GlobalDecorationRegistry,
+        registry: &Providers<dyn DecorationProvider>,
         ctx: Ctx<'_, Global>,
         doc: DocumentView<'_>,
         visible: &Visible,

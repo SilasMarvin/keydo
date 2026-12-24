@@ -1,4 +1,3 @@
-use parking_lot::RwLock;
 use ratatui::layout::Rect;
 use ratatui::text::Span;
 
@@ -6,6 +5,7 @@ use crate::buffer::core::Buffer;
 use crate::context::Ctx;
 use crate::context::Global;
 use crate::mode::ModeId;
+use crate::provider::Providers;
 use crate::tui::widget::document::provider::DocumentView;
 
 pub struct GutterItem {
@@ -33,22 +33,9 @@ pub trait GutterRenderer: Send + Sync {
     );
 }
 
-pub struct GlobalGutterRegistry {
-    gutters: RwLock<Vec<Box<dyn GutterRenderer>>>,
-}
-
-impl GlobalGutterRegistry {
-    pub fn new() -> Self {
-        Self { gutters: RwLock::new(Vec::new()) }
-    }
-
-    pub fn register(&self, renderer: Box<dyn GutterRenderer>) {
-        let mut gutters = self.gutters.write();
-        gutters.push(renderer);
-    }
-
+impl Providers<dyn GutterRenderer> {
     /// Which gutters have something to show, and the columns they take together.
-    pub fn active(
+    pub(crate) fn active(
         &self,
         ctx: Ctx<'_, Global>,
         doc: DocumentView<'_>,
@@ -56,8 +43,6 @@ impl GlobalGutterRegistry {
     ) -> ActiveGutters {
         let mut total_width = 0u16;
         let active = self
-            .gutters
-            .read()
             .iter()
             .map(|renderer| {
                 let enabled = renderer.enabled(ctx, doc, lines);
@@ -70,21 +55,14 @@ impl GlobalGutterRegistry {
     }
 
     /// Asks each gutter `active` names, in the order they were registered.
-    pub fn for_each(&self, active: &ActiveGutters, mut f: impl FnMut(&dyn GutterRenderer)) {
-        let gutters = self.gutters.read();
-        for (renderer, _) in gutters.iter().zip(&active.active).filter(|(_, active)| **active) {
-            f(renderer.as_ref());
+    pub(crate) fn for_each(&self, active: &ActiveGutters, mut f: impl FnMut(&dyn GutterRenderer)) {
+        for (renderer, _) in self.iter().zip(&active.active).filter(|(_, active)| **active) {
+            f(renderer);
         }
     }
 }
 
-impl Default for GlobalGutterRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The gutters of a [`GlobalGutterRegistry`] with something to show, as it was asked.
+/// The registered gutters with something to show, as it was asked.
 pub struct ActiveGutters {
     active: Vec<bool>,
     total_width: u16,

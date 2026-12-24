@@ -11,7 +11,6 @@ use keydo_core::context::InWindow;
 use keydo_core::register_action;
 
 use crate::GitPlugin;
-use crate::state::shared;
 
 /// Toggle the inline diff overlay for every open buffer by flipping the global default.
 pub struct ToggleInlineDiff;
@@ -28,12 +27,11 @@ impl Action for ToggleInlineDiff {
 register_action!(ToggleInlineDiff, toggle_inline_diff);
 
 fn toggle_inline_diff(
-    _: &mut GitPlugin,
+    git: &mut GitPlugin,
     _payload: &(),
     _ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let shared = shared();
-    let now = !shared.inline_visible.load(Ordering::Relaxed);
-    shared.inline_visible.store(now, Ordering::Relaxed);
+    let now = !git.shared.inline_visible.load(Ordering::Relaxed);
+    git.shared.inline_visible.store(now, Ordering::Relaxed);
     Ok(())
 }

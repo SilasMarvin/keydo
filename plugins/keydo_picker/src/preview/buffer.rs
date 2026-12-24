@@ -1,5 +1,4 @@
 //! Preview of a buffer already open in the store.
-use std::sync::Arc;
 
 use keydo_core::buffer::BufferId;
 use keydo_core::context::Ctx;
@@ -52,7 +51,7 @@ impl<T: PickerItem> BufferPreviewWidget<T> {
         let PreviewState::Pending(target) = &self.state else { return };
         self.state = match ctx.buffers().get(target.buffer) {
             Some(buffer) => {
-                let builder = DocumentBuilder::new(buffer, Arc::clone(ctx.layouts()));
+                let builder = DocumentBuilder::new(buffer);
                 let builder = match target.selection.clone() {
                     Some(selection) => builder.selection(selection).center_on_selection(),
                     None => builder,

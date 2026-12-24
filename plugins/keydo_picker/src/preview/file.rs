@@ -210,7 +210,7 @@ impl<T: PickerItem> FilePreviewWidget<T> {
                     .center_line
                     .and_then(|line| buffer_arc.read().rope().try_line_to_char(line).ok());
 
-                let mut builder = DocumentBuilder::new(buffer_arc, Arc::clone(ctx.layouts()));
+                let mut builder = DocumentBuilder::new(buffer_arc);
                 if let Some(center_line_char) = center_line_char {
                     builder =
                         builder.selection(Selection::point(center_line_char)).center_on_selection();

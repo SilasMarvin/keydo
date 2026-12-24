@@ -4,6 +4,7 @@
 //! read as a single block. Toggled globally, off by default; blame data is cached per
 //! buffer in [`GitState`] and computed on a worker (see `request_blame`).
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use keydo_core::action::Action;
@@ -23,10 +24,9 @@ use keydo_core::tui::widget::document::gutter::GutterRenderer;
 use keydo_core::tui::widget::document::provider::DocumentView;
 
 use crate::GitPlugin;
-use crate::recompute_all_blame;
 use crate::repo::BlameLineInfo;
+use crate::state::GitShared;
 use crate::state::GitState;
-use crate::state::shared;
 
 /// Column field widths: relative date (right-aligned), author, and commit summary.
 const DATE_W: usize = 4;
@@ -73,18 +73,19 @@ fn blame_body(info: Option<&BlameLineInfo>) -> String {
     format!("{} {} {}", rcell(date, DATE_W), cell(author, AUTHOR_W), cell(summary, SUMMARY_W))
 }
 
-#[derive(Default)]
-pub struct BlameGutter;
+pub struct BlameGutter {
+    shared: Arc<GitShared>,
+}
 
 impl BlameGutter {
-    pub fn new() -> Self {
-        Self
+    pub fn new(shared: Arc<GitShared>) -> Self {
+        Self { shared }
     }
 }
 
 impl GutterRenderer for BlameGutter {
     fn enabled(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> bool {
-        shared().blame_visible.load(Ordering::Relaxed)
+        self.shared.blame_visible.load(Ordering::Relaxed)
     }
 
     fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
@@ -137,15 +138,14 @@ impl Action for ToggleBlame {
 register_action!(ToggleBlame, toggle_blame);
 
 fn toggle_blame(
-    _: &mut GitPlugin,
+    git: &mut GitPlugin,
     _payload: &(),
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let shared = shared();
-    let now = !shared.blame_visible.load(Ordering::Relaxed);
-    shared.blame_visible.store(now, Ordering::Relaxed);
+    let now = !git.shared.blame_visible.load(Ordering::Relaxed);
+    git.shared.blame_visible.store(now, Ordering::Relaxed);
     if now {
-        recompute_all_blame(&ctx.global_mut());
+        git.recompute_all_blame(&ctx.global_mut());
     }
     Ok(())
 }
