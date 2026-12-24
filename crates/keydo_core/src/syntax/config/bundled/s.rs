@@ -23,6 +23,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "python", "sage"),
                 injections: query!(injections: "sage"),
+                textobjects: query!(textobjects: "python", "sage"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -42,6 +43,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "scala"),
                 locals: query!(locals: "scala"),
                 indents: query!(indents: "scala"),
+                textobjects: query!(textobjects: "scala"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -72,6 +74,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "scheme"),
                 locals: query!(locals: "scheme"),
                 indents: query!(indents: "scheme"),
+                textobjects: query!(textobjects: "scheme"),
             },
             indent: spaces(2),
             comment_tokens: strings(&[";"]),
@@ -91,6 +94,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "scss"),
                 injections: query!(injections: "scss"),
                 indents: query!(indents: "css", "scss"),
+                textobjects: query!(textobjects: "css", "scss"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -110,6 +114,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "sgf"),
                 indents: query!(indents: "sgf"),
+                textobjects: query!(textobjects: "sgf"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -127,6 +132,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "shellcheckrc"),
                 injections: query!(injections: "shellcheckrc"),
+                textobjects: query!(textobjects: "shellcheckrc"),
                 ..Queries::default()
             },
             comment_tokens: strings(&["#"]),
@@ -145,6 +151,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "c", "slang"),
                 injections: query!(injections: "slang"),
                 indents: query!(indents: "c", "slang"),
+                textobjects: query!(textobjects: "slang"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -167,6 +174,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "slint"),
                 locals: query!(locals: "slint"),
                 indents: query!(indents: "slint"),
+                textobjects: query!(textobjects: "slint"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
@@ -202,6 +210,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "smali"),
                 locals: query!(locals: "smali"),
                 indents: query!(indents: "smali"),
+                ..Queries::default()
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),
@@ -250,6 +259,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "python", "snakemake"),
                 locals: query!(locals: "python", "snakemake"),
                 indents: query!(indents: "python", "snakemake"),
+                ..Queries::default()
             },
             indent: spaces(2),
             comment_tokens: strings(&["#", "##"]),
@@ -268,6 +278,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "solidity"),
                 locals: query!(locals: "solidity"),
+                textobjects: query!(textobjects: "solidity"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -288,6 +299,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "sourcepawn"),
                 injections: query!(injections: "sourcepawn"),
                 locals: query!(locals: "sourcepawn"),
+                textobjects: query!(textobjects: "sourcepawn"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -342,7 +354,11 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             )),
             file_types: extensions(&["sql", "dsql"]),
             injection_regex: Some("sql".into()),
-            queries: Queries { highlights: query!(highlights: "sql"), ..Queries::default() },
+            queries: Queries {
+                highlights: query!(highlights: "sql"),
+                textobjects: query!(textobjects: "sql"),
+                ..Queries::default()
+            },
             indent: spaces(4),
             comment_tokens: strings(&["--"]),
             block_comment_tokens: blocks(&[("/*", "*/")]),
@@ -375,6 +391,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "python", "starlark"),
                 injections: query!(injections: "starlark"),
                 indents: query!(indents: "python", "starlark"),
+                textobjects: query!(textobjects: "python", "starlark"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -426,6 +443,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "styx"),
                 injections: query!(injections: "styx"),
                 indents: query!(indents: "styx"),
+                textobjects: query!(textobjects: "styx"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -467,6 +485,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "svelte"),
                 locals: query!(locals: "svelte"),
                 indents: query!(indents: "svelte"),
+                textobjects: query!(textobjects: "svelte"),
             },
             indent: spaces(2),
             block_comment_tokens: blocks(&[("<!--", "-->")]),
@@ -487,6 +506,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "sway"),
                 locals: query!(locals: "sway"),
                 indents: query!(indents: "sway"),
+                textobjects: query!(textobjects: "sway"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
@@ -507,6 +527,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "swift"),
                 locals: query!(locals: "swift"),
                 indents: query!(indents: "swift"),
+                textobjects: query!(textobjects: "swift"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),

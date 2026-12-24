@@ -85,6 +85,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "bash"),
                 locals: query!(locals: "bash"),
                 indents: query!(indents: "bash"),
+                textobjects: query!(textobjects: "bash"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -102,6 +103,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "basic"),
                 indents: query!(indents: "basic"),
+                textobjects: query!(textobjects: "basic"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -136,6 +138,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "batch"),
                 injections: query!(injections: "batch"),
                 indents: query!(indents: "batch"),
+                textobjects: query!(textobjects: "batch"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -219,6 +222,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "html", "blade"),
                 injections: query!(injections: "html", "blade"),
+                textobjects: query!(textobjects: "html", "blade"),
                 ..Queries::default()
             },
             ..blank()

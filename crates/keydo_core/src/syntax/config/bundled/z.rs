@@ -22,6 +22,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injections: query!(injections: "zig"),
             locals: query!(locals: "zig"),
             indents: query!(indents: "zig"),
+            textobjects: query!(textobjects: "zig"),
         },
         indent: spaces(4),
         comment_tokens: strings(&["//", "///", "//!"]),

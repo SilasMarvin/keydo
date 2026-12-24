@@ -207,6 +207,11 @@ pub struct Queries {
     pub locals: Query,
     /// Computes the indentation of new and reindented lines.
     pub indents: Query,
+    /// Marks the functions, types and so on that
+    /// [`SyntaxObject`](super::textobject::SyntaxObject) names, each as
+    /// `@function.inside`, `@function.around` or, for a jump to stop at in their place,
+    /// `@function.movement`.
+    pub textobjects: Query,
 }
 
 impl Queries {

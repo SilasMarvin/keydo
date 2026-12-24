@@ -50,6 +50,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "java"),
                 locals: query!(locals: "java"),
                 indents: query!(indents: "java"),
+                textobjects: query!(textobjects: "java"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -71,6 +72,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ecma", "javascript"),
                 locals: query!(locals: "_javascript", "ecma", "javascript"),
                 indents: query!(indents: "ecma", "javascript"),
+                textobjects: query!(textobjects: "ecma", "javascript"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -101,6 +103,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "toml", "jjconfig"),
                 injections: query!(injections: "jjconfig"),
                 indents: query!(indents: "toml", "jjconfig"),
+                textobjects: query!(textobjects: "toml", "jjconfig"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -164,6 +167,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "jq"),
                 injections: query!(injections: "jq"),
                 locals: query!(locals: "jq"),
+                textobjects: query!(textobjects: "jq"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -244,6 +248,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "json"),
                 injections: query!(injections: "json"),
                 indents: query!(indents: "json"),
+                textobjects: query!(textobjects: "json"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -259,6 +264,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "json", "json-ld"),
                 injections: query!(injections: "json", "json-ld"),
                 indents: query!(indents: "json", "json-ld"),
+                textobjects: query!(textobjects: "json", "json-ld"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -278,6 +284,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "json5"),
                 injections: query!(injections: "json5"),
                 indents: query!(indents: "json5"),
+                textobjects: query!(textobjects: "json5"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -302,6 +309,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "json", "jsonc"),
                 injections: query!(injections: "json", "jsonc"),
                 indents: query!(indents: "json", "jsonc"),
+                textobjects: query!(textobjects: "json", "jsonc"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -341,6 +349,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ecma", "jsx"),
                 locals: query!(locals: "_javascript", "ecma", "jsx"),
                 indents: query!(indents: "_jsx", "ecma", "jsx"),
+                textobjects: query!(textobjects: "_jsx", "ecma", "jsx"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
@@ -362,6 +371,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "julia"),
                 locals: query!(locals: "julia"),
                 indents: query!(indents: "julia"),
+                textobjects: query!(textobjects: "julia"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),
@@ -383,6 +393,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "just"),
                 locals: query!(locals: "just"),
                 indents: query!(indents: "just"),
+                textobjects: query!(textobjects: "just"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),

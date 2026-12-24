@@ -1,6 +1,7 @@
-//! Selecting the word, paragraph or pair of delimiters a cursor is in.
+//! Selecting the word, paragraph, function or other object a cursor is in, and moving between those
+//! the syntax tree gives.
 //!
-//! Word and paragraph selection are ported from helix-core.
+//! Word, paragraph and syntax objects are ported from helix-core.
 
 use ropey::RopeSlice;
 
@@ -10,11 +11,16 @@ use crate::chars::char_is_whitespace;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending::rope_is_line_ending;
+use crate::movement::Direction;
 use crate::movement::pair::Pair;
 use crate::movement::pair::PairSearch;
 use crate::selection::Range;
 use crate::selection::Selection;
+use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
+use crate::syntax::textobject::ObjectPart;
+use crate::syntax::textobject::ObjectSearch;
+use crate::syntax::textobject::SyntaxObject;
 
 /// Something in the text to select from anywhere within it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,30 +34,35 @@ pub enum TextObject {
     Paragraph,
     /// What a pair of delimiters holds.
     Pair(Pair),
+    /// A part of the code, as the language's query marks it.
+    Syntax(SyntaxObject),
 }
 
 /// How much of a [`TextObject`] to select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extent {
-    /// The object alone.
+    /// The object alone. Of a function, type, test or element, its body.
     Inside,
-    /// The object with what sets it apart: the whitespace beside a word, the blank lines after a
-    /// paragraph, or the delimiters themselves.
+    /// The whole of a function, type, test or element. Of the others, the object with what sets it
+    /// apart: the whitespace beside a word, the blank lines after a paragraph, the delimiters
+    /// themselves, or the comma after a parameter.
     Around,
 }
 
 /// `selection` with each range replaced by the `object` at its cursor, as
 /// [`Editor::select_textobject`](crate::tui::widget::editor::Editor::select_textobject) describes.
-/// `syntax` is the text's tree, which tells delimiters in code from those in strings and comments.
+/// `syntax` is the text's tree, which holds the syntax objects and tells delimiters in code from
+/// those in strings and comments. `None` when no language at a cursor marks the syntax object.
 pub(crate) fn select_textobject(
     slice: RopeSlice,
     syntax: Option<&Syntax>,
+    languages: &LanguageRegistry,
     selection: Selection,
     object: TextObject,
     extent: Extent,
     count: usize,
-) -> Selection {
-    match object {
+) -> Option<Selection> {
+    Some(match object {
         TextObject::Word => selection.transform(|range| select_word(slice, range, extent, false)),
         TextObject::LongWord => {
             selection.transform(|range| select_word(slice, range, extent, true))
@@ -70,7 +81,41 @@ pub(crate) fn select_textobject(
                 Range::new(from, to).with_direction(range.direction())
             })
         }
+        TextObject::Syntax(object) => {
+            let syntax = syntax?;
+            let part = match extent {
+                Extent::Inside => ObjectPart::Inside,
+                Extent::Around => ObjectPart::Around,
+            };
+            let mut search = ObjectSearch::new(slice, syntax, languages, object, part);
+            let selected = selection.transform(|range| {
+                let cursor = slice.char_to_byte(range.cursor(slice));
+                let Some(found) = search.around(cursor) else { return range };
+                Range::new(slice.byte_to_char(found.start), slice.byte_to_char(found.end))
+                    .with_direction(range.direction())
+            });
+            return search.is_marked().then_some(selected);
+        }
+    })
+}
+
+/// The `count`th object `search` finds from the cursor of `range` in `direction`, or the last one
+/// there is, with the cursor at its far end. `range` itself when there is none.
+pub(crate) fn goto_object(
+    slice: RopeSlice,
+    search: &mut ObjectSearch,
+    range: Range,
+    direction: Direction,
+    count: usize,
+) -> Range {
+    let mut range = range;
+    for _ in 0..count {
+        let cursor = slice.char_to_byte(range.cursor(slice));
+        let Some(found) = search.beside(cursor, direction) else { break };
+        range = Range::new(slice.byte_to_char(found.start), slice.byte_to_char(found.end))
+            .with_direction(direction);
     }
+    range
 }
 
 fn select_word(slice: RopeSlice, range: Range, extent: Extent, long: bool) -> Range {

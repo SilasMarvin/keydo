@@ -25,6 +25,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "nasm"),
                 injections: query!(injections: "nasm"),
+                textobjects: query!(textobjects: "nasm"),
                 ..Queries::default()
             },
             indent: spaces(8),
@@ -58,6 +59,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "yaml", "nestedtext"),
                 injections: query!(injections: "yaml", "nestedtext"),
                 indents: query!(indents: "yaml", "nestedtext"),
+                textobjects: query!(textobjects: "yaml", "nestedtext"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -119,6 +121,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "nim"),
                 injections: query!(injections: "nim"),
                 indents: query!(indents: "nim"),
+                textobjects: query!(textobjects: "nim"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -141,6 +144,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "nix"),
                 locals: query!(locals: "nix"),
                 indents: query!(indents: "nix"),
+                textobjects: query!(textobjects: "nix"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -162,6 +166,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "nu"),
                 injections: query!(injections: "nu"),
                 indents: query!(indents: "nu"),
+                textobjects: query!(textobjects: "nu"),
                 ..Queries::default()
             },
             indent: spaces(2),

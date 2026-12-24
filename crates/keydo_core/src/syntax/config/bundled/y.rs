@@ -36,6 +36,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "yaml"),
                 injections: query!(injections: "yaml"),
                 indents: query!(indents: "yaml"),
+                textobjects: query!(textobjects: "yaml"),
                 ..Queries::default()
             },
             indent: spaces(2),

@@ -1796,7 +1796,7 @@ fn a_bracket_in_a_string_is_neither_marked_nor_jumped_to() {
         .build()
         .expect("a memory buffer builds");
     if text.syntax().is_none() {
-        crate::indent::skip_without_grammar("rust");
+        crate::test::skip_without_grammar("rust");
         return;
     }
     drop(configured);

@@ -2,6 +2,8 @@ use keydo_core::catalog::Catalogs;
 use keydo_core::catalog::Entry;
 use keydo_core::config::ThemeConfig;
 use keydo_core::syntax::config::Grammar;
+use keydo_core::syntax::config::Queries;
+use keydo_core::test::skip_without_grammar;
 
 use super::*;
 
@@ -47,26 +49,31 @@ fn the_report_can_be_limited_to_some_languages() {
     assert!(report(&runtime, &["no_such_language".into()]).is_err());
 }
 
-#[test]
-fn an_indent_query_that_does_not_compile_is_reported() {
+/// Rust with `edit` made to its queries. `None` when its grammar isn't built.
+fn rust_row(edit: impl FnOnce(&mut Queries)) -> Option<Row> {
     let rust = LanguageConfig::bundled().into_iter().find(|language| language.name() == "rust");
     let rust = rust.expect("rust is bundled");
     let row = row(|language| {
         language.grammar = rust.grammar.clone();
         language.queries.highlights = rust.queries.highlights.clone();
-        language.queries.indents = "(no_such_node) @indent".into();
+        edit(&mut language.queries);
     });
     if row.grammar != "LOADED" {
-        assert!(
-            std::env::var_os("KEYDO_REQUIRE_GRAMMARS").is_none(),
-            "the rust grammar isn't built"
-        );
-        return;
+        skip_without_grammar("rust");
+        return None;
     }
-    assert_eq!(row.queries, "ERROR");
-    assert!(
-        row.problems.iter().any(|problem| problem.contains("indent query")),
-        "{:?}",
-        row.problems
-    );
+    Some(row)
+}
+
+#[test]
+fn a_query_that_does_not_compile_is_reported() {
+    let broken = "(no_such_node) @function.around";
+    for (row, kind) in [
+        (rust_row(|queries| queries.indents = broken.into()), "indent query"),
+        (rust_row(|queries| queries.textobjects = broken.into()), "text object query"),
+    ] {
+        let Some(row) = row else { return };
+        assert_eq!(row.queries, "ERROR");
+        assert!(row.problems.iter().any(|problem| problem.contains(kind)), "{:?}", row.problems);
+    }
 }

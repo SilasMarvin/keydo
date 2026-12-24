@@ -28,6 +28,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "v"),
                 injections: query!(injections: "v"),
                 indents: query!(indents: "v"),
+                textobjects: query!(textobjects: "v"),
                 ..Queries::default()
             },
             indent: tabs(4),
@@ -49,6 +50,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "vala"),
                 injections: query!(injections: "vala"),
                 locals: query!(locals: "vala"),
+                textobjects: query!(textobjects: "vala"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -102,6 +104,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "verilog"),
                 injections: query!(injections: "verilog"),
                 locals: query!(locals: "verilog"),
+                textobjects: query!(textobjects: "verilog"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -173,6 +176,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "vue"),
                 injections: query!(injections: "vue"),
                 indents: query!(indents: "vue"),
+                textobjects: query!(textobjects: "vue"),
                 ..Queries::default()
             },
             indent: spaces(2),

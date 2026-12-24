@@ -32,6 +32,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "r"),
                 locals: query!(locals: "r"),
                 indents: query!(indents: "r"),
+                textobjects: query!(textobjects: "r"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#", "#'"]),
@@ -97,6 +98,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "rescript"),
                 injections: query!(injections: "rescript"),
+                textobjects: query!(textobjects: "rescript"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -176,6 +178,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "robots.txt"),
                 injections: query!(injections: "robots.txt"),
+                textobjects: query!(textobjects: "robots.txt"),
                 ..Queries::default()
             },
             comment_tokens: strings(&["#"]),
@@ -225,6 +228,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "rshtml"),
                 injections: query!(injections: "rshtml"),
+                textobjects: query!(textobjects: "rshtml"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -296,6 +300,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "ruby"),
                 locals: query!(locals: "ruby"),
                 indents: query!(indents: "ruby"),
+                textobjects: query!(textobjects: "ruby"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -313,6 +318,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "rust"),
                 locals: query!(locals: "rust"),
                 indents: query!(indents: "rust"),
+                textobjects: query!(textobjects: "rust"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["//", "///", "//!"]),
@@ -342,6 +348,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "rust", "rust-format-args-macro"),
                 locals: query!(locals: "rust", "rust-format-args-macro"),
                 indents: query!(indents: "rust", "rust-format-args-macro"),
+                textobjects: query!(textobjects: "rust", "rust-format-args-macro"),
             },
             ..blank()
         },

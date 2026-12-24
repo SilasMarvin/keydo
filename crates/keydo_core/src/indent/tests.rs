@@ -160,7 +160,7 @@ mod with_grammars {
             .build()
             .expect("a memory buffer builds");
         if buffer.syntax().is_none() {
-            crate::indent::skip_without_grammar(language);
+            crate::test::skip_without_grammar(language);
             return None;
         }
         Some(buffer)

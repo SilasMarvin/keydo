@@ -88,6 +88,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "wesl"),
                 injections: query!(injections: "wesl"),
                 locals: query!(locals: "wesl"),
+                textobjects: query!(textobjects: "wesl"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -107,6 +108,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "wgsl"),
                 injections: query!(injections: "wgsl"),
                 indents: query!(indents: "wgsl"),
+                textobjects: query!(textobjects: "wgsl"),
                 ..Queries::default()
             },
             indent: spaces(4),
@@ -160,6 +162,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 highlights: query!(highlights: "woodpecker-ci"),
                 injections: query!(injections: "woodpecker-ci"),
                 indents: query!(indents: "yaml", "woodpecker-ci"),
+                textobjects: query!(textobjects: "yaml", "woodpecker-ci"),
                 ..Queries::default()
             },
             indent: spaces(2),
@@ -181,6 +184,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "wren"),
                 locals: query!(locals: "wren"),
                 indents: query!(indents: "wren"),
+                textobjects: query!(textobjects: "wren"),
             },
             indent: spaces(2),
             ..blank()

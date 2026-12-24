@@ -44,6 +44,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "fga"),
                 locals: query!(locals: "fga"),
                 indents: query!(indents: "fga"),
+                textobjects: query!(textobjects: "fga"),
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
@@ -82,6 +83,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 injections: query!(injections: "fish"),
                 locals: query!(locals: "fish"),
                 indents: query!(indents: "fish"),
+                textobjects: query!(textobjects: "fish"),
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),
@@ -156,6 +158,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries {
                 highlights: query!(highlights: "freebasic"),
                 indents: query!(indents: "freebasic"),
+                textobjects: query!(textobjects: "freebasic"),
                 ..Queries::default()
             },
             indent: spaces(4),

@@ -1,0 +1,196 @@
+//! Moving between the functions, types and other objects of the syntax tree (`]f`, `[f` and so on).
+
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
+use keydo_core::movement::Direction;
+use keydo_core::movement::Movement;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::syntax::textobject::SyntaxObject;
+use keydo_core::tui::widget::editor::Editor;
+
+use super::count;
+use super::editor_action;
+
+/// Tells the user that no language at a cursor marks `object`, or the `part` of it asked for.
+pub(super) fn report_unmarked(
+    editor: &Editor,
+    part: &str,
+    object: SyntaxObject,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) {
+    let objects = match object {
+        SyntaxObject::Function => "functions",
+        SyntaxObject::Type => "types",
+        SyntaxObject::Parameter => "parameters",
+        SyntaxObject::Comment => "comments",
+        SyntaxObject::Test => "tests",
+        SyntaxObject::Entry => "entries",
+        SyntaxObject::Element => "elements",
+        _ => "these objects",
+    };
+    let message = if editor.document().buffer().read().syntax().is_some() {
+        format!("This language's queries don't mark {part}{objects}")
+    } else {
+        "This file has no syntax tree. `kdc --health` shows which grammars are built".to_owned()
+    };
+    ctx.dispatch().dispatch_event::<UserNotification>(Notification::info(message));
+}
+
+fn goto(
+    editor: &mut Editor,
+    object: SyntaxObject,
+    direction: Direction,
+    behaviour: Movement,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) {
+    let count = count(ctx.read_only());
+    let runtime = ctx.runtime().clone();
+    let mut is_marked = false;
+    keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
+        is_marked = editor.goto_object(object, direction, count, behaviour, &runtime);
+    });
+    if !is_marked {
+        report_unmarked(editor, "", object, ctx);
+    }
+}
+
+/// The four actions that go or extend to the next or previous `$object`.
+macro_rules! goto_object {
+    ($object:ident, $id:literal, $title:literal, $what:literal,
+     $goto_next:ident, $goto_prev:ident, $extend_next:ident, $extend_prev:ident) => {
+        editor_action!(
+            $goto_next,
+            concat!("keydo_helix_movement.goto_next_", $id),
+            concat!("Next ", $title),
+            concat!("Select the next ", $what, "."),
+            "Movement",
+            |editor, ctx| goto(
+                editor,
+                SyntaxObject::$object,
+                Direction::Forward,
+                Movement::Move,
+                ctx
+            )
+        );
+        editor_action!(
+            $goto_prev,
+            concat!("keydo_helix_movement.goto_prev_", $id),
+            concat!("Previous ", $title),
+            concat!("Select the previous ", $what, "."),
+            "Movement",
+            |editor, ctx| goto(
+                editor,
+                SyntaxObject::$object,
+                Direction::Backward,
+                Movement::Move,
+                ctx
+            )
+        );
+        editor_action!(
+            $extend_next,
+            concat!("keydo_helix_movement.extend_next_", $id),
+            concat!("Extend to Next ", $title),
+            concat!("Extend the selection to the next ", $what, "."),
+            "Movement",
+            |editor, ctx| goto(
+                editor,
+                SyntaxObject::$object,
+                Direction::Forward,
+                Movement::Extend,
+                ctx
+            )
+        );
+        editor_action!(
+            $extend_prev,
+            concat!("keydo_helix_movement.extend_prev_", $id),
+            concat!("Extend to Previous ", $title),
+            concat!("Extend the selection to the previous ", $what, "."),
+            "Movement",
+            |editor, ctx| goto(
+                editor,
+                SyntaxObject::$object,
+                Direction::Backward,
+                Movement::Extend,
+                ctx
+            )
+        );
+    };
+}
+
+goto_object!(
+    Function,
+    "function",
+    "Function",
+    "function",
+    GotoNextFunction,
+    GotoPrevFunction,
+    ExtendNextFunction,
+    ExtendPrevFunction
+);
+
+goto_object!(
+    Type,
+    "type",
+    "Type",
+    "type definition",
+    GotoNextType,
+    GotoPrevType,
+    ExtendNextType,
+    ExtendPrevType
+);
+
+goto_object!(
+    Parameter,
+    "parameter",
+    "Parameter",
+    "parameter or argument",
+    GotoNextParameter,
+    GotoPrevParameter,
+    ExtendNextParameter,
+    ExtendPrevParameter
+);
+
+goto_object!(
+    Comment,
+    "comment",
+    "Comment",
+    "comment",
+    GotoNextComment,
+    GotoPrevComment,
+    ExtendNextComment,
+    ExtendPrevComment
+);
+
+goto_object!(
+    Test,
+    "test",
+    "Test",
+    "test",
+    GotoNextTest,
+    GotoPrevTest,
+    ExtendNextTest,
+    ExtendPrevTest
+);
+
+goto_object!(
+    Entry,
+    "entry",
+    "Entry",
+    "entry of a collection",
+    GotoNextEntry,
+    GotoPrevEntry,
+    ExtendNextEntry,
+    ExtendPrevEntry
+);
+
+goto_object!(
+    Element,
+    "element",
+    "Element",
+    "XML, HTML or JSX element",
+    GotoNextElement,
+    GotoPrevElement,
+    ExtendNextElement,
+    ExtendPrevElement
+);
