@@ -1531,6 +1531,7 @@ impl ServerRunner {
     /// Drops a window and announces it once; a window already removed is not announced again.
     fn close_window(&mut self, window_id: WindowId) {
         let Some(mut closed) = self.windows.remove(&window_id) else { return };
+        closed.window.record_leaving(&self.env);
         closed.window.detach_all();
         let ops = {
             let dispatch = self.bus();
@@ -3130,6 +3131,60 @@ mod tests {
             let rope = editor.document().buffer().read().rope().clone();
             editor.document().selection().primary().cursor(rope.slice(..))
         })
+    }
+
+    /// Shows `handle`'s buffer in the window, with the cursor at `at` when given.
+    fn show(
+        runner: &mut ServerRunner,
+        window_id: WindowId,
+        handle: &BufferHandle,
+        at: Option<usize>,
+    ) {
+        let bus = runner.bus();
+        let ops = {
+            let factory = CtxFactory::new(&runner.env, &bus, &runner.windows);
+            let window = &runner.windows.get(&window_id).expect("open").window;
+            let show = |ctx: &mut CtxMut<'_, InWindow>| match at {
+                Some(at) => {
+                    let at = keydo_core::selection::Selection::point(at);
+                    ctx.set_active_buffer_with_selection(handle.clone(), at)
+                }
+                None => ctx.set_active_buffer(handle.clone()),
+            };
+            factory.in_window(window, show).1
+        };
+        runner.apply_queued_ops(ops).expect("applies");
+        runner.settle_widgets(window_id);
+    }
+
+    #[tokio::test]
+    async fn a_buffer_opens_where_a_closed_window_left_it() {
+        let (mut runner, _dispatched) = test_runner();
+        let shared = memory_buffer(&runner, "one two three");
+        let (here, there) = (open_window(&mut runner), open_window(&mut runner));
+        show(&mut runner, there, &shared, Some(8));
+
+        runner.close_window(there);
+        show(&mut runner, here, &shared, None);
+
+        assert_eq!(cursor(&runner, here), 8);
+    }
+
+    #[tokio::test]
+    async fn a_window_still_showing_a_buffer_does_not_move_where_another_left_it() {
+        let (mut runner, _dispatched) = test_runner();
+        let shared = memory_buffer(&runner, "one two three");
+        let other = memory_buffer(&runner, "other");
+        let (here, there) = (open_window(&mut runner), open_window(&mut runner));
+        show(&mut runner, here, &shared, Some(8));
+        show(&mut runner, here, &other, None);
+
+        show(&mut runner, there, &shared, Some(4));
+        buffer_edit(&runner, &shared, 0, 4, "");
+        runner.announce_edits();
+        show(&mut runner, here, &shared, None);
+
+        assert_eq!(cursor(&runner, here), 4, "at `three`, which an edit moved");
     }
 
     fn announced_versions(dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<u64> {

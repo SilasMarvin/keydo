@@ -544,6 +544,16 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     goto.action::<ExtendWindowBottom>().keys("b");
     goto.action::<ExtendToWord>().keys("w");
     goto.action::<ExtendLastEdit>().keys(".");
+    goto.action::<GotoDefinition>().keys("d");
+    goto.action::<GotoDeclaration>().keys("D");
+    goto.action::<GotoTypeDefinition>().keys("y");
+    goto.action::<GotoImplementation>().keys("i");
+    goto.action::<FindReferences>().keys("r");
+    goto.action::<GotoFile>().keys("f");
+    goto.action::<GotoLastAccessedBuffer>().keys("a");
+    goto.action::<GotoLastEditedBuffer>().keys("m");
+    goto.action::<GotoNextBuffer>().keys("n");
+    goto.action::<GotoPrevBuffer>().keys("p");
 
     let mut matching = layer.group::<EditorSelect>("m").title("Match");
     matching.action::<ExtendMatchingBracket>().keys("m");
@@ -754,6 +764,22 @@ mod test {
         assert_eq!(cursor("j l d g g x d u g e g ."), (1, 0), "after what undo put back");
         assert_eq!(cursor("j j g ."), (2, 0), "nothing edited");
         assert_eq!(selected_after(text, "j x d g g v g ."), "one\nt");
+    }
+
+    #[test]
+    fn the_last_edit_of_several_cursors_is_the_primary_ones() {
+        let line = |keys: &str| {
+            let mut stage = stage("aaaaaaaaaaaaaa\nbbbbbbbbbbbbbb\n");
+            stage.press(keys);
+            stage.act(|editor: &mut Editor, _| {
+                let buffer = editor.document().buffer().read();
+                editor.document().selection().primary().cursor_line(buffer.rope().slice(..))
+            })
+        };
+
+        assert_eq!(line("C o Esc g g g ."), 3);
+        assert_eq!(line("C o Esc u g g g ."), 1, "where undo took its line from");
+        assert_eq!(line("C o Esc u U g g g ."), 3);
     }
 
     #[test]

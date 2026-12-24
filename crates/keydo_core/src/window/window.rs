@@ -628,6 +628,7 @@ impl Window {
                     None => tracing::debug!(?id, "reach: attachment not found"),
                 },
                 WindowOp::SetMain { focus_id, widget } => {
+                    self.record_leaving(env);
                     self.set_main_widget(focus_id, widget);
                 }
                 WindowOp::RemoveWidget { widget_id } => {
@@ -1377,17 +1378,11 @@ impl Window {
         if !same_buffer {
             self.record_leaving(env);
         }
-        // A buffer shown before opens where a window last left it.
+        // A buffer left before opens where a window last left it.
         let selection = selection.or_else(|| {
             buffer.read().last_access().map(|access| Selection::point(access.position))
         });
-        {
-            let mut buffer = buffer.write();
-            let at = selection
-                .as_ref()
-                .map_or(0, |selection| selection.primary().cursor(buffer.rope().slice(..)));
-            buffer.record_access(at);
-        }
+        buffer.write().record_shown();
         let widget_id = WidgetId::fresh();
         let snapshot = env.live_config.load();
         let movement = snapshot.config.editor_movement.create();
@@ -1425,7 +1420,8 @@ impl Window {
     }
 
     /// Notes on the buffer shown that it was in use until now, and where.
-    fn record_leaving(&mut self, env: &RuntimeEnv) {
+    #[doc(hidden)]
+    pub fn record_leaving(&self, env: &RuntimeEnv) {
         let Some(buffer) = self.active_buffer_id().and_then(|id| env.buffers.get(id)) else {
             return;
         };
@@ -1434,9 +1430,7 @@ impl Window {
         else {
             return;
         };
-        let mut buffer = buffer.write();
-        let cursor = editor.document().selection().primary().cursor(buffer.rope().slice(..));
-        buffer.record_access(cursor);
+        buffer.write().record_left(editor.document().selection(), self.id);
     }
 
     // Replacing the main widget clears the active buffer. Use set_active_buffer for editors.

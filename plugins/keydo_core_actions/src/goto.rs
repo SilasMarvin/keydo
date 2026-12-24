@@ -19,9 +19,11 @@ use keydo_core::register_action;
 use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_stdx::path::expand_tilde;
+use keydo_stdx::path::normalize;
 use url::Url;
 
 use crate::CoreActionsPlugin;
+use crate::FilePosition;
 use crate::OpenFileArgs;
 use crate::buffers::activate_buffer;
 use crate::buffers::listed_buffers;
@@ -203,9 +205,15 @@ fn goto_file(
     }
     for candidates in named {
         match candidates.iter().find_map(|text| existing_file(text, &dirs)) {
-            Some(file) => open_at(ctx, &file)?,
+            Some(file) => {
+                if let Err(error) = open_at(ctx, &file) {
+                    let notice = Notification::error(format!("{error:#}"));
+                    ctx.dispatch().dispatch_event::<UserNotification>(notice);
+                }
+            }
             None => {
-                let text = candidates.first().map_or("", String::as_str);
+                // The shortest reading has the least around the path.
+                let text = candidates.iter().min_by_key(|text| text.len()).map_or("", |text| text);
                 let notice = Notification::error(format!("`{text}` is not a file"));
                 ctx.dispatch().dispatch_event::<UserNotification>(notice);
             }
@@ -225,84 +233,132 @@ fn named_paths(ctx: Ctx<'_, InWindow>) -> Option<(Vec<Vec<String>>, Vec<PathBuf>
         let end = if range.len() > LOOKAROUND { range.from() } else { range.to() };
         text.slice(range.from()..end).to_string().trim().to_string()
     };
-    let named = match ranges {
-        [range] => {
-            let cursor = range.cursor(text);
-            let line = text.char_to_line(cursor);
-            let start = text.line_to_char(line).max(cursor.saturating_sub(LOOKAROUND));
-            let end = text.line_to_char(line + 1).min(cursor + LOOKAROUND);
-            let nearby: Vec<char> = text.slice(start..end).chars().collect();
-            let around = paths_at(&nearby, cursor - start);
-            // A motion can leave part of a path selected.
-            let is_cursor = range.min_width_1(text).len() <= 1;
-            let whole = (!is_cursor).then(|| selected(range));
-            vec![whole.into_iter().chain(around).collect()]
+    let readings = |range: &Range| -> Vec<String> {
+        let is_cursor = range.min_width_1(text).len() <= 1;
+        if !is_cursor && ranges.len() > 1 {
+            return vec![selected(range)];
         }
-        ranges => ranges.iter().map(|range| vec![selected(range)]).collect(),
+        let cursor = range.cursor(text);
+        let line = text.char_to_line(cursor);
+        let start = text.line_to_char(line).max(cursor.saturating_sub(LOOKAROUND));
+        let end = text.line_to_char(line + 1).min(cursor + LOOKAROUND);
+        let nearby: Vec<char> = text.slice(start..end).chars().collect();
+        // A motion can leave part of a path selected.
+        let whole = (!is_cursor).then(|| selected(range));
+        whole.into_iter().chain(paths_at(&nearby, cursor - start)).collect()
     };
-    let named = named
-        .into_iter()
-        .map(|candidates| candidates.into_iter().filter(|text| !text.is_empty()).collect())
-        .filter(|candidates: &Vec<String>| !candidates.is_empty())
+    let named = ranges
+        .iter()
+        .map(readings)
+        .map(|mut candidates| {
+            candidates.retain(|text| text.contains(char::is_alphanumeric));
+            candidates
+        })
+        .filter(|candidates| !candidates.is_empty())
         .collect();
     let beside = buffer.source().path().and_then(Path::parent).map(Path::to_path_buf);
     let dirs = beside.into_iter().chain([ctx.active_root().to_path_buf()]).collect();
     Some((named, dirs))
 }
 
-/// The ways to read a path at or beside `at`, best first. Brackets and commas can be part of a
-/// name, as in `[slug].tsx`, or go around one, as in `[text](a.md)`.
+/// The ways to read a path at or beside `at`, best first. Quotes, brackets and commas can be part
+/// of a name, as in `[slug].tsx`, or go around one, as in `[text](a.md)`.
 fn paths_at(text: &[char], at: usize) -> Vec<String> {
-    let ends_any = |ch: char| ch.is_whitespace() || "\"'`".contains(ch);
-    let ends_bare = |ch: char| ends_any(ch) || "()[]{}<>,;=|*".contains(ch);
-    let mut paths = Vec::new();
-    for run in [runs_at(text, at, ends_any), runs_at(text, at, ends_bare)].concat() {
-        let trimmed = run
-            .trim_start_matches(['(', '[', '{', '<'])
-            .trim_end_matches(['.', ',', ':', ';', '!', '?', ')', ']', '}', '>']);
-        for path in [&run, trimmed] {
-            if !paths.iter().any(|known| known == path) {
-                paths.push(path.to_string());
+    let mut paths: Vec<String> = Vec::new();
+    for ends in ["", "\"'`", "\"'`“”‘’()[]{}<>,;=|*"] {
+        for run in runs_at(text, at, ends) {
+            let trimmed = run
+                .trim_start_matches(['(', '[', '{', '<'])
+                .trim_end_matches(['.', ',', ':', ';', '!', '?', ')', ']', '}', '>']);
+            for path in [&run, trimmed] {
+                if !paths.iter().any(|known| known == path) {
+                    paths.push(path.to_string());
+                }
             }
         }
     }
     paths
 }
 
-/// The chars around `at` up to those that `ends` a run. On such a char, the runs beside it.
-fn runs_at(text: &[char], at: usize, ends: impl Fn(char) -> bool) -> Vec<String> {
-    let is_in = |index: usize| text.get(index).is_some_and(|ch| !ends(*ch));
+/// The chars around `at` up to whitespace or one in `ends`. On such a char, the runs beside it.
+fn runs_at(text: &[char], at: usize, ends: &str) -> Vec<String> {
+    let is_in =
+        |index: usize| text.get(index).is_some_and(|ch| !ch.is_whitespace() && !ends.contains(*ch));
     let beside = [Some(at + 1), at.checked_sub(1)];
     let inside = if is_in(at) { [Some(at), None] } else { beside };
     inside
         .into_iter()
         .flatten()
         .filter(|index| is_in(*index))
-        .map(|index| {
+        .filter_map(|index| {
             let start = (0..index).rev().take_while(|at| is_in(*at)).last().unwrap_or(index);
             let end = (index..text.len()).take_while(|at| is_in(*at)).last().unwrap_or(index);
-            text[start..=end].iter().collect()
+            (!is_tail(text, start)).then(|| text[start..=end].iter().collect())
         })
         .collect()
 }
 
-/// The file `text` names in the first of `dirs` that has it, with the `:LINE:COLUMN` it may end in.
+/// Whether what starts at `start` is the end of a longer path or a URL, as `/etc/hosts` is in
+/// `${PREFIX}/etc/hosts` and `a.md` in `https://b.c/?path=a.md`.
+fn is_tail(text: &[char], start: usize) -> bool {
+    let is_after_bracket = start > 0 && ")]}".contains(text[start - 1]);
+    let before: String = text[..start]
+        .iter()
+        .rev()
+        .take_while(|ch| !ch.is_whitespace() && !"\"'`([{<".contains(**ch))
+        .collect();
+    (text[start] == '/' && is_after_bracket) || before.contains("//:")
+}
+
+/// The file `text` names in the first of `dirs` that has it, with the position that follows it.
 fn existing_file(text: &str, dirs: &[PathBuf]) -> Option<OpenFileArgs> {
-    let in_dirs = |path: &Path| {
-        let expanded = expand_tilde(path);
-        dirs.iter()
-            .flat_map(|dir| [dir.join(path), dir.join(&expanded)])
-            .find(|path| path.is_file())
-    };
-    let url = Url::parse(text).ok().filter(|url| url.scheme() == "file");
-    if let Some(path) = url.and_then(|url| url.to_file_path().ok()) {
-        return path.is_file().then_some(OpenFileArgs { path, position: None });
-    }
-    if let Some(path) = in_dirs(Path::new(text)) {
+    if let Some(path) = file_in(dirs, text) {
         return Some(OpenFileArgs { path, position: None });
     }
     let Ok(OpenFileArgs { path, position }) = OpenFileArgs::from_str(text);
-    Some(OpenFileArgs { path: in_dirs(&path)?, position })
+    if let Some(path) = path.to_str().and_then(|path| file_in(dirs, path)) {
+        return Some(OpenFileArgs { path, position });
+    }
+    text.match_indices([':', '#', '(']).find_map(|(at, mark)| {
+        let position = position_after(mark, &text[at + 1..])?;
+        Some(OpenFileArgs { path: file_in(dirs, &text[..at])?, position })
+    })
+}
+
+/// The file `text`, a path or a `file://` URL, names in the first of `dirs` that has it.
+fn file_in(dirs: &[PathBuf], text: &str) -> Option<PathBuf> {
+    let url = Url::parse(text).ok().filter(|url| url.scheme() == "file");
+    // A fragment, as in `#L12`, can hold a position.
+    if let Some(url) = url.filter(|url| url.fragment().is_none())
+        && let Some(path) = url.to_file_path().ok().filter(|path| path.is_file())
+    {
+        return Some(path);
+    }
+    let path = Path::new(text);
+    let expanded = expand_tilde(path);
+    let found = dirs
+        .iter()
+        .flat_map(|dir| [dir.join(path), dir.join(&expanded)])
+        .find(|path| path.is_file())?;
+    // Without its `..`, unless a symlink makes that another file.
+    let normal = normalize(found.clone());
+    let is_same = found.canonicalize().ok() == normal.canonicalize().ok();
+    Some(if is_same { normal } else { found })
+}
+
+/// Reads what follows a path and `mark`, as in `a.rs:12:text`, `a.rs:12-20`, `a.ts(12,5)`,
+/// `a.rs#L12`, `a.md#heading` and `a.py::test`. `None` when no path ends at `mark`.
+fn position_after(mark: &str, rest: &str) -> Option<Option<FilePosition>> {
+    let number = |text: &str| {
+        let digits = text.len() - text.trim_start_matches(|ch: char| ch.is_ascii_digit()).len();
+        text[..digits].parse::<usize>().ok().map(|number| (number, digits))
+    };
+    let rest = if mark == "#" { rest.trim_start_matches('L') } else { rest };
+    let Some((line, digits)) = number(rest) else {
+        return (mark == "#" || (mark == ":" && rest.starts_with(':'))).then_some(None);
+    };
+    let column = rest[digits..].strip_prefix([':', ',']).and_then(number);
+    Some(Some(FilePosition { line, column: column.map(|(column, _)| column) }))
 }
 
 #[cfg(test)]
@@ -388,6 +444,39 @@ mod tests {
     }
 
     #[test]
+    fn a_buffer_cut_short_as_it_is_left_opens_at_its_end() {
+        let (mut stage, [_, b, c, _], _) = stage();
+        select(&mut stage, Selection::single(6, 7));
+        let shown = stage.env().buffers().get(b).expect("open");
+        let next = stage.env().buffers().lease(c).expect("open");
+
+        stage.handle(|ctx| {
+            let mut buffer = shown.write();
+            let change = Transaction::change(buffer.rope(), [(1, 8, None)].into_iter());
+            let epoch = buffer.history().mutation_epoch();
+            buffer.apply(change.changes(), epoch, ctx.runtime().languages()).expect("applies");
+            drop(buffer);
+            activate_buffer(ctx, next);
+        });
+        run(&mut stage, goto_last_accessed);
+
+        assert_eq!(stage.window().active_buffer_id(), Some(b));
+        assert_eq!(cursor(&mut stage), 1);
+    }
+
+    #[test]
+    fn a_buffer_shown_at_a_place_past_its_end_opens() {
+        let (mut stage, [a, b, c, _], _) = stage();
+        for (id, selection) in [(a, Selection::single(90, 99)), (c, Selection::point(99))] {
+            let handle = stage.env().buffers().lease(id).expect("open");
+            stage.handle(|ctx| ctx.set_active_buffer_with_selection(handle, selection));
+            show(&mut stage, b);
+            show(&mut stage, id);
+            stage.type_text("x");
+        }
+    }
+
+    #[test]
     fn the_last_edited_buffer_is_the_other_one_a_window_edited() {
         let (mut stage, [_, b, c, d], recorder) = stage();
         assert_eq!(run(&mut stage, goto_last_edited), Some(b));
@@ -439,12 +528,13 @@ mod tests {
     /// few files.
     fn found(line: &str) -> Option<String> {
         let dir = tempfile::tempdir().expect("a directory");
-        for file in ["a.rs", "src/b.rs", "app/[slug]/page.tsx", "it's.md"] {
+        for file in ["a.rs", "src/b.rs", "app/[slug]/page.tsx", "it's.md", "a b.md"] {
             let path = dir.path().join(file);
             fs::create_dir_all(path.parent().expect("a parent")).expect("made");
             fs::write(path, "").expect("written");
         }
-        let at = line.find('|').expect("a cursor");
+        let line = line.replace("DIR", dir.path().to_str().expect("a name"));
+        let at = line.chars().position(|ch| ch == '|').expect("a cursor");
         let text: Vec<char> = line.replacen('|', "", 1).chars().collect();
         let dirs = [dir.path().join("src"), dir.path().to_path_buf()];
         let file = paths_at(&text, at).iter().find_map(|path| existing_file(path, &dirs))?;
@@ -469,9 +559,73 @@ mod tests {
         assert_eq!(found("  --> src/|b.rs:12:5"), at("src/b.rs:12:5"));
         assert_eq!(found("|a.rs:3: error"), at("a.rs:3:1"));
         assert_eq!(found("no|thing.rs"), None);
-        assert_eq!(found("http://localhost/etc/ho|sts"), None);
         assert_eq!(found("sr|c"), None, "a directory");
         assert_eq!(found("|"), None);
+        assert_eq!(found("it|'s.md"), at("it's.md"));
+        assert_eq!(found("“a|.rs”"), at("a.rs"));
+        assert_eq!(found("../src/../a|.rs"), at("a.rs"), "without the `..`");
+    }
+
+    #[test]
+    fn a_path_is_found_with_the_place_after_it() {
+        let at = |path: &str| Some(path.to_string());
+
+        assert_eq!(found("src/|b.rs:12:fn main() {"), at("src/b.rs:12:1"), "grep");
+        assert_eq!(found("src/|b.rs:12:5:error"), at("src/b.rs:12:5"));
+        assert_eq!(found("src/|b.rs:12-20"), at("src/b.rs:12:1"));
+        assert_eq!(found("src/|b.rs(12,5): error"), at("src/b.rs:12:5"), "tsc");
+        assert_eq!(found("src/b.rs(12,|5): error"), at("src/b.rs:12:5"));
+        assert_eq!(found("src/|b.rs#L12"), at("src/b.rs:12:1"));
+        assert_eq!(found("[text](src/|b.rs#heading)"), at("src/b.rs"));
+        assert_eq!(found("src/|b.rs::test_a - failed"), at("src/b.rs"), "pytest");
+        assert_eq!(found("at file://DIR/src/|b.rs:12:5"), at("src/b.rs:12:5"), "node");
+        assert_eq!(found("(file://DIR/a%20|b.md)"), at("a b.md"));
+        assert_eq!(found("file://DIR/src/|b.rs#L12"), at("src/b.rs:12:1"));
+    }
+
+    #[test]
+    fn the_end_of_another_path_or_url_is_not_a_path() {
+        for line in [
+            "http://localhost/etc/ho|sts",
+            "${PREFIX}DIR/a|.rs",
+            "$(brew --prefix)DIR/a|.rs",
+            "https://a.b/c(d)DIR/a|.rs",
+            "https://a.b/c?path=a|.rs",
+        ] {
+            assert_eq!(found(line), None, "{line}");
+        }
+        assert_eq!(found("[a|.rs](https://a.b/c)"), Some("a.rs".into()));
+        assert_eq!(found(">DIR/a|.rs"), Some("a.rs".into()), "redirected to");
+    }
+
+    #[test]
+    fn each_of_several_selections_and_cursors_is_opened_or_told_of() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let shown = dir.path().join("shown.txt");
+        fs::write(&shown, "a.txt bin nope b.txt c.txt = [t](no.md)\n").expect("written");
+        fs::write(dir.path().join("bin"), [0, 1, 2, 0, 255, 0]).expect("written");
+        for file in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(dir.path().join(file), "text").expect("written");
+        }
+        let buffer = Buffer::builder().from_file(shown).build().expect("built");
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, recorder.clone());
+
+        let ranges = [(0, 5), (6, 9), (10, 14), (15, 20), (23, 23), (27, 27), (36, 36)];
+        let ranges = ranges.map(|(from, to)| Range::new(from, to)).into_iter().collect();
+        select(&mut stage, Selection::new(ranges, 0));
+        run(&mut stage, goto_file);
+
+        let root = dir.path();
+        let open: Vec<String> = listed_buffers(stage.env().buffers().values(), root)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(open, ["a.txt", "b.txt", "c.txt", "shown.txt"]);
+        let told = told(&recorder);
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told[0].contains("binary"), "{told:?}");
+        assert_eq!(told[1..], ["`nope` is not a file", "`no.md` is not a file"]);
     }
 
     #[test]

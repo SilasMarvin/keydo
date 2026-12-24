@@ -509,18 +509,33 @@ impl Buffer {
         self.indent.manual
     }
 
-    /// When a window last showed the buffer or stopped showing it, and where its cursor was.
+    /// When a window last showed the buffer or stopped showing it, and where the cursor was in the
+    /// one that last stopped; 0 before any has.
     pub fn last_access(&self) -> Option<Touch> {
         self.last_access
     }
 
-    /// When a window last edited, undid or redid something, and where. Edits no window made, such
-    /// as a reload from disk, do not count.
+    /// When a window last edited, undid or redid something, and where. Edits no window made do
+    /// not count: a reload from disk, a formatter's, or a language server's rename.
     pub fn last_edit(&self) -> Option<Touch> {
         self.last_edit
     }
 
-    pub(crate) fn record_access(&mut self, position: usize) {
+    /// Notes that a window shows the buffer now, keeping where one last left it.
+    pub(crate) fn record_shown(&mut self) {
+        let position = self.last_access.map_or(0, |access| access.position);
+        self.last_access = Some(Touch { at: Instant::now(), position });
+    }
+
+    /// Notes that `window` left the buffer with `selection`, which may not have followed the
+    /// edits still waiting to be announced.
+    pub(crate) fn record_left(&mut self, selection: &Selection, window: WindowId) {
+        let mut selection = selection.clone();
+        for edit in self.pending_edits.iter().filter(|edit| edit.window != Some(window)) {
+            selection = selection.clamp_to(edit.changes.len()).map(&edit.changes);
+        }
+        let text = self.rope.slice(..);
+        let position = selection.clamp_to(text.len_chars()).primary().cursor(text);
         self.last_access = Some(Touch { at: Instant::now(), position });
     }
 
@@ -689,7 +704,7 @@ impl Buffer {
         self.check(txn, base_epoch)?;
         let pre_edit_rope = self.rope.clone();
         let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
-        let by = selections.as_ref().map(|own| (own.window, own.before.primary().head));
+        let by = selections.as_ref().map(|own| (own.window, own.after.primary().head));
         self.history.commit(txn, &pre_edit_rope, selections, salvage, join);
         self.record_edit(txn.changes().clone(), by, typed_in);
         Ok(self.history.mutation_epoch())
@@ -720,7 +735,9 @@ impl Buffer {
         let restore = self.history.undo_salvage(undone).to_vec();
         self.marks.restore(&restore);
         let changes = inversion.changes().clone();
-        let near = self.history.selections(undone).map_or(0, |own| own.after.primary().head);
+        let near = self.history.selections(undone).map_or(0, |own| {
+            changes.map_pos(own.after.primary().head.min(changes.len()), Assoc::After)
+        });
         self.record_edit(changes.clone(), Some((window, near)), None);
         let selection = self.history.selections(undone).map(|own| (own.window, own.before.clone()));
         Some(HistoryStep { changes, selection })
@@ -741,7 +758,7 @@ impl Buffer {
         let restore = self.history.redo_salvage(redone).to_vec();
         self.marks.restore(&restore);
         let changes = txn.changes().clone();
-        let near = self.history.selections(redone).map_or(0, |own| own.before.primary().head);
+        let near = self.history.selections(redone).map_or(0, |own| own.after.primary().head);
         self.record_edit(changes.clone(), Some((window, near)), None);
         let selection = self.history.selections(redone).map(|own| (own.window, own.after.clone()));
         Some(HistoryStep { changes, selection })
@@ -896,11 +913,19 @@ impl Buffer {
     }
 }
 
-/// Where the change nearest to `near`, a position before `changes`, ends after them.
+/// Where the change nearest to `near`, a position after `changes`, ends after them.
 fn end_of_change(changes: &ChangeSet, near: usize) -> Option<usize> {
-    let distance = |from: usize, to: usize| from.saturating_sub(near) + near.saturating_sub(to);
-    let (_, to, _) = changes.changes_iter().min_by_key(|(from, to, _)| distance(*from, *to))?;
-    Some(changes.map_pos(to, Assoc::After))
+    let (mut added, mut removed) = (0, 0);
+    changes
+        .changes_iter()
+        .map(|(from, to, text)| {
+            let start = from + added - removed;
+            added += text.map_or(0, |text| text.chars().count());
+            removed += to - from;
+            (start, to + added - removed)
+        })
+        .min_by_key(|(start, end)| start.saturating_sub(near) + near.saturating_sub(*end))
+        .map(|(_, end)| end)
 }
 
 const BUF_SIZE: usize = 8192;
@@ -1204,6 +1229,7 @@ mod tests {
     use crate::indent::TabWidth;
     use crate::line_ending::LineEnding;
     use crate::mark::MarkNamespace;
+    use crate::selection::Selection;
     use crate::syntax::LanguageRegistry;
     use crate::syntax::config::LanguageConfig;
     use crate::transaction::ChangeSet;
@@ -1227,15 +1253,24 @@ mod tests {
         let changes = Transaction::change(&rope, changes.into_iter()).changes().clone();
 
         assert_eq!(super::end_of_change(&changes, 0), Some(1));
-        assert_eq!(super::end_of_change(&changes, 4), Some(1));
+        assert_eq!(super::end_of_change(&changes, 2), Some(1));
         assert_eq!(super::end_of_change(&changes, 13), Some(10));
         assert_eq!(super::end_of_change(&ChangeSet::new("a".into()), 0), None);
     }
 
     #[test]
+    fn the_change_at_the_primary_cursor_counts_when_an_earlier_one_ends_beside_its_line() {
+        let rope = Rope::from_str("aaaa\nbbbb\n");
+        let changes = [(4, 4, Some("\n".into())), (9, 9, Some("\n".into()))];
+        let opened = Transaction::change(&rope, changes.into_iter());
+
+        assert_eq!(super::end_of_change(opened.changes(), 11), Some(11));
+    }
+
+    #[test]
     fn an_edit_no_window_made_moves_the_last_access_and_is_no_last_edit() {
         let mut buffer = memory("one two\n");
-        buffer.record_access(4);
+        buffer.record_left(&Selection::point(4), 1);
         let accessed = buffer.last_access().expect("accessed");
 
         let changes = change(buffer.rope(), 0, 0, Some(">> "));
