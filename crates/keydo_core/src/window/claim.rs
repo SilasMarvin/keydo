@@ -1,12 +1,12 @@
 //! A widget's claim on the keystream: the keys that follow go to it and not to the keymap.
 
 use crate::action::ActionId;
+use crate::action::KeyClaim;
 use crate::action::KeyList;
 use crate::action::registry::ActionRegistry;
 use crate::keymap::KeyChord;
 use crate::keymap::continuation::KeyContinuation;
 use crate::keymap::continuation::KeyContinuations;
-use crate::tui::widget::KeyClaim;
 use crate::tui::widget::WidgetId;
 
 pub(crate) struct ActiveClaim {

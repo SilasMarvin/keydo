@@ -1,5 +1,6 @@
 //! The menu itself: a row for each key, in as many columns as it takes to stay short.
 
+use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::continuation::ContinuedGroup;
 use keydo_core::keymap::continuation::KeyContinuation;
@@ -74,6 +75,16 @@ fn group_text(group: &ContinuedGroup) -> String {
     }
 }
 
+/// The keys typed and what they lead to. An action that no key ran has only its title.
+pub(crate) fn heading(typed: &[KeyChord], title: Option<&str>) -> String {
+    let keys = KeySequence::from(typed);
+    match title {
+        Some(title) if typed.is_empty() => format!(" {title} "),
+        Some(title) => format!(" {keys} > {title} "),
+        None => format!(" {keys} "),
+    }
+}
+
 fn width(text: &str) -> u16 {
     Span::raw(text).width().try_into().unwrap_or(u16::MAX)
 }
@@ -84,11 +95,7 @@ fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> u16 {
 
 impl Menu {
     pub(crate) fn new(continuations: &KeyContinuations) -> Self {
-        let typed = KeySequence::from(continuations.typed.as_slice());
-        let heading = match &continuations.title {
-            Some(title) => format!(" {typed} > {title} "),
-            None => format!(" {typed} "),
-        };
+        let heading = heading(&continuations.typed, continuations.title.as_deref());
         let rows: Vec<Row> = continuations.keys.iter().map(Row::new).collect();
         let key_width = widest(rows.iter().map(|row| &row.key));
         let label_width = widest(rows.iter().map(|row| &row.label));

@@ -8,7 +8,7 @@ use crate::term::KeyCode;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct KeyContinuations {
-    /// The sequence so far.
+    /// The sequence so far. Empty when an action that no key ran has claimed the next one.
     pub typed: Vec<KeyChord>,
     /// The title of the group the sequence is the prefix of, or of the action that has claimed the
     /// next key. `None` for a group no layer has titled.

@@ -1,7 +1,12 @@
-//! What a widget action's claim on the keystream says about the keys it takes.
+//! A widget action's claim on the keys typed after it.
 
 use crate::Tendril;
+use crate::context::CtxMut;
+use crate::context::Of;
+use crate::context::Target;
 use crate::keymap::KeyChord;
+use crate::tui::widget::Focus;
+use crate::tui::widget::Focusable;
 
 /// Whether a key claim keeps the keystream after the key it was handed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,9 +38,21 @@ impl KeyList {
     }
 
     /// Each key and its title.
-    pub fn iter(&self) -> impl Iterator<Item = (&KeyChord, &str)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&KeyChord, &str)> {
         self.0.iter().map(|(key, title)| (key, title.as_str()))
     }
+}
+
+/// A claim with its widget type erased. It is handed each key before the keymap is.
+pub(crate) type KeyClaim = Box<dyn for<'a> FnMut(Target<'a, Focus>, KeyChord) -> ClaimFlow + Send>;
+
+/// Erases the widget type of `f`. The claim releases if its widget is not a `W`.
+pub(super) fn widget_claim<W: Focusable>(
+    mut f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
+) -> KeyClaim {
+    Box::new(move |target, chord| {
+        target.run::<W, _>(|w, ctx| f(w, chord, ctx)).unwrap_or(ClaimFlow::Release)
+    })
 }
 
 #[cfg(test)]

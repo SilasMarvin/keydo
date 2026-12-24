@@ -13,8 +13,6 @@ use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 use crate::plugin::Plugin;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::KeyClaim;
-use crate::tui::widget::widget_claim;
 
 /// An action's id, its [`Action::ID`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,7 +56,7 @@ impl<W: Focusable> WidgetActionOutcome<W> {
     }
 
     /// Hand `f` each key that follows, with the widget, until it returns [`ClaimFlow::Release`].
-    /// The claim releases on its own if focus moves to a widget that is not a `W`.
+    /// The claim also ends if its widget stops taking keys, as when focus moves to another.
     pub fn claim(
         f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
     ) -> Self {
@@ -101,7 +99,9 @@ pub mod request;
 pub mod search;
 
 pub use claim::ClaimFlow;
+pub(crate) use claim::KeyClaim;
 pub use claim::KeyList;
+use claim::widget_claim;
 
 #[derive(Debug, Clone)]
 pub struct ActionParamsHelp {

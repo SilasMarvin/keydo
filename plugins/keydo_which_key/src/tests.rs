@@ -7,6 +7,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::core::Buffer as TextBuffer;
 use keydo_core::config::EditorConfig;
+use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::KeymapLayer;
 use keydo_core::keymap::KeymapRegistry;
@@ -275,6 +276,14 @@ fn it_lists_the_choices_of_an_action_that_takes_the_next_key() {
     assert!(!shows(&mut stage, "╭"), "it says nothing of the second key");
     stage.press("t g");
     assert!(shows(&mut stage, "p  Pick Things"), "the keys are the keymap's again");
+}
+
+#[test]
+fn the_heading_leaves_out_what_there_is_none_of() {
+    let typed = [KeyChord::from("m"), KeyChord::from("s")];
+    assert_eq!(menu::heading(&typed, Some("Surround")), " m s > Surround ");
+    assert_eq!(menu::heading(&typed, None), " m s ");
+    assert_eq!(menu::heading(&[], Some("Surround")), " Surround ", "run from the palette");
 }
 
 #[test]
