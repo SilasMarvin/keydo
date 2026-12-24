@@ -78,6 +78,32 @@ editor_action!(
 );
 
 editor_action!(
+    CopySelectionOnNextLine,
+    "keydo_helix_movement.copy_selection_on_next_line",
+    "Copy Selection on Next Line",
+    "Add a copy of every selection on the next line long enough for it, or on as many lines as \
+     the count prefix.",
+    "Selection",
+    |editor, ctx| {
+        let count = count(ctx.read_only());
+        editor.copy_selection_on_line(Direction::Forward, count, &ctx.config().editor);
+    }
+);
+
+editor_action!(
+    CopySelectionOnPrevLine,
+    "keydo_helix_movement.copy_selection_on_prev_line",
+    "Copy Selection on Previous Line",
+    "Add a copy of every selection on the previous line long enough for it, or on as many lines \
+     as the count prefix.",
+    "Selection",
+    |editor, ctx| {
+        let count = count(ctx.read_only());
+        editor.copy_selection_on_line(Direction::Backward, count, &ctx.config().editor);
+    }
+);
+
+editor_action!(
     KeepPrimarySelection,
     "keydo_helix_movement.keep_primary_selection",
     "Keep Primary Selection",

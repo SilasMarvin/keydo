@@ -53,7 +53,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Git command failed: {command}"))]
+    #[snafu(display("Git command failed: {command}: {}", cause(stderr)))]
     GitCommandFailed {
         command: String,
         stdout: String,
@@ -89,7 +89,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Parser compilation failed during {stage}"))]
+    #[snafu(display("Parser compilation failed during {stage}: {}", cause(stderr)))]
     CompilerFailed {
         stage: &'static str,
         stdout: String,
@@ -139,6 +139,13 @@ pub enum GrammarToolsError {
         #[snafu(implicit)]
         location: Location,
     },
+}
+
+/// The line of a command's error output that says what went wrong.
+fn cause(stderr: &str) -> &str {
+    let mut lines = stderr.lines().map(str::trim).filter(|line| !line.is_empty());
+    let named = |line: &&str| line.contains("error") || line.contains("fatal");
+    lines.clone().find(named).or(lines.next_back()).unwrap_or("no error output")
 }
 
 type Result<T> = std::result::Result<T, GrammarToolsError>;
@@ -424,24 +431,32 @@ fn fetch_grammar(grammar: Grammar) -> Result<FetchStatus> {
         fs::create_dir_all(&grammar_dir)
             .context(CreateGrammarDirSnafu { path: grammar_dir.clone() })?;
 
-        if !grammar_dir.join(".git").exists() {
-            git(&grammar_dir, ["init"])?;
-        }
-
-        if get_remote_url(&grammar_dir).as_ref() != Some(remote) {
-            set_remote(&grammar_dir, remote)?;
-        }
-
-        if get_revision(&grammar_dir).as_ref() != Some(revision) {
-            git(&grammar_dir, ["fetch", "--depth", "1", REMOTE_NAME, revision.as_str()])?;
-            git(&grammar_dir, ["checkout", revision.as_str()])?;
-
-            Ok(FetchStatus::GitUpdated { revision: revision.to_string() })
-        } else {
-            Ok(FetchStatus::GitUpToDate)
-        }
+        fetch_revision(&grammar_dir, remote, revision)
     } else {
         Ok(FetchStatus::NonGit)
+    }
+}
+
+fn fetch_revision(grammar_dir: &Path, remote: &String, revision: &String) -> Result<FetchStatus> {
+    // A `.git` can be there without being a repository, as when a cache cleaner emptied it.
+    let is_new = git(grammar_dir, ["rev-parse", "--git-dir"]).is_err();
+    if is_new {
+        git(grammar_dir, ["init"])?;
+    }
+
+    if get_remote_url(grammar_dir).as_ref() != Some(remote) {
+        set_remote(grammar_dir, remote)?;
+    }
+
+    if get_revision(grammar_dir).as_ref() != Some(revision) {
+        git(grammar_dir, ["fetch", "--depth", "1", REMOTE_NAME, revision.as_str()])?;
+        // Files left from an earlier repository would stop the checkout.
+        let force = is_new.then_some("--force");
+        git(grammar_dir, ["checkout"].into_iter().chain(force).chain([revision.as_str()]))?;
+
+        Ok(FetchStatus::GitUpdated { revision: revision.to_string() })
+    } else {
+        Ok(FetchStatus::GitUpToDate)
     }
 }
 
@@ -483,9 +498,12 @@ where
 {
     let args: Vec<OsString> = args.into_iter().map(|arg| arg.as_ref().to_os_string()).collect();
     let command = format_command("git", &args);
+    // Without a repository of its own, git would change the one `repository_dir` is inside.
+    let above = repository_dir.parent().unwrap_or(repository_dir);
     let output = Command::new("git")
         .args(&args)
         .current_dir(repository_dir)
+        .env("GIT_CEILING_DIRECTORIES", above)
         .output()
         .context(GitCommandSpawnSnafu { command: command.clone() })?;
 
@@ -702,9 +720,53 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_failed_command_says_why_on_one_line() {
+        let git =
+            "From https://example.com/a\nfatal: write error: No space left on device\nhint: b\n";
+        assert_eq!(cause(git), "fatal: write error: No space left on device");
+        assert_eq!(cause("one\ntwo\n\n"), "two");
+        assert_eq!(cause(""), "no error output");
+    }
+
     fn run(cmd: &mut Command) {
         let status = cmd.status().expect("spawn git");
         assert!(status.success(), "git failed: {cmd:?}");
+    }
+
+    #[test]
+    fn a_damaged_repository_is_made_anew_without_touching_the_one_around_it() {
+        let dir = TempDir::new().expect("temp dir");
+        let upstream = dir.path().join("upstream");
+        let around = dir.path().join("around");
+        let grammar = around.join("target/grammar");
+        fs::create_dir_all(&upstream).expect("a directory");
+        fs::create_dir_all(grammar.join(".git/refs")).expect("a directory");
+        init_repo_with_empty_commit(&upstream, "upstream");
+        init_repo_with_empty_commit(&around, "around");
+        let head = |repo: &Path| git(repo, ["rev-parse", "HEAD"]).expect("a commit");
+        fs::write(upstream.join("parser.c"), "new").expect("a file");
+        fs::write(grammar.join("parser.c"), "left over").expect("a file");
+        run(Command::new("git").current_dir(&upstream).args(["add", "parser.c"]));
+        run(Command::new("git").current_dir(&upstream).args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "parser",
+        ]));
+        let (pinned, before) = (head(&upstream), head(&around));
+
+        let remote = upstream.to_str().expect("a UTF-8 path").to_owned();
+        fetch_revision(&grammar, &remote, &pinned).expect("fetched");
+
+        assert_eq!(head(&grammar), pinned);
+        assert_eq!(fs::read_to_string(grammar.join("parser.c")).expect("a file"), "new");
+        assert_eq!(head(&around), before);
+        assert_eq!(get_remote_url(&around).as_deref(), Some("around"));
     }
 
     fn init_repo_with_empty_commit(dir: &Path, remote: &str) {

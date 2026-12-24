@@ -137,9 +137,13 @@ roc.grammar = Some(Grammar::git(
     "https://github.com/faldor20/tree-sitter-roc",
     "<commit>",
 ));
+roc.comment_tokens = vec!["#".into()];
 roc.queries.highlights = include_str!("../queries/roc/highlights.scm").into();
 builder.catalog_mut().add(roc)?;
 ```
+
+A language with block comments names what opens and closes them:
+`c.block_comment_tokens = vec![BlockComment::new("/*", "*/")];`
 
 A glob matches the end of the path, or all of it when it starts with `/`. It beats an extension.
 

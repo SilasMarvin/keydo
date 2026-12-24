@@ -1,6 +1,8 @@
 //! Edits on the editor widget that indent as they go, computed by [`IndentContext`] from the
 //! buffer's indentation and syntax tree.
 
+use crate::comment::CommentStyle;
+use crate::comment::NoCommentTokens;
 use crate::config::EditorConfig;
 use crate::indent::IndentContext;
 use crate::indent::LineEdge;
@@ -47,6 +49,23 @@ impl Editor {
         let mut edit = PreparedEdit::new(txn, base_epoch);
         edit.auto_indents = auto_indents;
         self.apply_prepared_edit(&edit, runtime)
+    }
+
+    /// Comments the selection in the language it is in, or uncomments it when all of it is a
+    /// comment. `false` when nothing changed, such as on a blank line.
+    pub fn toggle_comments(
+        &mut self,
+        style: CommentStyle,
+        config: &EditorConfig,
+        runtime: &GlobalRuntime,
+    ) -> Result<bool, NoCommentTokens> {
+        let edit = {
+            let buffer = self.document.buffer.read();
+            let context = IndentContext::new(&buffer, runtime.languages(), config);
+            let txn = context.toggle_comments(self.document.selection(), style)?;
+            (txn, buffer.history.mutation_epoch())
+        };
+        Ok(self.apply_indent_edit(edit, false, runtime))
     }
 
     /// `count` new lines below each selected line, indented, or continuing its line comment,

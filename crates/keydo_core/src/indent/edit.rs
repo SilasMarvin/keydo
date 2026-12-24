@@ -13,6 +13,7 @@ use super::IndentContext;
 use super::IndentStyle;
 use crate::Tendril;
 use crate::graphemes::prev_grapheme_boundary;
+use crate::graphemes::visual_width;
 use crate::line_ending::line_end_char_index;
 use crate::movement::skip_while;
 use crate::selection::Range;
@@ -170,7 +171,7 @@ impl<'a> IndentContext<'a> {
                 IndentStyle::Spaces(_) => {
                     let line_start = text.line_to_char(text.char_to_line(cursor));
                     let tab_width = self.indentation.tab_columns();
-                    let column = super::visual_width(text.slice(line_start..cursor), tab_width);
+                    let column = visual_width(text.slice(line_start..cursor), tab_width);
                     &unit[column % self.indentation.level_columns()..]
                 }
             };
@@ -202,7 +203,7 @@ impl<'a> IndentContext<'a> {
         if text.char(pos - 1) == '\t' {
             return Some((pos - 1, pos));
         }
-        let width = super::visual_width(fragment, self.indentation.tab_columns());
+        let width = visual_width(fragment, self.indentation.tab_columns());
         let level = self.indentation.level_columns();
         let drop = match width % level {
             0 => level,

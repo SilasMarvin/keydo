@@ -30,6 +30,7 @@ use crate::chars::char_is_line_ending;
 use crate::chars::char_is_whitespace;
 use crate::config::EditorConfig;
 use crate::graphemes::tab_width_at;
+use crate::graphemes::visual_width;
 use crate::line_ending::LineEnding;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
@@ -514,9 +515,14 @@ impl<'a> IndentContext<'a> {
     /// The languages whose layers include `byte`, innermost first; without a syntax tree, the
     /// buffer's.
     pub(crate) fn languages_at(&self, byte: u32) -> SmallVec<[&'a LanguageConfig; 2]> {
+        self.languages_over(byte, byte)
+    }
+
+    /// [`Self::languages_at`], for the layers that include `start..=end`.
+    pub(crate) fn languages_over(&self, start: u32, end: u32) -> SmallVec<[&'a LanguageConfig; 2]> {
         let Some(syntax) = self.syntax else { return self.language.into_iter().collect() };
         let mut configs: SmallVec<[&'a LanguageConfig; 2]> = syntax
-            .layers_for_byte_range(byte, byte)
+            .layers_for_byte_range(start, end)
             .map(|layer| &**self.languages.language(syntax.layer_language(layer)).config())
             .collect();
         configs.reverse();
@@ -525,7 +531,11 @@ impl<'a> IndentContext<'a> {
 }
 
 /// The longest of `config`'s line comment tokens that `line` starts with.
-fn comment_token<'c>(text: RopeSlice, line: usize, config: &'c LanguageConfig) -> Option<&'c str> {
+pub(crate) fn comment_token<'c>(
+    text: RopeSlice,
+    line: usize,
+    config: &'c LanguageConfig,
+) -> Option<&'c str> {
     let line = text.line(line);
     let start = line.first_non_whitespace_char()?;
     config
@@ -547,19 +557,6 @@ pub(crate) fn leading_width(line: RopeSlice, from: usize, tab_width: usize) -> u
         }
     }
     len
-}
-
-/// The columns `text`, one row without line breaks, takes.
-fn visual_width(text: RopeSlice, tab_width: usize) -> usize {
-    let mut col = 0;
-    for grapheme in text.graphemes() {
-        if grapheme == "\t" {
-            col += tab_width_at(col, tab_width);
-        } else {
-            col += crate::graphemes::grapheme_width(&std::borrow::Cow::from(grapheme));
-        }
-    }
-    col
 }
 
 /// The indent style most of `text`'s first 1000 lines step by, or `None` when no style is clearly

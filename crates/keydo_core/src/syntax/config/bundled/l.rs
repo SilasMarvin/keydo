@@ -2,6 +2,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::lean;
 use crate::syntax::config::bundled::query;
@@ -48,6 +49,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             ..blank()
         },
         LanguageConfig {
@@ -98,6 +100,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["vscode-css-language-server"]),
             ..blank()
         },
@@ -193,6 +196,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["--", "---"]),
+            block_comment_tokens: blocks(&[("--[[", "--]]"), ("--[[", "]]")]),
             language_servers: strings(&["lua-language-server"]),
             ..blank()
         },
@@ -238,6 +242,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["--", "---"]),
+            block_comment_tokens: blocks(&[("--[[", "]]"), ("--[=[", "]=]"), ("--[==[", "]==]")]),
             language_servers: strings(&["luau"]),
             ..blank()
         },

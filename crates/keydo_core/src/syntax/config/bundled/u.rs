@@ -2,6 +2,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::query;
 use crate::syntax::config::bundled::spaces;
@@ -52,6 +53,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["tal"]),
             injection_regex: Some("tal".into()),
             queries: Queries { highlights: query!(highlights: "uxntal"), ..Queries::default() },
+            block_comment_tokens: blocks(&[("(", ")")]),
             ..blank()
         },
     ]

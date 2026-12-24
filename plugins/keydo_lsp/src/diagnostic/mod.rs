@@ -2,6 +2,7 @@
 //! task to the main loop.
 
 pub mod decoration;
+pub mod nav;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -719,6 +720,22 @@ mod tests {
             "severity": 1,
             "message": "boom",
         }))
+    }
+
+    /// Marks a diagnostic over each range of chars.
+    pub(super) fn mark(buffer: &mut Buffer, ranges: &[(usize, usize)]) {
+        let position = |at: usize| {
+            let line = buffer.rope().char_to_line(at);
+            Position::new(line as u32, (at - buffer.rope().line_to_char(line)) as u32)
+        };
+        let diagnostics: Vec<_> = ranges
+            .iter()
+            .map(|&(start, end)| gen_lsp_types::Diagnostic {
+                range: Range { start: position(start), end: position(end) },
+                ..on_line(0, 0)
+            })
+            .collect();
+        apply(buffer, &Reporter::pushed_by(named("test")), &diagnostics);
     }
 
     #[test]

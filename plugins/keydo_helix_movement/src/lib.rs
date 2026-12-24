@@ -162,6 +162,9 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_core_actions::ToggleBlockComments;
+    use keydo_core_actions::ToggleComments;
+    use keydo_core_actions::ToggleLineComments;
     use keydo_core_actions::indent::InsertTab;
     use keydo_core_actions::indent::ReindentSelection;
     use keydo_core_actions::indent::SmartTab;
@@ -171,13 +174,16 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_jump_list::actions::JumpForward;
     use keydo_jump_list::actions::SaveSelection;
     use keydo_jump_list::picker::OpenJumpList;
+    use keydo_lsp::FirstDiagnostic;
+    use keydo_lsp::LastDiagnostic;
+    use keydo_lsp::NextDiagnostic;
+    use keydo_lsp::PrevDiagnostic;
     use keydo_lsp::code_action::CodeActions;
     use keydo_lsp::completion::AcceptCompletion;
     use keydo_lsp::completion::CancelCompletion;
     use keydo_lsp::completion::CompletionList;
     use keydo_lsp::completion::NextCompletion;
     use keydo_lsp::completion::PrevCompletion;
-    use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
     use keydo_lsp::hover::HoverPopup;
@@ -248,6 +254,8 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<SelectAll>().keys("%");
     layer.bind::<EditorNormal>().action::<TrimSelections>().keys("_");
     layer.bind::<EditorNormal>().action::<KeepPrimarySelection>().keys(",");
+    layer.bind::<EditorNormal>().action::<CopySelectionOnNextLine>().keys("C");
+    layer.bind::<EditorNormal>().action::<CopySelectionOnPrevLine>().keys("Alt+C");
     layer.bind::<EditorNormal>().action::<RemovePrimarySelection>().keys("Alt+,");
     layer.bind::<EditorNormal>().action::<RotateSelectionsBackward>().keys("(");
     layer.bind::<EditorNormal>().action::<RotateSelectionsForward>().keys(")");
@@ -289,6 +297,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<ReindentSelection>().keys("=");
     layer.bind::<EditorNormal>().action::<JoinSelections>().keys("J");
     layer.bind::<EditorNormal>().action::<JoinSelectionsSpace>().keys("Alt+J");
+    layer.bind::<EditorNormal>().action::<ToggleComments>().keys("Ctrl+c");
+    layer.bind::<EditorNormal>().action::<ToggleComments>().keys("Leader c");
+    layer.bind::<EditorNormal>().action::<ToggleBlockComments>().keys("Leader C");
+    layer.bind::<EditorNormal>().action::<ToggleLineComments>().keys("Leader Alt+c");
 
     // Yank and paste: the bare keys use keydo's own register, the leader keys the system
     // clipboard.
@@ -353,14 +365,15 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
 
     let mut next = layer.group::<EditorNormal>("]").title("Next");
     next.action::<MoveNextParagraph>().keys("p");
+    next.action::<NextDiagnostic>().keys("d");
+    next.action::<LastDiagnostic>().keys("D");
     next.action::<InsertNewlineBelow>().keys("Space");
 
     let mut previous = layer.group::<EditorNormal>("[").title("Previous");
     previous.action::<MovePrevParagraph>().keys("p");
+    previous.action::<PrevDiagnostic>().keys("d");
+    previous.action::<FirstDiagnostic>().keys("D");
     previous.action::<InsertNewlineAbove>().keys("Space");
-
-    let mut code = layer.group::<EditorNormal>("Leader c").title("Code");
-    code.action::<Format>().keys("f");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
@@ -427,6 +440,8 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<SelectAll>().keys("%");
     layer.bind::<EditorSelect>().action::<TrimSelections>().keys("_");
     layer.bind::<EditorSelect>().action::<KeepPrimarySelection>().keys(",");
+    layer.bind::<EditorSelect>().action::<CopySelectionOnNextLine>().keys("C");
+    layer.bind::<EditorSelect>().action::<CopySelectionOnPrevLine>().keys("Alt+C");
     layer.bind::<EditorSelect>().action::<RemovePrimarySelection>().keys("Alt+,");
     layer.bind::<EditorSelect>().action::<RotateSelectionsBackward>().keys("(");
     layer.bind::<EditorSelect>().action::<RotateSelectionsForward>().keys(")");
@@ -460,6 +475,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ReindentSelection>().keys("=");
     layer.bind::<EditorSelect>().action::<JoinSelections>().keys("J");
     layer.bind::<EditorSelect>().action::<JoinSelectionsSpace>().keys("Alt+J");
+    layer.bind::<EditorSelect>().action::<ToggleComments>().keys("Ctrl+c");
+    layer.bind::<EditorSelect>().action::<ToggleComments>().keys("Leader c");
+    layer.bind::<EditorSelect>().action::<ToggleBlockComments>().keys("Leader C");
+    layer.bind::<EditorSelect>().action::<ToggleLineComments>().keys("Leader Alt+c");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<ChangeSelectionNoYank>().keys("Alt+c");
 
@@ -521,10 +540,14 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
 
     let mut next = layer.group::<EditorSelect>("]").title("Next");
     next.action::<ExtendNextParagraph>().keys("p");
+    next.action::<NextDiagnostic>().keys("d");
+    next.action::<LastDiagnostic>().keys("D");
     next.action::<InsertNewlineBelow>().keys("Space");
 
     let mut previous = layer.group::<EditorSelect>("[").title("Previous");
     previous.action::<ExtendPrevParagraph>().keys("p");
+    previous.action::<PrevDiagnostic>().keys("d");
+    previous.action::<FirstDiagnostic>().keys("D");
     previous.action::<InsertNewlineAbove>().keys("Space");
 
     // Movement keys stay available while inserting.
@@ -615,6 +638,11 @@ mod test {
     }
 
     fn stage(text: &str) -> Stage {
+        let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
+        stage_of(buffer.expect("a buffer"))
+    }
+
+    fn stage_of(buffer: Buffer) -> Stage {
         let mut keymaps = KeymapRegistry::new();
         install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
         let env = runtime::env_with_movement(
@@ -622,8 +650,6 @@ mod test {
             Arc::new(HelixMovementFactory),
             keymaps,
         );
-        let buffer =
-            Buffer::builder().from_rope("shown", Rope::from(text)).build().expect("a buffer");
         Stage::new(env, buffer, Arc::new(NoopDispatchSink))
     }
 
@@ -742,6 +768,29 @@ mod test {
             let mode = stage.act(|_: &mut Editor, ctx| ctx.mode());
             assert_eq!(mode, ModeId::of::<EditorNormal>(), "{keys}");
         }
+    }
+
+    #[test]
+    fn comments_are_toggled_in_the_buffers_language() {
+        let runtime = stage("").env().live_config().load().runtime.clone();
+        let languages = runtime.languages();
+        let rust = languages.language_for_name("rust").expect("a built-in language");
+        for (keys, expected) in
+            [("Ctrl+c", "// let a;"), ("v e Ctrl+c", "// let a;"), ("Ctrl+c Ctrl+c", "let a;")]
+        {
+            let buffer = Buffer::builder().from_rope("shown", Rope::from("let a;"));
+            let buffer = buffer.with_language(rust).with_languages(languages).build();
+            let mut stage = stage_of(buffer.expect("a buffer"));
+            stage.press(keys);
+            assert_eq!(shown(&mut stage).0, expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_is_added_on_the_next_or_previous_line() {
+        assert_eq!(text_after("ab\nab\nab\nab", "l 2 C d"), "a\na\na\nab");
+        assert_eq!(text_after("ab\nab\nab", "G Alt+C d"), "ab\nb\nb");
+        assert_eq!(text_after("ab\nab", "v C d"), "b\nb");
     }
 
     /// Every default binding parses (`KeySequence`'s `From<&str>` panics on

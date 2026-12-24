@@ -26,6 +26,7 @@ use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::movement::caret;
 use crate::movement::caret::CaretMotion;
+use crate::movement::line_copy::copy_selection_on_line;
 use crate::movement::vertical::VerticalMotion;
 use crate::movement::vertical::move_vertically;
 use crate::movement::vertical::move_vertically_visual;
@@ -641,6 +642,24 @@ impl Editor {
                 self.keep_primary_selection();
             }
         }
+    }
+
+    /// Add `count` copies of every range on the lines past it in `direction`, in the same columns,
+    /// passing over lines too short to have them.
+    pub fn copy_selection_on_line(
+        &mut self,
+        direction: Direction,
+        count: u16,
+        config: &EditorConfig,
+    ) {
+        let copied = {
+            let buffer = self.document.buffer.read();
+            let tab_width = buffer.indentation(config).tab_width().get().into();
+            let selection = self.document.selection();
+            let text = buffer.rope.slice(..);
+            copy_selection_on_line(text, selection, direction, count.into(), tab_width)
+        };
+        self.set_selection(copied);
     }
 
     /// Keep only the primary range.

@@ -12,6 +12,7 @@ anyhow.workspace = true
 clap.workspace = true
 keydo_core.workspace = true
 keydo_core_actions.workspace = true
+keydo_jump_list.workspace = true
 keydo_picker.workspace = true
 keydo_snippet.workspace = true
 keydo_stdx.workspace = true

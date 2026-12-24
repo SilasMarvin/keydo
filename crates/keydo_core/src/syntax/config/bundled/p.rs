@@ -3,6 +3,7 @@ use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::bash_grammar;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::python_grammar;
@@ -27,6 +28,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             ..blank()
         },
         LanguageConfig {
@@ -46,6 +48,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("{", "}")]),
             language_servers: strings(&["pasls"]),
             ..blank()
         },
@@ -132,6 +135,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//", "///", "//!"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["pest-language-server"]),
             ..blank()
         },
@@ -156,6 +160,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/"), ("/**", "*/")]),
             language_servers: strings(&["intelephense"]),
             ..blank()
         },
@@ -197,6 +202,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["%"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             ..blank()
         },
         LanguageConfig {
@@ -290,6 +296,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["pony-lsp"]),
             ..blank()
         },
@@ -310,6 +317,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["#"]),
+            block_comment_tokens: blocks(&[("<#", "#>")]),
             ..blank()
         },
         LanguageConfig {
@@ -346,6 +354,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             comment_tokens: strings(&["%"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["swipl"]),
             ..blank()
         },
@@ -384,6 +393,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["buf", "pbkit", "protols"]),
             ..blank()
         },
@@ -398,6 +408,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             injection_regex: Some("proverif".into()),
             queries: Queries { highlights: query!(highlights: "proverif"), ..Queries::default() },
             indent: spaces(8),
+            block_comment_tokens: blocks(&[("(*", "*)")]),
             ..blank()
         },
         LanguageConfig {
@@ -434,6 +445,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             ..blank()
         },
         LanguageConfig {
@@ -470,6 +482,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["#"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["puppet-languageserver"]),
             ..blank()
         },
@@ -490,6 +503,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["--"]),
+            block_comment_tokens: blocks(&[("{-", "-}")]),
             language_servers: strings(&["purescript-language-server"]),
             ..blank()
         },

@@ -2,6 +2,7 @@ use crate::syntax::config::Grammar;
 use crate::syntax::config::LanguageConfig;
 use crate::syntax::config::Queries;
 use crate::syntax::config::bundled::blank;
+use crate::syntax::config::bundled::blocks;
 use crate::syntax::config::bundled::extensions;
 use crate::syntax::config::bundled::files;
 use crate::syntax::config::bundled::ini_grammar;
@@ -44,6 +45,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["metals"]),
             ..blank()
         },
@@ -73,6 +75,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&[";"]),
+            block_comment_tokens: blocks(&[("#|", "|#")]),
             ..blank()
         },
         LanguageConfig {
@@ -91,6 +94,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 ..Queries::default()
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["vscode-css-language-server"]),
             ..blank()
         },
@@ -145,6 +149,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["slangd"]),
             ..blank()
         },
@@ -165,6 +170,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["slint-lsp"]),
             ..blank()
         },
@@ -227,6 +233,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             file_types: extensions(&["sml", "sig", "fun"]),
             injection_regex: Some("sml".into()),
             queries: Queries { highlights: query!(highlights: "sml"), ..Queries::default() },
+            block_comment_tokens: blocks(&[("(*", "*)")]),
             language_servers: strings(&["millet"]),
             ..blank()
         },
@@ -265,6 +272,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["solc"]),
             ..blank()
         },
@@ -303,6 +311,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(4),
             comment_tokens: strings(&["//", "///"]),
+            block_comment_tokens: blocks(&[("/*", "*/"), ("/**", "*/")]),
             language_servers: strings(&["spade-language-server"]),
             ..blank()
         },
@@ -336,6 +345,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             queries: Queries { highlights: query!(highlights: "sql"), ..Queries::default() },
             indent: spaces(4),
             comment_tokens: strings(&["--"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             ..blank()
         },
         LanguageConfig {
@@ -459,6 +469,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
                 indents: query!(indents: "svelte"),
             },
             indent: spaces(2),
+            block_comment_tokens: blocks(&[("<!--", "-->")]),
             language_servers: strings(&["svelteserver"]),
             ..blank()
         },
@@ -499,6 +510,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["sourcekit-lsp"]),
             ..blank()
         },
@@ -552,6 +564,7 @@ pub(super) fn languages() -> Vec<LanguageConfig> {
             },
             indent: spaces(2),
             comment_tokens: strings(&["//"]),
+            block_comment_tokens: blocks(&[("/*", "*/")]),
             language_servers: strings(&["svlangserver", "verible-verilog-ls"]),
             ..blank()
         },

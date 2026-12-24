@@ -29,6 +29,7 @@ mod bundled;
 ///     "dbff3e8d78c7c2defd727188466fc91d4ee61ca8",
 /// ));
 /// // In a real project, `include_str!("../queries/roc/highlights.scm").into()`.
+/// roc.comment_tokens = vec!["#".into()];
 /// roc.queries.highlights = "(line_comment) @comment".into();
 /// roc.language_servers = vec!["roc-ls".into()];
 /// ```
@@ -48,8 +49,11 @@ pub struct LanguageConfig {
     pub editor: EditorConfigOverride,
     /// How it indents, part by part, where a file's `.editorconfig` and text say nothing.
     pub indent: IndentSettings,
-    /// The tokens that start a line comment, for continuing and joining comment lines.
+    /// The tokens that start a line comment. The first is the one put in to comment a line; all
+    /// are recognized when continuing, joining and uncommenting lines.
     pub comment_tokens: Vec<String>,
+    /// The tokens around a block comment. The first pair is the one put in; all are recognized.
+    pub block_comment_tokens: Vec<BlockComment>,
     /// The markers that open a line of a block quote, like Markdown's `>`, which Enter continues
     /// where the language highlights a quote (`@markup.quote`).
     pub(crate) quote_tokens: Vec<String>,
@@ -58,6 +62,20 @@ pub struct LanguageConfig {
     /// The servers to run for it, by name, the preferred first. A language server plugin reads
     /// them; without one they do nothing.
     pub language_servers: Vec<String>,
+}
+
+/// What opens and closes a block comment, like `/*` and `*/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BlockComment {
+    pub open: String,
+    pub close: String,
+}
+
+impl BlockComment {
+    pub fn new(open: impl Into<String>, close: impl Into<String>) -> Self {
+        Self { open: open.into(), close: close.into() }
+    }
 }
 
 impl LanguageConfig {
@@ -73,6 +91,7 @@ impl LanguageConfig {
             editor: EditorConfigOverride::default(),
             indent: IndentSettings::default(),
             comment_tokens: Vec::new(),
+            block_comment_tokens: Vec::new(),
             quote_tokens: Vec::new(),
             language_id: None,
             language_servers: Vec::new(),
@@ -99,6 +118,10 @@ impl Entry for LanguageConfig {
         // Grammars are installed by name, so two sources under one would overwrite each other.
         let mut sources = HashMap::new();
         for language in catalog.iter() {
+            let block = language.block_comment_tokens.iter().flat_map(|b| [&b.open, &b.close]);
+            if language.comment_tokens.iter().chain(block).any(String::is_empty) {
+                bail!("{} has an empty comment token", language.name);
+            }
             let Some(grammar) = &language.grammar else { continue };
             let (first, source) =
                 sources.entry(&grammar.name).or_insert((&language.name, &grammar.source));

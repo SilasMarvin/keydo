@@ -105,6 +105,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use actions::*;
     use keydo_core_actions::Redo;
     use keydo_core_actions::SaveBuffer;
+    use keydo_core_actions::ToggleComments;
     use keydo_core_actions::Undo;
     use keydo_lsp::completion::AcceptCompletion;
     use keydo_lsp::completion::CancelCompletion;
@@ -171,6 +172,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
         layer.bind::<Editing>().action::<Redo>().keys(keys);
     }
     layer.bind::<Editing>().action::<SaveBuffer>().keys("Ctrl+s");
+    // A terminal without the kitty protocol sends Ctrl+/ as Ctrl+7.
+    for keys in ["Ctrl+/", "Ctrl+7"] {
+        layer.bind::<Editing>().action::<ToggleComments>().keys(keys);
+    }
 
     // Over the editor's keys while a completion list or a snippet is up. With no mode to leave,
     // Esc has to close the list itself.
