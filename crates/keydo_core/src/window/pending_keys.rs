@@ -130,9 +130,9 @@ impl PendingKeys {
         self.buffer.iter().filter_map(|key| key.chord.clone()).collect()
     }
 
-    /// The keys that fired the invocation now running; empty when no key did.
-    pub fn fired(&self) -> Vec<KeyChord> {
-        self.in_flight.as_ref().map(|fired| fired.keys.clone()).unwrap_or_default()
+    /// What fired the invocation now running; `None` when no key did.
+    pub fn fired(&self) -> Option<&PendingKeysSnapshot> {
+        self.in_flight.as_ref()
     }
 
     /// Returns what was in effect before, for the caller to put back.

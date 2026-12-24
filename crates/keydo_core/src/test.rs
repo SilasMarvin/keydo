@@ -208,7 +208,6 @@ pub mod runtime {
 
     use crate::action::Action;
     use crate::action::ActionId;
-    use crate::action::ErasedWidgetActionOutcome;
     use crate::action::invocation::ActionInvocation;
     use crate::action::registry::ActionKind;
     use crate::action::registry::ActionRegistry;
@@ -860,14 +859,15 @@ pub mod runtime {
         }
 
         /// Presses `keys`, written as in a binding, through the keymaps to the focused widget, or
-        /// to the claim an earlier key's action made. An action of a plugin goes to the stage's
-        /// sink, as the stage runs none.
+        /// to an action of an earlier key that waits for one. An action of a plugin goes to the
+        /// stage's sink, as the stage runs none.
         pub fn press(&mut self, keys: &str) {
             let keys = KeySequence::parse(keys).expect("the keys parse");
             for chord in keys.chords_only().expect("keys with no leader") {
-                if self.window.keys_claimed() {
-                    let ops = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows)
+                if self.window.claiming_action().is_some() {
+                    let (result, ops) = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows)
                         .feed_claim(&mut self.window, chord);
+                    result.expect("the action takes the key");
                     self.finish(ops);
                     continue;
                 }
@@ -925,9 +925,8 @@ pub mod runtime {
                     })
                     .expect("the widget is in the window")
             };
-            let outcome = result.expect("the action runs");
-            if let ErasedWidgetActionOutcome::ClaimKeys(keys, claim) = outcome {
-                self.window.claim_keys(focused.id(), invocation.action(), keys, claim);
+            if let Some(claim) = result.expect("the action runs") {
+                self.window.claim_key(focused.id(), invocation.action(), claim);
             }
             self.finish(ops);
         }

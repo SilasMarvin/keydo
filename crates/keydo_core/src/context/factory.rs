@@ -17,14 +17,13 @@ use super::Taken;
 use super::Target;
 use super::WindowAt;
 use super::WindowLookup;
-use crate::action::ClaimFlow;
-use crate::action::KeyList;
 use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::dispatch::DispatchBus;
 use crate::keymap::KeyChord;
 use crate::tui::widget::Focus;
 use crate::tui::widget::WidgetId;
+use crate::window::ActiveClaim;
 use crate::window::Window;
 use crate::window::WindowId;
 use crate::window::WindowLayout;
@@ -117,24 +116,29 @@ impl<'a> CtxFactory<'a> {
         Some((result?, ops))
     }
 
-    /// Hands `chord` to the claim on `window`'s keystream, which keeps it if it asks for more.
-    pub fn feed_claim(&self, window: &mut Window, chord: KeyChord) -> Queued {
-        let Some(mut claim) = window.take_claim() else { return Queued::new() };
-        let fed = self.with_focus_widget(window, claim.claimant, |widget| {
-            (claim.feed)(widget, chord.clone())
-        });
-        let Some((flow, ops)) = fed else {
-            tracing::warn!(widget_id = %claim.claimant, "claim dropped: its widget is gone");
-            return Queued::new();
+    /// Hands `chord` to the claim on `window`'s next key, which may claim the one after.
+    pub fn feed_claim(&self, window: &mut Window, chord: KeyChord) -> (anyhow::Result<()>, Queued) {
+        let Some(ActiveClaim { claimant, action, mut keys, claim }) = window.take_claim() else {
+            return (Ok(()), Queued::new());
         };
-        claim.next = match flow {
-            ClaimFlow::Release => return ops,
-            ClaimFlow::Continue => KeyList::default(),
-            ClaimFlow::ContinueListing(keys) => keys,
+        keys.keys.push(chord.clone());
+        let displaced = window.set_keys_in_flight(Some(keys));
+        let taken = self.with_focus_widget(window, claimant, |widget| (claim.take)(widget, chord));
+        let fed = match taken {
+            Some((Ok(next), ops)) => {
+                if let Some(next) = next {
+                    window.claim_key(claimant, action, next);
+                }
+                (Ok(()), ops)
+            }
+            Some((Err(err), ops)) => (Err(err), ops),
+            None => {
+                tracing::warn!(widget_id = %claimant, "claim dropped: its widget is gone");
+                (Ok(()), Queued::new())
+            }
         };
-        claim.typed.push(chord);
-        window.resume_claim(claim);
-        ops
+        window.set_keys_in_flight(displaced);
+        fed
     }
 
     /// Runs `run` on the attachment `id` names and on its widget, taking it off when `run`

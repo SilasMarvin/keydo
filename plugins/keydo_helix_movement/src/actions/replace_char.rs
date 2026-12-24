@@ -1,15 +1,10 @@
-//! Replace-char edit (`r`) on the keystream-claim mechanism.
-//!
-//! The trigger action ([`ReplaceChar`]) captures the count prefix and claims
-//! the keystream: the next bare key is the replacement character. The claim
-//! calls [`Editor::replace_with_char`] and releases.
+//! Replace-char edit (`r`): the character typed next is the replacement.
 //!
 //! One action serves both normal and select modes: the replacement is
 //! length-preserving so the selection stays where it was (no `Extend*`
 //! variant needed). The plugin's select-mode keymap binds the same action.
 
 use keydo_core::action::Action;
-use keydo_core::action::ClaimFlow;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
@@ -18,7 +13,6 @@ use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
-use super::typed_char;
 
 /// Replace the char (or count graphemes) under the cursor with the next
 /// typed character. Each char in a non-empty selection becomes one copy.
@@ -37,14 +31,11 @@ const _: () = {
     fn handler(
         _editor: &mut Editor,
         _params: &(),
-        ctx: &mut CtxMut<'_, Of<Editor>>,
+        _ctx: &mut CtxMut<'_, Of<Editor>>,
     ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-        let count = count(ctx.read_only());
-        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, ctx| {
-            if let Some(ch) = typed_char(chord) {
-                editor.replace_with_char(ch, count, ctx.runtime());
-            }
-            ClaimFlow::Release
+        Ok(WidgetActionOutcome::read_char(|editor: &mut Editor, ch, ctx| {
+            editor.replace_with_char(ch, count(ctx.read_only()), ctx.runtime());
+            Ok(WidgetActionOutcome::done())
         }))
     }
     register_action!(ReplaceChar, in *, handler);

@@ -146,7 +146,8 @@ impl KeymapTrie {
             })
             .collect();
         keys.sort_by_cached_key(|key| continuation::sort_key(&key.chord));
-        Some(KeyContinuations { typed: prefix.to_vec(), title: node.title.clone(), keys })
+        let title = node.title.clone();
+        Some(KeyContinuations { typed: prefix.to_vec(), title, keys, other: None })
     }
 
     fn node(&self, prefix: &[KeyChord]) -> Option<&TrieNode> {

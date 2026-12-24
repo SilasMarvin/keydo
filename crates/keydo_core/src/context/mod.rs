@@ -14,7 +14,7 @@
 //!
 //! | Call | Context |
 //! |---|---|
-//! | widget action, key claim, widget listener, settle | `CtxMut<Of<W>>` |
+//! | widget action, a key it waited for, widget listener, settle | `CtxMut<Of<W>>` |
 //! | plugin action, attachment's detached work | `CtxMut<InWindow>` |
 //! | plugin event handler | `CtxMut<E::Scope>` |
 //! | draw call, part | `Ctx<InWindow>` |
@@ -667,14 +667,16 @@ impl<'a, S: Windowed> Ctx<'a, S> {
             .map_or_else(|| &self.window().client_env, |origin| &origin.window().client_env)
     }
 
-    /// The keys typed in this window that have not resolved, or that fired the running action.
+    /// The keys typed in this window that have not resolved, or that fired the action that is
+    /// running or waits for another key.
     pub fn pending_keys(self) -> PendingKeysSnapshot {
         self.window().pending_keys()
     }
 
-    /// What can follow the keys typed so far in this window: the keys that an action's claim lists,
-    /// else those of every binding live in it. `None` while no sequence is unfinished, and while a
-    /// claim that lists nothing has the next key. A count alone, such as `3`, is not a sequence.
+    /// What can follow the keys typed so far in this window: the choices of an action that waits
+    /// for a key, else the keys of every binding live in it. `None` while no sequence is
+    /// unfinished, and while an action waits for any character. A count alone, such as `3`, is not
+    /// a sequence.
     pub fn key_continuations(self) -> Option<KeyContinuations> {
         self.window().key_continuations(self.keymaps(), self.actions())
     }

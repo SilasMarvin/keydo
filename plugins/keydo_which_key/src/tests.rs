@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use keydo_core::action::Action;
-use keydo_core::action::ClaimFlow;
-use keydo_core::action::KeyList;
+use keydo_core::action::KeyChoices;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::core::Buffer as TextBuffer;
@@ -256,10 +255,12 @@ fn pick(
     _: &(),
     _: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    let mut first = true;
-    let keys = KeyList::new([("t", "This Thing"), ("a", "Another Thing")]);
-    Ok(WidgetActionOutcome::claim_listing(keys, move |_, _, _| {
-        if std::mem::take(&mut first) { ClaimFlow::Continue } else { ClaimFlow::Release }
+    let things = KeyChoices::new()
+        .key('t', "This Thing", ())
+        .key('a', "Another Thing", ())
+        .or_char("Other Thing", |_| Some(()));
+    Ok(WidgetActionOutcome::choose_key(things, |_, (), _| {
+        Ok(WidgetActionOutcome::read_char(|_, _, _| Ok(WidgetActionOutcome::done())))
     }))
 }
 
@@ -271,33 +272,34 @@ fn it_lists_the_choices_of_an_action_that_takes_the_next_key() {
     stage.press("g p");
     assert!(shows(&mut stage, "g p > Pick Things"));
     assert!(shows(&mut stage, "t  This Thing"));
+    assert!(shows(&mut stage, "…  Other Thing"), "for the keys it takes and does not list");
 
     stage.press("t");
-    assert!(!shows(&mut stage, "╭"), "it says nothing of the second key");
+    assert!(!shows(&mut stage, "╭"), "the second key can be any character");
     stage.press("t g");
     assert!(shows(&mut stage, "p  Pick Things"), "the keys are the keymap's again");
 }
 
 #[test]
 fn the_heading_leaves_out_what_there_is_none_of() {
-    let typed = [KeyChord::from("m"), KeyChord::from("s")];
+    let typed = [KeyChord::from('m'), KeyChord::from('s')];
     assert_eq!(menu::heading(&typed, Some("Surround")), " m s > Surround ");
     assert_eq!(menu::heading(&typed, None), " m s ");
     assert_eq!(menu::heading(&[], Some("Surround")), " Surround ", "run from the palette");
 }
 
 #[test]
-fn keys_that_a_claim_will_take_are_not_listed_as_bound() {
+fn keys_that_an_action_will_take_are_not_listed_as_bound() {
     let mut stage = stage(WhichKeyPlugin::default(), |layer| {
         layer.bind::<Editing>().action::<Pick>().keys("g p");
         layer.bind::<Editing>().func(noop).keys("g p x");
         layer.bind::<Editing>().func(noop).title("Bound").keys("z z");
     });
-    // `z` ends `g p x`, so `g p` runs, and `z` begins a sequence the claim will cut in on.
+    // `z` ends `g p x`, so `g p` runs, and `z` begins a sequence the action will cut in on.
     stage.press("g p z");
     assert!(shows(&mut stage, "t  This Thing"));
     assert!(!shows(&mut stage, "Bound"));
 
     stage.press("t");
-    assert!(!shows(&mut stage, "╭"), "nor when the claim lists nothing");
+    assert!(!shows(&mut stage, "╭"), "nor when the action takes any character");
 }

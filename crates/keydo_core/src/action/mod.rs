@@ -1,3 +1,5 @@
+use std::marker::PhantomData;
+
 use clap::Parser;
 use serde::Deserialize;
 use serde::Serialize;
@@ -8,7 +10,6 @@ use crate::attachment::Attachment;
 use crate::attachment::AttachmentTarget;
 use crate::context::CtxMut;
 use crate::context::Of;
-use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 use crate::plugin::Plugin;
@@ -38,59 +39,48 @@ impl std::borrow::Borrow<str> for ActionId {
     }
 }
 
-type KeyClaimHandler<W> =
-    Box<dyn FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send>;
-
-/// What a widget action's handler asks for once it has run.
-pub struct WidgetActionOutcome<W: Focusable>(Outcome<W>);
-
-enum Outcome<W: Focusable> {
-    Done,
-    Claim(KeyList, KeyClaimHandler<W>),
+/// What a widget action asks for once it has run, or once it has run with a key it waited for.
+pub struct WidgetActionOutcome<W: Focusable> {
+    claim: Option<KeyClaim>,
+    widget: PhantomData<fn(&mut W)>,
 }
 
 impl<W: Focusable> WidgetActionOutcome<W> {
     /// Nothing more.
     pub fn done() -> Self {
-        Self(Outcome::Done)
+        Self { claim: None, widget: PhantomData }
     }
 
-    /// Hand `f` each key that follows, with the widget, until it returns [`ClaimFlow::Release`].
-    /// The claim waits while focus is on another widget, and ends if a key is typed there.
-    pub fn claim(
-        f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
+    /// Waits for the next key and runs `f` with the character it types. No menu shows.
+    ///
+    /// Any other key, such as `Esc`, is taken and ends the wait: `f` is dropped, with what it
+    /// holds. The wait outlasts a move of focus to another widget, but not a key typed there. Until
+    /// `f` returns, [`Ctx::pending_keys`](crate::context::Ctx::pending_keys) has the action's keys
+    /// and count.
+    pub fn read_char(
+        f: impl FnOnce(&mut W, char, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<Self> + Send + 'static,
     ) -> Self {
-        Self::claim_listing(KeyList::default(), f)
+        Self { claim: Some(KeyClaim::of_char(f)), widget: PhantomData }
     }
 
-    /// [`Self::claim`], with the choices for the first key, for a menu to show. For the choices of
-    /// a later key, return [`ClaimFlow::ContinueListing`].
-    pub fn claim_listing(
-        keys: KeyList,
-        f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
+    /// [`Self::read_char`], for a key that is one of `choices`: a menu can list them, and `f` gets
+    /// what the key stands for.
+    pub fn choose_key<T: Send + 'static>(
+        choices: KeyChoices<T>,
+        f: impl FnOnce(&mut W, T, &mut CtxMut<'_, Of<W>>) -> anyhow::Result<Self> + Send + 'static,
     ) -> Self {
-        Self(Outcome::Claim(keys, Box::new(f)))
+        Self { claim: Some(KeyClaim::of_choice(choices, f)), widget: PhantomData }
     }
 
-    pub(crate) fn erase(self) -> ErasedWidgetActionOutcome {
-        match self.0 {
-            Outcome::Done => ErasedWidgetActionOutcome::Done,
-            Outcome::Claim(keys, f) => {
-                ErasedWidgetActionOutcome::ClaimKeys(keys, widget_claim::<W>(f))
-            }
-        }
+    /// The claim on the next key, if there is one.
+    pub(crate) fn into_claim(self) -> Option<KeyClaim> {
+        self.claim
     }
-}
-
-/// A [`WidgetActionOutcome`] with its widget type erased, as the runner applies it.
-#[doc(hidden)]
-pub enum ErasedWidgetActionOutcome {
-    Done,
-    ClaimKeys(KeyList, KeyClaim),
 }
 
 mod claim;
 pub mod invocation;
+mod key_choices;
 mod macros;
 pub mod metadata;
 pub(crate) mod registration;
@@ -98,10 +88,9 @@ pub mod registry;
 pub mod request;
 pub mod search;
 
-pub use claim::ClaimFlow;
-pub(crate) use claim::KeyClaim;
-pub use claim::KeyList;
-use claim::widget_claim;
+#[doc(hidden)]
+pub use claim::KeyClaim;
+pub use key_choices::KeyChoices;
 
 #[derive(Debug, Clone)]
 pub struct ActionParamsHelp {
@@ -233,10 +222,10 @@ pub trait Action: Send + Sync + 'static {
 }
 
 /// An action run by plugin `P`.
-pub struct PluginTarget<P: crate::plugin::Plugin>(std::marker::PhantomData<P>);
+pub struct PluginTarget<P: crate::plugin::Plugin>(PhantomData<P>);
 
 /// An action run on a widget of type `W`, in the modes it is registered for.
-pub struct WidgetTarget<W: crate::tui::widget::Focusable>(std::marker::PhantomData<W>);
+pub struct WidgetTarget<W: crate::tui::widget::Focusable>(PhantomData<W>);
 
 pub(crate) mod sealed {
     /// Implemented by the three action targets only.

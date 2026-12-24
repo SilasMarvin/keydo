@@ -29,7 +29,6 @@ use super::pending_keys::PendingKeys;
 use super::pending_keys::PendingKeysSnapshot;
 use crate::action::ActionId;
 use crate::action::KeyClaim;
-use crate::action::KeyList;
 use crate::action::registry::ActionRegistry;
 use crate::action::registry::WidgetDispatch;
 use crate::attachment::AnyAttachment;
@@ -1248,8 +1247,14 @@ impl Window {
         self.active_widget(self.focus_current())
     }
 
-    /// The keys in effect in this window: what fired the running invocation, else what is typed.
+    /// The keys in effect in this window: what fired the running invocation, else what the claim on
+    /// the next key has so far, else what is typed.
     pub fn pending_keys(&self) -> PendingKeysSnapshot {
+        if self.pending_keys.fired().is_none()
+            && let Some(claim) = self.live_claim()
+        {
+            return claim.keys.clone();
+        }
         self.pending_keys.snapshot()
     }
 
@@ -1270,23 +1275,17 @@ impl Window {
         self.keymap(keymaps).continuations(&typed, actions)
     }
 
-    /// Gives the keys that follow to `claimant`, whose `action` asked for them.
+    /// Gives the next key to `claimant`, whose `action` asked for it.
     #[doc(hidden)]
-    pub fn claim_keys(
-        &mut self,
-        claimant: WidgetId,
-        action: ActionId,
-        next: KeyList,
-        feed: KeyClaim,
-    ) {
-        let typed = self.pending_keys.fired();
-        self.claim = Some(ActiveClaim { claimant, action, typed, next, feed });
+    pub fn claim_key(&mut self, claimant: WidgetId, action: ActionId, claim: KeyClaim) {
+        let keys = self.pending_keys.fired().cloned().unwrap_or_default();
+        self.claim = Some(ActiveClaim { claimant, action, keys, claim });
     }
 
-    /// Whether the next key goes to a claim and not to the keymap.
+    /// The action that the next key goes to, and not to the keymap.
     #[doc(hidden)]
-    pub fn keys_claimed(&self) -> bool {
-        self.live_claim().is_some()
+    pub fn claiming_action(&self) -> Option<ActionId> {
+        self.live_claim().map(|claim| claim.action)
     }
 
     /// The claim, while its widget would get the key anyway.
@@ -1296,10 +1295,6 @@ impl Window {
 
     pub(crate) fn take_claim(&mut self) -> Option<ActiveClaim> {
         self.claim.take()
-    }
-
-    pub(crate) fn resume_claim(&mut self, claim: ActiveClaim) {
-        self.claim = Some(claim);
     }
 
     /// The window's plugin state to read, or `None`, logged, while a writer holds it.
@@ -1860,7 +1855,7 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::*;
-    use crate::action::ClaimFlow;
+    use crate::action::WidgetActionOutcome;
     use crate::command::CommandExt;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
@@ -1870,7 +1865,6 @@ mod tests {
     use crate::context::CtxMut;
     use crate::context::Of;
     use crate::context::Taken;
-    use crate::context::Target;
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
     use crate::keymap::LayerId;
@@ -3448,30 +3442,35 @@ mod tests {
         assert_eq!(opened_from, [origin.client_env, picker.client_env]);
     }
 
+    fn any_char() -> KeyClaim {
+        let outcome =
+            WidgetActionOutcome::<Editor>::read_char(|_, _, _| Ok(WidgetActionOutcome::done()));
+        outcome.into_claim().expect("it waits for a key")
+    }
+
     #[test]
     fn a_claim_waits_while_focus_is_away_and_ends_at_a_key_typed_there() {
         let mut window = make_window();
         let main = window.focused_widget().id();
         let action = ActionId::new("test.claim");
-        let claim = Box::new(|_: Target<'_, Focus>, _: KeyChord| ClaimFlow::Release);
-        window.claim_keys(main, action, KeyList::default(), claim);
-        assert!(window.keys_claimed());
+        window.claim_key(main, action, any_char());
+        assert_eq!(window.claiming_action(), Some(action));
 
         for typed in [false, true] {
             let focus_id = FocusId::new(WidgetId::fresh());
             let widget = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
             apply(&mut window, WindowOp::AddFloatingFocus { focus_id, widget, z_index: 10 });
             apply(&mut window, WindowOp::SetFocus { focus_id });
-            assert!(!window.keys_claimed(), "the float takes the keys");
+            assert_eq!(window.claiming_action(), None, "the float takes the keys");
 
             if typed {
-                let key = KeyChord::from("x");
+                let key = KeyChord::from('x');
                 let event = CrosstermEvent::Key(key.to_crossterm());
                 let mode = window.focused_widget().mode();
                 window.on_key(Some(key), event, &KeymapTrie::default(), mode, false);
             }
             apply(&mut window, WindowOp::RemoveWidget { widget_id: focus_id.widget_id() });
-            assert_eq!(window.keys_claimed(), !typed);
+            assert_eq!(window.claiming_action().is_some(), !typed);
         }
     }
 
@@ -3480,22 +3479,21 @@ mod tests {
         let mut window = make_window();
         let main = window.focused_widget().id();
         let typed_so_far = |window: &mut Window| {
-            let claim = Box::new(|_: Target<'_, Focus>, _: KeyChord| ClaimFlow::Release);
-            window.claim_keys(main, ActionId::new("test.claim"), KeyList::default(), claim);
-            window.take_claim().expect("just made").typed
+            window.claim_key(main, ActionId::new("test.claim"), any_char());
+            window.take_claim().expect("just made").keys
         };
         let mut keymaps = KeymapRegistry::new();
         let layer = keymaps.push_layer(LayerId::new("test"), 0);
         layer.bind::<OtherWidgetMode>().func(|_| Ok(())).keys("z z");
         let trie = window.keymap(&keymaps);
-        let key = KeyChord::from("z");
+        let key = KeyChord::from('z');
         let event = CrosstermEvent::Key(key.to_crossterm());
         window.on_key(Some(key), event, &trie, window.focused_widget().mode(), false);
-        assert_eq!(typed_so_far(&mut window), [], "`z` is unfinished, and fired nothing");
+        assert!(typed_so_far(&mut window).is_empty(), "`z` is unfinished, and fired nothing");
 
-        let fired = PendingKeysSnapshot::new(vec![KeyChord::from("m")], None);
-        window.set_keys_in_flight(Some(fired));
-        assert_eq!(typed_so_far(&mut window), [KeyChord::from("m")]);
+        let fired = PendingKeysSnapshot::new(vec![KeyChord::from('m')], NonZeroUsize::new(3));
+        window.set_keys_in_flight(Some(fired.clone()));
+        assert_eq!(typed_so_far(&mut window), fired);
     }
 
     #[test]

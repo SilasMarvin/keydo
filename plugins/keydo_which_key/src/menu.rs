@@ -52,6 +52,11 @@ impl Row {
         };
         Self { key: key.chord.to_string(), label: fit(&label, MAX_LABEL_WIDTH) }
     }
+
+    /// For every character that has no row of its own.
+    fn other(title: &str) -> Self {
+        Self { key: "…".to_owned(), label: fit(title, MAX_LABEL_WIDTH) }
+    }
 }
 
 /// `text` in at most `room` columns, ending in `…` when it is cut.
@@ -96,7 +101,8 @@ fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> u16 {
 impl Menu {
     pub(crate) fn new(continuations: &KeyContinuations) -> Self {
         let heading = heading(&continuations.typed, continuations.title.as_deref());
-        let rows: Vec<Row> = continuations.keys.iter().map(Row::new).collect();
+        let other = continuations.other.as_deref().map(Row::other);
+        let rows: Vec<Row> = continuations.keys.iter().map(Row::new).chain(other).collect();
         let key_width = widest(rows.iter().map(|row| &row.key));
         let label_width = widest(rows.iter().map(|row| &row.label));
         let column_width = key_width.saturating_add(KEY_GAP).saturating_add(label_width);

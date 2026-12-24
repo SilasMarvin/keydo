@@ -11,6 +11,16 @@ pub struct KeyChord {
     pub modifiers: KeyModifiers,
 }
 
+impl KeyChord {
+    /// The character it types: one held with no modifier but Shift, which the character has in it.
+    pub(crate) fn typed_char(&self) -> Option<char> {
+        match self.code {
+            KeyCode::Char(char) if self.modifiers.is_empty() => Some(char),
+            _ => None,
+        }
+    }
+}
+
 /// The inverse of parsing a chord: `Ctrl+Alt+x`, `PageUp`, `g`.
 impl std::fmt::Display for KeyChord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63,10 +73,7 @@ impl KeySequence {
     }
 
     pub fn char(char: char) -> Self {
-        Self(vec![KeySequenceToken::Chord(KeyChord {
-            code: KeyCode::Char(char),
-            modifiers: KeyModifiers::NONE,
-        })])
+        KeyChord::from(char).into()
     }
 
     pub fn parse(input: &str) -> Result<Self, ParseKeySequenceError> {
@@ -131,9 +138,15 @@ impl std::fmt::Display for KeySequence {
     }
 }
 
-impl From<&str> for KeyChord {
-    fn from(value: &str) -> Self {
-        parse_key_chord(value).unwrap_or_else(|e| panic!("Invalid key {value:?}: {e}"))
+impl From<char> for KeyChord {
+    fn from(char: char) -> Self {
+        KeyCode::Char(char).into()
+    }
+}
+
+impl From<KeyCode> for KeyChord {
+    fn from(code: KeyCode) -> Self {
+        Self { code, modifiers: KeyModifiers::NONE }
     }
 }
 

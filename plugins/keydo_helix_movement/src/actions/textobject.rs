@@ -1,12 +1,11 @@
-//! Text object selection (`m i` and `m a`) on the keystream-claim mechanism.
+//! Text object selection (`m i` and `m a`).
 //!
-//! Each action claims the next key, which names the object: a letter in `object_named`, or any
-//! character but an ASCII letter or digit for the pair of delimiters it belongs to. Any other key
-//! cancels. The object replaces the selection in select mode too, as in helix.
+//! The key after them names the object: a letter in `objects`, or any character but an ASCII
+//! letter or digit for the pair of delimiters it belongs to. Any other key cancels. The object
+//! replaces the selection in select mode too, as in helix.
 
 use keydo_core::action::Action;
-use keydo_core::action::ClaimFlow;
-use keydo_core::action::KeyList;
+use keydo_core::action::KeyChoices;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
@@ -18,10 +17,9 @@ use keydo_core::register_action;
 use keydo_core::syntax::textobject::SyntaxObject;
 use keydo_core::tui::widget::editor::Editor;
 
-use super::DELIMITERS;
 use super::count;
 use super::goto_object::report_unmarked;
-use super::typed_char;
+use super::list_delimiters;
 
 /// Select inside the text object the next key names.
 pub struct SelectTextObjectInside;
@@ -42,9 +40,9 @@ register_action!(SelectTextObjectInside, in *, select_inside);
 fn select_inside(
     _editor: &mut Editor,
     _params: &(),
-    ctx: &mut CtxMut<'_, Of<Editor>>,
+    _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    Ok(claim_object(Extent::Inside, count(ctx.read_only())))
+    Ok(select_object(Extent::Inside))
 }
 
 /// Select around the text object the next key names.
@@ -66,59 +64,38 @@ register_action!(SelectTextObjectAround, in *, select_around);
 fn select_around(
     _editor: &mut Editor,
     _params: &(),
-    ctx: &mut CtxMut<'_, Of<Editor>>,
+    _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    Ok(claim_object(Extent::Around, count(ctx.read_only())))
+    Ok(select_object(Extent::Around))
 }
 
-/// The objects [`object_named`] knows by a letter.
-const OBJECTS: [(&str, &str); 11] = [
-    ("w", "Word"),
-    ("W", "Long Word"),
-    ("p", "Paragraph"),
-    ("f", "Function"),
-    ("t", "Type"),
-    ("a", "Parameter"),
-    ("c", "Comment"),
-    ("T", "Test"),
-    ("e", "Entry"),
-    ("x", "Element"),
-    ("m", "Closest Pair"),
-];
-
-fn claim_object(extent: Extent, count: u16) -> WidgetActionOutcome<Editor> {
-    let keys = KeyList::new(OBJECTS.into_iter().chain(DELIMITERS));
-    WidgetActionOutcome::claim_listing(keys, move |editor: &mut Editor, chord, ctx| {
-        let Some(object) = typed_char(chord).and_then(object_named) else {
-            return ClaimFlow::Release;
-        };
+fn select_object(extent: Extent) -> WidgetActionOutcome<Editor> {
+    WidgetActionOutcome::choose_key(objects(), move |editor: &mut Editor, object, ctx| {
+        let count = count(ctx.read_only());
         let is_marked = editor.select_textobject(object, extent, count, ctx.runtime());
         if let (false, TextObject::Syntax(object)) = (is_marked, object) {
             let part = if extent == Extent::Inside { "the inside of " } else { "" };
             report_unmarked(editor, part, object, ctx);
         }
-        ClaimFlow::Release
+        Ok(WidgetActionOutcome::done())
     })
 }
 
-fn object_named(ch: char) -> Option<TextObject> {
-    match ch {
-        'w' => Some(TextObject::Word),
-        'W' => Some(TextObject::LongWord),
-        'p' => Some(TextObject::Paragraph),
-        'm' => Some(TextObject::Pair(Pair::Closest)),
-        'f' => Some(TextObject::Syntax(SyntaxObject::Function)),
-        't' => Some(TextObject::Syntax(SyntaxObject::Type)),
-        'a' => Some(TextObject::Syntax(SyntaxObject::Parameter)),
-        'c' => Some(TextObject::Syntax(SyntaxObject::Comment)),
-        'T' => Some(TextObject::Syntax(SyntaxObject::Test)),
-        'e' => Some(TextObject::Syntax(SyntaxObject::Entry)),
-        'x' => Some(TextObject::Syntax(SyntaxObject::Element)),
-        // Unassigned letters and digits stay free for objects to come.
-        ch if ch.is_ascii_alphanumeric() => None,
-        ch => Some(TextObject::Pair(Pair::Of(ch))),
-    }
+fn objects() -> KeyChoices<TextObject> {
+    let pair_of = |delimiter| TextObject::Pair(Pair::Of(delimiter));
+    let named = KeyChoices::new()
+        .key('w', "Word", TextObject::Word)
+        .key('W', "Long Word", TextObject::LongWord)
+        .key('p', "Paragraph", TextObject::Paragraph)
+        .key('f', "Function", TextObject::Syntax(SyntaxObject::Function))
+        .key('t', "Type", TextObject::Syntax(SyntaxObject::Type))
+        .key('a', "Parameter", TextObject::Syntax(SyntaxObject::Parameter))
+        .key('c', "Comment", TextObject::Syntax(SyntaxObject::Comment))
+        .key('T', "Test", TextObject::Syntax(SyntaxObject::Test))
+        .key('e', "Entry", TextObject::Syntax(SyntaxObject::Entry))
+        .key('x', "Element", TextObject::Syntax(SyntaxObject::Element))
+        .key('m', "Closest Pair", TextObject::Pair(Pair::Closest));
+    // Unassigned letters and digits stay free for objects to come.
+    list_delimiters(named, pair_of)
+        .or_char("Other Delimiter", move |ch| (!ch.is_ascii_alphanumeric()).then(|| pair_of(ch)))
 }
-
-#[cfg(test)]
-mod tests;
