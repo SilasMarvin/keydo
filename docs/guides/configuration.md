@@ -27,12 +27,13 @@ another plugin you have not added, `build()` does not compile.
 ## Movement
 
 Movement decides how keys edit text and which modes the editor has. It comes in two parts that go
-together: a factory in `GlobalConfig` and a plugin that binds the default keys.
+together: a factory in `GlobalConfig` and a plugin that binds the default keys. Each crate's README
+lists its keys.
 
 | Crate | Factory and plugin | Modes | Keys |
 | --- | --- | --- | --- |
-| `keydo_helix_movement` | `HelixMovementFactory`, `HelixMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorSelect` | Helix |
-| `keydo_simple_movement` | `SimpleMovementFactory`, `SimpleMovementPlugin` | `Editing` | Arrows, `Shift` to select, `Ctrl+c`, `Ctrl+v`, `Ctrl+z` |
+| [`keydo_helix_movement`](../../plugins/keydo_helix_movement/README.md) | `HelixMovementFactory`, `HelixMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorSelect` | Helix |
+| [`keydo_simple_movement`](../../plugins/keydo_simple_movement/README.md) | `SimpleMovementFactory`, `SimpleMovementPlugin` | `Editing` | Arrows, `Shift` to select, `Ctrl+c`, `Ctrl+v`, `Ctrl+z` |
 
 The starter uses Helix movement. To switch to simple movement:
 
