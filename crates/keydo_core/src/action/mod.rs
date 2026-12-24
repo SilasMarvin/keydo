@@ -56,7 +56,7 @@ impl<W: Focusable> WidgetActionOutcome<W> {
     }
 
     /// Hand `f` each key that follows, with the widget, until it returns [`ClaimFlow::Release`].
-    /// The claim also ends if its widget stops taking keys, as when focus moves to another.
+    /// The claim waits while focus is on another widget, and ends if a key is typed there.
     pub fn claim(
         f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
     ) -> Self {

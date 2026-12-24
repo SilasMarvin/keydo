@@ -218,7 +218,7 @@ so a single `j` waits for the next key. See the
 
 A widget action can claim the keys that follow it, as `f` does for the character to find. The
 [claim](../crates/keydo_core/src/window/claim.rs) gets them before the keymap, until it releases them
-or its widget stops taking keys. It can list its choices for `Ctx::key_continuations`.
+or a key is typed while focus is elsewhere. It can list its choices for `Ctx::key_continuations`.
 
 A matched binding can run an inline function or invoke a registered action.
 `WidgetDispatch` can target the focused widget, the main widget, the most recent
