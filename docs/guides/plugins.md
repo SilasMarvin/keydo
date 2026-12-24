@@ -115,6 +115,9 @@ git plugin binds `Leader g n`.
 - **State** lives in fields of the plugin. Its handlers get `&mut self`.
 - **Actions** are what keys and the command palette run. `PluginTarget` sends one to the plugin. An
   action can also target a widget or an attachment; see [`register_action!`](../../crates/keydo_core/src/action/macros.rs).
+  A widget's action can also take the keys typed after it, as `m i` does for a
+  [text object](../../plugins/keydo_helix_movement/src/actions/textobject.rs). Return
+  `WidgetActionOutcome::claim_listing` to show the choices in the key menu.
 - **Events** report what has happened. `registrar.on` listens for one.
 - **`Requires`** names the plugins yours needs, such as `(LspPlugin,)`. An editor without them does
   not compile, or does not build if it uses `unchecked()`.

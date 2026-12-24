@@ -6,6 +6,7 @@
 
 use keydo_core::action::Action;
 use keydo_core::action::ClaimFlow;
+use keydo_core::action::KeyList;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
@@ -16,6 +17,7 @@ use keydo_core::movement::textobject::TextObject;
 use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
+use super::DELIMITERS;
 use super::count;
 use super::typed_char;
 
@@ -66,8 +68,13 @@ fn select_around(
     Ok(claim_object(Extent::Around, count(ctx.read_only())))
 }
 
+/// The objects [`object_named`] knows by a letter.
+const OBJECTS: [(&str, &str); 4] =
+    [("w", "Word"), ("W", "Long Word"), ("p", "Paragraph"), ("m", "Closest Pair")];
+
 fn claim_object(extent: Extent, count: u16) -> WidgetActionOutcome<Editor> {
-    WidgetActionOutcome::claim(move |editor: &mut Editor, chord, _ctx| {
+    let keys = KeyList::new(OBJECTS.into_iter().chain(DELIMITERS));
+    WidgetActionOutcome::claim_listing(keys, move |editor: &mut Editor, chord, _ctx| {
         if let Some(object) = typed_char(chord).and_then(object_named) {
             editor.select_textobject(object, extent, count);
         }
@@ -84,5 +91,18 @@ fn object_named(ch: char) -> Option<TextObject> {
         // Unassigned letters and digits stay free for objects to come.
         ch if ch.is_ascii_alphanumeric() => None,
         ch => Some(TextObject::Pair(Pair::Of(ch))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_letter_that_names_an_object_is_listed() {
+        for letter in ('a'..='z').chain('A'..='Z') {
+            let listed = OBJECTS.iter().any(|(key, _)| *key == letter.to_string());
+            assert_eq!(object_named(letter).is_some(), listed, "{letter}");
+        }
     }
 }

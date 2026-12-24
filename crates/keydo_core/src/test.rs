@@ -198,7 +198,6 @@ pub mod runtime {
 
     use crate::action::Action;
     use crate::action::ActionId;
-    use crate::action::ClaimFlow;
     use crate::action::ErasedWidgetActionOutcome;
     use crate::action::invocation::ActionInvocation;
     use crate::action::registry::ActionKind;
@@ -240,7 +239,6 @@ pub mod runtime {
     use crate::extensions::GlobalExtensions;
     use crate::input::TextIntent;
     use crate::keymap::BindingInvocation;
-    use crate::keymap::KeyChord;
     use crate::keymap::KeySequence;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
@@ -265,9 +263,7 @@ pub mod runtime {
     use crate::term::TerminalInputEvent;
     use crate::theme::TERMINAL;
     use crate::tui::widget::Focusable;
-    use crate::tui::widget::KeyClaim;
     use crate::tui::widget::Renderable;
-    use crate::tui::widget::WidgetId;
     use crate::tui::widget::editor::Editor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -616,8 +612,6 @@ pub mod runtime {
         buffer: BufferHandle,
         dispatch: DispatchBus,
         timers: Arc<Timers>,
-        /// The widget taking the keystream, and the claim feeding it.
-        claim: Option<(WidgetId, KeyClaim)>,
         /// Edits followed but not yet announced or taken by [`Stage::edits`].
         unannounced: Vec<BufferEdit>,
     }
@@ -644,7 +638,6 @@ pub mod runtime {
                 &env,
             );
             Self {
-                claim: None,
                 env,
                 window,
                 buffer,
@@ -862,7 +855,10 @@ pub mod runtime {
         pub fn press(&mut self, keys: &str) {
             let keys = KeySequence::parse(keys).expect("the keys parse");
             for chord in keys.chords_only().expect("keys with no leader") {
-                if self.press_claimed(&chord) {
+                if self.window.keys_claimed() {
+                    let ops = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows)
+                        .feed_claim(&mut self.window, chord);
+                    self.finish(ops);
                     continue;
                 }
                 let event = CrosstermEvent::Key(chord.to_crossterm());
@@ -880,27 +876,6 @@ pub mod runtime {
                     }
                 }
             }
-        }
-
-        /// Hands `chord` to the claim on the keystream; `false` when there is none.
-        fn press_claimed(&mut self, chord: &KeyChord) -> bool {
-            let Some((claimant, mut claim)) = self.claim.take() else { return false };
-            if !self.window.takes_keys(claimant) {
-                return false;
-            }
-            let (flow, ops) = {
-                let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
-                factory
-                    .with_focus_widget(&mut self.window, claimant, |widget| {
-                        claim(widget, chord.clone())
-                    })
-                    .expect("the widget is in the window")
-            };
-            if flow == ClaimFlow::Continue {
-                self.claim = Some((claimant, claim));
-            }
-            self.finish(ops);
-            true
         }
 
         /// Pastes `text` as a terminal does.
@@ -940,10 +915,9 @@ pub mod runtime {
                     })
                     .expect("the widget is in the window")
             };
-            let claimant = focused.id();
-            match result.expect("the action runs") {
-                ErasedWidgetActionOutcome::Done => {}
-                ErasedWidgetActionOutcome::ClaimKeys(claim) => self.claim = Some((claimant, claim)),
+            let outcome = result.expect("the action runs");
+            if let ErasedWidgetActionOutcome::ClaimKeys(keys, claim) = outcome {
+                self.window.claim_keys(focused.id(), invocation.action(), keys, claim);
             }
             self.finish(ops);
         }

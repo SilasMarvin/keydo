@@ -1,3 +1,4 @@
+mod claim;
 mod commands;
 mod cursor;
 mod detach;

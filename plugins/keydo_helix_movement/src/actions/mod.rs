@@ -92,6 +92,17 @@ pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
     ctx.pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
 }
 
+/// The delimiters worth listing for a key claim that takes any.
+pub(crate) const DELIMITERS: [(&str, &str); 7] = [
+    ("(", "Parentheses"),
+    ("[", "Square Brackets"),
+    ("{", "Curly Braces"),
+    ("<", "Angle Brackets"),
+    ("\"", "Double Quotes"),
+    ("'", "Single Quotes"),
+    ("`", "Backticks"),
+];
+
 /// The character `chord` types, for a key claim that reads one; `None` for any other key, such as
 /// `Esc`, which cancels the claim.
 pub(crate) fn typed_char(chord: KeyChord) -> Option<char> {

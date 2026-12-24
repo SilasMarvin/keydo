@@ -1,5 +1,10 @@
 use std::sync::Arc;
 
+use keydo_core::action::Action;
+use keydo_core::action::ClaimFlow;
+use keydo_core::action::KeyList;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::core::Buffer as TextBuffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::keymap::KeySequence;
@@ -7,6 +12,7 @@ use keydo_core::keymap::KeymapLayer;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::deps::ratatui::layout::Position;
+use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
@@ -228,4 +234,58 @@ fn any_window_size_draws() {
             stage.draw();
         }
     }
+}
+
+/// Takes the next two keys, listing the choices for the first.
+struct Pick;
+
+impl Action for Pick {
+    const ID: &'static str = "test.pick";
+    const TITLE: &'static str = "Pick Things";
+    const DESCRIPTION: &'static str = "";
+    const CATEGORY: &'static str = "";
+    type Params = ();
+    type Target = WidgetTarget<Editor>;
+}
+
+register_action!(Pick, in Editing, pick);
+
+fn pick(
+    _: &mut Editor,
+    _: &(),
+    _: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    let mut first = true;
+    let keys = KeyList::new([("t", "This Thing"), ("a", "Another Thing")]);
+    Ok(WidgetActionOutcome::claim_listing(keys, move |_, _, _| {
+        if std::mem::take(&mut first) { ClaimFlow::Continue } else { ClaimFlow::Release }
+    }))
+}
+
+#[test]
+fn it_lists_the_choices_of_an_action_that_takes_the_next_key() {
+    let mut stage = stage(WhichKeyPlugin::default(), |layer| {
+        layer.bind::<Editing>().action::<Pick>().keys("g p");
+    });
+    stage.press("g p");
+    assert!(shows(&mut stage, "g p > Pick Things"));
+    assert!(shows(&mut stage, "t  This Thing"));
+
+    stage.press("t");
+    assert!(!shows(&mut stage, "╭"), "it says nothing of the second key");
+    stage.press("t g");
+    assert!(shows(&mut stage, "p  Pick Things"), "the keys are the keymap's again");
+}
+
+#[test]
+fn keys_that_a_claim_will_take_are_not_listed_as_bound() {
+    let mut stage = stage(WhichKeyPlugin::default(), |layer| {
+        layer.bind::<Editing>().action::<Pick>().keys("g p");
+        layer.bind::<Editing>().func(noop).keys("g p x");
+        layer.bind::<Editing>().func(noop).title("Bound").keys("z z");
+    });
+    // `z` ends `g p x`, so `g p` runs, and `z` begins a sequence the claim will cut in on.
+    stage.press("g p z");
+    assert!(shows(&mut stage, "t  This Thing"));
+    assert!(!shows(&mut stage, "Bound"));
 }

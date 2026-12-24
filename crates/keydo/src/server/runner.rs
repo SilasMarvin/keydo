@@ -11,7 +11,6 @@ use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
 use crossterm::event::KeyEventKind;
 use keydo_core::action::ActionId;
-use keydo_core::action::ClaimFlow;
 use keydo_core::action::ErasedWidgetActionOutcome;
 use keydo_core::action::invocation::ActionInvocation;
 use keydo_core::action::registry::ActionKind;
@@ -56,7 +55,6 @@ use keydo_core::server::ServerAction;
 use keydo_core::settings::SettingChange;
 use keydo_core::term::TerminalEvent;
 use keydo_core::term::TerminalInputEvent;
-use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::KeyOutcome;
 use keydo_core::window::PendingKeysSnapshot;
@@ -372,8 +370,6 @@ pub struct WindowState {
     pub window: Window,
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
-    /// The widget taking the keystream, and the claim feeding it.
-    pub active_claim: Option<(WidgetId, KeyClaim)>,
 }
 
 pub struct ServerRunner {
@@ -799,10 +795,7 @@ impl ServerRunner {
         };
 
         let window_id = window.id();
-        self.windows.insert(
-            window_id,
-            WindowState { window, client, last_buffer: None, active_claim: None },
-        );
+        self.windows.insert(window_id, WindowState { window, client, last_buffer: None });
         // The initial widget needs a settle even when nobody handles WindowOpened.
         self.written_to.insert(window_id);
         self.deliver_addressed(window_id, &AnyEvent::new_in::<WindowOpened>(window_id, ()));
@@ -979,29 +972,19 @@ impl ServerRunner {
         };
         let chord = KeyChord::from_crossterm(&key);
 
-        if let Some(state) = self.windows.get_mut(&window_id) {
-            // A claim lasts only while its widget would get the key anyway.
-            if state
-                .active_claim
-                .as_ref()
-                .is_some_and(|(claimant, _)| !state.window.takes_keys(*claimant))
-            {
-                state.active_claim = None;
-            }
-            if state.active_claim.is_some() {
-                match chord {
-                    Some(chord) => self.run_active_claim(window_id, chord, &dispatch)?,
-                    None => self.process_event(
+        if self.windows.get(&window_id).is_some_and(|state| state.window.keys_claimed()) {
+            match chord {
+                Some(chord) => self.run_active_claim(window_id, chord, &dispatch)?,
+                None => self.process_event(
+                    window_id,
+                    &AnyEvent::new_in::<TerminalEvent>(
                         window_id,
-                        &AnyEvent::new_in::<TerminalEvent>(
-                            window_id,
-                            TerminalInputEvent { window_id, input: term_event },
-                        ),
-                        &dispatch,
-                    )?,
-                }
-                return Ok(());
+                        TerminalInputEvent { window_id, input: term_event },
+                    ),
+                    &dispatch,
+                )?,
             }
+            return Ok(());
         }
 
         let outcomes = {
@@ -1301,7 +1284,9 @@ impl ServerRunner {
                 queued.extend(ops);
                 let outcome = result.context(WidgetActionSnafu { action: invocation.action() })?;
 
-                Self::apply_action_outcome(window_state, target.id(), outcome);
+                if let ErasedWidgetActionOutcome::ClaimKeys(keys, claim) = outcome {
+                    window_state.window.claim_keys(target.id(), invocation.action(), keys, claim);
+                }
 
                 Ok(())
             }
@@ -1348,65 +1333,20 @@ impl ServerRunner {
         }
     }
 
-    fn apply_action_outcome(
-        window_state: &mut WindowState,
-        claimant: WidgetId,
-        outcome: ErasedWidgetActionOutcome,
-    ) {
-        match outcome {
-            ErasedWidgetActionOutcome::Done => {}
-            ErasedWidgetActionOutcome::ClaimKeys(claim) => {
-                window_state.active_claim = Some((claimant, claim));
-            }
-        }
-    }
-
     fn run_active_claim(
         &mut self,
         window_id: WindowId,
         chord: KeyChord,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
-        let result = self.deliver_active_claim(window_id, chord, dispatch);
-        self.settle_widgets(window_id);
-        result
-    }
-
-    fn deliver_active_claim(
-        &mut self,
-        window_id: WindowId,
-        chord: KeyChord,
-        dispatch: &DispatchBus,
-    ) -> Result<(), RunnerError> {
-        // Held aside for the call: the claimed widget is detached while it runs.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
-        let Some((claimant, mut claim)) = window_state.active_claim.take() else {
-            self.windows.insert(window_id, window_state);
-            return Ok(());
-        };
-        let widget_id = claimant;
-
-        let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
-        let dispatched = factory
-            .with_focus_widget(&mut window_state.window, widget_id, |widget| claim(widget, chord));
-        let Some((flow, ops)) = dispatched else {
-            tracing::warn!(
-                window_id,
-                %widget_id,
-                "active claim dropped: claiming widget vanished before the next key"
-            );
-            self.windows.insert(window_id, window_state);
-            return Ok(());
-        };
-
-        if flow == ClaimFlow::Continue {
-            window_state.active_claim = Some((claimant, claim));
-        }
+        let ops = CtxFactory::new(&self.env, dispatch, &self.windows)
+            .feed_claim(&mut window_state.window, chord);
         self.windows.insert(window_id, window_state);
-        self.apply_queued_ops(ops).context(WindowCommandsSnafu)?;
-
-        Ok(())
+        let result = self.apply_queued_ops(ops).context(WindowCommandsSnafu);
+        self.settle_widgets(window_id);
+        result
     }
 
     /// Delivers an event that named no window to every window's widgets, and once to plugins.
@@ -1854,6 +1794,7 @@ mod tests {
 
     use crossterm::event::KeyEvent;
     use keydo_core::action::Action;
+    use keydo_core::action::ClaimFlow;
     use keydo_core::action::WidgetActionIn;
     use keydo_core::action::WidgetActionOutcome;
     use keydo_core::action::WidgetTarget;
@@ -2056,10 +1997,7 @@ mod tests {
             &runner.env,
         );
         let window_id = window.id();
-        runner.windows.insert(
-            window_id,
-            WindowState { window, client, last_buffer: None, active_claim: None },
-        );
+        runner.windows.insert(window_id, WindowState { window, client, last_buffer: None });
         window_id
     }
 

@@ -23,9 +23,13 @@ use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
 
+use super::claim::ActiveClaim;
 use super::pending_keys::KeyOutcome;
 use super::pending_keys::PendingKeys;
 use super::pending_keys::PendingKeysSnapshot;
+use crate::action::ActionId;
+use crate::action::KeyList;
+use crate::action::registry::ActionRegistry;
 use crate::action::registry::WidgetDispatch;
 use crate::attachment::AnyAttachment;
 use crate::attachment::Attached;
@@ -77,6 +81,7 @@ use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
 use crate::tui::widget::FocusEntryRef;
+use crate::tui::widget::KeyClaim;
 use crate::tui::widget::Placed;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::editor::Editor;
@@ -266,6 +271,8 @@ pub struct Window {
     extensions: RwLock<Extensions>,
     /// The keys typed here that have not resolved into a binding, or that fired the running one.
     pending_keys: PendingKeys,
+    /// The claim that the next key goes to, if its widget still takes keys.
+    claim: Option<ActiveClaim>,
     /// Attachments on this window's widgets, oldest first.
     attachments: Vec<Attached>,
     /// States taken off their widgets whose `detached` has yet to run.
@@ -381,6 +388,7 @@ impl Window {
             dispatch_sink,
             extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
+            claim: None,
             attachments: Vec::new(),
             detached_states: Vec::new(),
         }
@@ -431,6 +439,7 @@ impl Window {
             dispatch_sink,
             extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
+            claim: None,
             attachments: Vec::new(),
             detached_states: Vec::new(),
         }
@@ -867,9 +876,8 @@ impl Window {
         })
     }
 
-    /// Whether keys reach `focus_id` now: it is focused, or a live floating attachment.
-    #[doc(hidden)]
-    pub fn takes_keys(&self, widget: WidgetId) -> bool {
+    /// Whether keys reach `widget` now: it is focused, or a live floating attachment.
+    fn takes_keys(&self, widget: WidgetId) -> bool {
         let focus_id = FocusId::new(widget);
         self.focus_current() == focus_id
             || self.live_attachments().any(|attached| {
@@ -1247,12 +1255,51 @@ impl Window {
 
     /// What can follow the keys typed so far, or `None` while no sequence is unfinished.
     #[doc(hidden)]
-    pub fn key_continuations(&self, keymaps: &KeymapRegistry) -> Option<KeyContinuations> {
+    pub fn key_continuations(
+        &self,
+        keymaps: &KeymapRegistry,
+        actions: &ActionRegistry,
+    ) -> Option<KeyContinuations> {
+        if let Some(claim) = self.live_claim() {
+            return claim.continuations(actions);
+        }
         let typed = self.pending_keys.unfinished(self.focused_widget().mode());
         if typed.is_empty() {
             return None;
         }
-        self.keymap(keymaps).continuations(&typed)
+        self.keymap(keymaps).continuations(&typed, actions)
+    }
+
+    /// Gives the keys that follow to `claimant`, whose `action` asked for them.
+    #[doc(hidden)]
+    pub fn claim_keys(
+        &mut self,
+        claimant: WidgetId,
+        action: ActionId,
+        next: KeyList,
+        feed: KeyClaim,
+    ) {
+        let typed = self.pending_keys().keys;
+        self.claim = Some(ActiveClaim { claimant, action, typed, next, feed });
+    }
+
+    /// Whether the next key goes to a claim and not to the keymap.
+    #[doc(hidden)]
+    pub fn keys_claimed(&self) -> bool {
+        self.live_claim().is_some()
+    }
+
+    /// The claim, while its widget would get the key anyway.
+    fn live_claim(&self) -> Option<&ActiveClaim> {
+        self.claim.as_ref().filter(|claim| self.takes_keys(claim.claimant))
+    }
+
+    pub(crate) fn take_claim(&mut self) -> Option<ActiveClaim> {
+        self.claim.take()
+    }
+
+    pub(crate) fn resume_claim(&mut self, claim: ActiveClaim) {
+        self.claim = Some(claim);
     }
 
     /// The window's plugin state to read, or `None`, logged, while a writer holds it.
@@ -1284,6 +1331,8 @@ impl Window {
         mode: ModeId,
         counts: bool,
     ) -> Vec<KeyOutcome> {
+        // Had its widget still taken keys, this one would have gone to the claim.
+        self.claim = None;
         let outcomes = self.pending_keys.on_key(chord, event, trie, mode, counts);
         if !self.pending_keys.is_mid_sequence() {
             for attached in &mut self.attachments {

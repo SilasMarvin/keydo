@@ -135,7 +135,7 @@ move that binding before you make a `Leader b` group.
 ### The key menu
 
 `keydo_which_key`, which the starter adds, lists the keys that can come next while a sequence is
-unfinished. It works in every mode. If you bind a sequence that starts with a letter in a mode where
+unfinished, or while an action such as `m i` waits for a key. It works in every mode. If you bind a sequence that starts with a letter in a mode where
 you type, such as `j k` above, the menu opens at every `j`. Hide it in that mode by changing the
 starter's line to:
 

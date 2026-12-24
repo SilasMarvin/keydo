@@ -672,10 +672,11 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         self.window().pending_keys()
     }
 
-    /// What can follow the keys typed so far in this window, from every binding live in it, or
-    /// `None` while no sequence is unfinished. A count alone, such as `3`, is not a sequence.
+    /// What can follow the keys typed so far in this window: the keys that an action's claim lists,
+    /// else those of every binding live in it. `None` while no sequence is unfinished, and while a
+    /// claim that lists nothing has the next key. A count alone, such as `3`, is not a sequence.
     pub fn key_continuations(self) -> Option<KeyContinuations> {
-        self.window().key_continuations(self.keymaps())
+        self.window().key_continuations(self.keymaps(), self.actions())
     }
 
     /// Every attachment of type `A` on `host`, oldest first, leaving out one whose own action or

@@ -10,6 +10,7 @@ use super::continuation::ContinuedGroup;
 use super::continuation::KeyContinuation;
 use super::continuation::KeyContinuations;
 use crate::Tendril;
+use crate::action::registry::ActionRegistry;
 use crate::action::registry::WidgetDispatch;
 
 #[derive(Debug, Clone, Copy)]
@@ -123,7 +124,11 @@ impl KeymapTrie {
     }
 
     /// The keys that can follow `prefix`, or `None` when none can.
-    pub fn continuations(&self, prefix: &[KeyChord]) -> Option<KeyContinuations> {
+    pub fn continuations(
+        &self,
+        prefix: &[KeyChord],
+        actions: &ActionRegistry,
+    ) -> Option<KeyContinuations> {
         let node = self.node(prefix)?;
         if node.children.is_empty() {
             return None;
@@ -133,7 +138,7 @@ impl KeymapTrie {
             .iter()
             .map(|(chord, child)| KeyContinuation {
                 chord: chord.clone(),
-                binding: child.binding.clone(),
+                title: child.binding.as_ref().map(|binding| binding.title_in(actions).into()),
                 group: (!child.children.is_empty()).then(|| ContinuedGroup {
                     title: child.title.clone(),
                     key_count: child.children.len(),

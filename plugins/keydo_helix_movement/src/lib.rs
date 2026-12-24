@@ -770,6 +770,37 @@ mod test {
         }
     }
 
+    /// The heading and keys a menu would show after pressing `keys`.
+    fn menu_after(keys: &str) -> Option<(String, Vec<String>)> {
+        let mut stage = stage("(one) two");
+        stage.press(keys);
+        stage.read_only(|ctx| {
+            let menu = ctx.key_continuations()?;
+            let typed: Vec<String> = menu.typed.iter().map(ToString::to_string).collect();
+            let heading = format!("{} > {}", typed.join(" "), menu.title.unwrap_or_default());
+            let keys = menu.keys.iter().map(|key| key.chord.to_string()).collect();
+            Some((heading, keys))
+        })
+    }
+
+    #[test]
+    fn an_action_that_takes_the_next_key_lists_its_choices() {
+        for (keys, heading, choices) in [
+            ("m i", "m i > Select Inside Text Object", "w W p m ( [ { < \" ' `"),
+            ("v m a", "m a > Select Around Text Object", "w W p m ( [ { < \" ' `"),
+            ("m s", "m s > Surround Selection", "( [ { < \" ' ` Enter"),
+            ("m d", "m d > Delete Surrounding Pair", "m ( [ { < \" ' `"),
+            ("l m r", "m r > Replace Surrounding Pair", "m ( [ { < \" ' `"),
+            ("l m r (", "m r ( > Replace Surrounding Pair", "( [ { < \" ' `"),
+        ] {
+            let (shown, listed) = menu_after(keys).unwrap_or_else(|| panic!("{keys} lists none"));
+            assert_eq!((shown.as_str(), listed.join(" ").as_str()), (heading, choices), "{keys}");
+        }
+        for keys in ["m i w", "m i Esc", "l m r ( [", "f", "r"] {
+            assert_eq!(menu_after(keys), None, "{keys}");
+        }
+    }
+
     #[test]
     fn comments_are_toggled_in_the_buffers_language() {
         let runtime = stage("").env().live_config().load().runtime.clone();

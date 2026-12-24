@@ -7,6 +7,7 @@
 
 use keydo_core::action::Action;
 use keydo_core::action::ClaimFlow;
+use keydo_core::action::KeyList;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
@@ -19,6 +20,7 @@ use keydo_core::register_action;
 use keydo_core::term::KeyCode;
 use keydo_core::tui::widget::editor::Editor;
 
+use super::DELIMITERS;
 use super::count;
 use super::modes::exit_select_mode_if_active;
 use super::typed_char;
@@ -43,7 +45,8 @@ fn surround_add(
     _params: &(),
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    Ok(WidgetActionOutcome::claim(|editor: &mut Editor, chord, ctx| {
+    let keys = KeyList::new(DELIMITERS.into_iter().chain([("Enter", "Line Breaks")]));
+    Ok(WidgetActionOutcome::claim_listing(keys, |editor: &mut Editor, chord, ctx| {
         let (open, close) = if chord.code == KeyCode::Enter && chord.modifiers.is_empty() {
             let line_ending = editor.document().buffer().read().line_ending().as_str();
             (line_ending.to_string(), line_ending.to_string())
@@ -82,14 +85,18 @@ fn surround_replace(
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let count = count(ctx.read_only());
     let mut replaced = None;
-    Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, ctx| {
+    Ok(WidgetActionOutcome::claim_listing(pairs(), move |editor: &mut Editor, chord, ctx| {
         let Some(ch) = typed_char(chord) else { return ClaimFlow::Release };
         let Some(pair) = replaced else {
             let pair = pair_named(ch);
             replaced = Some(pair);
             // With nothing to replace, the next key is a command again.
             let found = has_pair(editor, pair, count, ctx);
-            return if found { ClaimFlow::Continue } else { ClaimFlow::Release };
+            return if found {
+                ClaimFlow::ContinueListing(KeyList::new(DELIMITERS))
+            } else {
+                ClaimFlow::Release
+            };
         };
         let (open, close) = delimiters(ch);
         let (open, close) = (open.to_string(), close.to_string());
@@ -121,7 +128,7 @@ fn surround_delete(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let count = count(ctx.read_only());
-    Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, chord, ctx| {
+    Ok(WidgetActionOutcome::claim_listing(pairs(), move |editor: &mut Editor, chord, ctx| {
         if let Some(pair) = typed_char(chord).map(pair_named)
             && has_pair(editor, pair, count, ctx)
             && editor.surround_delete(pair, count, ctx.runtime())
@@ -130,6 +137,11 @@ fn surround_delete(
         }
         ClaimFlow::Release
     }))
+}
+
+/// The keys for [`pair_named`].
+fn pairs() -> KeyList {
+    KeyList::new([("m", "Closest Pair")].into_iter().chain(DELIMITERS))
 }
 
 fn pair_named(ch: char) -> Pair {

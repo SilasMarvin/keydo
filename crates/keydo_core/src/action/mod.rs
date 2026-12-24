@@ -43,22 +43,12 @@ impl std::borrow::Borrow<str> for ActionId {
 type KeyClaimHandler<W> =
     Box<dyn FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send>;
 
-/// Whether a key claim keeps the keystream after the key it was handed.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ClaimFlow {
-    /// Hand it the next key too.
-    Continue,
-    /// Give the keystream back to the keymap.
-    Release,
-}
-
 /// What a widget action's handler asks for once it has run.
 pub struct WidgetActionOutcome<W: Focusable>(Outcome<W>);
 
 enum Outcome<W: Focusable> {
     Done,
-    Claim(KeyClaimHandler<W>),
+    Claim(KeyList, KeyClaimHandler<W>),
 }
 
 impl<W: Focusable> WidgetActionOutcome<W> {
@@ -72,13 +62,24 @@ impl<W: Focusable> WidgetActionOutcome<W> {
     pub fn claim(
         f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
     ) -> Self {
-        Self(Outcome::Claim(Box::new(f)))
+        Self::claim_listing(KeyList::default(), f)
+    }
+
+    /// [`Self::claim`], with the choices for the first key, for a menu to show. For the choices of
+    /// a later key, return [`ClaimFlow::ContinueListing`].
+    pub fn claim_listing(
+        keys: KeyList,
+        f: impl FnMut(&mut W, KeyChord, &mut CtxMut<'_, Of<W>>) -> ClaimFlow + Send + 'static,
+    ) -> Self {
+        Self(Outcome::Claim(keys, Box::new(f)))
     }
 
     pub(crate) fn erase(self) -> ErasedWidgetActionOutcome {
         match self.0 {
             Outcome::Done => ErasedWidgetActionOutcome::Done,
-            Outcome::Claim(f) => ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<W>(f)),
+            Outcome::Claim(keys, f) => {
+                ErasedWidgetActionOutcome::ClaimKeys(keys, widget_claim::<W>(f))
+            }
         }
     }
 }
@@ -87,9 +88,10 @@ impl<W: Focusable> WidgetActionOutcome<W> {
 #[doc(hidden)]
 pub enum ErasedWidgetActionOutcome {
     Done,
-    ClaimKeys(KeyClaim),
+    ClaimKeys(KeyList, KeyClaim),
 }
 
+mod claim;
 pub mod invocation;
 mod macros;
 pub mod metadata;
@@ -97,6 +99,9 @@ pub(crate) mod registration;
 pub mod registry;
 pub mod request;
 pub mod search;
+
+pub use claim::ClaimFlow;
+pub use claim::KeyList;
 
 #[derive(Debug, Clone)]
 pub struct ActionParamsHelp {

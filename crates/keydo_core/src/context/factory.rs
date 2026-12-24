@@ -17,9 +17,12 @@ use super::Taken;
 use super::Target;
 use super::WindowAt;
 use super::WindowLookup;
+use crate::action::ClaimFlow;
+use crate::action::KeyList;
 use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::dispatch::DispatchBus;
+use crate::keymap::KeyChord;
 use crate::tui::widget::Focus;
 use crate::tui::widget::WidgetId;
 use crate::window::Window;
@@ -112,6 +115,26 @@ impl<'a> CtxFactory<'a> {
         })?;
         // `ops` is empty on the render-only path: `run` never ran.
         Some((result?, ops))
+    }
+
+    /// Hands `chord` to the claim on `window`'s keystream, which keeps it if it asks for more.
+    pub fn feed_claim(&self, window: &mut Window, chord: KeyChord) -> Queued {
+        let Some(mut claim) = window.take_claim() else { return Queued::new() };
+        let fed = self.with_focus_widget(window, claim.claimant, |widget| {
+            (claim.feed)(widget, chord.clone())
+        });
+        let Some((flow, ops)) = fed else {
+            tracing::warn!(widget_id = %claim.claimant, "claim dropped: its widget is gone");
+            return Queued::new();
+        };
+        claim.next = match flow {
+            ClaimFlow::Release => return ops,
+            ClaimFlow::Continue => KeyList::default(),
+            ClaimFlow::ContinueListing(keys) => keys,
+        };
+        claim.typed.push(chord);
+        window.resume_claim(claim);
+        ops
     }
 
     /// Runs `run` on the attachment `id` names and on its widget, taking it off when `run`

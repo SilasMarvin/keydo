@@ -131,6 +131,12 @@ impl std::fmt::Display for KeySequence {
     }
 }
 
+impl From<&str> for KeyChord {
+    fn from(value: &str) -> Self {
+        parse_key_chord(value).unwrap_or_else(|e| panic!("Invalid key {value:?}: {e}"))
+    }
+}
+
 impl From<KeyChord> for KeySequence {
     fn from(value: KeyChord) -> Self {
         Self(vec![KeySequenceToken::Chord(value)])
