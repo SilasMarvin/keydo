@@ -780,6 +780,8 @@ mod test {
         assert_eq!(line("C o Esc g g g ."), 3);
         assert_eq!(line("C o Esc u g g g ."), 1, "where undo took its line from");
         assert_eq!(line("C o Esc u U g g g ."), 3);
+        assert_eq!(line("j g l Alt+C > g g g ."), 0, "a change away from its cursor");
+        assert_eq!(line("j g l Alt+C > u g e g ."), 0);
     }
 
     #[test]

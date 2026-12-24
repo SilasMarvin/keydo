@@ -1430,7 +1430,8 @@ impl Window {
         else {
             return;
         };
-        buffer.write().record_left(editor.document().selection(), self.id);
+        let between_chars = editor.movement.cursor_between_chars();
+        buffer.write().record_left(editor.document().selection(), self.id, between_chars);
     }
 
     // Replacing the main widget clears the active buffer. Use set_active_buffer for editors.

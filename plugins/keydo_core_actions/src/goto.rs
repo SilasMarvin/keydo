@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::time::Instant;
 
 use keydo_core::action::Action;
@@ -12,6 +11,7 @@ use keydo_core::buffer::core::Buffer;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
+use keydo_core::graphemes::next_grapheme_boundary;
 use keydo_core::movement::Direction;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -204,7 +204,7 @@ fn goto_file(
         ctx.dispatch().dispatch_event::<UserNotification>(notice);
     }
     for candidates in named {
-        match candidates.iter().find_map(|text| existing_file(text, &dirs)) {
+        match file_named(&candidates, &dirs) {
             Some(file) => {
                 if let Err(error) = open_at(ctx, &file) {
                     let notice = Notification::error(format!("{error:#}"));
@@ -213,7 +213,10 @@ fn goto_file(
             }
             None => {
                 // The shortest reading has the least around the path.
-                let text = candidates.iter().min_by_key(|text| text.len()).map_or("", |text| text);
+                let text = candidates
+                    .iter()
+                    .min_by_key(|text| text.len())
+                    .map_or("", |text| path_part(text));
                 let notice = Notification::error(format!("`{text}` is not a file"));
                 ctx.dispatch().dispatch_event::<UserNotification>(notice);
             }
@@ -234,7 +237,7 @@ fn named_paths(ctx: Ctx<'_, InWindow>) -> Option<(Vec<Vec<String>>, Vec<PathBuf>
         text.slice(range.from()..end).to_string().trim().to_string()
     };
     let readings = |range: &Range| -> Vec<String> {
-        let is_cursor = range.min_width_1(text).len() <= 1;
+        let is_cursor = range.to() <= next_grapheme_boundary(text, range.from());
         if !is_cursor && ranges.len() > 1 {
             return vec![selected(range)];
         }
@@ -305,29 +308,40 @@ fn is_tail(text: &[char], start: usize) -> bool {
     let before: String = text[..start]
         .iter()
         .rev()
-        .take_while(|ch| !ch.is_whitespace() && !"\"'`([{<".contains(**ch))
+        .take_while(|ch| !ch.is_whitespace() && !"\"'`([{<>|".contains(**ch))
         .collect();
     (text[start] == '/' && is_after_bracket) || before.contains("//:")
 }
 
-/// The file `text` names in the first of `dirs` that has it, with the position that follows it.
-fn existing_file(text: &str, dirs: &[PathBuf]) -> Option<OpenFileArgs> {
-    if let Some(path) = file_in(dirs, text) {
-        return Some(OpenFileArgs { path, position: None });
+/// The file the first of `candidates` that names one does, with the position after it. If other
+/// text follows them, a candidate with nothing more in it goes first, as `b.rs` does in
+/// `a.rs:12:include("b.rs")`.
+fn file_named(candidates: &[String], dirs: &[PathBuf]) -> Option<OpenFileArgs> {
+    let mut files = candidates.iter().filter_map(|text| existing_file(text, dirs));
+    let (first, rest) = files.next()?;
+    if rest.is_empty() {
+        return Some(first);
     }
-    let Ok(OpenFileArgs { path, position }) = OpenFileArgs::from_str(text);
-    if let Some(path) = path.to_str().and_then(|path| file_in(dirs, path)) {
-        return Some(OpenFileArgs { path, position });
+    let exact = files.find(|(_, rest)| rest.is_empty()).map(|(file, _)| file);
+    let is_other = |file: &OpenFileArgs| file.path != first.path || file.position.is_some();
+    Some(exact.filter(is_other).unwrap_or(first))
+}
+
+/// The file `text` names in the first of `dirs` that has it, with the position that follows it
+/// and the text after both.
+fn existing_file<'a>(text: &'a str, dirs: &[PathBuf]) -> Option<(OpenFileArgs, &'a str)> {
+    if let Some(path) = file_in(dirs, text) {
+        return Some((OpenFileArgs { path, position: None }, ""));
     }
     text.match_indices([':', '#', '(']).find_map(|(at, mark)| {
-        let position = position_after(mark, &text[at + 1..])?;
-        Some(OpenFileArgs { path: file_in(dirs, &text[..at])?, position })
+        let (position, rest) = position_after(mark, &text[at + 1..])?;
+        Some((OpenFileArgs { path: file_in(dirs, &text[..at])?, position }, rest))
     })
 }
 
 /// The file `text`, a path or a `file://` URL, names in the first of `dirs` that has it.
 fn file_in(dirs: &[PathBuf], text: &str) -> Option<PathBuf> {
-    let url = Url::parse(text).ok().filter(|url| url.scheme() == "file");
+    let url = text.starts_with("file:/").then(|| Url::parse(text).ok()).flatten();
     // A fragment, as in `#L12`, can hold a position.
     if let Some(url) = url.filter(|url| url.fragment().is_none())
         && let Some(path) = url.to_file_path().ok().filter(|path| path.is_file())
@@ -348,17 +362,34 @@ fn file_in(dirs: &[PathBuf], text: &str) -> Option<PathBuf> {
 
 /// Reads what follows a path and `mark`, as in `a.rs:12:text`, `a.rs:12-20`, `a.ts(12,5)`,
 /// `a.rs#L12`, `a.md#heading` and `a.py::test`. `None` when no path ends at `mark`.
-fn position_after(mark: &str, rest: &str) -> Option<Option<FilePosition>> {
-    let number = |text: &str| {
-        let digits = text.len() - text.trim_start_matches(|ch: char| ch.is_ascii_digit()).len();
-        text[..digits].parse::<usize>().ok().map(|number| (number, digits))
+fn position_after<'a>(mark: &str, rest: &'a str) -> Option<(Option<FilePosition>, &'a str)> {
+    let number = |text: &'a str| {
+        let after = text.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        let number = text[..text.len() - after.len()].parse::<usize>().ok()?;
+        Some((number, after))
     };
-    let rest = if mark == "#" { rest.trim_start_matches('L') } else { rest };
-    let Some((line, digits)) = number(rest) else {
-        return (mark == "#" || (mark == ":" && rest.starts_with(':'))).then_some(None);
+    // A heading's link can start with a number, as in `a.md#2-setup`.
+    let from = if mark == "#" { rest.strip_prefix('L').unwrap_or("") } else { rest };
+    let Some((line, after)) = number(from) else {
+        return (match mark {
+            // `c#/a.cs` is one path.
+            "#" => !rest.starts_with('/'),
+            ":" => rest.starts_with(':'),
+            _ => false,
+        })
+        .then_some((None, rest));
     };
-    let column = rest[digits..].strip_prefix([':', ',']).and_then(number);
-    Some(Some(FilePosition { line, column: column.map(|(column, _)| column) }))
+    let column = after.strip_prefix([':', ',']).and_then(number);
+    let (column, after) = column.map_or((None, after), |(column, after)| (Some(column), after));
+    Some((Some(FilePosition { line, column }), after))
+}
+
+/// `text` without what follows the path it starts with.
+fn path_part(text: &str) -> &str {
+    let mut marks = text.match_indices([':', '#', '(']).filter(|(at, _)| *at > 0);
+    marks
+        .find(|(at, mark)| position_after(mark, &text[at + 1..]).is_some())
+        .map_or(text, |(at, _)| &text[..at])
 }
 
 #[cfg(test)]
@@ -524,6 +555,39 @@ mod tests {
         assert_eq!(stepped(&[], None, Direction::Forward, 1), None);
     }
 
+    #[test]
+    fn a_message_names_the_path_without_its_position() {
+        for (text, path) in [
+            ("src/no.rs:12:5", "src/no.rs"),
+            ("no.md#L12", "no.md"),
+            ("no.ts(12,5", "no.ts"),
+            ("c#/no.cs:3", "c#/no.cs"),
+            ("é:x", "é:x"),
+        ] {
+            assert_eq!(path_part(text), path);
+        }
+    }
+
+    #[test]
+    fn a_cursor_on_a_character_of_several_chars_reads_the_path_around_it() {
+        let dir = tempfile::tempdir().expect("a directory");
+        for file in ["a.rs", "e\u{301}.rs"] {
+            fs::write(dir.path().join(file), "text").expect("written");
+        }
+        let shown = dir.path().join("shown.txt");
+        fs::write(&shown, "a.rs e\u{301}.rs\n").expect("written");
+        let buffer = Buffer::builder().from_file(shown).build().expect("built");
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, recorder.clone());
+
+        let cursors = [Range::new(0, 1), Range::new(5, 7)].into_iter().collect();
+        select(&mut stage, Selection::new(cursors, 0));
+        run(&mut stage, goto_file);
+
+        assert_eq!(told(&recorder), Vec::<String>::new());
+        assert_eq!(listed_buffers(stage.env().buffers().values(), dir.path()).len(), 3);
+    }
+
     /// The path, with any line and column, that `|` in `line` finds, given a directory holding a
     /// few files.
     fn found(line: &str) -> Option<String> {
@@ -537,7 +601,7 @@ mod tests {
         let at = line.chars().position(|ch| ch == '|').expect("a cursor");
         let text: Vec<char> = line.replacen('|', "", 1).chars().collect();
         let dirs = [dir.path().join("src"), dir.path().to_path_buf()];
-        let file = paths_at(&text, at).iter().find_map(|path| existing_file(path, &dirs))?;
+        let file = file_named(&paths_at(&text, at), &dirs)?;
         let path = file.path.strip_prefix(dir.path()).expect("inside").display();
         Some(match file.position {
             Some(at) => format!("{path}:{}:{}", at.line, at.column.unwrap_or(1)),
@@ -562,6 +626,8 @@ mod tests {
         assert_eq!(found("sr|c"), None, "a directory");
         assert_eq!(found("|"), None);
         assert_eq!(found("it|'s.md"), at("it's.md"));
+        assert_eq!(found("<a href=https://a.b/c>a|.rs</a>"), at("a.rs"), "after a link");
+        assert_eq!(found("file:etc/ho|sts"), None, "not `/etc/hosts`");
         assert_eq!(found("“a|.rs”"), at("a.rs"));
         assert_eq!(found("../src/../a|.rs"), at("a.rs"), "without the `..`");
     }
@@ -581,6 +647,18 @@ mod tests {
         assert_eq!(found("at file://DIR/src/|b.rs:12:5"), at("src/b.rs:12:5"), "node");
         assert_eq!(found("(file://DIR/a%20|b.md)"), at("a b.md"));
         assert_eq!(found("file://DIR/src/|b.rs#L12"), at("src/b.rs:12:1"));
+    }
+
+    #[test]
+    fn the_path_under_the_cursor_wins_over_one_before_it() {
+        let at = |path: &str| Some(path.to_string());
+
+        assert_eq!(found("a.rs:12:include(\"src/|b.rs\")"), at("src/b.rs"));
+        assert_eq!(found("a.rs:12:in|clude(\"src/b.rs\")"), at("a.rs:12:1"));
+        assert_eq!(found("[a.rs:12](src/|b.rs#L3)"), at("src/b.rs:3:1"));
+        assert_eq!(found("a.rs:12,b|.rs:13"), at("src/b.rs:13:1"));
+        assert_eq!(found("src/|b.rs(12,5):error"), at("src/b.rs:12:5"));
+        assert_eq!(found("a.rs#2-|setup"), at("a.rs"), "a heading");
     }
 
     #[test]

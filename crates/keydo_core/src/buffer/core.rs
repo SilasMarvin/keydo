@@ -15,6 +15,7 @@ use memchr::memchr_iter;
 use parking_lot::Mutex;
 use ropey::Rope;
 use ropey::RopeBuilder;
+use ropey::RopeSlice;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
@@ -529,13 +530,24 @@ impl Buffer {
 
     /// Notes that `window` left the buffer with `selection`, which may not have followed the
     /// edits still waiting to be announced.
-    pub(crate) fn record_left(&mut self, selection: &Selection, window: WindowId) {
+    pub(crate) fn record_left(
+        &mut self,
+        selection: &Selection,
+        window: WindowId,
+        cursor_between_chars: bool,
+    ) {
+        // The scratch buffer a window starts with is not in use until something is done there.
+        let untouched = self.last_access.is_none() && self.last_edit.is_none();
+        if untouched && self.rope.len_chars() == 0 && self.source.path().is_none() {
+            return;
+        }
         let mut selection = selection.clone();
         for edit in self.pending_edits.iter().filter(|edit| edit.window != Some(window)) {
             selection = selection.clamp_to(edit.changes.len()).map(&edit.changes);
         }
         let text = self.rope.slice(..);
-        let position = selection.clamp_to(text.len_chars()).primary().cursor(text);
+        let primary = selection.clamp_to(text.len_chars()).primary();
+        let position = if cursor_between_chars { primary.head } else { primary.cursor(text) };
         self.last_access = Some(Touch { at: Instant::now(), position });
     }
 
@@ -704,7 +716,7 @@ impl Buffer {
         self.check(txn, base_epoch)?;
         let pre_edit_rope = self.rope.clone();
         let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
-        let by = selections.as_ref().map(|own| (own.window, own.after.primary().head));
+        let by = selections.as_ref().map(|own| (own.window, cursor_in(&self.rope, &own.after)));
         self.history.commit(txn, &pre_edit_rope, selections, salvage, join);
         self.record_edit(txn.changes().clone(), by, typed_in);
         Ok(self.history.mutation_epoch())
@@ -728,6 +740,7 @@ impl Buffer {
     ) -> Option<HistoryStep> {
         let undone = self.history.current_revision();
         let inversion = self.history.peek_undo()?.clone();
+        let cursor = self.history.selections(undone).map(|own| cursor_in(&self.rope, &own.after));
         let salvage = self.change_text(&inversion, loader)?;
         self.history.commit_undo();
         // The inversion destroyed positions of its own; redo will need them back.
@@ -735,9 +748,7 @@ impl Buffer {
         let restore = self.history.undo_salvage(undone).to_vec();
         self.marks.restore(&restore);
         let changes = inversion.changes().clone();
-        let near = self.history.selections(undone).map_or(0, |own| {
-            changes.map_pos(own.after.primary().head.min(changes.len()), Assoc::After)
-        });
+        let near = cursor.map_or(0, |cursor| changes.map_pos(cursor, Assoc::After));
         self.record_edit(changes.clone(), Some((window, near)), None);
         let selection = self.history.selections(undone).map(|own| (own.window, own.before.clone()));
         Some(HistoryStep { changes, selection })
@@ -758,7 +769,8 @@ impl Buffer {
         let restore = self.history.redo_salvage(redone).to_vec();
         self.marks.restore(&restore);
         let changes = txn.changes().clone();
-        let near = self.history.selections(redone).map_or(0, |own| own.after.primary().head);
+        let near =
+            self.history.selections(redone).map_or(0, |own| cursor_in(&self.rope, &own.after));
         self.record_edit(changes.clone(), Some((window, near)), None);
         let selection = self.history.selections(redone).map(|own| (own.window, own.after.clone()));
         Some(HistoryStep { changes, selection })
@@ -801,7 +813,7 @@ impl Buffer {
 
     /// Queue an applied transaction's `changes` for broadcast. Call **after** the history
     /// commit so `mutation_epoch` is the edit's version. `by` is the window that made it and where
-    /// its primary cursor was before.
+    /// its primary cursor is after.
     fn record_edit(
         &mut self,
         changes: ChangeSet,
@@ -813,7 +825,7 @@ impl Buffer {
             touch.position = changes.map_pos(touch.position, Assoc::After);
         }
         if let Some((_, near)) = by
-            && let Some(position) = end_of_change(&changes, near)
+            && let Some(position) = end_of_change(&changes, near, self.rope.slice(..))
         {
             self.last_edit = Some(Touch { at: Instant::now(), position });
         }
@@ -913,8 +925,17 @@ impl Buffer {
     }
 }
 
-/// Where the change nearest to `near`, a position after `changes`, ends after them.
-fn end_of_change(changes: &ChangeSet, near: usize) -> Option<usize> {
+/// The char `selection`'s primary cursor is on in `rope`.
+fn cursor_in(rope: &Rope, selection: &Selection) -> usize {
+    selection.clone().clamp_to(rope.len_chars()).primary().cursor(rope.slice(..))
+}
+
+/// Where the change nearest to `near` ends in `text`, which `changes` led to. One on a nearer line
+/// is nearer, however many chars away.
+fn end_of_change(changes: &ChangeSet, near: usize, text: RopeSlice<'_>) -> Option<usize> {
+    let line = |at: usize| text.char_to_line(at.min(text.len_chars()));
+    let apart =
+        |start: usize, end: usize, at: usize| start.saturating_sub(at) + at.saturating_sub(end);
     let (mut added, mut removed) = (0, 0);
     changes
         .changes_iter()
@@ -924,7 +945,9 @@ fn end_of_change(changes: &ChangeSet, near: usize) -> Option<usize> {
             removed += to - from;
             (start, to + added - removed)
         })
-        .min_by_key(|(start, end)| start.saturating_sub(near) + near.saturating_sub(*end))
+        .min_by_key(|&(start, end)| {
+            (apart(line(start), line(end), line(near)), apart(start, end, near))
+        })
         .map(|(_, end)| end)
 }
 
@@ -1251,11 +1274,13 @@ mod tests {
         let rope = Rope::from_str("one two three");
         let changes = [(0, 3, Some("1".into())), (8, 13, Some("3333".into()))];
         let changes = Transaction::change(&rope, changes.into_iter()).changes().clone();
+        let mut after = rope.clone();
+        assert!(changes.apply(&mut after));
 
-        assert_eq!(super::end_of_change(&changes, 0), Some(1));
-        assert_eq!(super::end_of_change(&changes, 2), Some(1));
-        assert_eq!(super::end_of_change(&changes, 13), Some(10));
-        assert_eq!(super::end_of_change(&ChangeSet::new("a".into()), 0), None);
+        assert_eq!(super::end_of_change(&changes, 0, after.slice(..)), Some(1));
+        assert_eq!(super::end_of_change(&changes, 2, after.slice(..)), Some(1));
+        assert_eq!(super::end_of_change(&changes, 13, after.slice(..)), Some(10));
+        assert_eq!(super::end_of_change(&ChangeSet::new("a".into()), 0, after.slice(..)), None);
     }
 
     #[test]
@@ -1263,14 +1288,48 @@ mod tests {
         let rope = Rope::from_str("aaaa\nbbbb\n");
         let changes = [(4, 4, Some("\n".into())), (9, 9, Some("\n".into()))];
         let opened = Transaction::change(&rope, changes.into_iter());
+        let mut after = rope.clone();
+        assert!(opened.changes().apply(&mut after));
 
-        assert_eq!(super::end_of_change(opened.changes(), 11), Some(11));
+        assert_eq!(super::end_of_change(opened.changes(), 11, after.slice(..)), Some(11));
+    }
+
+    #[test]
+    fn a_change_on_the_cursor_s_line_is_nearer_than_one_starting_the_next() {
+        let rope = Rope::from_str("aaaa\nbbbb\n");
+        let changes = [(0, 0, Some("  ".into())), (5, 5, Some("  ".into()))];
+        let indented = Transaction::change(&rope, changes.into_iter());
+        let mut after = rope.clone();
+        assert!(indented.changes().apply(&mut after));
+
+        assert_eq!(super::end_of_change(indented.changes(), 5, after.slice(..)), Some(2));
+        assert_eq!(super::end_of_change(indented.changes(), 7, after.slice(..)), Some(9));
+    }
+
+    #[test]
+    fn leaving_an_empty_scratch_buffer_nothing_was_done_in_is_no_access() {
+        let mut scratch = memory("");
+        scratch.record_left(&Selection::point(0), 1, false);
+        assert_eq!(scratch.last_access(), None);
+
+        scratch.record_shown();
+        scratch.record_left(&Selection::point(0), 1, false);
+        assert!(scratch.last_access().is_some(), "one that was asked for");
+    }
+
+    #[test]
+    fn a_caret_between_chars_is_left_where_it_is_drawn() {
+        let mut buffer = memory("abcdef");
+        for (between_chars, position) in [(true, 3), (false, 2)] {
+            buffer.record_left(&Selection::single(0, 3), 1, between_chars);
+            assert_eq!(buffer.last_access().map(|access| access.position), Some(position));
+        }
     }
 
     #[test]
     fn an_edit_no_window_made_moves_the_last_access_and_is_no_last_edit() {
         let mut buffer = memory("one two\n");
-        buffer.record_left(&Selection::point(4), 1);
+        buffer.record_left(&Selection::point(4), 1, false);
         let accessed = buffer.last_access().expect("accessed");
 
         let changes = change(buffer.rope(), 0, 0, Some(">> "));
