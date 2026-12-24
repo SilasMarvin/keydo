@@ -6,7 +6,6 @@ use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::core::BufferLifetime;
 use keydo_core::buffer::save;
 use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::buffer::store::RemoveBufferError;
@@ -24,6 +23,7 @@ use keydo_core_actions::SaveAs;
 use keydo_core_actions::SaveAsArgs;
 use keydo_core_actions::ShowBuffer;
 use keydo_core_actions::ShowBufferArgs;
+use keydo_core_actions::listed_buffers;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
@@ -56,19 +56,13 @@ impl PickerItem for BufferListItem {
 
 /// Those of `buffers` that stay open until closed, by name.
 pub(crate) fn listed(buffers: Vec<SharedBuffer>, root: &Path) -> Vec<BufferListItem> {
-    let mut items: Vec<BufferListItem> = buffers
-        .iter()
-        .filter_map(|buffer| {
+    listed_buffers(buffers, root)
+        .into_iter()
+        .map(|(name, buffer)| {
             let buffer = buffer.read();
-            (buffer.lifetime() == BufferLifetime::UntilRemoved).then(|| BufferListItem {
-                buffer_id: buffer.id(),
-                name: buffer.source().display_name(root).into_owned(),
-                modified: buffer.is_modified(),
-            })
+            BufferListItem { buffer_id: buffer.id(), name, modified: buffer.is_modified() }
         })
-        .collect();
-    items.sort_by(|a, b| a.name.cmp(&b.name).then(a.buffer_id.cmp(&b.buffer_id)));
-    items
+        .collect()
 }
 
 pub(crate) fn open_buffers(ctx: Ctx<'_, InWindow>) -> Vec<BufferListItem> {

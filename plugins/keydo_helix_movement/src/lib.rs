@@ -162,6 +162,11 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_core_actions::GotoFile;
+    use keydo_core_actions::GotoLastAccessedBuffer;
+    use keydo_core_actions::GotoLastEditedBuffer;
+    use keydo_core_actions::GotoNextBuffer;
+    use keydo_core_actions::GotoPrevBuffer;
     use keydo_core_actions::ToggleBlockComments;
     use keydo_core_actions::ToggleComments;
     use keydo_core_actions::ToggleLineComments;
@@ -184,7 +189,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_lsp::completion::CompletionList;
     use keydo_lsp::completion::NextCompletion;
     use keydo_lsp::completion::PrevCompletion;
+    use keydo_lsp::goto::GotoDeclaration;
     use keydo_lsp::goto::GotoDefinition;
+    use keydo_lsp::goto::GotoImplementation;
+    use keydo_lsp::goto::GotoTypeDefinition;
     use keydo_lsp::hover::Hover;
     use keydo_lsp::hover::HoverPopup;
     use keydo_lsp::hover::ScrollHoverDown;
@@ -335,8 +343,17 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     goto.action::<GotoWindowCenter>().keys("c");
     goto.action::<GotoWindowBottom>().keys("b");
     goto.action::<JumpToWord>().keys("w");
+    goto.action::<GotoLastEdit>().keys(".");
     goto.action::<GotoDefinition>().keys("d");
+    goto.action::<GotoDeclaration>().keys("D");
+    goto.action::<GotoTypeDefinition>().keys("y");
+    goto.action::<GotoImplementation>().keys("i");
     goto.action::<FindReferences>().keys("r");
+    goto.action::<GotoFile>().keys("f");
+    goto.action::<GotoLastAccessedBuffer>().keys("a");
+    goto.action::<GotoLastEditedBuffer>().keys("m");
+    goto.action::<GotoNextBuffer>().keys("n");
+    goto.action::<GotoPrevBuffer>().keys("p");
 
     let mut matching = layer.group::<EditorNormal>("m").title("Match");
     matching.action::<GotoMatchingBracket>().keys("m");
@@ -526,6 +543,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     goto.action::<ExtendWindowCenter>().keys("c");
     goto.action::<ExtendWindowBottom>().keys("b");
     goto.action::<ExtendToWord>().keys("w");
+    goto.action::<ExtendLastEdit>().keys(".");
 
     let mut matching = layer.group::<EditorSelect>("m").title("Match");
     matching.action::<ExtendMatchingBracket>().keys("m");
@@ -714,6 +732,28 @@ mod test {
         assert_eq!(selected_after(text, "x 2 x"), "one\ntwo\nthree\n");
         assert_eq!(selected_after(text, "v 3 x"), "one\ntwo\nthree\n");
         assert_eq!(selected_after(text, "9 x"), text);
+    }
+
+    #[test]
+    fn the_last_edit_is_returned_to() {
+        let text = "one\ntwo\nthree\nfour\n";
+        let cursor = |keys: &str| {
+            let mut stage = stage(text);
+            stage.press(keys);
+            stage.act(|editor: &mut Editor, _| {
+                let buffer = editor.document().buffer().read();
+                let text = buffer.rope().slice(..);
+                let cursor = editor.document().selection().primary().cursor(text);
+                let line = text.char_to_line(cursor);
+                (line, cursor - text.line_to_char(line))
+            })
+        };
+
+        assert_eq!(cursor("j l d g e g ."), (1, 1));
+        assert_eq!(cursor("j l d g g x d g e g ."), (0, 0), "the latest of two");
+        assert_eq!(cursor("j l d g g x d u g e g ."), (1, 0), "after what undo put back");
+        assert_eq!(cursor("j j g ."), (2, 0), "nothing edited");
+        assert_eq!(selected_after(text, "j x d g g v g ."), "one\nt");
     }
 
     #[test]

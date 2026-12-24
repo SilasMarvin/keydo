@@ -240,6 +240,15 @@ editor_action!(
 );
 
 editor_action!(
+    GotoLastEdit,
+    "keydo_helix_movement.goto_last_edit",
+    "Go to Last Edit",
+    "Move the cursor to where this buffer was last edited.",
+    "Movement",
+    |editor, ctx| { super::goto_last_edit(editor, ctx, false) }
+);
+
+editor_action!(
     GotoLine,
     "keydo_helix_movement.goto_line",
     "Go to Line",

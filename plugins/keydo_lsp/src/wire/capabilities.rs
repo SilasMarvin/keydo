@@ -23,6 +23,9 @@ use gen_lsp_types::CodeActionProvider;
 use gen_lsp_types::CodeActionRequest;
 use gen_lsp_types::CompletionClientCapabilities;
 use gen_lsp_types::CompletionRequest;
+use gen_lsp_types::DeclarationClientCapabilities;
+use gen_lsp_types::DeclarationProvider;
+use gen_lsp_types::DeclarationRequest;
 use gen_lsp_types::DefinitionClientCapabilities;
 use gen_lsp_types::DefinitionProvider;
 use gen_lsp_types::DefinitionRequest;
@@ -45,6 +48,9 @@ use gen_lsp_types::Full;
 use gen_lsp_types::HoverClientCapabilities;
 use gen_lsp_types::HoverProvider;
 use gen_lsp_types::HoverRequest;
+use gen_lsp_types::ImplementationClientCapabilities;
+use gen_lsp_types::ImplementationProvider;
+use gen_lsp_types::ImplementationRequest;
 use gen_lsp_types::InitializeParams;
 use gen_lsp_types::InlayHintClientCapabilities;
 use gen_lsp_types::InlayHintProvider;
@@ -75,6 +81,9 @@ use gen_lsp_types::TextDocumentSync;
 use gen_lsp_types::TextDocumentSyncClientCapabilities;
 use gen_lsp_types::TextDocumentSyncKind;
 use gen_lsp_types::TokenFormat;
+use gen_lsp_types::TypeDefinitionClientCapabilities;
+use gen_lsp_types::TypeDefinitionProvider;
+use gen_lsp_types::TypeDefinitionRequest;
 use gen_lsp_types::Uri;
 use gen_lsp_types::WindowClientCapabilities;
 use gen_lsp_types::WorkspaceClientCapabilities;
@@ -134,6 +143,9 @@ pub struct Capabilities {
     pub wants_open_close: bool,
     pub hover: bool,
     pub definition: bool,
+    pub declaration: bool,
+    pub type_definition: bool,
+    pub implementation: bool,
     pub references: bool,
     pub document_formatting: bool,
     pub rename: bool,
@@ -194,6 +206,9 @@ impl Default for Capabilities {
             wants_open_close: true,
             hover: false,
             definition: false,
+            declaration: false,
+            type_definition: false,
+            implementation: false,
             references: false,
             document_formatting: false,
             rename: false,
@@ -266,6 +281,12 @@ impl Capabilities {
             wants_open_close,
             hover: offered!(capabilities.hover_provider, HoverProvider),
             definition: offered!(capabilities.definition_provider, DefinitionProvider),
+            declaration: offered!(capabilities.declaration_provider, DeclarationProvider),
+            type_definition: offered!(
+                capabilities.type_definition_provider,
+                TypeDefinitionProvider
+            ),
+            implementation: offered!(capabilities.implementation_provider, ImplementationProvider),
             references: offered!(capabilities.references_provider, ReferencesProvider),
             document_formatting: offered!(
                 capabilities.document_formatting_provider,
@@ -345,6 +366,9 @@ pub trait FeatureRequest: Request {
 features![
     Hover => HoverRequest,
     Definition => DefinitionRequest,
+    Declaration => DeclarationRequest,
+    TypeDefinition => TypeDefinitionRequest,
+    Implementation => ImplementationRequest,
     References => ReferencesRequest,
     Formatting => DocumentFormattingRequest,
     Rename => RenameRequest,
@@ -363,6 +387,9 @@ impl Feature {
         match self {
             Self::Hover => capabilities.hover,
             Self::Definition => capabilities.definition,
+            Self::Declaration => capabilities.declaration,
+            Self::TypeDefinition => capabilities.type_definition,
+            Self::Implementation => capabilities.implementation,
             Self::References => capabilities.references,
             Self::Formatting => capabilities.document_formatting,
             Self::Rename => capabilities.rename,
@@ -381,6 +408,9 @@ impl Feature {
         match self {
             Self::Hover => "hover",
             Self::Definition => "goto definition",
+            Self::Declaration => "goto declaration",
+            Self::TypeDefinition => "goto type definition",
+            Self::Implementation => "goto implementation",
             Self::References => "find references",
             Self::Formatting => "formatting",
             Self::Rename => "rename",
@@ -551,6 +581,18 @@ pub fn client(
             augments_syntax_tokens: Some(true),
         }),
         definition: Some(DefinitionClientCapabilities {
+            dynamic_registration: Some(false),
+            ..Default::default()
+        }),
+        declaration: Some(DeclarationClientCapabilities {
+            dynamic_registration: Some(false),
+            ..Default::default()
+        }),
+        type_definition: Some(TypeDefinitionClientCapabilities {
+            dynamic_registration: Some(false),
+            ..Default::default()
+        }),
+        implementation: Some(ImplementationClientCapabilities {
             dynamic_registration: Some(false),
             ..Default::default()
         }),
@@ -797,6 +839,9 @@ mod tests {
         let wiring = [
             (Feature::Hover, "hoverProvider"),
             (Feature::Definition, "definitionProvider"),
+            (Feature::Declaration, "declarationProvider"),
+            (Feature::TypeDefinition, "typeDefinitionProvider"),
+            (Feature::Implementation, "implementationProvider"),
             (Feature::References, "referencesProvider"),
             (Feature::Formatting, "documentFormattingProvider"),
             (Feature::Rename, "renameProvider"),
@@ -842,6 +887,9 @@ mod tests {
         let wiring = [
             (HoverRequest::FEATURE, Feature::Hover),
             (DefinitionRequest::FEATURE, Feature::Definition),
+            (DeclarationRequest::FEATURE, Feature::Declaration),
+            (TypeDefinitionRequest::FEATURE, Feature::TypeDefinition),
+            (ImplementationRequest::FEATURE, Feature::Implementation),
             (ReferencesRequest::FEATURE, Feature::References),
             (DocumentFormattingRequest::FEATURE, Feature::Formatting),
             (RenameRequest::FEATURE, Feature::Rename),

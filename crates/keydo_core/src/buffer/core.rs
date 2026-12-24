@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use encoding_rs as encoding;
 use memchr::memchr;
@@ -56,6 +57,7 @@ use crate::syntax::Language;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfig;
+use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 use crate::window::WindowId;
@@ -155,6 +157,17 @@ pub struct Buffer {
     /// What the last [`BufferModifiedChanged`](super::events::BufferModifiedChanged) said about
     /// this buffer.
     announced_modified: bool,
+    last_access: Option<Touch>,
+    last_edit: Option<Touch>,
+}
+
+/// When something last happened to a buffer, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Touch {
+    pub at: Instant,
+    /// A char offset, which follows later edits.
+    pub position: usize,
 }
 
 /// How long a [`BufferStore`](super::store::BufferStore) keeps a buffer.
@@ -377,6 +390,8 @@ impl<'a> BufferBuilder<'a, FileSource> {
             pending_format: None,
             format_tickets: 0,
             announced_modified: false,
+            last_access: None,
+            last_edit: None,
         };
         buffer.detect_settings(&editorconfig);
         Ok(buffer)
@@ -419,6 +434,8 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             pending_format: None,
             format_tickets: 0,
             announced_modified: false,
+            last_access: None,
+            last_edit: None,
         };
         buffer.detect_settings(&EditorConfigProperties::default());
         Ok(buffer)
@@ -490,6 +507,21 @@ impl Buffer {
     /// The indent style set with [`Self::set_indent_override`], if any.
     pub fn indent_override(&self) -> Option<IndentStyle> {
         self.indent.manual
+    }
+
+    /// When a window last showed the buffer or stopped showing it, and where its cursor was.
+    pub fn last_access(&self) -> Option<Touch> {
+        self.last_access
+    }
+
+    /// When a window last edited, undid or redid something, and where. Edits no window made, such
+    /// as a reload from disk, do not count.
+    pub fn last_edit(&self) -> Option<Touch> {
+        self.last_edit
+    }
+
+    pub(crate) fn record_access(&mut self, position: usize) {
+        self.last_access = Some(Touch { at: Instant::now(), position });
     }
 
     pub fn history(&self) -> &History {
@@ -617,6 +649,8 @@ impl Buffer {
             pending_format: None,
             format_tickets: 0,
             announced_modified: false,
+            last_access: None,
+            last_edit: None,
         };
         buffer.detect_settings(&EditorConfigProperties::default());
         buffer
@@ -655,9 +689,9 @@ impl Buffer {
         self.check(txn, base_epoch)?;
         let pre_edit_rope = self.rope.clone();
         let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
-        let window = selections.as_ref().map(|selections| selections.window);
+        let by = selections.as_ref().map(|own| (own.window, own.before.primary().head));
         self.history.commit(txn, &pre_edit_rope, selections, salvage, join);
-        self.record_edit(txn.changes().clone(), window, typed_in);
+        self.record_edit(txn.changes().clone(), by, typed_in);
         Ok(self.history.mutation_epoch())
     }
 
@@ -686,7 +720,8 @@ impl Buffer {
         let restore = self.history.undo_salvage(undone).to_vec();
         self.marks.restore(&restore);
         let changes = inversion.changes().clone();
-        self.record_edit(changes.clone(), Some(window), None);
+        let near = self.history.selections(undone).map_or(0, |own| own.after.primary().head);
+        self.record_edit(changes.clone(), Some((window, near)), None);
         let selection = self.history.selections(undone).map(|own| (own.window, own.before.clone()));
         Some(HistoryStep { changes, selection })
     }
@@ -706,7 +741,8 @@ impl Buffer {
         let restore = self.history.redo_salvage(redone).to_vec();
         self.marks.restore(&restore);
         let changes = txn.changes().clone();
-        self.record_edit(changes.clone(), Some(window), None);
+        let near = self.history.selections(redone).map_or(0, |own| own.before.primary().head);
+        self.record_edit(changes.clone(), Some((window, near)), None);
         let selection = self.history.selections(redone).map(|own| (own.window, own.after.clone()));
         Some(HistoryStep { changes, selection })
     }
@@ -747,19 +783,28 @@ impl Buffer {
     }
 
     /// Queue an applied transaction's `changes` for broadcast. Call **after** the history
-    /// commit so `mutation_epoch` is the edit's version.
+    /// commit so `mutation_epoch` is the edit's version. `by` is the window that made it and where
+    /// its primary cursor was before.
     fn record_edit(
         &mut self,
         changes: ChangeSet,
-        window: Option<WindowId>,
+        by: Option<(WindowId, usize)>,
         typed_in: Option<ModeId>,
     ) {
-        debug_assert!(typed_in.is_none() || window.is_some(), "only a window's editor types");
+        debug_assert!(typed_in.is_none() || by.is_some(), "only a window's editor types");
+        for touch in [&mut self.last_access, &mut self.last_edit].into_iter().flatten() {
+            touch.position = changes.map_pos(touch.position, Assoc::After);
+        }
+        if let Some((_, near)) = by
+            && let Some(position) = end_of_change(&changes, near)
+        {
+            self.last_edit = Some(Touch { at: Instant::now(), position });
+        }
         self.pending_edits.push(BufferEdit {
             buffer_id: self.id,
             changes,
             version: self.history.mutation_epoch(),
-            window,
+            window: by.map(|(window, _)| window),
             typed_in,
         });
     }
@@ -849,6 +894,13 @@ impl Buffer {
         }
         Ok(changed)
     }
+}
+
+/// Where the change nearest to `near`, a position before `changes`, ends after them.
+fn end_of_change(changes: &ChangeSet, near: usize) -> Option<usize> {
+    let distance = |from: usize, to: usize| from.saturating_sub(near) + near.saturating_sub(to);
+    let (_, to, _) = changes.changes_iter().min_by_key(|(from, to, _)| distance(*from, *to))?;
+    Some(changes.map_pos(to, Assoc::After))
 }
 
 const BUF_SIZE: usize = 8192;
@@ -1166,6 +1218,33 @@ mod tests {
 
     fn memory(text: &str) -> Buffer {
         Buffer::builder().from_rope("apply-test", Rope::from_str(text)).build().expect("build")
+    }
+
+    #[test]
+    fn a_change_ends_after_its_text_and_the_nearest_to_the_cursor_counts() {
+        let rope = Rope::from_str("one two three");
+        let changes = [(0, 3, Some("1".into())), (8, 13, Some("3333".into()))];
+        let changes = Transaction::change(&rope, changes.into_iter()).changes().clone();
+
+        assert_eq!(super::end_of_change(&changes, 0), Some(1));
+        assert_eq!(super::end_of_change(&changes, 4), Some(1));
+        assert_eq!(super::end_of_change(&changes, 13), Some(10));
+        assert_eq!(super::end_of_change(&ChangeSet::new("a".into()), 0), None);
+    }
+
+    #[test]
+    fn an_edit_no_window_made_moves_the_last_access_and_is_no_last_edit() {
+        let mut buffer = memory("one two\n");
+        buffer.record_access(4);
+        let accessed = buffer.last_access().expect("accessed");
+
+        let changes = change(buffer.rope(), 0, 0, Some(">> "));
+        let epoch = buffer.history().mutation_epoch();
+        buffer.apply(&changes, epoch, &LanguageRegistry::default()).expect("applies");
+
+        let moved = buffer.last_access().expect("accessed");
+        assert_eq!((moved.at, moved.position), (accessed.at, 7));
+        assert_eq!(buffer.last_edit(), None);
     }
 
     fn change(rope: &Rope, from: usize, to: usize, text: Option<&str>) -> ChangeSet {

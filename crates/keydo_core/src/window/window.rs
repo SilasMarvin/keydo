@@ -63,6 +63,7 @@ use crate::keymap::continuation::KeyContinuations;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::multiplexer::ClientEnv;
+use crate::selection::Selection;
 use crate::server::ServerAction;
 use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
@@ -1352,7 +1353,7 @@ impl Window {
         &mut self,
         buffer: SharedBuffer,
         handle: BufferHandle,
-        selection: crate::selection::Selection,
+        selection: Selection,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, Some(selection), env)
@@ -1362,7 +1363,7 @@ impl Window {
         &mut self,
         buffer: SharedBuffer,
         handle: BufferHandle,
-        selection: Option<crate::selection::Selection>,
+        selection: Option<Selection>,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
@@ -1372,6 +1373,20 @@ impl Window {
         // to another buffer: a fresh main widget there.
         if same_buffer && selection.is_none() {
             return Ok(());
+        }
+        if !same_buffer {
+            self.record_leaving(env);
+        }
+        // A buffer shown before opens where a window last left it.
+        let selection = selection.or_else(|| {
+            buffer.read().last_access().map(|access| Selection::point(access.position))
+        });
+        {
+            let mut buffer = buffer.write();
+            let at = selection
+                .as_ref()
+                .map_or(0, |selection| selection.primary().cursor(buffer.rope().slice(..)));
+            buffer.record_access(at);
         }
         let widget_id = WidgetId::fresh();
         let snapshot = env.live_config.load();
@@ -1407,6 +1422,21 @@ impl Window {
         }
         dispatch.dispatch_event_in::<BufferFocused>(self.id, buffer_id);
         Ok(())
+    }
+
+    /// Notes on the buffer shown that it was in use until now, and where.
+    fn record_leaving(&mut self, env: &RuntimeEnv) {
+        let Some(buffer) = self.active_buffer_id().and_then(|id| env.buffers.get(id)) else {
+            return;
+        };
+        let Some(editor) =
+            self.main_widget.1.as_ref().and_then(|entry| entry.as_any().downcast_ref::<Editor>())
+        else {
+            return;
+        };
+        let mut buffer = buffer.write();
+        let cursor = editor.document().selection().primary().cursor(buffer.rope().slice(..));
+        buffer.record_access(cursor);
     }
 
     // Replacing the main widget clears the active buffer. Use set_active_buffer for editors.
@@ -2088,7 +2118,7 @@ mod tests {
             .downcast_mut::<Editor>()
             .unwrap()
             .document
-            .set_selection(crate::selection::Selection::single(10, 12));
+            .set_selection(Selection::single(10, 12));
 
         settle_once(&mut window);
 

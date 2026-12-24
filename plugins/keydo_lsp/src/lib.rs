@@ -95,7 +95,7 @@ use crate::extension::ServerStarted;
 use crate::extension::ServerStopped;
 use crate::extension::Started;
 use crate::extension::Stopped;
-use crate::goto::DefinitionResolved;
+use crate::goto::GotoResolved;
 use crate::goto::ParkedLocations;
 use crate::hover::HoverResolved;
 use crate::inlay::HintsResolved;
@@ -1156,7 +1156,7 @@ impl Plugin for LspPlugin {
         registrar.on::<CompletionDocsWanted>().call(Self::on_completion_docs_wanted);
         registrar.on::<CompletionDocsResolved>().call(Self::on_completion_docs_resolved);
         registrar.on::<SelectionChanged>().call(Self::on_selection_changed);
-        registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
+        registrar.on::<GotoResolved>().call(Self::on_goto_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
         registrar.on::<code_action::CodeActionResolved>().call(Self::on_code_action_resolved);
@@ -1955,7 +1955,10 @@ mod sync_tests {
 
         let plugin = serving.plugged.plugin();
         assert!(!plugin.tracked.contains_key(&buffer_id));
-        serving.stage.handle(|ctx| plugin.goto_definition(&(), ctx)).expect("handled");
+        serving
+            .stage
+            .handle(|ctx| plugin.goto::<gen_lsp_types::DefinitionRequest>(&(), ctx))
+            .expect("handled");
         serving.stage.handle(|ctx| plugin.workspace_symbols(&(), ctx)).expect("handled");
         let named = "This file's language servers are not installed: \
                      absent (keydo-no-such-absent), missing (keydo-no-such-missing)";
@@ -2162,13 +2165,17 @@ mod sync_tests {
 mod ask_tests {
     use gen_lsp_types::DefinitionRequest;
     use gen_lsp_types::HoverRequest;
+    use gen_lsp_types::TypeDefinitionRequest;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::test::runtime::Recorder;
     use keydo_core::transaction::Transaction;
     use serde_json::json;
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    use super::tests::bare_stage;
     use super::tests::definition_question;
+    use super::tests::heard;
     use super::tests::hover_question;
     use super::tests::key;
     use super::tests::sent;
@@ -2735,6 +2742,35 @@ mod ask_tests {
         let current = only(&current);
         assert!(plugin.take_gathered(Feature::Definition, 1, current.id));
         assert!(!plugin.take_gathered(Feature::Definition, 1, current.id), "already answered");
+    }
+
+    #[test]
+    fn asking_for_a_type_takes_back_the_question_about_the_definition() {
+        let server = key("pyright");
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = bare_stage(&recorder);
+        let shown = stage.buffer().id();
+        let mut plugin = LspPlugin::default();
+        let mut to_server = plugin.servers.connect(server.clone());
+        let offered =
+            Capabilities { definition: true, type_definition: true, ..Capabilities::default() };
+        plugin.capabilities.insert(server.clone(), offered);
+        track(&mut plugin, shown, "/work/a.py", vec![server]);
+
+        stage.handle(|ctx| plugin.goto::<DefinitionRequest>(&(), ctx)).expect("asked");
+        let mut definition = traffic(&mut to_server);
+        stage.handle(|ctx| plugin.goto::<TypeDefinitionRequest>(&(), ctx)).expect("asked");
+        let mut of_type = traffic(&mut to_server);
+
+        assert_eq!(of_type.cancelled, definition.asked);
+        definition.replies.remove(0)(Ok(Value::Null));
+        of_type.replies.remove(0)(Ok(Value::Null));
+        for resolved in heard::<GotoResolved>(&recorder) {
+            stage.handle(|ctx| plugin.on_goto_resolved(&resolved, ctx)).expect("handled");
+        }
+        let said: Vec<String> =
+            heard::<UserNotification>(&recorder).into_iter().map(|said| said.message).collect();
+        assert_eq!(said, ["No type definition found"], "the definition's answer is dropped");
     }
 
     #[test]
