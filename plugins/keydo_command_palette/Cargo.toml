@@ -10,7 +10,8 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 keydo_core.workspace = true
-tracing.workspace = true
+keydo_stdx.workspace = true
+nucleo.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 

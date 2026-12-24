@@ -11,7 +11,7 @@ fn install_rejects_grammar_flags() {
             .output()
             .unwrap();
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("require --grammar"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("need --grammar"));
     }
 }
 

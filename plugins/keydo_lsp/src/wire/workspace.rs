@@ -6,6 +6,7 @@ use gen_lsp_types::DocumentChange;
 use gen_lsp_types::Edit;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::Uri;
+use keydo_stdx::error::with_causes;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -39,9 +40,9 @@ impl std::fmt::Display for Unusable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotAFile(uri) => {
-                write!(f, "the server named something that is not a file: {uri}")
+                write!(f, "The server named something that is not a file: {uri}")
             }
-            Self::Unreadable(what) => write!(f, "the server sent {what}"),
+            Self::Unreadable(what) => write!(f, "The server sent {what}"),
         }
     }
 }
@@ -58,8 +59,8 @@ impl WorkspaceEdit {
         }
         let edit =
             gen_lsp_types::WorkspaceEdit::deserialize(Value::Object(acted_on)).map_err(|err| {
-                tracing::warn!("unreadable workspace edit: {err}");
-                Unusable::Unreadable("a workspace edit keydo could not read")
+                tracing::warn!("Could not read a workspace edit: {}", with_causes(&err));
+                Unusable::Unreadable("a workspace edit Keydo could not read")
             })?;
         Self::from_protocol(edit)
     }
@@ -366,8 +367,8 @@ mod tests {
 
         let refused = WorkspaceEdit::from_wire(wire).expect_err("unreadable");
 
-        assert_eq!(refused, Unusable::Unreadable("a workspace edit keydo could not read"));
-        assert_eq!(refused.to_string(), "the server sent a workspace edit keydo could not read");
+        assert_eq!(refused, Unusable::Unreadable("a workspace edit Keydo could not read"));
+        assert_eq!(refused.to_string(), "The server sent a workspace edit Keydo could not read");
     }
 
     #[test]
@@ -387,7 +388,7 @@ mod tests {
 
         let refused = WorkspaceEdit::from_wire(wire).expect_err("unreadable");
 
-        assert_eq!(refused, Unusable::Unreadable("a workspace edit keydo could not read"));
+        assert_eq!(refused, Unusable::Unreadable("a workspace edit Keydo could not read"));
     }
 
     #[test]
@@ -404,7 +405,7 @@ mod tests {
         assert_eq!(refused, Unusable::NotAFile("untitled:Untitled-1".into()));
         assert_eq!(
             refused.to_string(),
-            "the server named something that is not a file: untitled:Untitled-1"
+            "The server named something that is not a file: untitled:Untitled-1"
         );
     }
 
@@ -414,7 +415,7 @@ mod tests {
 
         let refused = WorkspaceEdit::from_wire(wire).expect_err("unreadable");
 
-        assert_eq!(refused, Unusable::Unreadable("a workspace edit keydo could not read"));
+        assert_eq!(refused, Unusable::Unreadable("a workspace edit Keydo could not read"));
     }
 
     #[test]

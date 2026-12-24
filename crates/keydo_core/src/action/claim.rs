@@ -15,8 +15,7 @@ type Take =
 
 /// A claim with its widget type erased: it is handed the next key before the keymap is, and may
 /// claim the one after.
-#[doc(hidden)]
-pub struct KeyClaim {
+pub(crate) struct KeyClaim {
     /// Each key it lists and that key's title.
     pub(crate) listed: Vec<(KeyChord, Tendril)>,
     /// The title of the characters it takes and does not list.

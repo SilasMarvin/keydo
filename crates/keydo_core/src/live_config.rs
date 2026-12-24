@@ -22,14 +22,17 @@ pub struct ConfigSnapshot {
 #[derive(Clone)]
 pub struct LiveConfig(Arc<ArcSwap<ConfigSnapshot>>);
 
-/// The one way to change a [`LiveConfig`], held by the runner alone.
-pub struct LiveConfigWriter {
+/// The one way to change a [`LiveConfig`], held by the engine alone.
+pub(crate) struct LiveConfigWriter {
     live: LiveConfig,
     revision: u64,
 }
 
 impl LiveConfig {
-    pub fn new(config: Arc<GlobalConfig>, runtime: Arc<GlobalRuntime>) -> (Self, LiveConfigWriter) {
+    pub(crate) fn new(
+        config: Arc<GlobalConfig>,
+        runtime: Arc<GlobalRuntime>,
+    ) -> (Self, LiveConfigWriter) {
         let snapshot = ConfigSnapshot { config, runtime, revision: 0 };
         let live = Self(Arc::new(ArcSwap::from_pointee(snapshot)));
         (live.clone(), LiveConfigWriter { live, revision: 0 })
@@ -42,7 +45,7 @@ impl LiveConfig {
 
 impl LiveConfigWriter {
     /// Makes `config` and `runtime` current together.
-    pub fn store(&mut self, config: Arc<GlobalConfig>, runtime: Arc<GlobalRuntime>) {
+    pub(crate) fn store(&mut self, config: Arc<GlobalConfig>, runtime: Arc<GlobalRuntime>) {
         self.revision += 1;
         let snapshot = ConfigSnapshot { config, runtime, revision: self.revision };
         self.live.0.store(Arc::new(snapshot));

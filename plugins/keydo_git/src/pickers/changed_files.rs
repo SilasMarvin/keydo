@@ -25,6 +25,7 @@ use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
+use keydo_stdx::error::with_causes;
 
 use crate::GitPlugin;
 use crate::diff::DiffBase;
@@ -101,7 +102,7 @@ fn spawn_status_walker(root: PathBuf, base: DiffBase, injector: PickerInjector<G
         }
     });
     if let Err(err) = spawned {
-        tracing::error!("failed to spawn git status walker: {err}");
+        tracing::error!("Could not spawn git status walker: {}", with_causes(&err));
     }
 }
 

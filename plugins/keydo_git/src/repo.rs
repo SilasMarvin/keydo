@@ -14,6 +14,7 @@ use gix::bstr::ByteSlice;
 use gix::object::tree::diff::ChangeDetached;
 use gix::status::UntrackedFiles;
 use gix::status::index_worktree::iter::Summary;
+use keydo_stdx::error::with_causes;
 
 use crate::diff::DiffBase;
 
@@ -128,14 +129,14 @@ pub fn changed_files(root: &Path) -> Vec<ChangedFile> {
     let platform = match repo.status(gix::progress::Discard) {
         Ok(platform) => platform.untracked_files(UntrackedFiles::Files),
         Err(err) => {
-            tracing::warn!("git status failed: {err}");
+            tracing::warn!("Could not read the git status: {}", with_causes(&err));
             return Vec::new();
         }
     };
     let iter = match platform.into_index_worktree_iter(Vec::<BString>::new()) {
         Ok(iter) => iter,
         Err(err) => {
-            tracing::warn!("git status iter failed: {err}");
+            tracing::warn!("Could not walk the git status: {}", with_causes(&err));
             return Vec::new();
         }
     };

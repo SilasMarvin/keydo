@@ -4,22 +4,22 @@ use keydo_core::action::ActionParams as _;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Recorder;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Recorder;
+use keydo_core::test::engine::Stage;
 use ropey::Rope;
 
 use super::*;
 
 fn config() -> GlobalConfig {
-    GlobalConfig::clone(&runtime::env(EditorConfig::default()).live_config().load().config)
+    GlobalConfig::clone(&engine::env(EditorConfig::default()).live_config().load().config)
 }
 
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| word.to_string()).collect()
 }
 
-/// Runs `A` with `params`, returning what it asked the runner for.
+/// Runs `A` with `params`, returning what it asked the engine for.
 fn run<A: SettingAction>(params: A::Params) -> Vec<SettingChange>
 where
     A::Params: Clone,
@@ -30,7 +30,7 @@ where
         Rope::from_str("text\n"),
         None,
     );
-    let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, recorder.clone());
+    let mut stage = Stage::new(engine::env(EditorConfig::default()), buffer, recorder.clone());
     stage.handle(|ctx| set::<A>(&mut CoreActionsPlugin, &params, ctx)).expect("the action runs");
     recorder.take_configures()
 }

@@ -5,8 +5,8 @@ use parking_lot::Mutex;
 
 use super::*;
 use crate::context::Global;
-use crate::test::runtime::Recorder;
-use crate::test::runtime::Timers;
+use crate::test::engine::Recorder;
+use crate::test::engine::Timers;
 
 /// Named in the order it is heard.
 struct Told;

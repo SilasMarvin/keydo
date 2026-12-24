@@ -3,8 +3,7 @@
 use std::any::TypeId;
 use std::any::type_name;
 use std::cmp::Ordering;
-
-use tracing::warn;
+use std::collections::HashSet;
 
 use crate::mode::ModeId;
 use crate::plugin::Plugin;
@@ -16,7 +15,7 @@ pub mod continuation;
 pub mod group;
 mod key;
 mod layer;
-mod scope;
+pub(crate) mod scope;
 mod trie;
 
 pub use binding::Binding;
@@ -29,14 +28,14 @@ pub use key::KeyChord;
 pub use key::KeySequence;
 pub use key::KeySequenceToken;
 pub use key::ParseKeySequenceError;
-pub use key::dangerous_chord_reason;
+use key::dangerous_chord_reason;
 pub use key::default_leader_sequence;
 pub use layer::KeymapEditError;
 pub use layer::KeymapLayer;
 pub use layer::LayerId;
 pub use scope::BindingScope;
 pub use scope::KeyScope;
-pub use scope::ScopeOf;
+pub(crate) use scope::ScopeOf;
 pub use trie::KeymapMatch;
 pub use trie::KeymapTrie;
 
@@ -46,7 +45,7 @@ const DEFAULT_KEYS_PRIORITY: i32 = 0;
 pub struct KeymapRegistry {
     next_ordinal: u64,
     layers: Vec<KeymapLayer>,
-    leader: Vec<KeyChord>,
+    pub(crate) leader: Vec<KeyChord>,
 }
 
 impl KeymapRegistry {
@@ -69,8 +68,7 @@ impl KeymapRegistry {
     }
 
     /// The layer of `P`'s default keys, created empty the first time.
-    #[doc(hidden)]
-    pub fn default_keys<P: Plugin>(&mut self) -> &mut KeymapLayer {
+    pub(crate) fn default_keys<P: Plugin>(&mut self) -> &mut KeymapLayer {
         let owner = TypeId::of::<P>();
         if let Some(at) = self.layers.iter().position(|layer| layer.owner == Some(owner)) {
             return &mut self.layers[at];
@@ -87,19 +85,49 @@ impl KeymapRegistry {
         &self.layers
     }
 
-    pub fn set_leader(&mut self, leader: KeySequence) {
-        let Some(chords) = leader.chords_only() else {
-            warn!("Leader sequence cannot include the Leader token; keeping existing leader.");
-            return;
-        };
-
-        for chord in &chords {
-            if let Some(reason) = dangerous_chord_reason(chord) {
-                warn!(chord = ?chord, "{reason}");
-            }
-        }
-
+    /// Makes `leader` the leader key.
+    ///
+    /// # Errors
+    ///
+    /// [`SetLeaderError`] if `leader` contains the `Leader` key, keeping the leader there was.
+    pub(crate) fn set_leader(&mut self, leader: KeySequence) -> Result<(), SetLeaderError> {
+        let Some(chords) = leader.chords_only() else { return Err(SetLeaderError { leader }) };
         self.leader = chords;
+        Ok(())
+    }
+
+    /// A warning for each chord, in the leader or the editor's own bindings, that a terminal may
+    /// take before the editor sees it. A plugin's default keys are its author's choice, and an
+    /// editor that disagrees removes them, so they are left out.
+    pub(crate) fn dangerous_chords(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let leader = self.leader.iter().map(|chord| (chord, "the leader".to_string()));
+        let own = self.layers.iter().filter(|layer| layer.owner.is_none());
+        let bound = own.flat_map(|layer| {
+            layer.bindings.iter().flat_map(move |binding| {
+                let bound_to = match &binding.invocation {
+                    BindingInvocation::Action(invocation) => {
+                        format!("`{}` in layer {}", invocation.action().as_str(), layer.id)
+                    }
+                    BindingInvocation::Inline(_) => {
+                        format!("an inline binding in layer {}", layer.id)
+                    }
+                };
+                binding.sequence.0.iter().filter_map(move |token| match token {
+                    KeySequenceToken::Chord(chord) => Some((chord, bound_to.clone())),
+                    _ => None,
+                })
+            })
+        });
+        leader
+            .chain(bound)
+            .filter_map(|(chord, bound_to)| {
+                dangerous_chord_reason(chord)
+                    .map(|reason| format!("{chord} for {bound_to}: {reason}"))
+            })
+            // A binding in several modes is one warning.
+            .filter(|warning| seen.insert(warning.clone()))
+            .collect()
     }
 
     pub fn build_trie_for_widget_and_mode<T: Renderable>(&self, mode: &ModeId) -> KeymapTrie {
@@ -145,6 +173,13 @@ fn binding_precedence_cmp(a: &KeymapLayer, b: &KeymapLayer) -> Ordering {
         Ordering::Equal => a.ordinal.cmp(&b.ordinal),
         other => other,
     }
+}
+
+/// A leader that contains the `Leader` key, which [`KeymapRegistry::set_leader`] refuses.
+#[derive(Debug, snafu::Snafu)]
+#[snafu(display("Could not set the leader to `{leader}`, which contains the Leader key"))]
+pub(crate) struct SetLeaderError {
+    leader: KeySequence,
 }
 
 #[cfg(test)]

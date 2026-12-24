@@ -5,7 +5,7 @@ use keydo_core::action::KeyChoices;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::core::Buffer as TextBuffer;
-use keydo_core::config::EditorConfig;
+use keydo_core::config::GlobalConfig;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::KeymapLayer;
@@ -14,9 +14,9 @@ use keydo_core::keymap::LayerId;
 use keydo_core::plugin::deps::ratatui::layout::Position;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
@@ -41,10 +41,12 @@ fn noop(_: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
 
 fn stage(mut plugin: WhichKeyPlugin, bind: impl FnOnce(&mut KeymapLayer)) -> Stage {
     let mut keymaps = KeymapRegistry::new();
-    keymaps.set_leader(KeySequence::from("Space"));
     bind(keymaps.push_layer(LayerId::new("test"), 0));
     let movement = Arc::new(NoopEditorMovementFactory);
-    let env = runtime::env_with_movement(EditorConfig::default(), movement, keymaps);
+    let multiplexer = Arc::new(engine::RecordingMultiplexer::default());
+    let mut config = GlobalConfig::new(movement, multiplexer);
+    config.leader = KeySequence::from("Space");
+    let env = engine::env_with_keys(config, keymaps);
     let buffer = TextBuffer::builder().scratch("keys").build().expect("buffer");
     let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
     stage.handle(|ctx| plugin.on_window_opened(&(), ctx)).expect("the menu mounts");

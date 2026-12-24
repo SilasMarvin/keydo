@@ -33,6 +33,7 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::EditorNormal;
+use keydo_stdx::error::with_causes;
 
 // ── Public surface (used by editor configs and later phases) ────────────────
 use crate::blame::BlameGutter;
@@ -159,7 +160,7 @@ impl GitPlugin {
             dispatch.dispatch_event::<BlameResolved>(ResolvedBlame { buffer_id, path, blame });
         });
         if let Err(err) = spawned {
-            tracing::error!("failed to spawn git blame thread: {err}");
+            tracing::error!("Could not spawn git blame thread: {}", with_causes(&err));
             if let Some(buffer_arc) = ctx.buffers().get(buffer_id) {
                 buffer_arc.write().extensions_mut().get_or_default::<BlameJob>().in_flight = false;
             }
@@ -207,7 +208,7 @@ impl GitPlugin {
             });
         });
         if let Err(err) = spawned {
-            tracing::error!("failed to spawn git branch thread: {err}");
+            tracing::error!("Could not spawn git branch thread: {}", with_causes(&err));
         }
 
         request_diff(*buffer_id, ctx);
@@ -330,7 +331,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
         dispatch.dispatch_event::<DiffResolved>(ResolvedDiff { buffer_id, path, hunks });
     });
     if let Err(err) = spawned {
-        tracing::error!("failed to spawn git diff thread: {err}");
+        tracing::error!("Could not spawn git diff thread: {}", with_causes(&err));
         // Reset so a later request can retry rather than wedge.
         if let Some(buffer_arc) = ctx.buffers().get(buffer_id) {
             buffer_arc.write().extensions_mut().get_or_default::<DiffJob>().in_flight = false;
@@ -399,9 +400,9 @@ mod tests {
     use keydo_core::action::Switch;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Stage;
 
     use super::*;
 
@@ -411,7 +412,7 @@ mod tests {
         let path = dir.path().join("before");
         let buffer = Buffer::builder().from_file(path.clone()).build().unwrap();
         let mut stage =
-            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+            Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
         let buffer_id = stage.buffer().id();
         let new = dir.path().join("after");
         let mut git = GitPlugin::new();
@@ -430,7 +431,7 @@ mod tests {
     fn blame_is_switched_on_and_off_or_toggled() {
         let buffer = Buffer::builder().from_rope("notes", "one\n".into()).build().unwrap();
         let mut stage =
-            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+            Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
         let mut git = GitPlugin::new();
         for (switch, shown) in [
             (Switch::On, true),

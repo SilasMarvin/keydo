@@ -17,21 +17,30 @@ pub enum ActionRequestError {
     #[non_exhaustive]
     Registry { source: ActionRegistryError },
 
-    #[snafu(display("Unknown action: {action}"))]
+    #[snafu(display("Could not find the action `{action}`"))]
     #[non_exhaustive]
     UnknownAction { action: String },
 
-    #[snafu(display("Action resolved to missing registration: {action:?}"))]
-    #[non_exhaustive]
-    MissingRegistration { action: crate::action::ActionId },
-
-    #[snafu(display("Failed to encode params for action {action}: {source}"))]
+    #[snafu(display("Could not encode the arguments to `{action}`"))]
     #[non_exhaustive]
     EncodeParams { action: String, source: serde_json::Error },
 
-    #[snafu(display("Failed to decode params for action {action}: {source}"))]
+    #[snafu(transparent)]
     #[non_exhaustive]
-    DecodeParams { action: String, source: ActionParamsError },
+    DecodeParams { source: ActionParamsError },
+}
+
+impl ActionRequestError {
+    /// The help clap rendered for `--help` or `--version`, which is an answer and not a failure.
+    pub(crate) fn help(&self) -> Option<&str> {
+        match self {
+            Self::Registry {
+                source:
+                    ActionRegistryError::ParseParams { source: ActionParamsError::Help { text } },
+            } => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// Names an action to run, by command line or by type. Resolved against the registry.
@@ -71,31 +80,19 @@ impl ActionRequest {
         self,
         registry: &ActionRegistry,
     ) -> Result<Option<ActionInvocation>, ActionRequestError> {
-        let (mut invocation, registered) = match self {
+        match self {
+            // Parsing found the registration, and set its dispatch on the invocation.
             ActionRequest::CommandLine(request) => {
-                let Some(invocation) = registry.parse_command_line(&request.command_line)? else {
-                    return Ok(None);
-                };
-                let registered = registry.get(&invocation.action()).ok_or(
-                    ActionRequestError::MissingRegistration { action: invocation.action() },
-                )?;
-                (invocation, registered)
+                Ok(registry.parse_command_line(&request.command_line)?)
             }
             ActionRequest::Typed(request) => {
-                let Some(action_id) = registry.find_id(&request.action) else {
+                let Some(registered) = registry.find(&request.action) else {
                     return Err(ActionRequestError::UnknownAction { action: request.action });
                 };
-                let registered = registry
-                    .get(&action_id)
-                    .ok_or(ActionRequestError::MissingRegistration { action: action_id })?;
-                let params = (registered.decode_params)(request.params)
-                    .context(DecodeParamsSnafu { action: request.action })?;
-                (ActionInvocation::new(action_id, params, None), registered)
+                let params = (registered.decode_params)(request.params)?;
+                Ok(Some(ActionInvocation::new(registered.id, params, registered.dispatch)))
             }
-        };
-
-        invocation.set_dispatch(registered.dispatch);
-        Ok(Some(invocation))
+        }
     }
 }
 
@@ -155,7 +152,7 @@ mod tests {
     fn registry() -> ActionRegistry {
         let mut builder = ActionRegistryBuilder::new();
         builder.register_plugin_action::<Go>().expect("registers");
-        builder.finish().expect("finishes")
+        builder.finish()
     }
 
     #[test]
@@ -163,7 +160,80 @@ mod tests {
         let request = ActionRequest::command_line("test.request.go --invalid 7");
         let args = ["--invalid".to_owned(), "7".to_owned()];
         let error = ClapParams::<GoArgs>::parse(&args).unwrap_err();
-        assert_eq!(request.resolve(&registry()).unwrap_err().to_string(), error.to_string());
+        let resolved = request.resolve(&registry()).unwrap_err();
+        assert_eq!(
+            keydo_stdx::error::with_causes(&resolved),
+            format!("Could not parse the arguments to `test.request.go`: {error}")
+        );
+    }
+
+    #[test]
+    fn a_missing_argument_is_named() {
+        let request = ActionRequest::command_line("test.request.go");
+
+        let resolved = request.resolve(&registry()).unwrap_err();
+
+        let shown = keydo_stdx::error::with_causes(&resolved);
+        assert!(
+            shown.starts_with(
+                "Could not parse the arguments to `test.request.go`: error: the following \
+                 required arguments were not provided:\n  <LINE>"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_clap_error_is_the_cause_with_its_tip_and_usage() {
+        let request = ActionRequest::command_line("test.request.go --lien 7");
+
+        let shown = keydo_stdx::error::with_causes(&request.resolve(&registry()).unwrap_err());
+
+        assert!(
+            shown.starts_with(
+                "Could not parse the arguments to `test.request.go`: \
+                 error: unexpected argument '--lien' found"
+            ),
+            "{shown}"
+        );
+        assert!(shown.contains("tip: "), "{shown}");
+        assert!(shown.contains("Usage: "), "{shown}");
+    }
+
+    #[test]
+    fn help_is_clap_s_whole_help_and_not_a_failure_to_parse() {
+        let request = ActionRequest::command_line("test.request.go --help");
+
+        let shown = keydo_stdx::error::with_causes(&request.resolve(&registry()).unwrap_err());
+
+        assert!(shown.starts_with("Usage: "), "{shown}");
+        assert!(shown.lines().any(|line| line.trim_start().starts_with("<LINE>")), "{shown}");
+    }
+
+    #[test]
+    fn a_plugin_asking_for_help_shows_it_as_information_and_sends_nothing() {
+        use std::sync::Arc;
+
+        use crate::buffer::core::Buffer;
+        use crate::config::EditorConfig;
+        use crate::notification::NotificationLevel;
+        use crate::notification::UserNotification;
+        use crate::test::engine;
+
+        let recorder = Arc::new(engine::Recorder::default());
+        let env = engine::env_with_actions(EditorConfig::default(), registry());
+        let buffer = Buffer::builder().scratch("").build().expect("a buffer");
+        let mut stage = engine::Stage::new(env, buffer, recorder.clone());
+        recorder.take();
+
+        let request = ActionRequest::command_line("test.request.go --help");
+        stage.handle(|ctx| ctx.dispatch_request_here(request)).expect("help is an answer");
+
+        let shown = recorder.take_events::<UserNotification>();
+        let [notification] = shown.as_slice() else { panic!("shown once: {shown:?}") };
+        assert_eq!(notification.level, NotificationLevel::Info);
+        assert!(notification.message.starts_with("Usage: "), "{notification:?}");
+        assert!(recorder.take_actions().is_empty());
     }
 
     #[test]

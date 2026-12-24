@@ -6,7 +6,7 @@ use keydo_core::config::EditorConfig;
 use keydo_core::movement::Direction;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine::Stage;
 use keydo_core::test::skip_without_grammar;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;

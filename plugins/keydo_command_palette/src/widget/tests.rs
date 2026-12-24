@@ -1,15 +1,111 @@
 use std::sync::Arc;
 
+use keydo_core::action::Action;
 use keydo_core::action::Switch;
+use keydo_core::action::WidgetTarget;
 use keydo_core::catalog::Catalogs;
 use keydo_core::config::EditorConfig;
 use keydo_core::keymap::LayerId;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Recorder;
-use keydo_core::test::runtime::Stage;
+use keydo_core::register_action;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Recorder;
+use keydo_core::test::engine::Stage;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::*;
+use crate::actions::CommandPaletteMode;
+use crate::actions::OpenCommandPalette;
+use crate::actions::ShowCommandPalette;
+use crate::plugin::CommandPalettePlugin;
+
+fn entry(id: &str, title: &str) -> ActionEntry {
+    ActionEntry::new(id, title.into(), "test".into(), None, ["", ""])
+}
+
+#[test]
+fn an_action_named_exactly_comes_before_those_its_id_begins() {
+    // Reversed, so keeping the given order between equals would put the longer id first.
+    let actions = [
+        entry("core.set_soft_wrap_max_wrap", "Set Soft Wrap Max Wrap"),
+        entry("core.set_soft_wrap", "Set Soft Wrap"),
+    ];
+    let mut palette = CommandPaletteWidget::from_entries(actions.to_vec());
+    palette.input.set_text("core.set_soft_wrap 80");
+    palette.update_matches();
+
+    let chosen = palette.selected_action_id().expect("a match");
+    assert_eq!(chosen, "core.set_soft_wrap");
+    assert_eq!(palette.accepted_command_line().expect("a command line"), "core.set_soft_wrap 80");
+}
+
+#[test]
+fn an_action_named_in_another_case_is_pinned_and_keeps_its_arguments() {
+    let actions = [entry("core.undo_all", "Undo All"), entry("core.undo", "Undo")];
+    let mut palette = CommandPaletteWidget::from_entries(actions.to_vec());
+    palette.input.set_text("Core.Undo 3");
+    palette.update_matches();
+
+    let chosen = palette.selected_action_id().expect("a match");
+    assert_eq!(chosen, "core.undo");
+    assert_eq!(palette.accepted_command_line().expect("a command line"), "core.undo 3");
+}
+
+#[test]
+fn a_mixed_case_id_is_pinned_from_any_case_and_keeps_its_arguments() {
+    let actions = [entry("myPlugin.run_all", "Run All"), entry("myPlugin.run", "Run")];
+    let mut palette = CommandPaletteWidget::from_entries(actions.to_vec());
+    palette.input.set_text("myplugin.run 3");
+    palette.update_matches();
+
+    let chosen = palette.selected_action_id().expect("a match");
+    assert_eq!(chosen, "myPlugin.run");
+    assert_eq!(palette.accepted_command_line().expect("a command line"), "myPlugin.run 3");
+}
+
+#[test]
+fn completing_a_partial_id_then_typing_arguments_accepts_that_action_with_them() {
+    let mut palette = CommandPaletteWidget::from_entries(vec![
+        entry("core.set_soft_wrap_max_wrap", "Set Soft Wrap Max Wrap"),
+        entry("core.set_soft_wrap", "Set Soft Wrap"),
+        entry("core.undo", "Undo"),
+    ]);
+    palette.input.set_text("soft_wrap");
+    palette.update_matches();
+
+    palette.complete_selected();
+    assert_eq!(palette.input.text(), "core.set_soft_wrap ");
+    palette.input.set_text(format!("{}80", palette.input.text()));
+    palette.update_matches();
+
+    assert_eq!(palette.accepted_command_line().as_deref(), Some("core.set_soft_wrap 80"));
+}
+
+#[test]
+fn the_palette_leaves_out_hidden_actions() {
+    let mut actions = engine::Actions::new();
+    actions.register_plugin_action::<OpenCommandPalette>().expect("open registers");
+    actions.register_plugin_action::<ShowCommandPalette>().expect("show registers");
+    let actions = actions.finish();
+
+    let palette = CommandPaletteWidget::new(&actions, &KeymapRegistry::new(), None, &[]);
+
+    let listed: Vec<_> = palette.all_actions.iter().map(|action| action.id.as_str()).collect();
+    assert_eq!(listed, [OpenCommandPalette::ID]);
+}
+
+#[test]
+fn a_binding_lists_its_own_title_and_none_when_it_goes_by_its_actions() {
+    let mut keymaps = KeymapRegistry::new();
+    let layer = keymaps.push_layer(LayerId::new("user"), 0);
+    layer.bind::<CommandPaletteMode>().action::<OpenCommandPalette>().keys("a");
+    layer.bind::<CommandPaletteMode>().action::<OpenCommandPalette>().title("Commands").keys("b");
+
+    let bindings = bindings_for_action(&ActionId::of::<OpenCommandPalette>(), &keymaps);
+
+    let titles: Vec<_> =
+        bindings.iter().map(|it| (it.sequence.as_str(), it.title.as_str())).collect();
+    assert_eq!(titles, [("a", ""), ("b", "Commands")]);
+}
 
 fn done<P>(
     _: &mut Editor,
@@ -65,7 +161,7 @@ impl Palette {
             .from_rope("notes", "one\n".into())
             .build()
             .expect("buffer");
-        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, sent.clone());
+        let mut stage = Stage::new(engine::env(EditorConfig::default()), buffer, sent.clone());
         stage.handle(|ctx| CommandPalettePlugin::new().show(&(), ctx)).expect("shown");
         Self { stage, sent }
     }
@@ -74,8 +170,8 @@ impl Palette {
     fn with_alias() -> Self {
         let mut palette = Self::open();
         let mut catalogs = Catalogs::new();
-        catalogs.catalog_mut().set(Alias::unchecked::<Keep>("w"));
-        catalogs.catalog_mut().set(Alias::unchecked::<Elsewhere>("e"));
+        catalogs.catalog_mut().set(engine::alias::<Keep>("w"));
+        catalogs.catalog_mut().set(engine::alias::<Elsewhere>("e"));
         palette.act(|palette, _| palette.add_aliases(catalogs.catalog_mut()));
         palette
     }
@@ -89,9 +185,9 @@ impl Palette {
 
     /// Replaces what is typed, as editing it to `text` would.
     fn edit_to(&mut self, text: &str) {
-        self.act(|palette, ctx| {
+        self.act(|palette, _| {
             palette.input.set_text(text);
-            palette.update_matches(ctx.actions());
+            palette.update_matches();
         });
     }
 
@@ -142,21 +238,6 @@ fn completing_keeps_the_arguments_typed() {
 
     assert_eq!(palette.text(), format!("{} off", ToggleInlayHints::ID));
 }
-
-#[test]
-fn a_binding_lists_its_own_title_and_none_when_it_goes_by_its_actions() {
-    let mut keymaps = KeymapRegistry::new();
-    let layer = keymaps.push_layer(LayerId::new("user"), 0);
-    layer.bind::<CommandPaletteMode>().action::<OpenCommandPalette>().keys("a");
-    layer.bind::<CommandPaletteMode>().action::<OpenCommandPalette>().title("Commands").keys("b");
-
-    let bindings = bindings_for_action(&ActionId::of::<OpenCommandPalette>(), &keymaps);
-
-    let titles: Vec<_> =
-        bindings.iter().map(|it| (it.sequence.as_str(), it.title.as_str())).collect();
-    assert_eq!(titles, [("a", ""), ("b", "Commands")]);
-}
-
 #[test]
 fn an_alias_lists_only_its_action() {
     let mut palette = Palette::with_alias();

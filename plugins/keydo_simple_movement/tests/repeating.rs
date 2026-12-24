@@ -16,9 +16,9 @@ use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
@@ -84,7 +84,7 @@ impl Session {
     fn new(typing: Typing, text: &str) -> Self {
         let config = EditorConfig::default();
         let env =
-            runtime::env_with_movement(config, Arc::new(Factory(typing)), KeymapRegistry::new());
+            engine::env_with_movement(config, Arc::new(Factory(typing)), KeymapRegistry::new());
         let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
         let mut stage = Stage::new(env, buffer.expect("a buffer"), Arc::new(NoopDispatchSink));
         stage.settle();

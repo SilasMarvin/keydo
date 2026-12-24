@@ -6,7 +6,7 @@ cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 
 cargo check --locked --workspace --all-targets
 
-# Workspace feature unification gives plugins access to runner and test-only APIs.
+# Workspace feature unification gives plugins access to test-only APIs.
 for manifest in plugins/*/Cargo.toml; do
   cargo check --locked --quiet --lib --manifest-path "$manifest"
 done

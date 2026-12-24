@@ -10,6 +10,7 @@ use std::path::Path;
 use encoding_rs::Encoding;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
+use keydo_stdx::error::with_causes;
 
 use crate::indent::IndentKind;
 use crate::indent::IndentSettings;
@@ -49,7 +50,10 @@ impl EditorConfigProperties {
                 Ok(contents) => contents,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    tracing::warn!("ignoring {file:?}, which could not be read: {err}");
+                    tracing::warn!(
+                        "Could not read {file:?}, so it is ignored: {}",
+                        with_causes(&err)
+                    );
                     continue;
                 }
             };
@@ -156,13 +160,16 @@ impl Ini {
                 // Up to the last `]`, as editorconfig-core does; without one the section matches
                 // nothing.
                 let Some((section, _)) = header.rsplit_once(']') else {
-                    tracing::warn!("ignoring the section [{header} in {file:?}: it has no `]`");
+                    tracing::warn!("Ignoring the section [{header} in {file:?}: It has no `]`");
                     ini.sections.push(Section { glob: None, pairs: Pairs::new() });
                     continue;
                 };
                 let glob = section_glob(section)
                     .inspect_err(|err| {
-                        tracing::warn!("ignoring the section [{section}] in {file:?}: {err}");
+                        tracing::warn!(
+                            "Ignoring the section [{section}] in {file:?}: {}",
+                            with_causes(err)
+                        );
                     })
                     .ok();
                 ini.sections.push(Section { glob, pairs: Pairs::new() });

@@ -7,9 +7,9 @@ use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::EditorConfig;
 use keydo_core::syntax::LanguageRegistry;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use keydo_core::transaction::Transaction;
 use ropey::Rope;
 
@@ -19,17 +19,20 @@ use super::close;
 use super::listed;
 
 fn store() -> Arc<BufferStore> {
-    Arc::new(BufferStore::new())
+    engine::buffer_store()
 }
 
 /// A stage whose own shown buffer is never the one a test closes.
 fn stage() -> Stage {
     let shown = Buffer::builder().from_rope("shown", Rope::from("text")).build().expect("build");
-    Stage::new(runtime::env(EditorConfig::default()), shown, Arc::new(NoopDispatchSink))
+    Stage::new(engine::env(EditorConfig::default()), shown, Arc::new(NoopDispatchSink))
 }
 
 fn memory(buffers: &Arc<BufferStore>, name: &str) -> BufferHandle {
-    buffers.insert(Buffer::builder().from_rope(name, Rope::from("text")).build().expect("build"))
+    engine::insert(
+        buffers,
+        Buffer::builder().from_rope(name, Rope::from("text")).build().expect("build"),
+    )
 }
 
 fn modify(buffers: &BufferStore, buffer_id: BufferId) {
@@ -44,11 +47,15 @@ fn modify(buffers: &BufferStore, buffer_id: BufferId) {
 fn every_buffer_kept_until_closed_is_listed_with_whether_it_is_modified() {
     let buffers = store();
     let root = Path::new("/workspace");
-    let file = buffers
-        .insert(Buffer::builder().from_file(root.join("src/main.rs")).build().expect("build"));
+    let file = engine::insert(
+        &buffers,
+        Buffer::builder().from_file(root.join("src/main.rs")).build().expect("build"),
+    );
     let scratch = memory(&buffers, "scratch");
-    let _held = buffers
-        .insert(Buffer::builder().from_rope("preview", Rope::new()).while_held().build().unwrap());
+    let _held = engine::insert(
+        &buffers,
+        Buffer::builder().from_rope("preview", Rope::new()).while_held().build().unwrap(),
+    );
     modify(&buffers, scratch.id());
 
     assert_eq!(

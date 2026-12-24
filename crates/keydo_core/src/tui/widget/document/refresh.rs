@@ -1,3 +1,5 @@
+use keydo_stdx::error::with_causes;
+
 use crate::buffer::events::BufferRefreshed;
 use crate::buffer::shared::SharedBuffer;
 use crate::dispatch::DispatchBus;
@@ -21,8 +23,9 @@ pub fn refresh_buffer(buffer: &SharedBuffer, runtime: &GlobalRuntime, dispatch: 
             dispatch.dispatch_event::<BufferRefreshed>(buffer_id);
         }
         Err(err) => {
-            tracing::error!("Failed to refresh buffer {buffer_id}: {err:#}");
-            let message = format!("Refresh failed: {err}");
+            // Each error names the file and what was being done to it.
+            let message = with_causes(&err);
+            tracing::error!(%buffer_id, "{message}");
             dispatch.dispatch_event::<UserNotification>(Notification::error(message));
         }
     }

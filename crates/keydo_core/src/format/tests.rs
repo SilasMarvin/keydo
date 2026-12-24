@@ -24,9 +24,9 @@ use crate::provider::Formatters;
 use crate::selection::Selection;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::config::LanguageConfig;
-use crate::test::runtime;
-use crate::test::runtime::Recorder;
-use crate::test::runtime::Stage;
+use crate::test::engine;
+use crate::test::engine::Recorder;
+use crate::test::engine::Stage;
 
 struct Owner;
 
@@ -89,10 +89,8 @@ impl Fixture {
             on_save,
             ..FormatConfig::default()
         };
-        let env = runtime::env_with_catalogs(
-            EditorConfig { format, ..EditorConfig::default() },
-            catalogs,
-        );
+        let env =
+            engine::env_with_catalogs(EditorConfig { format, ..EditorConfig::default() }, catalogs);
         let configured = env.live_config().load();
         let buffer = Buffer::builder()
             .from_file(path.clone())
@@ -277,7 +275,12 @@ fn a_failed_write_after_a_format_runs_no_then() {
 
     assert_eq!(fixture.on_disk(), "external");
     assert!(fixture.steps().is_empty());
-    assert!(fixture.notices().iter().any(|notice| notice.contains("Save failed")));
+    let notices = fixture.notices();
+    assert!(
+        notices.iter().any(|notice| notice.starts_with("Could not save ")
+            && notice.ends_with(": The file was modified by an external process")),
+        "{notices:?}"
+    );
 }
 
 #[test]
@@ -339,7 +342,7 @@ fn a_save_after_the_file_moved_takes_over_the_pending_one() {
         "a\n",
         "saved to the file it moved to: {notices:?}"
     );
-    assert!(notices.iter().all(|notice| !notice.contains("Save failed")), "{notices:?}");
+    assert!(notices.is_empty(), "{notices:?}");
     assert_eq!(fixture.steps(), [1, 2]);
 }
 

@@ -114,7 +114,7 @@ impl Editor {
         selection: Selection,
         window: WindowId,
     ) -> Self {
-        let builder = DocumentBuilder::new(buffer).selection(selection).center_on_selection();
+        let builder = DocumentBuilder::new(buffer).with_selection(selection).center_on_selection();
         Self::showing(builder, movement, window)
     }
 
@@ -499,9 +499,9 @@ mod tests {
     use crate::selection::Range;
     use crate::selection::Selection;
     use crate::syntax::LanguageRegistry;
-    use crate::test::runtime;
-    use crate::test::runtime::Recorder;
-    use crate::test::runtime::Stage;
+    use crate::test::engine;
+    use crate::test::engine::Recorder;
+    use crate::test::engine::Stage;
     use crate::transaction::Transaction;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::events::SelectionChange;
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn a_jump_within_the_buffer_keeps_the_auto_indentation_to_empty() {
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let configured = env.live_config.load();
         let languages = configured.runtime.languages();
         let rust = languages.language_for_name("rust").expect("a built-in language");
@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn leaving_the_mode_empties_an_auto_indented_line_before_announcing_the_move() {
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let configured = env.live_config.load();
         let languages = configured.runtime.languages();
         let rust = languages.language_for_name("rust").expect("a built-in language");
@@ -629,7 +629,7 @@ mod tests {
             None,
         );
         let recorder = Arc::new(Recorder::default());
-        let mut stage = Stage::new(runtime::env(EditorConfig::default()), text, recorder.clone());
+        let mut stage = Stage::new(engine::env(EditorConfig::default()), text, recorder.clone());
         let buffer = stage.buffer().clone();
 
         stage.settle();

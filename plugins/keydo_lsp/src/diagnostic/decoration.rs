@@ -388,7 +388,7 @@ mod layout_tests {
     use keydo_core::config::EditorConfig;
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
-    use keydo_core::test::runtime::providing;
+    use keydo_core::test::engine::providing;
     use keydo_core::theme::ui;
     use keydo_core::tui::widget::document::formatter::TextFormat;
     use keydo_core::tui::widget::document::layout::RowAlign;

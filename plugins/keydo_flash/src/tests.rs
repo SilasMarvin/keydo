@@ -14,10 +14,10 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_mode;
 use keydo_core::selection::Selection;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Plugged;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Plugged;
+use keydo_core::test::engine::Stage;
 use keydo_core::theme::ui;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::document::formatter::TextFormat;
@@ -54,7 +54,7 @@ fn stage(text: &str) -> Stage {
     let layer = keymaps.push_layer(LayerId::new("test"), 0);
     layer.bind::<Editing>().action::<JumpToWord>().keys("g w");
     layer.bind::<Editing>().action::<ExtendToWord>().keys("g e");
-    let mut env = runtime::env_with_movement(
+    let mut env = engine::env_with_movement(
         EditorConfig::default(),
         Arc::new(NoopEditorMovementFactory),
         keymaps,

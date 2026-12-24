@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::any::TypeId;
+use std::any::type_name;
 use std::marker::PhantomData;
 
 use snafu::Location;
@@ -16,26 +16,26 @@ use crate::tui::widget::Renderable;
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum EventListenerError {
-    #[snafu(display("Widget type mismatch for event {event_type:?}"))]
+    #[snafu(display("Could not deliver {event_name} to a widget of another type"))]
     #[non_exhaustive]
     WidgetDowncast {
-        event_type: TypeId,
+        event_name: &'static str,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Payload type mismatch for event {event_type:?}"))]
+    #[snafu(display("{event_name} carries a payload of another type"))]
     #[non_exhaustive]
     PayloadTypeMismatch {
-        event_type: TypeId,
+        event_name: &'static str,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Widget event handler failed for event {event_type:?}"))]
+    #[snafu(display("Could not handle {event_name} in a widget"))]
     #[non_exhaustive]
     HandlerFailed {
-        event_type: TypeId,
+        event_name: &'static str,
         source: anyhow::Error,
         #[snafu(implicit)]
         location: Location,
@@ -50,12 +50,10 @@ pub(crate) type EventHandler<E, W> = Box<
 >;
 
 /// A widget's listener with its types erased.
-#[doc(hidden)]
-pub trait RunnableEventListener: Send + Sync + 'static {
+pub(crate) trait RunnableEventListener: Send + Sync + 'static {
     fn handle_event(
         &self,
         widget: Taken<'_>,
-        event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
     ) -> Result<(), EventListenerError>;
 }
@@ -69,23 +67,24 @@ impl<E: Event, W: Renderable> RunnableEventListener for EventListenerWrapper<E, 
     fn handle_event(
         &self,
         widget: Taken<'_>,
-        event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
     ) -> Result<(), EventListenerError> {
         let Some(payload) = payload.downcast_ref::<E::Payload>() else {
-            tracing::error!("Payload type mismatch for event {event_type:?}");
             return Err(EventListenerError::PayloadTypeMismatch {
-                event_type,
+                event_name: type_name::<E>(),
                 location: location!(),
             });
         };
         match widget.run::<W, _>(|widget, ctx| (self.listener)(widget, payload, ctx)) {
             Some(result) => result.map_err(|source| EventListenerError::HandlerFailed {
-                event_type,
+                event_name: type_name::<E>(),
                 source,
                 location: location!(),
             }),
-            None => Err(EventListenerError::WidgetDowncast { event_type, location: location!() }),
+            None => Err(EventListenerError::WidgetDowncast {
+                event_name: type_name::<E>(),
+                location: location!(),
+            }),
         }
     }
 }

@@ -75,7 +75,7 @@ register_action!(CountTodos, TodoCountPlugin::count);
 
 impl TodoCountPlugin {
     fn count(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
-        if let Some(id) = ctx.read_only().active_buffer_id() {
+        if let Some(id) = ctx.active_buffer_id() {
             report(id, ctx.read_only().buffers(), ctx.dispatch());
         }
         Ok(())
@@ -113,12 +113,16 @@ git plugin binds `Leader g n`.
 ## The parts
 
 - **State** lives in fields of the plugin. Its handlers get `&mut self`.
-- **Actions** are what keys and the command palette run. `PluginTarget` sends one to the plugin. An
+- **Actions** are what keys and the command palette run. An action's `ID` ignores ASCII case, so
+  registering one whose id differs from another only in case fails. Prefix it with your plugin's
+  name, as in `todo_count.count`. `PluginTarget` sends an action to the plugin. An
   action can also target a widget or an attachment; see [`register_action!`](../../crates/keydo_core/src/action/macros.rs).
   A widget's action can also wait for the next key. Return `WidgetActionOutcome::choose_key` to take
   one of several keys, which the key menu lists, as `m i` does for a
   [text object](../../plugins/keydo_helix_movement/src/actions/textobject.rs). Return `read_char` to
   take any character, as `f` does.
+- **`setup`** runs while the editor is being built. Return an error for a problem that should stop
+  the editor, and log a warning with `tracing::warn!` for one it can run with.
 - **Events** report what has happened. `registrar.on` listens for one.
 - **`Requires`** names the plugins yours needs, such as `(LspPlugin,)`. An editor without them does
   not compile, or does not build if it uses `unchecked()`.
@@ -215,9 +219,9 @@ mod tests {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
 
     use super::*;
 
@@ -225,7 +229,7 @@ mod tests {
     fn counts_the_todos_in_the_buffer() {
         let sent = Arc::new(Recorder::default());
         let buffer = Buffer::builder().from_rope("notes", "TODO one\nTODO two\n".into()).build();
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut stage = Stage::new(env, buffer.unwrap(), sent.clone());
 
         stage.handle(|ctx| TodoCountPlugin.count(&(), ctx)).unwrap();

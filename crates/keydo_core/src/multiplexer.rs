@@ -84,15 +84,15 @@ impl fmt::Debug for ClientEnv {
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum MultiplexerError {
-    #[snafu(display("Failed to start {program}: {source}"))]
+    #[snafu(display("Could not start {program}"))]
     #[non_exhaustive]
     Spawn { program: String, source: io::Error },
 
-    #[snafu(display("{program} failed ({status}){}", stderr_suffix(stderr)))]
+    #[snafu(display("{program} {}{}", keydo_stdx::process::ended(*status), stderr_suffix(stderr)))]
     #[non_exhaustive]
     Failed { program: String, status: ExitStatus, stderr: String },
 
-    #[snafu(display("{source}"))]
+    #[snafu(transparent)]
     #[non_exhaustive]
     Other { source: Box<dyn Error + Send + Sync> },
 }

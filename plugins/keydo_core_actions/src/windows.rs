@@ -4,8 +4,8 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
+use keydo_core::dispatch::ClientAction;
 use keydo_core::register_action;
-use keydo_core::server::ServerAction;
 use keydo_core::window::WindowId;
 use serde::Deserialize;
 use serde::Serialize;
@@ -37,6 +37,6 @@ fn close_window(
 ) -> anyhow::Result<()> {
     let window_id = params.window_id.unwrap_or(ctx.window_id());
     ctx.dispatch()
-        .dispatch_server_action_in(window_id, ServerAction::CloseWindow { id: window_id });
+        .dispatch_client_action_in(window_id, ClientAction::CloseWindow { id: window_id });
     Ok(())
 }

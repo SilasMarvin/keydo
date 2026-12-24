@@ -56,19 +56,20 @@ use crate::wire::jsonrpc::Message;
 use crate::wire::jsonrpc::RequestId;
 use crate::wire::transport;
 
+/// Why a server did not start. Whoever reports this names the server.
 #[derive(Debug, Snafu)]
 pub enum StartError {
-    #[snafu(display("No tokio runtime to drive the server connection"))]
+    #[snafu(display("There is no tokio runtime to drive the server connection"))]
     NoRuntime,
 
-    #[snafu(display("{command} is not installed"))]
+    #[snafu(display("The command `{command}` is not installed"))]
     NotInstalled { command: String },
 
-    #[snafu(display("Spawning {command}: {source}"))]
+    #[snafu(display("The command `{command}` could not be run"))]
     Spawn { command: String, source: std::io::Error },
 
-    #[snafu(display("{command} started without the pipes we asked for"))]
-    MissingPipes { command: String },
+    #[snafu(display("The process started without the pipes asked for"))]
+    MissingPipes,
 }
 
 /// What the editor tells a server about a document; a change carries the text, and the
@@ -166,17 +167,17 @@ pub struct LearnedCapabilities {
 
 #[derive(Debug, Snafu)]
 pub enum RequestFailed {
-    #[snafu(display("{method} failed: {message}"))]
+    #[snafu(display("Could not complete {method}: {message}"))]
     Server {
         method: Method,
         /// The JSON-RPC error code.
         code: i64,
         message: String,
     },
-    #[snafu(display("{method} was dropped: the server connection ended"))]
+    #[snafu(display("Could not complete {method}: The server connection ended"))]
     Disconnected { method: Method },
     /// Superseded by a newer question.
-    #[snafu(display("superseded"))]
+    #[snafu(display("A newer request superseded this one"))]
     Cancelled,
 }
 
@@ -344,7 +345,7 @@ impl Servers {
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
-            return Err(StartError::MissingPipes { command: config.command.clone() });
+            return Err(StartError::MissingPipes);
         };
 
         let connection = transport::spawn(stdout, stdin);

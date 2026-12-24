@@ -1,12 +1,30 @@
 # Configuring Your Editor
 
 Your editor is a Rust program. `kdc --setup` creates it in `~/.config/keydo`, or in
-`$XDG_CONFIG_HOME/keydo` if that is set. `build_editor` in `src/main.rs` does four things:
+`$XDG_CONFIG_HOME/keydo` if that is set. Its `main` runs the editor that `build_editor` builds:
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), keydo::Error> {
+    keydo::run(build_editor).await
+}
+```
+
+`build_editor` in `src/main.rs` does four things:
 
 1. Creates a `GlobalConfig` with a movement system, a multiplexer, the leader key and settings.
-2. Adds plugins with `add_plugin`.
+2. Starts an `EditorBuilder` from it and adds plugins with `add_plugin`.
 3. Binds keys in a keymap layer.
-4. Calls `build()`, which checks the result.
+4. Returns `Ok(builder.build()?)`, where `build()` checks the result and gives the `Editor`.
+
+`build_editor` returns `keydo::Error`, which converts from the builder's, a catalog's and a keymap
+edit's errors, so `?` works on each. `keydo::run` installs logging from `KEYDO_LOG` and
+`KEYDO_LOG_PATH` before it calls `build_editor`, so a config does not set it up, and a warning
+building logs, such as a missing theme with a fallback, reaches the log.
+
+A helper that adds plugins takes or returns an `EditorBuilder<Unchecked>`, both from
+`keydo_core::editor`; call `.unchecked()` on the builder first. The typed builder's own type cannot
+be named once a plugin is added, and an unchecked builder checks requirements in `build()` instead.
 
 After a change, test and install it:
 
@@ -43,7 +61,7 @@ To switch later, change the factory and the plugin:
 
 ```rust
 let config = GlobalConfig::new(Arc::new(VimMovementFactory), keydo_multiplexer::detect());
-let builder = Keydo::builder(config, LoggingConfig::from_env())
+let builder = EditorBuilder::new(config)
     .add_plugin(VimMovementPlugin)?;
 ```
 
@@ -271,8 +289,8 @@ git.clear_all();
 picker, so bind replacements. To free only the editor's keys, use `clear` with each editor mode.
 
 `unbind` and `unbind_group` take the keys as the plugin wrote them, with `Leader` rather than the key
-it stands for. They fail when the editor is built if the plugin does not bind them, so `cargo test`
-reports a default that changed. Naming a plugin you have not added does not compile.
+it stands for. They fail at the call if the plugin does not bind them, so `cargo test` reports a
+default that changed. Naming a plugin you have not added does not compile.
 
 ### Which binding wins
 

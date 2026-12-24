@@ -28,7 +28,7 @@ use crate::transaction::ChangeSet;
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum FileReadError {
-    #[snafu(display("Error reading file: {path:?} - {source:?}"))]
+    #[snafu(display("Could not read {path:?}"))]
     #[non_exhaustive]
     Reading {
         #[snafu(implicit)]
@@ -37,7 +37,7 @@ pub enum FileReadError {
         path: PathBuf,
     },
 
-    #[snafu(display("Refusing to read binary file: {path:?}"))]
+    #[snafu(display("Could not read {path:?}, which is a binary file"))]
     #[non_exhaustive]
     Binary {
         #[snafu(implicit)]
@@ -241,8 +241,8 @@ pub struct DiskCheck {
 }
 
 impl DiskCheck {
-    #[doc(hidden)]
-    pub fn new(basis: Basis, change: DiskChange) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(basis: Basis, change: DiskChange) -> Self {
         Self { basis, change }
     }
 }

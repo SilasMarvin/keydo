@@ -250,9 +250,9 @@ pub mod panel {
         use keydo_core::buffer::core::Buffer as TextBuffer;
         use keydo_core::config::EditorConfig;
         use keydo_core::selection::Selection;
-        use keydo_core::test::runtime;
-        use keydo_core::test::runtime::NoopDispatchSink;
-        use keydo_core::test::runtime::Stage;
+        use keydo_core::test::engine;
+        use keydo_core::test::engine::NoopDispatchSink;
+        use keydo_core::test::engine::Stage;
         use keydo_core::tui::popup::PopupFrame;
         use ropey::Rope;
 
@@ -309,7 +309,7 @@ pub mod panel {
                 .from_rope("hover", Rope::from_str("hello world\n"))
                 .build()
                 .expect("buffer");
-            Stage::new(runtime::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink))
+            Stage::new(engine::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink))
         }
 
         fn hover(stage: &mut Stage, plugin: &mut LspPlugin, contents: &str) {

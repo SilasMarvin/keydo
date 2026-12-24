@@ -1,7 +1,7 @@
 //! What plugins register for core to call, each under a kind, a name and its owning plugin.
 //!
 //! A request kind asks the owning plugin to do work: core queues an owned request, and the
-//! runner hands it to that plugin as `&mut P` once the current handler returns. A render provider
+//! engine hands it to that plugin as `&mut P` once the current handler returns. A render provider
 //! is a value core calls synchronously while it lays out or draws; it reads only what plugins
 //! published, never its plugin.
 
@@ -43,14 +43,14 @@ impl RequestKind for Formatters {
 
 /// Every render provider plugins registered, frozen at build.
 #[derive(Default)]
-pub struct RenderTables {
+pub(crate) struct RenderTables {
     pub(crate) gutters: Providers<dyn GutterRenderer>,
     pub(crate) decorations: Providers<dyn DecorationProvider>,
     pub(crate) layouts: Providers<dyn LayoutProvider>,
 }
 
 impl RenderTables {
-    /// Moves `more`'s providers after these, for a test runtime, without checking their names
+    /// Moves `more`'s providers after these, for a test engine, without checking their names
     /// against those already here.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn append(&mut self, more: &mut Self) {
@@ -90,7 +90,7 @@ impl<T: ?Sized> Providers<T> {
         Ok(())
     }
 
-    /// Adds `provider` after the others, for a test runtime.
+    /// Adds `provider` after the others, for a test engine.
     #[cfg(test)]
     pub(crate) fn push(&mut self, provider: Box<T>) {
         self.entries.push(Provided { name: "test", owner: "test", provider });
@@ -115,7 +115,7 @@ pub(crate) fn is_valid_name(name: &str) -> bool {
 
 /// What plugins registered while they set up, checked as they register.
 #[derive(Default)]
-pub struct Registry {
+pub(crate) struct Registry {
     /// The type and name of the plugin serving each request kind and name.
     pub(crate) served: HashMap<TypeId, HashMap<&'static str, (TypeId, &'static str)>>,
     pub(crate) render: RenderTables,
@@ -139,13 +139,16 @@ impl Registry {
     }
 
     /// The render providers, to freeze.
-    pub fn into_render(self) -> RenderTables {
+    pub(crate) fn into_render(self) -> RenderTables {
         self.render
     }
 }
 
 /// A language of `runtime` and the formatter it names that no plugin serves, if there is one.
-pub fn unknown_formatter(registry: &Registry, runtime: &GlobalRuntime) -> Option<(String, String)> {
+pub(crate) fn unknown_formatter(
+    registry: &Registry,
+    runtime: &GlobalRuntime,
+) -> Option<(String, String)> {
     let served = registry.served.get(&TypeId::of::<Formatters>());
     let languages = runtime.catalog::<LanguageConfig>()?;
     languages.iter().find_map(|language| {

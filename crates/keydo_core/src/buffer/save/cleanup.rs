@@ -1,5 +1,6 @@
 //! The whitespace cleanups a save applies before it takes the text to write.
 
+use keydo_stdx::error::with_causes;
 use ropey::Rope;
 use ropey::RopeSlice;
 
@@ -58,7 +59,7 @@ pub(crate) fn commit(
 ) -> bool {
     let applied = buffer.apply(changes, epoch, languages);
     if let Err(err) = &applied {
-        tracing::error!("Could not edit the buffer before saving: {err}");
+        tracing::error!("Could not edit the buffer before saving: {}", with_causes(err));
     }
     applied.is_ok()
 }

@@ -17,10 +17,10 @@ const DYLIB_EXTENSION: &str = "wasm";
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
 pub enum GrammarRuntimeError {
-    #[snafu(display("Failed to load grammar '{name}': {error}"))]
+    #[snafu(display("Could not load the grammar '{name}'"))]
     LoadGrammar {
         name: String,
-        error: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -43,7 +43,7 @@ pub fn get_language(name: &str) -> Result<Option<Grammar>> {
     let grammar = unsafe { Grammar::new(name, &library_path) }.map_err(|err| {
         GrammarRuntimeError::LoadGrammar {
             name: name.to_string(),
-            error: err.to_string(),
+            source: Box::new(err),
             location: location!(),
         }
     })?;

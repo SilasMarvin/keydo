@@ -87,11 +87,9 @@ pub mod metadata;
 pub(crate) mod registration;
 pub mod registry;
 pub mod request;
-pub mod search;
 mod switch;
 
-#[doc(hidden)]
-pub use claim::KeyClaim;
+pub(crate) use claim::KeyClaim;
 pub use key_choices::KeyChoices;
 pub use switch::Switch;
 
@@ -188,9 +186,14 @@ impl<T: Parser + Send + Sync + 'static> From<T> for ClapParams<T> {
 }
 
 impl<T: Parser + Send + Sync + 'static> ActionParams for ClapParams<T> {
+    /// Fails with the [`clap::Error`], which renders what is wrong with its usage and tips, or
+    /// for `--help` and `--version` the text asked for.
     fn parse(argv: &[String]) -> anyhow::Result<Self> {
-        let mut matches = T::command().no_binary_name(true).try_get_matches_from(argv)?;
-        Ok(Self(T::from_arg_matches_mut(&mut matches)?))
+        let parsed = T::command()
+            .no_binary_name(true)
+            .try_get_matches_from(argv)
+            .and_then(|mut matches| T::from_arg_matches_mut(&mut matches));
+        parsed.map(Self).map_err(anyhow::Error::from)
     }
 
     fn help() -> ActionParamsHelp {
@@ -215,6 +218,8 @@ pub(crate) type ActionParamsDecoder =
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
 pub trait Action: Send + Sync + 'static {
+    /// The action's id, which key bindings and command lines name. Ids ignore ASCII case:
+    /// registering an action whose id differs from a registered one only in case fails.
     const ID: &'static str;
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
@@ -230,27 +235,42 @@ pub struct PluginTarget<P: crate::plugin::Plugin>(PhantomData<P>);
 /// An action run on a widget of type `W`, in the modes it is registered for.
 pub struct WidgetTarget<W: crate::tui::widget::Focusable>(PhantomData<W>);
 
+/// Public so they can bound public items, and unnameable outside this crate.
 pub(crate) mod sealed {
+    use crate::attachment::Attachment;
+    use crate::plugin::Plugin;
+    use crate::tui::widget::Focusable;
+
     /// Implemented by the three action targets only.
     pub trait TargetSealed {}
+
+    /// The plugin a [`PluginTarget`](super::PluginTarget) action runs on.
+    pub trait PluginTargetOf: TargetSealed {
+        type Plugin: Plugin;
+    }
+
+    /// The widget a [`WidgetTarget`](super::WidgetTarget) action runs on.
+    pub trait WidgetTargetOf: TargetSealed {
+        type Widget: Focusable;
+    }
+
+    /// The attachment an [`AttachmentTarget`](crate::attachment::AttachmentTarget) action runs
+    /// on.
+    pub trait AttachmentTargetOf: TargetSealed {
+        type Attachment: Attachment;
+    }
 }
+
+pub(crate) use sealed::AttachmentTargetOf;
+pub(crate) use sealed::PluginTargetOf;
+pub(crate) use sealed::WidgetTargetOf;
 
 impl<P: Plugin> sealed::TargetSealed for PluginTarget<P> {}
 impl<W: Focusable> sealed::TargetSealed for WidgetTarget<W> {}
 impl<A: Attachment> sealed::TargetSealed for AttachmentTarget<A> {}
 
-#[doc(hidden)]
-pub trait PluginTargetOf: sealed::TargetSealed {
-    type Plugin: crate::plugin::Plugin;
-}
-
 impl<P: crate::plugin::Plugin> PluginTargetOf for PluginTarget<P> {
     type Plugin = P;
-}
-
-#[doc(hidden)]
-pub trait WidgetTargetOf: sealed::TargetSealed {
-    type Widget: crate::tui::widget::Focusable;
 }
 
 impl<W: crate::tui::widget::Focusable> WidgetTargetOf for WidgetTarget<W> {

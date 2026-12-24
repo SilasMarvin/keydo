@@ -11,6 +11,7 @@ repository.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 keydo_core.workspace = true
+keydo_stdx.workspace = true
 nucleo.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }

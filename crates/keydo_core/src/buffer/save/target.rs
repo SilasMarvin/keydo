@@ -62,7 +62,7 @@ impl SaveTarget {
         let original = super::inspect(&resolved)?;
         if let Some(meta) = &original {
             if meta.nlink() > 1 {
-                return MultipleLinksSnafu { path }.fail();
+                return MultipleLinksSnafu { path: resolved }.fail();
             }
             // Avoid asking to overwrite a file that is already open.
             check_available(buffers, &resolved)?;

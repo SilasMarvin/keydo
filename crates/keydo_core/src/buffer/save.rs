@@ -9,6 +9,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use encoding_rs as encoding;
+use keydo_stdx::error::with_causes;
 use ropey::Rope;
 use snafu::OptionExt;
 use snafu::ResultExt;
@@ -43,10 +44,12 @@ mod target;
 
 pub use target::SaveTarget;
 
+/// Why a save could not finish. A condition leaves out the file it was found on, which
+/// [`SaveFailed`] names; a failed write names it, as the operation it was.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum SaveBufferError {
-    #[snafu(display("The buffer no longer holds the original document"))]
+    #[snafu(display("The buffer's original document has changed"))]
     #[non_exhaustive]
     SourceChanged,
 
@@ -54,37 +57,89 @@ pub enum SaveBufferError {
     #[non_exhaustive]
     NoPath,
 
-    #[snafu(display("Cannot save a buffer holding only part of the file"))]
+    #[snafu(display("The buffer holds only part of the file"))]
     #[non_exhaustive]
     PartialFile,
 
-    #[snafu(display("Already open in Keydo: {path:?}"))]
+    #[snafu(display("The file is already open in Keydo"))]
     #[non_exhaustive]
     AlreadyOpen { path: PathBuf },
 
-    #[snafu(display("Save As would overwrite multiple hard links: {path:?}"))]
+    #[snafu(display("The file has more than one hard link, which Save As would overwrite"))]
     #[non_exhaustive]
     MultipleLinks { path: PathBuf },
 
-    #[snafu(display("File modified by an external process: {path:?}"))]
+    #[snafu(display("The file was modified by an external process"))]
     #[non_exhaustive]
     ModifiedExternally { path: PathBuf },
 
-    #[snafu(display("Path is read only: {path:?}"))]
+    #[snafu(display("The file is read only"))]
     #[non_exhaustive]
     ReadOnly { path: PathBuf },
 
-    #[snafu(display("Not a regular file: {path:?}"))]
+    #[snafu(display("The path is not a regular file"))]
     #[non_exhaustive]
     IrregularFile { path: PathBuf },
 
-    #[snafu(display("Could not save {path:?}: {source}"))]
+    #[snafu(display("Could not save {path:?}"))]
     #[non_exhaustive]
     WriteFile { path: PathBuf, source: io::Error },
 
-    #[snafu(display("Could not restore {path:?}: {source}. Original contents kept at {backup:?}"))]
+    /// Where the original contents are kept comes after why they could not be restored, so the
+    /// io error is part of this message and not a cause.
+    #[snafu(display(
+        "Could not restore the original contents: {error}. They are kept at {backup:?}"
+    ))]
     #[non_exhaustive]
-    RestoreBackup { path: PathBuf, backup: PathBuf, source: io::Error },
+    RestoreBackup { path: PathBuf, backup: PathBuf, error: io::Error },
+}
+
+impl SaveBufferError {
+    /// The file the save acted on, which is the resolved target for a symlink.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::SourceChanged | Self::NoPath | Self::PartialFile => None,
+            Self::AlreadyOpen { path }
+            | Self::MultipleLinks { path }
+            | Self::ModifiedExternally { path }
+            | Self::ReadOnly { path }
+            | Self::IrregularFile { path }
+            | Self::WriteFile { path, .. }
+            | Self::RestoreBackup { path, .. } => Some(path),
+        }
+    }
+}
+
+/// A failed save as a person is told it: `Could not save` and the file acted on, alone when the
+/// error names no file and none is given, then why, as in `Could not save "/a": Permission denied`.
+#[derive(Debug)]
+pub struct SaveFailed {
+    path: Option<PathBuf>,
+    error: SaveBufferError,
+}
+
+impl SaveFailed {
+    /// `error`, naming the file it acted on, or `fallback` when it names none.
+    pub fn new(error: SaveBufferError, fallback: Option<&Path>) -> Self {
+        let path = error.path().or(fallback).map(Path::to_owned);
+        Self { path, error }
+    }
+}
+
+impl std::fmt::Display for SaveFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.path {
+            Some(path) => write!(f, "Could not save {path:?}"),
+            // Every condition without a file names the buffer itself.
+            None => f.write_str("Could not save"),
+        }
+    }
+}
+
+impl std::error::Error for SaveFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
 }
 
 /// An action to run in a window once a save has written its file.
@@ -143,8 +198,9 @@ fn queue_save(
         return;
     }
     if !guard.holds_whole_file() {
+        let path = guard.source.path().map(Path::to_owned);
         drop(guard);
-        return failed(&dispatch, SaveBufferError::PartialFile);
+        return failed(&dispatch, path, SaveBufferError::PartialFile);
     }
     let Some(then) = format::join_pending(&mut guard, then.into_iter().collect()) else { return };
     let format = guard.format_config(editor);
@@ -208,8 +264,7 @@ pub(crate) fn queue_pending(guard: &mut Buffer) {
 /// Writes every buffer's pending and queued saves on this thread, for the server to stop without
 /// losing them: a stopping runtime drops writes yet to start. The pending ones are unformatted.
 /// Runs no `then`.
-#[doc(hidden)]
-pub fn write_before_exit(buffers: &BufferStore) {
+pub(crate) fn write_before_exit(buffers: &BufferStore) {
     for buffer in buffers.values() {
         {
             let mut guard = buffer.write();
@@ -247,6 +302,8 @@ fn write_queued(buffer: &SharedBuffer) {
             .filter(|_| guard.source_generation() == queued.snapshot.source_generation);
         (*queued, basis)
     };
+    // The file this save was writing, which a later Save As may have moved the buffer away from.
+    let target = basis.as_ref().map(|basis| basis.path.clone());
     let result =
         basis.context(SourceChangedSnafu).and_then(|basis| write_current(buffer, basis, snapshot));
     match result {
@@ -256,13 +313,15 @@ fn write_queued(buffer: &SharedBuffer) {
                 then.send(&dispatch);
             }
         }
-        Err(err) => failed(&dispatch, err),
+        Err(err) => failed(&dispatch, target, err),
     }
 }
 
-fn failed(dispatch: &DispatchBus, err: SaveBufferError) {
-    tracing::error!("Save failed: {err:#}");
-    dispatch.dispatch_event::<UserNotification>(Notification::error(format!("Save failed: {err}")));
+/// Reports `err` for the save of the buffer at `path`, if it still has one.
+fn failed(dispatch: &DispatchBus, path: Option<PathBuf>, err: SaveBufferError) {
+    let message = with_causes(&SaveFailed::new(err, path.as_deref()));
+    tracing::error!("{message}");
+    dispatch.dispatch_event::<UserNotification>(Notification::error(message));
 }
 
 fn inspect(path: &Path) -> Result<Option<Metadata>, SaveBufferError> {
@@ -381,9 +440,9 @@ fn overwrite_link(
         return ModifiedExternallySnafu { path }.fail();
     }
     if let Err(err) = copy_contents(staged.as_file_mut(), &mut file) {
-        if let Err(source) = copy_contents(backup.as_file_mut(), &mut file) {
+        if let Err(error) = copy_contents(backup.as_file_mut(), &mut file) {
             backup.disable_cleanup(true);
-            return Err(source).context(RestoreBackupSnafu { path, backup: backup.path() });
+            return RestoreBackupSnafu { path, backup: backup.path(), error }.fail();
         }
         return Err(err).context(WriteFileSnafu { path });
     }
@@ -423,10 +482,27 @@ mod tests {
     use crate::notification::NotificationLevel;
     use crate::plugin::Plugin;
     use crate::syntax::LanguageRegistry;
-    use crate::test::runtime;
-    use crate::test::runtime::Recorder;
-    use crate::test::runtime::Stage;
+    use crate::test::engine;
+    use crate::test::engine::Recorder;
+    use crate::test::engine::Stage;
     use crate::transaction::Transaction;
+
+    #[test]
+    fn a_failed_write_names_the_file_once_then_why() {
+        let path = PathBuf::from("/a");
+        let source = io::Error::new(io::ErrorKind::PermissionDenied, "Permission denied");
+        let failed = SaveFailed::new(SaveBufferError::WriteFile { path, source }, None);
+        assert_eq!(with_causes(&failed), "Could not save \"/a\": Permission denied");
+    }
+
+    #[test]
+    fn a_condition_is_told_after_the_file_it_was_found_on() {
+        let failed = SaveFailed::new(SaveBufferError::PartialFile, Some(Path::new("/b")));
+        assert_eq!(
+            with_causes(&failed),
+            "Could not save \"/b\": The buffer holds only part of the file"
+        );
+    }
 
     /// Every Unicode line break, plus CR and CRLF, with content around them.
     const EXOTIC: &[u8] =
@@ -787,7 +863,7 @@ mod tests {
         let new_path = dir.path().join("copy");
         let id = buffer.id;
         let events = Arc::new(Recorder::default());
-        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, events.clone());
+        let mut stage = Stage::new(engine::env(EditorConfig::default()), buffer, events.clone());
         let buffer = stage.env().buffers().get(id).unwrap();
         with_worker_held(|| {
             insert(&buffer, "b");
@@ -817,7 +893,7 @@ mod tests {
         let new_path = dir.path().join("copy");
         let id = buffer.id;
         let events = Arc::new(Recorder::default());
-        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, events.clone());
+        let mut stage = Stage::new(engine::env(EditorConfig::default()), buffer, events.clone());
         let buffer = stage.env().buffers().get(id).unwrap();
         with_worker_held(|| {
             insert(&buffer, "b");
@@ -902,7 +978,7 @@ mod tests {
 
         let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
         assert_eq!(error.level, NotificationLevel::Error);
-        assert!(error.message.contains("no longer holds the original document"));
+        assert!(error.message.contains("The buffer's original document has changed"));
         assert!(events.recv().await.is_none());
         assert_eq!(fs::read(path).unwrap(), b"original");
         assert!(buffer.read().is_modified());
@@ -918,7 +994,13 @@ mod tests {
         let mut events = save(&buffer);
         let error = events.recv().await.unwrap().into_payload::<UserNotification>().unwrap();
         assert_eq!(error.level, NotificationLevel::Error);
-        assert!(error.message.contains("modified by an external process"));
+        assert_eq!(
+            error.message,
+            format!(
+                "Could not save {:?}: The file was modified by an external process",
+                fs::canonicalize(&path).unwrap()
+            )
+        );
         assert!(events.recv().await.is_none());
         assert_eq!(fs::read(path).unwrap(), b"external change");
         assert!(buffer.read().is_modified());

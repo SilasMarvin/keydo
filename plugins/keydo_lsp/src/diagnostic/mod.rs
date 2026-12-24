@@ -492,12 +492,13 @@ impl LspPlugin {
                         // A busy server refuses until it is ready, and becoming ready
                         // queues its buffers.
                         Err(failure) if failure.worth_asking_again() => {
-                            tracing::debug!(%server, "diagnostics refused for now: {failure}");
+                            tracing::debug!(%server, "{failure}; asking again later");
                             return;
                         }
                         Err(RequestFailed::Cancelled) => return,
                         Err(failure) => {
-                            tracing::warn!(%server, "diagnostics failed: {failure}");
+                            // The failure names the diagnostic request that failed.
+                            tracing::warn!(%server, "{failure}");
                             return;
                         }
                     };

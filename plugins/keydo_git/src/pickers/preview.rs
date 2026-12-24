@@ -307,7 +307,7 @@ impl<T: PickerItem> GitDiffPreview<T> {
         std::thread::Builder::new()
             .name("keydo.git-diff-preview".into())
             .spawn(move || worker_loop(rx, generation, shared, live_config))
-            .expect("failed to spawn git diff preview worker");
+            .expect("Could not spawn git diff preview worker");
         preview
     }
 

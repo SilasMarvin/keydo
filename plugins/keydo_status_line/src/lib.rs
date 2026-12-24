@@ -379,9 +379,9 @@ mod tests {
     use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Stage;
     use keydo_core::theme::ui;
 
     use super::*;
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn the_bar_and_its_blocks_take_the_inactive_style_without_focus() {
         let buffer = Buffer::builder().from_rope("bar", "".into()).build().expect("a buffer");
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
         let mut plugin = StatusLinePlugin::new()
             .left(Segment::new(|ctx| Some(Line::from(Span::styled("m", mode_style(ctx))))))

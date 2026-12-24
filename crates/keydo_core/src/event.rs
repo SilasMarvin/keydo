@@ -15,7 +15,7 @@ pub trait Event: Send + Sync + 'static {
     type Scope: EventScope;
 }
 
-/// An event with its type erased, as the runner carries it.
+/// An event with its type erased, as the engine carries it.
 #[derive(Debug)]
 pub struct AnyEvent {
     pub(crate) event_type: TypeId,
@@ -77,13 +77,11 @@ impl AnyEvent {
         self.event_name
     }
 
-    #[doc(hidden)]
-    pub fn event_type(&self) -> TypeId {
+    pub(crate) fn event_type(&self) -> TypeId {
         self.event_type
     }
 
-    #[doc(hidden)]
-    pub fn erased_payload(&self) -> &(dyn Any + Send + Sync) {
+    pub(crate) fn erased_payload(&self) -> &(dyn Any + Send + Sync) {
         &*self.payload
     }
 }
@@ -125,8 +123,7 @@ mod tests {
 
     #[test]
     fn input_is_for_the_window_it_happened_in() {
-        let input =
-            TerminalInputEvent { window_id: 3, input: crossterm::event::Event::FocusGained };
+        let input = TerminalInputEvent { input: crossterm::event::Event::FocusGained };
 
         assert_eq!(AnyEvent::new_in::<TerminalEvent>(3, input).window(), Some(3));
     }

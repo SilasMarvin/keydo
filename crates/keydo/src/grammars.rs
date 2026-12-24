@@ -16,6 +16,7 @@ use keydo_core::syntax::config::GrammarSource;
 use keydo_core::syntax::config::LanguageConfig;
 use keydo_loader::config::cache_runtime_dir;
 use keydo_loader::grammar::grammar_library_path;
+use keydo_stdx::error::with_causes;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -37,7 +38,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Failed to create grammar directory {path:?}"))]
+    #[snafu(display("Could not create the grammar directory {path:?}"))]
     CreateGrammarDir {
         path: PathBuf,
         source: std::io::Error,
@@ -45,7 +46,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Failed to execute git command: {command}"))]
+    #[snafu(display("Could not run {command}"))]
     GitCommandSpawn {
         command: String,
         source: std::io::Error,
@@ -53,7 +54,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Git command failed: {command}: {}", cause(stderr)))]
+    #[snafu(display("Could not run {command}: {}", cause(stderr)))]
     GitCommandFailed {
         command: String,
         stdout: String,
@@ -62,9 +63,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display(
-        "Failed to read grammar directory {path:?}. Fetch it with `kdc --grammar --fetch LANGUAGE`"
-    ))]
+    #[snafu(display("Could not read the grammar directory {path:?}"))]
     ReadGrammarDir {
         path: PathBuf,
         source: std::io::Error,
@@ -72,16 +71,14 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display(
-        "Directory {path:?} is empty. Fetch it with `kdc --grammar --fetch LANGUAGE`"
-    ))]
+    #[snafu(display("The grammar directory {path:?} is empty"))]
     EmptyGrammarDir {
         path: PathBuf,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Failed to execute {compiler} compiler"))]
+    #[snafu(display("Could not run the {compiler} compiler"))]
     CompilerSpawn {
         compiler: &'static str,
         source: std::io::Error,
@@ -89,7 +86,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Parser compilation failed during {stage}: {}", cause(stderr)))]
+    #[snafu(display("Could not compile the parser during {stage}: {}", cause(stderr)))]
     CompilerFailed {
         stage: &'static str,
         stdout: String,
@@ -98,7 +95,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Failed to read file metadata for {path:?}"))]
+    #[snafu(display("Could not read the metadata of {path:?}"))]
     Metadata {
         path: PathBuf,
         source: std::io::Error,
@@ -106,7 +103,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Failed to read modified time for {path:?}"))]
+    #[snafu(display("Could not read the modified time of {path:?}"))]
     ModifiedTime {
         path: PathBuf,
         source: std::io::Error,
@@ -114,7 +111,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("{count} grammars failed to {action}"))]
+    #[snafu(display("Could not {action} {count} grammars"))]
     BatchFailures {
         action: &'static str,
         count: usize,
@@ -122,7 +119,7 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Failed to create temporary path guard for {path:?}"))]
+    #[snafu(display("Could not create a temporary path guard for {path:?}"))]
     TempPathGuard {
         path: PathBuf,
         source: std::io::Error,
@@ -130,15 +127,44 @@ pub enum GrammarToolsError {
         location: Location,
     },
 
-    #[snafu(display("Failed to inspect grammar source at {path:?} ({which}): {source}"))]
+    #[snafu(display("Could not inspect the grammar source at {path:?}"))]
     InspectSource {
         path: PathBuf,
-        which: &'static str,
         #[snafu(source(from(GrammarToolsError, Box::new)))]
         source: Box<GrammarToolsError>,
         #[snafu(implicit)]
         location: Location,
     },
+}
+
+impl GrammarToolsError {
+    /// What to do about the error, printed after it and its causes.
+    pub(crate) fn advice(&self) -> Option<&'static str> {
+        match self {
+            Self::ReadGrammarDir { .. } | Self::EmptyGrammarDir { .. } => {
+                Some("Fetch the grammar with `kdc --grammar --fetch LANGUAGE`.")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What to print for the grammars that could not be fetched or built: a line for each, then each
+/// piece of advice they share, once.
+fn failures<G: std::fmt::Display>(action: &str, errors: &[(G, GrammarToolsError)]) -> String {
+    let len = errors.len();
+    let mut printed = String::new();
+    let mut advice = Vec::new();
+    for (i, (grammar, error)) in errors.iter().enumerate() {
+        let causes = with_causes(error);
+        printed.push_str(&format!("Could not {action} {grammar} ({}/{len}): {causes}\n", i + 1));
+        advice.extend(error.advice().filter(|it| !advice.contains(it)));
+    }
+    for advice in advice {
+        printed.push_str(advice);
+        printed.push('\n');
+    }
+    printed
 }
 
 /// The line of a command's error output that says what went wrong.
@@ -203,13 +229,10 @@ pub(crate) fn fetch(grammars: Vec<Grammar>) -> Result<()> {
     }
 
     if !errors.is_empty() {
-        let len = errors.len();
-        for (i, (grammar, error)) in errors.into_iter().enumerate() {
-            println!("Failure {}/{len}: {grammar} {error}", i + 1);
-        }
+        print!("{}", failures("fetch", &errors));
         return Err(GrammarToolsError::BatchFailures {
             action: "fetch",
-            count: len,
+            count: errors.len(),
             location: location!(),
         });
     }
@@ -245,13 +268,10 @@ pub(crate) fn build(grammars: Vec<Grammar>) -> Result<()> {
     }
 
     if !errors.is_empty() {
-        let len = errors.len();
-        for (i, (grammar_id, error)) in errors.into_iter().enumerate() {
-            println!("Failure {}/{len}: {grammar_id} {error}", i + 1);
-        }
+        print!("{}", failures("build", &errors));
         return Err(GrammarToolsError::BatchFailures {
             action: "build",
-            count: len,
+            count: errors.len(),
             location: location!(),
         });
     }
@@ -390,19 +410,15 @@ fn inspect_source_at(grammar: &Grammar, dir: Option<&Path>) -> Result<SourceStat
                 return Ok(SourceStatus::Missing);
             }
             let current_rev = git(&dir, ["rev-parse", "HEAD"])
-                .context(InspectSourceSnafu { path: dir.clone(), which: "rev-parse HEAD" })?;
-            let current_remote =
-                git(&dir, ["remote", "get-url", REMOTE_NAME]).context(InspectSourceSnafu {
-                    path: dir.clone(),
-                    which: "remote get-url origin",
-                })?;
+                .context(InspectSourceSnafu { path: dir.clone() })?;
+            let current_remote = git(&dir, ["remote", "get-url", REMOTE_NAME])
+                .context(InspectSourceSnafu { path: dir.clone() })?;
             // Resolve the configured `revision` to the same SHA `HEAD` would
             // resolve to. Without this, a configured branch name (or anything
             // else non-SHA) would compare unequal to the SHA that
             // `fetch_grammar` checks out.
-            let target_rev = git(&dir, ["rev-parse", "--verify", revision.as_str()]).context(
-                InspectSourceSnafu { path: dir.clone(), which: "rev-parse --verify <revision>" },
-            )?;
+            let target_rev = git(&dir, ["rev-parse", "--verify", revision.as_str()])
+                .context(InspectSourceSnafu { path: dir.clone() })?;
 
             if current_rev != target_rev {
                 Ok(SourceStatus::Stale {
@@ -721,6 +737,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grammars_that_failed_share_their_advice_once() {
+        let empty = |path: &str| GrammarToolsError::EmptyGrammarDir {
+            path: PathBuf::from(path),
+            location: location!(),
+        };
+        let errors = [("rust", empty("/g/rust")), ("toml", empty("/g/toml"))];
+
+        assert_eq!(
+            failures("build", &errors),
+            "Could not build rust (1/2): The grammar directory \"/g/rust\" is empty\n\
+             Could not build toml (2/2): The grammar directory \"/g/toml\" is empty\n\
+             Fetch the grammar with `kdc --grammar --fetch LANGUAGE`.\n"
+        );
+    }
+
+    #[test]
     fn a_failed_command_says_why_on_one_line() {
         let git =
             "From https://example.com/a\nfatal: write error: No space left on device\nhint: b\n";
@@ -854,7 +886,8 @@ mod tests {
         let grammar = Grammar::git("x", remote, "main");
         let err = inspect_source_at(&grammar, Some(dir.path()))
             .expect_err("non-checkout dir should propagate the git failure");
-        assert!(err.to_string().contains("rev-parse HEAD"), "got: {err}");
+        let shown = keydo_stdx::error::with_causes(&err);
+        assert!(shown.contains("rev-parse HEAD"), "the cause names the command: {shown}");
     }
 
     #[test]

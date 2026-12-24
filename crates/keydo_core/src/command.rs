@@ -196,11 +196,11 @@ mod tests {
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::config::EditorConfig;
-    use crate::test::runtime;
-    use crate::test::runtime::NoopDispatchSink;
-    use crate::test::runtime::RecordingMultiplexer;
-    use crate::test::runtime::Stage;
-    use crate::test::runtime::env_with_multiplexer;
+    use crate::test::engine;
+    use crate::test::engine::NoopDispatchSink;
+    use crate::test::engine::RecordingMultiplexer;
+    use crate::test::engine::Stage;
+    use crate::test::engine::env_with_multiplexer;
 
     #[test]
     fn run_in_pane_asks_the_multiplexer_for_the_mode_and_script() {
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn commands_without_a_file_start_in_keydos_working_directory() {
-        runtime::viewing(EditorConfig::default(), |ctx| {
+        engine::viewing(EditorConfig::default(), |ctx| {
             let mut command = Command::new("picker");
             command.add_keydo_context(ctx).unwrap();
             assert_eq!(command.get_current_dir(), Some(ctx.cwd()));
@@ -244,7 +244,7 @@ mod tests {
         let path = file.path().canonicalize().unwrap();
         let buffer = Buffer::builder().from_file(path.clone()).build().unwrap();
         let stage =
-            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+            Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
         stage.read_only(|ctx| {
             let mut command = Command::new("picker");
             command.add_keydo_context(ctx).unwrap();

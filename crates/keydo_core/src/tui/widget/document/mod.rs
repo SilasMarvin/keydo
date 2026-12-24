@@ -1087,7 +1087,7 @@ mod test {
 
     /// Runs `read` with the view of a window on the default config.
     fn viewing<R>(read: impl FnOnce(Ctx<'_, InWindow>) -> R) -> R {
-        crate::test::runtime::viewing(EditorConfig::default(), read)
+        crate::test::engine::viewing(EditorConfig::default(), read)
     }
 
     #[test]

@@ -30,6 +30,7 @@ use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
 use keydo_server_common::remove_socket;
+use keydo_stdx::error::with_causes;
 use ratatui::Terminal;
 use ratatui::prelude::CrosstermBackend;
 use snafu::Location;
@@ -52,51 +53,50 @@ const SERVER_START_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Snafu)]
 pub enum RunError {
-    #[snafu(display("Error connecting to keydo_user_instance: {source:?}"))]
+    #[snafu(display("Could not connect to the editor server"))]
     ConnectingToUnixStream {
         source: io::Error,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Spawning keydo_user_instance: {source:?}"))]
+    #[snafu(display("Could not start the editor server `{}`", crate::editor::EDITOR))]
     SpawningKeydoUserInstance {
         source: io::Error,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Error with RPC request to keydo_user_instance: {source:?}"))]
+    #[snafu(display("Could not send the request to the editor server"))]
     Rpc {
         source: tarpc::client::RpcError,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display(
-        "Init RPC failed: {source:?}. This usually means the running keydo server is from an incompatible build; save your work and close all clients for this workspace before retrying."
-    ))]
+    /// See [`RunError::advice`].
+    #[snafu(display("Could not open a window on the editor server"))]
     InitRpc {
         source: tarpc::client::RpcError,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Error reading terminal event: {source:?}"))]
+    #[snafu(display("Could not read a terminal event"))]
     CrosstermEvent {
         source: io::Error,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Error setting up callback socket: {source:?}"))]
+    #[snafu(display("Could not set up the callback socket"))]
     CallbackSocket {
         source: io::Error,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Error drawing terminal: {source:?}"))]
+    #[snafu(display("Could not draw to the terminal"))]
     DrawTerminal {
         source: io::Error,
         #[snafu(implicit)]
@@ -109,6 +109,19 @@ pub enum RunError {
         #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
         source: Option<Box<dyn std::error::Error>>,
     },
+}
+
+impl RunError {
+    /// What the user can do about this error, printed after its causes.
+    pub fn advice(&self) -> Option<&'static str> {
+        match self {
+            Self::InitRpc { .. } => Some(
+                "This usually means the running server is from an incompatible build; save your \
+                 work and close all clients for this workspace before retrying.",
+            ),
+            _ => None,
+        }
+    }
 }
 
 enum ClientPush {
@@ -292,13 +305,12 @@ fn start_callback_server(callback_path: &Path) -> Result<mpsc::Receiver<ClientPu
                             tokio::spawn(request.execute(serve));
                         }
                         Err(err) => {
-                            tracing::error!("Callback RPC transport error: {err:?}");
-                            let _ = callback
-                                .push_tx
-                                .send(ClientPush::Fatal(format!(
-                                    "callback connection failed: {err:?}"
-                                )))
-                                .await;
+                            let message = format!(
+                                "Could not read from the callback connection: {}",
+                                with_causes(&err)
+                            );
+                            tracing::error!("{message}");
+                            let _ = callback.push_tx.send(ClientPush::Fatal(message)).await;
                             break;
                         }
                     }
@@ -446,13 +458,13 @@ pub async fn run(
     // is queued for the input loop. Rex resizes a new float just after starting its program.
     poll(Duration::ZERO).context(CrosstermEventSnafu)?;
     let (terminal_width, terminal_height) =
-        crossterm::terminal::size().whatever_context("Error reading terminal size")?;
+        crossterm::terminal::size().whatever_context("Could not read the terminal size")?;
 
     let mut starting_action_requests = Vec::new();
     for file_args in files.into_iter().flatten() {
         starting_action_requests.push(
             ActionRequest::typed::<OpenFile>(file_args)
-                .whatever_context("Failed to construct open file action request")?,
+                .whatever_context("Could not build the request to open the file")?,
         );
     }
     if let Some(action) = action {

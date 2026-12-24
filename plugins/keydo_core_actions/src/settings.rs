@@ -1,5 +1,5 @@
 //! One action per part of the config that can change while keydo runs. Each sends its change to
-//! the runner, which applies it between handlers for the rest of the session.
+//! the engine, which applies it between handlers for the rest of the session.
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
@@ -22,7 +22,7 @@ fn replace<T: PartialEq>(field: &mut T, value: T) -> bool {
     changed
 }
 
-/// Sends the change `A` makes with `params` to the runner.
+/// Sends the change `A` makes with `params` to the engine.
 fn set<A: SettingAction>(
     _: &mut CoreActionsPlugin,
     params: &A::Params,

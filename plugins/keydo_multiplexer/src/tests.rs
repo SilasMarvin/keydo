@@ -9,6 +9,7 @@ use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
+use keydo_stdx::error::with_causes;
 
 use super::Launch;
 use super::REX_FLOAT_LUA;
@@ -158,21 +159,21 @@ fn detect_opens_each_pane_in_its_clients_multiplexer() {
 #[test]
 fn a_client_in_no_multiplexer_is_told_the_supported_ones() {
     let error = detect().open_pane(float()).expect_err("no multiplexer");
-    assert_eq!(error.to_string(), "keydo opens panes only inside zellij, tmux or Rex");
+    assert_eq!(with_causes(&error), "keydo opens panes only inside zellij, tmux or Rex");
 }
 
 #[test]
 fn run_reports_a_missing_program() {
     let error = run(Command::new("keydo-no-such-multiplexer")).expect_err("missing program");
     let MultiplexerError::Spawn { ref source, .. } = error else { panic!("{error:?}") };
-    let expected = format!("Failed to start keydo-no-such-multiplexer: {source}");
-    assert_eq!(error.to_string(), expected);
+    let expected = format!("Could not start keydo-no-such-multiplexer: {source}");
+    assert_eq!(with_causes(&error), expected);
 }
 
 #[test]
 fn run_reports_failure_with_stderr() {
     let error = run(sh("echo 'no session' >&2; exit 2")).expect_err("non-zero exit");
-    assert_eq!(error.to_string(), "sh failed (exit status: 2): no session");
+    assert_eq!(error.to_string(), "sh exited with code 2: no session");
 }
 
 #[test]
@@ -190,7 +191,7 @@ fn background_returns_while_the_pane_lives() {
 #[test]
 fn background_reports_an_immediate_rejection() {
     let error = background(sh("echo 'no current client' >&2; exit 1")).expect_err("rejected");
-    assert_eq!(error.to_string(), "sh failed (exit status: 1): no current client");
+    assert_eq!(error.to_string(), "sh exited with code 1: no current client");
 }
 
 #[test]

@@ -30,6 +30,7 @@ use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
+use keydo_stdx::error::with_causes;
 
 use crate::GitPlugin;
 use crate::diff::DEFAULT_CONTEXT;
@@ -157,7 +158,7 @@ fn spawn_hunk_walker(root: PathBuf, base: DiffBase, injector: PickerInjector<Git
         }
     });
     if let Err(err) = spawned {
-        tracing::error!("failed to spawn git hunks walker: {err}");
+        tracing::error!("Could not spawn git hunks walker: {}", with_causes(&err));
     }
 }
 

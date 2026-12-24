@@ -1,7 +1,7 @@
 //! Detaching a widget from the window store.
 //!
 //! While one widget holds an exclusive `&mut` (to settle, or to handle an action,
-//! an event or input), the runtime hands out a `&Window` so that widget can read
+//! an event or input), the engine hands out a `&Window` so that widget can read
 //! every *other* widget through its context. To keep that borrow sound, the in-flight
 //! widget is *detached* — lifted out of its store slot, leaving `None` behind — so
 //! the `&Window` scans cannot reach it.
@@ -82,16 +82,24 @@ impl TakenWidget {
         let widget_id = self.widget_id();
         let active = match self {
             TakenWidget::Docked(_, docked) => match &docked.widget {
-                DockedEntry::Focus(e) => Some((e.widget.widget_type(), e.modes.current())),
+                DockedEntry::Focus(e) => {
+                    Some((e.widget.widget_type(), e.widget.widget_name(), e.modes.current()))
+                }
                 DockedEntry::RenderOnly(_) => None,
             },
             TakenWidget::Floating(_, floating) => match &floating.widget {
-                FloatingEntry::Focus(e) => Some((e.widget.widget_type(), e.modes.current())),
+                FloatingEntry::Focus(e) => {
+                    Some((e.widget.widget_type(), e.widget.widget_name(), e.modes.current()))
+                }
                 FloatingEntry::RenderOnly(_) => None,
             },
-            TakenWidget::Main(_, e) => Some((e.widget.widget_type(), e.modes.current())),
+            TakenWidget::Main(_, e) => {
+                Some((e.widget.widget_type(), e.widget.widget_name(), e.modes.current()))
+            }
         }
-        .map(|(widget_type, mode)| ActiveWidget::new(FocusId::new(widget_id), widget_type, mode));
+        .map(|(widget_type, widget_name, mode)| {
+            ActiveWidget::new(FocusId::new(widget_id), widget_type, widget_name, mode)
+        });
         let docked = match self {
             TakenWidget::Docked(_, docked) => Some((docked.position, docked.size)),
             TakenWidget::Floating(..) | TakenWidget::Main(..) => None,

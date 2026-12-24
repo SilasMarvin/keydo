@@ -44,6 +44,7 @@ use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
+use keydo_stdx::error::with_causes;
 use parking_lot::Mutex;
 
 // ── Mode ────────────────────────────────────────────────────────────────────
@@ -222,7 +223,7 @@ impl GrepSearcher {
                     Ok(m) => m,
                     Err(e) => {
                         dispatch.dispatch_event::<UserNotification>(Notification::warning(
-                            format!("Invalid regex: {e}"),
+                            format!("Invalid regex: {}", with_causes(&e)),
                         ));
                         return;
                     }
@@ -244,7 +245,7 @@ impl GrepSearcher {
                         let entry = match result {
                             Ok(e) => e,
                             Err(e) => {
-                                tracing::debug!("walk error: {e}");
+                                tracing::debug!("walk error: {}", with_causes(&e));
                                 return WalkState::Continue;
                             }
                         };
@@ -290,7 +291,7 @@ impl GrepSearcher {
                         >
                 });
             })
-            .expect("failed to spawn grep thread");
+            .expect("Could not spawn grep thread");
 
         self.cancel_flag = cancel_flag;
         self.thread_handle = Some(handle);
@@ -418,7 +419,7 @@ fn open_selected(
         match params.target {
             OpenTarget::Current => {
                 let path =
-                    std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
+                    std::path::absolute(&item.path).context("Could not resolve absolute path")?;
                 let position = FilePosition {
                     line: item.line_num as usize,
                     column: Some(item.col_num as usize),

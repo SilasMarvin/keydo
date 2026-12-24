@@ -333,7 +333,7 @@ fn deliver(dispatch: &DispatchBus, origin: Origin, result: Value) {
         }
         Err(refused) => {
             dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
-                "Rename failed: {refused}"
+                "Could not rename: {refused}"
             )));
         }
     }
@@ -349,9 +349,9 @@ mod tests {
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Stage;
     use keydo_core::window::WindowId;
     use keydo_core::window::handle::Handle;
     use ropey::Rope;
@@ -374,7 +374,7 @@ mod tests {
 
     /// A stage whose dispatches `recorder` keeps.
     fn stage(recorder: &Arc<Recorder>) -> Stage {
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let text = TextBuffer::builder()
             .from_rope("rename", Rope::from_str("let compute = 1;\n"))
             .build()
@@ -440,7 +440,7 @@ mod tests {
         let notification = event.payload::<UserNotification>().expect("a notification");
         assert_eq!(
             notification.message,
-            "Rename failed: the server sent a workspace edit keydo could not read"
+            "Could not rename: The server sent a workspace edit Keydo could not read"
         );
     }
 
@@ -469,7 +469,7 @@ mod tests {
             ClapParams::new(RenameArgs { origin, line: 0, character: 3, new_name: "run".into() });
         for name in ["other.rs", "main.rs"] {
             let path = serving.server.root.join(name);
-            serving.stage.env().buffers().retarget(&[(origin.buffer_id, path)]);
+            engine::retarget(serving.stage.env().buffers(), &[(origin.buffer_id, path)]);
         }
         let plugin = serving.plugged.plugin();
         let result = serving.stage.handle(|ctx| plugin.request_rename(&args, ctx));
@@ -514,7 +514,7 @@ mod tests {
             .from_rope("rename", Rope::from_str("let compute = 1;\n"))
             .build()
             .expect("buffer");
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut stage = Stage::new(env, text, Arc::new(NoopDispatchSink));
         mounted(&mut stage, prompt("compute"));
 

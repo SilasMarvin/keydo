@@ -688,10 +688,10 @@ mod tests {
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_jump_list::list::JumpList;
     use ropey::Rope;
 
@@ -706,7 +706,7 @@ mod tests {
             None,
         );
         let mut stage =
-            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+            Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
         stage.act(|editor: &mut Editor, ctx| open(editor, ctx, mode).expect("the prompt opens"));
         stage.act(|prompt: &mut SearchPrompt, ctx| {
             prompt.input.set_text(pattern);
@@ -726,7 +726,7 @@ mod tests {
             None,
         );
         let sent = Arc::new(Recorder::default());
-        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, sent.clone());
+        let mut stage = Stage::new(engine::env(EditorConfig::default()), buffer, sent.clone());
         stage.act(|editor: &mut Editor, ctx| {
             let command = SearchCommand {
                 direction: Direction::Forward,
