@@ -1,7 +1,8 @@
 # Configuring a Language Server
 
-A language server gives you diagnostics, goto definition, references, hover, rename and symbol
-search. Servers and the languages that use them are defined in your editor's `src/main.rs`.
+A language server gives you diagnostics, goto definition, declaration, type definition and
+implementation, references, hover, rename and symbol search. Servers and the languages that use them
+are defined in your editor's `src/main.rs`.
 
 ## Choosing a language's servers
 

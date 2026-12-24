@@ -232,6 +232,15 @@ editor_action!(
 );
 
 editor_action!(
+    ExtendLastEdit,
+    "keydo_helix_movement.extend_last_edit",
+    "Extend to Last Edit",
+    "Extend the selection to where this buffer was last edited.",
+    "Movement",
+    |editor, ctx| { super::goto_last_edit(editor, ctx, true) }
+);
+
+editor_action!(
     ExtendLine,
     "keydo_helix_movement.extend_line",
     "Extend to Line",

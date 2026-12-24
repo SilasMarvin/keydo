@@ -6,7 +6,12 @@
 
 use keydo_core::action::KeyChoices;
 use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::context::Windowed;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::tui::widget::editor::Editor;
 
 pub mod case;
 pub mod edit;
@@ -91,6 +96,28 @@ pub(crate) use editor_action;
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
 pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
     ctx.pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
+}
+
+/// Puts the cursor where the buffer was last edited, on the jump list; the selection reaches it
+/// when `extend`.
+pub(crate) fn goto_last_edit(editor: &mut Editor, ctx: &mut CtxMut<'_, Of<Editor>>, extend: bool) {
+    let selection = {
+        let buffer = editor.document().buffer().read();
+        let text = buffer.rope().slice(..);
+        buffer.last_edit().map(|edit| {
+            let selection = editor.document().selection().clone();
+            selection.transform(|range| range.put_cursor(text, edit.position, extend))
+        })
+    };
+    match selection {
+        Some(selection) => keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
+            editor.set_selection(selection);
+        }),
+        None => {
+            let notice = Notification::info("This buffer has not been edited");
+            ctx.dispatch().dispatch_event::<UserNotification>(notice);
+        }
+    }
 }
 
 /// Lists the delimiters typed most often, each standing for what `value` makes of it.

@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -10,6 +11,8 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
+use keydo_core::buffer::core::BufferLifetime;
+use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -85,6 +88,10 @@ fn open_file(
     params: &ClapParams<OpenFileArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
+    open_at(ctx, params)
+}
+
+pub(crate) fn open_at(ctx: &mut CtxMut<'_, InWindow>, params: &OpenFileArgs) -> anyhow::Result<()> {
     let url = parse_open_url(params)?;
     let (line, column) = match params.position {
         Some(pos) => (Some(pos.line), pos.column),
@@ -162,7 +169,24 @@ fn show_buffer(
     Ok(())
 }
 
-fn activate_buffer(ctx: &mut CtxMut<'_, InWindow>, handle: BufferHandle) {
+/// Those of `buffers` that stay open until closed, named from `root` and ordered by name.
+pub fn listed_buffers(buffers: Vec<SharedBuffer>, root: &Path) -> Vec<(String, SharedBuffer)> {
+    let mut listed: Vec<(String, BufferId, SharedBuffer)> = buffers
+        .into_iter()
+        .filter_map(|shared| {
+            let buffer = shared.read();
+            let is_listed = buffer.lifetime() == BufferLifetime::UntilRemoved;
+            let named =
+                is_listed.then(|| (buffer.source().display_name(root).into_owned(), buffer.id()));
+            drop(buffer);
+            named.map(|(name, id)| (name, id, shared))
+        })
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    listed.into_iter().map(|(name, _, buffer)| (name, buffer)).collect()
+}
+
+pub(crate) fn activate_buffer(ctx: &mut CtxMut<'_, InWindow>, handle: BufferHandle) {
     let here = Location::main(ctx.read_only());
     let buffer_id = handle.id();
     ctx.set_active_buffer(handle);

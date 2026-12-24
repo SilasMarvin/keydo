@@ -20,8 +20,8 @@ pub fn open_buffer_from_url(
     open_buffer_from_url_at(ctx, url, None, None)
 }
 
-/// [`open_buffer_from_url`] at a (1-based) line and column; `None` for the line keeps the
-/// selection the editor opens with.
+/// [`open_buffer_from_url`] at a (1-based) line and column; `None` for the line opens it
+/// where a window last left it.
 pub fn open_buffer_from_url_at(
     ctx: &mut CtxMut<'_, InWindow>,
     url: Url,

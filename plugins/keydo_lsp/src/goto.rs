@@ -1,13 +1,20 @@
-//! Jumping to where something is defined.
+//! Jumping to where a symbol is defined, declared or implemented, or to its type.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use gen_lsp_types::DeclarationParams;
+use gen_lsp_types::DeclarationRequest;
 use gen_lsp_types::DefinitionParams;
 use gen_lsp_types::DefinitionRequest;
+use gen_lsp_types::ImplementationParams;
+use gen_lsp_types::ImplementationRequest;
 use gen_lsp_types::Location;
 use gen_lsp_types::LocationLink;
 use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::TextDocumentPositionParams;
+use gen_lsp_types::TypeDefinitionParams;
+use gen_lsp_types::TypeDefinitionRequest;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
@@ -27,6 +34,7 @@ use crate::Gathered;
 use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::FeatureRequest;
 use crate::wire::decode;
 use crate::wire::position::approximate_column;
 use crate::wire::uri;
@@ -41,15 +49,58 @@ pub(crate) struct Target {
 }
 
 /// Every server asked has answered a goto request.
-pub(crate) struct DefinitionResolved;
+pub(crate) struct GotoResolved;
 
-impl Event for DefinitionResolved {
-    type Payload = ResolvedDefinition;
+impl Event for GotoResolved {
+    type Payload = ResolvedGoto;
     type Scope = InWindow;
 }
 
-pub(crate) struct ResolvedDefinition {
-    pub gathered: Gathered<Vec<Target>>,
+pub(crate) struct ResolvedGoto {
+    feature: Feature,
+    names: PlaceNames,
+    gathered: Gathered<Vec<Target>>,
+}
+
+/// What a goto request finds, as the user is told of it.
+#[derive(Clone, Copy)]
+pub(crate) struct PlaceNames {
+    none_found: &'static str,
+    /// Titles the picker of several.
+    title: &'static str,
+}
+
+/// A request for the places something about the symbol under the cursor is.
+pub(crate) trait PlaceRequest: FeatureRequest {
+    const NAMES: PlaceNames;
+
+    fn params(at: TextDocumentPositionParams) -> Self::Params;
+}
+
+macro_rules! place_requests {
+    ($($request:ty, $params:ident, $none_found:literal, $title:literal;)+) => {
+        /// The goto features. A window has at most one of them outstanding.
+        const PLACE_FEATURES: &[Feature] = &[$(<$request>::FEATURE),+];
+
+        $(impl PlaceRequest for $request {
+            const NAMES: PlaceNames = PlaceNames { none_found: $none_found, title: $title };
+
+            fn params(at: TextDocumentPositionParams) -> $params {
+                $params {
+                    text_document_position_params: at,
+                    work_done_progress_params: WorkDoneProgressParams::default(),
+                    partial_result_params: PartialResultParams::default(),
+                }
+            }
+        })+
+    };
+}
+
+place_requests! {
+    DefinitionRequest, DefinitionParams, "No definition found", "Definitions";
+    DeclarationRequest, DeclarationParams, "No declaration found", "Declarations";
+    TypeDefinitionRequest, TypeDefinitionParams, "No type definition found", "Type Definitions";
+    ImplementationRequest, ImplementationParams, "No implementation found", "Implementations";
 }
 
 /// One place a location answer points at, in either shape it may take.
@@ -106,7 +157,47 @@ impl Action for GotoDefinition {
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-register_action!(GotoDefinition, crate::LspPlugin::goto_definition);
+register_action!(GotoDefinition, crate::LspPlugin::goto::<DefinitionRequest>);
+
+pub struct GotoDeclaration;
+
+impl Action for GotoDeclaration {
+    const ID: &'static str = "keydo_lsp.goto_declaration";
+    const TITLE: &'static str = "Go to Declaration";
+    const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is declared.";
+    const CATEGORY: &'static str = "LSP";
+    type Params = ();
+    type Target = PluginTarget<crate::LspPlugin>;
+}
+
+register_action!(GotoDeclaration, crate::LspPlugin::goto::<DeclarationRequest>);
+
+pub struct GotoTypeDefinition;
+
+impl Action for GotoTypeDefinition {
+    const ID: &'static str = "keydo_lsp.goto_type_definition";
+    const TITLE: &'static str = "Go to Type Definition";
+    const DESCRIPTION: &'static str =
+        "Jump to where the type of the symbol under the cursor is defined.";
+    const CATEGORY: &'static str = "LSP";
+    type Params = ();
+    type Target = PluginTarget<crate::LspPlugin>;
+}
+
+register_action!(GotoTypeDefinition, crate::LspPlugin::goto::<TypeDefinitionRequest>);
+
+pub struct GotoImplementation;
+
+impl Action for GotoImplementation {
+    const ID: &'static str = "keydo_lsp.goto_implementation";
+    const TITLE: &'static str = "Go to Implementation";
+    const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is implemented.";
+    const CATEGORY: &'static str = "LSP";
+    type Params = ();
+    type Target = PluginTarget<crate::LspPlugin>;
+}
+
+register_action!(GotoImplementation, crate::LspPlugin::goto::<ImplementationRequest>);
 
 /// A list of places waiting to be chosen from.
 pub(crate) struct ParkedLocations {
@@ -115,15 +206,17 @@ pub(crate) struct ParkedLocations {
 }
 
 impl LspPlugin {
-    /// Asks every attached server that offers it where the symbol under the cursor is defined.
-    pub(crate) fn goto_definition(
+    /// Asks `R` about the symbol under the cursor of every attached server that offers it.
+    pub(crate) fn goto<R: PlaceRequest>(
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let window_id = ctx.window_id();
         // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
-        self.supersede(Feature::Definition, window_id);
+        for &feature in PLACE_FEATURES {
+            self.supersede(feature, window_id);
+        }
         let Some(buffer_id) = ctx.active_buffer_id() else {
             return Ok(());
         };
@@ -134,47 +227,43 @@ impl LspPlugin {
             self.say_unwatched(buffer_id, ctx.dispatch());
             return Ok(());
         };
-        let params = DefinitionParams {
-            text_document_position_params: tracked.at(at.position),
-            work_done_progress_params: WorkDoneProgressParams::default(),
-            partial_result_params: PartialResultParams::default(),
-        };
+        let params = R::params(tracked.at(at.position));
         let dispatch = ctx.dispatch().clone();
-        self.ask_all::<DefinitionRequest, _>(
+        self.ask_all::<R, _>(
             window_id,
             buffer_id,
             params,
             |_, result| all_targets(result),
             move |gathered| {
-                dispatch.dispatch_event_in::<DefinitionResolved>(
+                dispatch.dispatch_event_in::<GotoResolved>(
                     window_id,
-                    ResolvedDefinition { gathered },
+                    ResolvedGoto { feature: R::FEATURE, names: R::NAMES, gathered },
                 );
             },
         )
     }
 
     /// Jumps to the one place the servers named, or offers the several, in the window that asked.
-    pub(crate) fn on_definition_resolved(
+    pub(crate) fn on_goto_resolved(
         &mut self,
-        resolved: &ResolvedDefinition,
+        resolved: &ResolvedGoto,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let gathered = &resolved.gathered;
-        if !self.take_gathered(Feature::Definition, ctx.window_id(), gathered.id) {
+        let ResolvedGoto { feature, names, gathered } = resolved;
+        if !self.take_gathered(*feature, ctx.window_id(), gathered.id) {
             return Ok(());
         }
         gathered.log_failures();
         let mut targets = merged(&gathered.answers);
         match targets.len() {
             0 => {
-                if let Some(notification) = gathered.why_empty("No definition found") {
+                if let Some(notification) = gathered.why_empty(names.none_found) {
                     ctx.dispatch().dispatch_event::<UserNotification>(notification);
                 }
                 Ok(())
             }
             1 => jump(&targets.remove(0), ctx),
-            _ => self.offer_locations("Definitions".into(), targets, ctx),
+            _ => self.offer_locations(names.title.into(), targets, ctx),
         }
     }
 }

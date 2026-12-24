@@ -67,6 +67,7 @@ use crate::keymap::continuation::KeyContinuations;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::multiplexer::ClientEnv;
+use crate::selection::Selection;
 use crate::server::ServerAction;
 use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
@@ -635,6 +636,7 @@ impl Window {
                     None => tracing::debug!(?id, "reach: attachment not found"),
                 },
                 WindowOp::SetMain { focus_id, widget } => {
+                    self.record_leaving(env);
                     self.set_main_widget(focus_id, widget);
                 }
                 WindowOp::RemoveWidget { widget_id } => {
@@ -1402,7 +1404,7 @@ impl Window {
         &mut self,
         buffer: SharedBuffer,
         handle: BufferHandle,
-        selection: crate::selection::Selection,
+        selection: Selection,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, Some(selection), env)
@@ -1412,7 +1414,7 @@ impl Window {
         &mut self,
         buffer: SharedBuffer,
         handle: BufferHandle,
-        selection: Option<crate::selection::Selection>,
+        selection: Option<Selection>,
         env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
@@ -1423,6 +1425,14 @@ impl Window {
         if same_buffer && selection.is_none() {
             return Ok(());
         }
+        if !same_buffer {
+            self.record_leaving(env);
+        }
+        // A buffer left before opens where a window last left it.
+        let selection = selection.or_else(|| {
+            buffer.read().last_access().map(|access| Selection::point(access.position))
+        });
+        buffer.write().record_shown();
         let widget_id = WidgetId::fresh();
         let snapshot = env.live_config.load();
         let movement = snapshot.config.editor_movement.create();
@@ -1457,6 +1467,21 @@ impl Window {
         }
         dispatch.dispatch_event_in::<BufferFocused>(self.id, buffer_id);
         Ok(())
+    }
+
+    /// Notes on the buffer shown that it was in use until now, and where.
+    #[doc(hidden)]
+    pub fn record_leaving(&self, env: &RuntimeEnv) {
+        let Some(buffer) = self.active_buffer_id().and_then(|id| env.buffers.get(id)) else {
+            return;
+        };
+        let Some(editor) =
+            self.main_widget.1.as_ref().and_then(|entry| entry.as_any().downcast_ref::<Editor>())
+        else {
+            return;
+        };
+        let between_chars = editor.movement.cursor_between_chars();
+        buffer.write().record_left(editor.document().selection(), self.id, between_chars);
     }
 
     // Replacing the main widget clears the active buffer. Use set_active_buffer for editors.
@@ -2141,7 +2166,7 @@ mod tests {
             .downcast_mut::<Editor>()
             .unwrap()
             .document
-            .set_selection(crate::selection::Selection::single(10, 12));
+            .set_selection(Selection::single(10, 12));
 
         settle_once(&mut window);
 

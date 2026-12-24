@@ -186,6 +186,21 @@ fn a_selection_grows_shrinks_and_collapses_to_an_edge() {
 }
 
 #[test]
+fn a_buffer_is_left_where_its_caret_is_drawn() {
+    let mut window = window("|abcdef");
+    window.press("Shift+Right Shift+Right Shift+Right");
+    let left = window.stage.window().active_buffer_id().expect("a buffer");
+    let buffers = window.stage.env().buffers().clone();
+    let other = Buffer::builder().from_rope("other", Rope::from("x")).build().expect("a buffer");
+    let other = buffers.insert(other);
+
+    window.stage.handle(|ctx| ctx.set_active_buffer(other));
+
+    let left = buffers.get(left).expect("open");
+    assert_eq!(left.read().last_access().map(|access| access.position), Some(3));
+}
+
+#[test]
 fn a_page_is_the_rows_in_view() {
     let text: String = (0..100).map(|line| format!("{line}\n")).collect();
     let mut window = window(&format!("|{text}"));

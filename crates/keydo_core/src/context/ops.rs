@@ -238,7 +238,7 @@ impl<'a, S: Windowed> CtxMut<'a, S> {
         self.queue(WindowOp::PopMode { focus_id: FocusId::new(handle.id()) });
     }
 
-    /// Shows `handle`'s buffer in a fresh main editor.
+    /// Shows `handle`'s buffer in a fresh main editor, where a window last left it.
     pub fn set_active_buffer(&mut self, handle: BufferHandle) {
         self.queue(WindowOp::SetActiveBuffer { handle });
     }
