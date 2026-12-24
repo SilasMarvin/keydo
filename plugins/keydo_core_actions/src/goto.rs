@@ -333,7 +333,8 @@ fn existing_file<'a>(text: &'a str, dirs: &[PathBuf]) -> Option<(OpenFileArgs, &
     if let Some(path) = file_in(dirs, text) {
         return Some((OpenFileArgs { path, position: None }, ""));
     }
-    text.match_indices([':', '#', '(']).find_map(|(at, mark)| {
+    // From the end, as a name can hold one of these too.
+    text.rmatch_indices([':', '#', '(']).find_map(|(at, mark)| {
         let (position, rest) = position_after(mark, &text[at + 1..])?;
         Some((OpenFileArgs { path: file_in(dirs, &text[..at])?, position }, rest))
     })
@@ -592,7 +593,7 @@ mod tests {
     /// few files.
     fn found(line: &str) -> Option<String> {
         let dir = tempfile::tempdir().expect("a directory");
-        for file in ["a.rs", "src/b.rs", "app/[slug]/page.tsx", "it's.md", "a b.md"] {
+        for file in ["a.rs", "src/b.rs", "app/[slug]/page.tsx", "it's.md", "a b.md", "a.rs(1)"] {
             let path = dir.path().join(file);
             fs::create_dir_all(path.parent().expect("a parent")).expect("made");
             fs::write(path, "").expect("written");
@@ -642,6 +643,7 @@ mod tests {
         assert_eq!(found("src/|b.rs(12,5): error"), at("src/b.rs:12:5"), "tsc");
         assert_eq!(found("src/b.rs(12,|5): error"), at("src/b.rs:12:5"));
         assert_eq!(found("src/|b.rs#L12"), at("src/b.rs:12:1"));
+        assert_eq!(found("a|.rs(1):3"), at("a.rs(1):3:1"), "not `a.rs`");
         assert_eq!(found("[text](src/|b.rs#heading)"), at("src/b.rs"));
         assert_eq!(found("src/|b.rs::test_a - failed"), at("src/b.rs"), "pytest");
         assert_eq!(found("at file://DIR/src/|b.rs:12:5"), at("src/b.rs:12:5"), "node");
