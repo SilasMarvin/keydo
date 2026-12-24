@@ -1,7 +1,4 @@
 use super::*;
-use crate::action::Action;
-use crate::action::PluginTarget;
-use crate::action::registry::ActionRegistryBuilder;
 use crate::attachment::Attachment;
 use crate::keymap::KeyChord;
 use crate::keymap::KeymapMatch;
@@ -9,7 +6,6 @@ use crate::keymap::KeymapRegistry;
 use crate::keymap::LayerId;
 use crate::keymap::ScopeOf;
 use crate::keymap::continuation::KeyContinuation;
-use crate::plugin::Plugin;
 use crate::tui::widget::editor::Editor;
 
 struct Scope;
@@ -140,35 +136,6 @@ fn a_key_can_repeat_a_prefix_that_is_not_the_leader() {
 }
 
 #[test]
-fn a_binding_goes_by_its_own_title_then_its_actions() {
-    struct Named;
-    impl Action for Named {
-        const ID: &'static str = "test.named";
-        const TITLE: &'static str = "The Action";
-        const DESCRIPTION: &'static str = "";
-        const CATEGORY: &'static str = "";
-        type Params = ();
-        type Target = PluginTarget<Owner>;
-    }
-    struct Owner;
-    impl Plugin for Owner {
-        type Requires = ();
-    }
-
-    let mut actions = ActionRegistryBuilder::new();
-    actions.register_plugin_action::<Named>().expect("it registers");
-    let actions = actions.finish().expect("the registry builds");
-    let mut keymaps = KeymapRegistry::new();
-    let user = layer(&mut keymaps, "user", 0);
-    user.bind::<Scope>().action::<Named>().keys("a");
-    user.bind::<Scope>().action::<Named>().title("Its Own").keys("b");
-    user.bind::<Scope>().func(noop).keys("c");
-
-    let titles: Vec<&str> = user.bindings().iter().map(|it| it.title_in(&actions)).collect();
-    assert_eq!(titles, ["The Action", "Its Own", "Inline Action"]);
-}
-
-#[test]
 fn titling_a_group_with_no_keys_makes_nothing_wait() {
     let mut keymaps = KeymapRegistry::new();
     let user = layer(&mut keymaps, "user", 0);
@@ -262,15 +229,4 @@ fn clearing_forgets_titles_as_it_forgets_keys() {
 
     plugin.clear_all();
     assert!(plugin.groups.is_empty());
-}
-
-#[test]
-fn continuations_are_in_a_fixed_order() {
-    let mut keymaps = KeymapRegistry::new();
-    let user = layer(&mut keymaps, "user", 0);
-    for key in ["Ctrl+a", "Down", "/", "b", "A", "a", "Space"] {
-        user.bind::<Scope>().func(noop).title("").keys(format!("g {key}").as_str());
-    }
-    let order: Vec<String> = after(&keymaps, "g");
-    assert_eq!(order, ["a:", "A:", "b:", "/:", "Down:", "Space:", "Ctrl+a:"]);
 }

@@ -999,6 +999,10 @@ impl KeymapTrie {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::Action;
+    use crate::action::PluginTarget;
+    use crate::action::registry::ActionRegistryBuilder;
+    use crate::plugin::Plugin;
     use crate::tui::widget::WidgetId;
     use crate::tui::widget::editor::Editor;
     use crate::window::FocusId;
@@ -1315,5 +1319,34 @@ mod tests {
         assert_eq!(parse_key_code("a").unwrap(), KeyCode::Char('a'));
         assert_eq!(parse_key_code("Z").unwrap(), KeyCode::Char('Z'));
         assert!(matches!(parse_key_code("ab"), Err(ParseKeySequenceError::InvalidKey { .. })));
+    }
+
+    #[test]
+    fn a_binding_goes_by_its_own_title_then_its_actions() {
+        struct Named;
+        impl Action for Named {
+            const ID: &'static str = "test.named";
+            const TITLE: &'static str = "The Action";
+            const DESCRIPTION: &'static str = "";
+            const CATEGORY: &'static str = "";
+            type Params = ();
+            type Target = PluginTarget<Owner>;
+        }
+        struct Owner;
+        impl Plugin for Owner {
+            type Requires = ();
+        }
+
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_plugin_action::<Named>().expect("it registers");
+        let actions = actions.finish().expect("the registry builds");
+        let mut keymaps = KeymapRegistry::new();
+        let user = keymaps.push_layer(LayerId::new("user"), 0);
+        user.bind::<First>().action::<Named>().keys("a");
+        user.bind::<First>().action::<Named>().title("Its Own").keys("b");
+        user.bind::<First>().func(|_| Ok(())).keys("c");
+
+        let titles: Vec<&str> = user.bindings().iter().map(|it| it.title_in(&actions)).collect();
+        assert_eq!(titles, ["The Action", "Its Own", "Inline Action"]);
     }
 }

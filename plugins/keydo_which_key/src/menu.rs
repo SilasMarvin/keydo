@@ -46,30 +46,25 @@ impl Row {
             // The group is kept whole: it says that the key waits for another.
             (Some(binding), Some(group)) => {
                 let room = MAX_LABEL_WIDTH.saturating_sub(width(&group).saturating_add(1));
-                fit(&format!("{} {group}", fit(binding, room)), MAX_LABEL_WIDTH)
+                format!("{} {group}", fit(binding, room)).trim_start().to_owned()
             }
-            (Some(binding), None) => fit(binding, MAX_LABEL_WIDTH),
-            (None, Some(group)) => fit(&group, MAX_LABEL_WIDTH),
-            (None, None) => String::new(),
+            (Some(binding), None) => binding.to_owned(),
+            (None, group) => group.unwrap_or_default(),
         };
-        Self { key: key.chord.to_string(), label }
+        Self { key: key.chord.to_string(), label: fit(&label, MAX_LABEL_WIDTH) }
     }
 }
 
 /// `text` in at most `room` columns, ending in `…` when it is cut.
 fn fit(text: &str, room: u16) -> String {
-    if width(text) <= room {
-        return text.to_owned();
+    let mut text = text.to_owned();
+    if width(&text) > room {
+        while width(&text) >= room && text.pop().is_some() {}
+        if room > 0 {
+            text.push('…');
+        }
     }
-    let mut left = room.saturating_sub(1);
-    let mut cut = String::new();
-    for c in text.chars() {
-        let Some(rest) = left.checked_sub(width(c.encode_utf8(&mut [0; 4]))) else { break };
-        left = rest;
-        cut.push(c);
-    }
-    cut.push('…');
-    cut
+    text
 }
 
 /// `+Git`, or `+6 keys` for a group with no title.
@@ -103,8 +98,8 @@ impl Menu {
         Self { heading, rows, key_width, column_width }
     }
 
-    /// In the bottom-right corner of `bounds`, or another if `cursor` is there, and at most half as
-    /// tall while more columns fit. `None` when there is no room for a row.
+    /// In the bottom-right corner of `bounds`, or another if `cursor` is there and one is clear of
+    /// it. At most half as tall while more columns fit. `None` when there is no room for a row.
     pub(crate) fn place(&self, bounds: Rect, cursor: Option<Position>) -> Option<Rect> {
         let room = PopupFrame::inner(bounds);
         if room.is_empty() {
@@ -121,8 +116,8 @@ impl Menu {
         let width = content.max(heading).min(room.width) + PopupFrame::CHROME.width;
         let size = Size::new(width, height + PopupFrame::CHROME.height);
         let corners = [bottom_right, bottom_left, top_right].map(|corner| corner(bounds, size));
-        let clear = |area: &&Rect| !cursor.is_some_and(|cursor| area.contains(cursor));
-        Some(*corners.iter().find(clear).unwrap_or(&corners[0]))
+        let covers_cursor = |area: &Rect| cursor.is_some_and(|cursor| area.contains(cursor));
+        Some(corners.into_iter().find(|area| !covers_cursor(area)).unwrap_or(corners[0]))
     }
 
     pub(crate) fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {

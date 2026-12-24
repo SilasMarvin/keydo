@@ -146,6 +146,24 @@ fn a_title_is_cut_before_the_group_after_it() {
     assert!(shows(&mut stage, "a  Search the whole worksp… +Scoped"));
 }
 
+#[test]
+fn a_cut_title_never_costs_its_group_a_column() {
+    let label = |title: &str, group: &str| {
+        let mut stage = stage(WhichKeyPlugin::default(), |layer| {
+            layer.bind::<Editing>().func(noop).title(title).keys("g a");
+            layer.group::<Editing>("g a").title(group).func(noop).keys("b");
+        });
+        stage.press("g");
+        let row = stage.draw().into_iter().find(|row| row.contains("│ a")).expect("a row for `a`");
+        row.split('│').nth(1).expect("the menu's row").trim().to_owned()
+    };
+    // The emoji is wider than its characters are one by one.
+    let emoji = label("⚠\u{fe0f} Search the whole workspace for text", "Scoped");
+    assert!(emoji.ends_with("… +Scoped"), "{emoji}");
+    let group = "g".repeat(31);
+    assert_eq!(label("Search", &group), format!("a  +{group}"), "no room for the title");
+}
+
 /// Where the menu is and where the cursor is, with the cursor at the end of `text`.
 fn menu_and_cursor(text: &str, bind: impl FnOnce(&mut KeymapLayer)) -> (Rect, Position) {
     let mut stage = stage(WhichKeyPlugin::default(), bind);
@@ -184,7 +202,7 @@ fn it_moves_out_of_the_cursors_way() {
 }
 
 #[test]
-fn a_count_that_does_not_fit_is_left_out() {
+fn a_footer_that_does_not_fit_is_left_out() {
     let mut stage = stage(WhichKeyPlugin::default(), many);
     stage.resize(9, 8);
     stage.press("g");

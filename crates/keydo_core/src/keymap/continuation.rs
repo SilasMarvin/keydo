@@ -47,3 +47,6 @@ pub(super) fn sort_key(chord: &KeyChord) -> impl Ord + use<> {
     };
     (!chord.modifiers.is_empty(), class, folded, upper, chord.to_string())
 }
+
+#[cfg(test)]
+mod tests;
