@@ -10,6 +10,8 @@ use keydo_core::multiplexer::ClientEnv;
 use serde::Deserialize;
 use serde::Serialize;
 
+mod packed_cell;
+
 fn user_id() -> libc::uid_t {
     // SAFETY: geteuid takes no arguments and has no preconditions.
     unsafe { libc::geteuid() }
@@ -72,6 +74,7 @@ pub enum RenderPayload {
 pub struct BufferCellUpdate {
     pub x: u16,
     pub y: u16,
+    #[serde(with = "packed_cell")]
     pub cell: ratatui::buffer::Cell,
 }
 
