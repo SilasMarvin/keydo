@@ -1,8 +1,9 @@
-//! What movement plugins share: finding brackets and pairs, moving by row, and naming directions.
+//! What movement plugins share: finding brackets and pairs, moving by row, indenting, and numbers.
 //!
-//! A motion belongs here when more than one movement can use it as it is, or when it needs what
-//! only core has. How a selection moves by character, word or line differs between movements, so
-//! each has its own, which [`Editor::transform_selection`] applies to every range.
+//! A motion or edit belongs in core when more than one plugin uses it as it is, or when it needs
+//! what only core has, such as the layout of the text. How a selection moves by character, word or
+//! line differs between movements, so each plugin has its own motions. An `Editor` applies them
+//! with [`transform_selection`] and [`transform_selection_by_row`].
 //!
 //! These functions are free of any widget state, so they can be tested against plain ropes.
 //!
@@ -21,14 +22,14 @@
 //!
 //! `align_*` and `scroll_*` move the viewport instead of the cursor.
 //!
-//! [`Editor::transform_selection`]: crate::tui::widget::editor::Editor::transform_selection
+//! [`transform_selection`]: crate::tui::widget::editor::Editor::transform_selection
+//! [`transform_selection_by_row`]: crate::tui::widget::editor::Editor::transform_selection_by_row
 
 use ropey::RopeSlice;
 
 use crate::selection::Range;
 
 pub mod bracket;
-pub mod case;
 pub mod increment;
 pub mod indent;
 pub mod pair;
@@ -86,17 +87,6 @@ where
     chars.find_map(|(i, c)| if !fun(c) { Some(pos + i) } else { None })
 }
 
-/// Index one past the last char before `pos` that fails `fun`, scanning
-/// backwards, or `None` if every char back to the document start matches.
-pub fn backwards_skip_while<F>(slice: RopeSlice, pos: usize, fun: F) -> Option<usize>
-where
-    F: Fn(char) -> bool,
-{
-    let mut chars_starting_from_next = slice.chars_at(pos);
-    let mut backwards = std::iter::from_fn(|| chars_starting_from_next.prev()).enumerate();
-    backwards.find_map(|(i, c)| if !fun(c) { Some(pos.saturating_sub(i)) } else { None })
-}
-
 #[cfg(test)]
 mod tests {
     use ropey::Rope;
@@ -142,7 +132,6 @@ mod tests {
         let slice = rope.slice(..);
 
         assert_eq!(skip_while(slice, 0, |c| c.is_whitespace()), Some(2));
-        assert_eq!(backwards_skip_while(slice, slice.len_chars(), |c| c.is_whitespace()), Some(4));
         // Everything matches: no boundary found.
         assert_eq!(skip_while(slice, 4, |c| c.is_whitespace()), None);
     }

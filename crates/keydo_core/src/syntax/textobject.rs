@@ -56,6 +56,7 @@ impl SyntaxObject {
 
 /// How much of an object to look for, as the query marks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectPart {
     /// Its body, or the object alone.
     Inside,
@@ -97,7 +98,7 @@ impl TextObjectQuery {
 }
 
 /// Finds one kind of object around or beside places in a text. Places and what is found are in
-/// chars.
+/// chars, and nothing is found past the end of the text.
 ///
 /// Each language embedded at a place is tried from the innermost out, so a function around a macro
 /// or a comment is found from within it. Every tree is searched once, however many places are
@@ -168,6 +169,9 @@ impl<'a> ObjectSearch<'a> {
         pos: usize,
         choose: impl Fn(&Objects, usize) -> Option<Range<usize>>,
     ) -> Option<Range<usize>> {
+        if pos > self.text.len_chars() {
+            return None;
+        }
         let byte = self.text.char_to_byte(pos);
         let found = self.layers_at(byte).into_iter().find_map(|layer| {
             if !self.found.contains_key(&layer) {

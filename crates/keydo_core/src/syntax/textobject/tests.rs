@@ -419,4 +419,6 @@ fn places_are_chars_however_many_bytes_they_take() {
     assert_eq!(search.beside(24, Direction::Backward), Some(15..24));
     assert_eq!(search.beside(15, Direction::Backward), Some(0..14));
     assert_eq!(search.around(24), None, "the end of the text is in none");
+    assert_eq!(search.around(25), None);
+    assert_eq!(search.beside(25, Direction::Backward), None);
 }

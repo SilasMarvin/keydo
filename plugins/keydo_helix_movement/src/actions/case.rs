@@ -1,9 +1,9 @@
 //! Case-switching actions
 
-use keydo_core::movement::case::CaseTransform;
-
 use super::editor_action;
 use super::modes::exit_select_mode_if_active;
+use crate::edit::case::CaseTransform;
+use crate::edit::change_case;
 
 editor_action!(
     SwitchCase,
@@ -12,7 +12,7 @@ editor_action!(
     "Make each lowercase character selected uppercase and each uppercase one lowercase.",
     "Editing",
     |editor, ctx| {
-        editor.change_case(CaseTransform::Toggle, ctx.runtime());
+        change_case(editor, CaseTransform::Toggle, ctx.runtime());
         exit_select_mode_if_active(ctx);
     }
 );
@@ -24,7 +24,7 @@ editor_action!(
     "Make the selected text uppercase.",
     "Editing",
     |editor, ctx| {
-        editor.change_case(CaseTransform::Upper, ctx.runtime());
+        change_case(editor, CaseTransform::Upper, ctx.runtime());
         exit_select_mode_if_active(ctx);
     }
 );
@@ -36,7 +36,7 @@ editor_action!(
     "Make the selected text lowercase.",
     "Editing",
     |editor, ctx| {
-        editor.change_case(CaseTransform::Lower, ctx.runtime());
+        change_case(editor, CaseTransform::Lower, ctx.runtime());
         exit_select_mode_if_active(ctx);
     }
 );

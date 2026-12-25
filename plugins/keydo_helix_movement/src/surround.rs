@@ -12,12 +12,13 @@ use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_core::tui::widget::editor::movement::PreparedEdit;
 use smallvec::SmallVec;
 
 /// Put `open` before every range and `close` after it, and select them with it.
 pub fn add(editor: &mut Editor, open: &str, close: &str, runtime: &GlobalRuntime) -> bool {
     let added = open.chars().count() + close.chars().count();
-    let transaction = {
+    let edit = {
         let buffer = editor.document().buffer().read();
         let selection = editor.document().selection();
         let mut changes = Vec::with_capacity(selection.len() * 2);
@@ -29,10 +30,11 @@ pub fn add(editor: &mut Editor, open: &str, close: &str, runtime: &GlobalRuntime
             let to = range.to() + (i + 1) * added;
             ranges.push(Range::new(from, to).with_direction(range.direction()));
         }
-        Transaction::change(buffer.rope(), changes.into_iter())
-            .with_selection(Selection::new(ranges, selection.primary_index()))
+        let transaction = Transaction::change(buffer.rope(), changes.into_iter())
+            .with_selection(Selection::new(ranges, selection.primary_index()));
+        PreparedEdit::new(transaction, buffer.history().mutation_epoch())
     };
-    editor.apply_change(transaction, runtime)
+    editor.apply_prepared_edit(&edit, runtime)
 }
 
 /// How many ranges have a `count`th `pair` out, for [`delete`] and [`replace`] to change.
@@ -66,7 +68,7 @@ fn change_delimiters(
     with: Option<(&str, &str)>,
     runtime: &GlobalRuntime,
 ) -> bool {
-    let transaction = {
+    let edit = {
         let buffer = editor.document().buffer().read();
         // In order, as the changes must be. Ranges in one pair share it, and a pair that uses a
         // delimiter of another is left out, as `"` does twice in `"a"b"`.
@@ -79,9 +81,10 @@ fn change_delimiters(
             }
         }
         let changes = changes.into_iter().map(|(pos, text)| (pos, pos + 1, text));
-        Transaction::change(buffer.rope(), changes)
+        let transaction = Transaction::change(buffer.rope(), changes);
+        PreparedEdit::new(transaction, buffer.history().mutation_epoch())
     };
-    editor.apply_change(transaction, runtime)
+    editor.apply_prepared_edit(&edit, runtime)
 }
 
 /// The pair around each range that has one.

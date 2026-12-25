@@ -102,7 +102,7 @@ pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
 }
 
 /// Moves every range by `motion` as many times as the count prefix, or to the place it counts to.
-pub(crate) fn move_by(
+pub(crate) fn move_counted(
     editor: &mut Editor,
     ctx: Ctx<'_, Of<Editor>>,
     motion: fn(RopeSlice<'_>, Range, usize, Movement) -> Range,

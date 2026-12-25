@@ -29,7 +29,6 @@ use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::movement::Direction;
 use crate::movement::Movement;
-use crate::movement::bracket::matching_bracket;
 use crate::plugin::Plugin;
 use crate::plugin::registrar::PluginRegistrar;
 use crate::provider::Registry;
@@ -1786,7 +1785,7 @@ fn a_document_that_takes_no_keys_shows_no_cursor_line_or_match() {
 }
 
 #[test]
-fn a_bracket_in_a_string_is_neither_marked_nor_jumped_to() {
+fn a_bracket_in_a_string_is_not_the_one_marked() {
     let env = cursor_marking(EditorConfig::default());
     let configured = env.live_config().load();
     let languages = configured.runtime.languages();
@@ -1808,9 +1807,4 @@ fn a_bracket_in_a_string_is_neither_marked_nor_jumped_to() {
     let (cells, _) = stage.draw_cells();
     let marked: Vec<u16> = (0..24).filter(|&x| cells[(x, 0)].bg == BRACKET).collect();
     assert_eq!(marked, [14]);
-    let matched = stage.act(|editor: &mut Editor, _| {
-        let buffer = editor.document.buffer.read();
-        matching_bracket(buffer.rope.slice(..), buffer.syntax(), 10)
-    });
-    assert_eq!(matched, Some(14), "a motion goes to the bracket that is highlighted");
 }

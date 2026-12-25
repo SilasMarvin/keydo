@@ -1,7 +1,7 @@
 //! Increment / decrement edit on the selected integer literal.
 //!
 //! The action reads the count prefix from the firing snapshot, signs it
-//! for the chosen direction, and calls [`Editor::increment_number`].
+//! for the chosen direction, and calls [`increment_number`].
 //! Select mode is only exited when the transaction was actually applied
 //! (at least one range contained a parseable literal); otherwise the
 //! buffer is untouched and the mode stays put.
@@ -16,6 +16,7 @@ use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
 use super::modes::exit_select_mode_if_active;
+use crate::edit::increment_number;
 
 /// Add the count prefix to the integer in every selected range.
 pub struct IncrementNumber;
@@ -36,7 +37,7 @@ fn increment_handler(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let amount = count(ctx.read_only()) as i64;
-    if editor.increment_number(amount, ctx.runtime()) {
+    if increment_number(editor, amount, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
     Ok(WidgetActionOutcome::done())
@@ -63,7 +64,7 @@ fn decrement_handler(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     let amount = -(count(ctx.read_only()) as i64);
-    if editor.increment_number(amount, ctx.runtime()) {
+    if increment_number(editor, amount, ctx.runtime()) {
         exit_select_mode_if_active(ctx);
     }
     Ok(WidgetActionOutcome::done())

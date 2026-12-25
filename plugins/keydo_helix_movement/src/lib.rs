@@ -3,7 +3,7 @@
 //! This plugin provides:
 //! - `EditorNormal`, `EditorSelect`, and `EditorInsert` modes for the editor widget.
 //! - The motions, text objects and edits of a selection behind them, for actions of your own:
-//!   [`motion`], [`selection`], [`textobject`] and [`surround`].
+//!   [`motion`], [`selection`], [`textobject`], [`surround`] and [`edit`].
 //! - Widget actions for all of them.
 //! - A default keymap layer with helix-style bindings (overridable by higher-priority user layers).
 //! - [`HelixMovementFactory`], the `EditorMovement` provider that handles insert-mode text input
@@ -36,9 +36,12 @@ use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
 pub mod actions;
+pub mod edit;
 pub mod motion;
 pub mod selection;
 pub mod surround;
+#[cfg(test)]
+mod test_stage;
 pub mod textobject;
 
 pub struct EditorNormal;
@@ -993,6 +996,10 @@ mod test {
 
     /// A stage showing [`RUST`], or `None` when its grammar isn't built.
     fn rust_stage(sent: Arc<Recorder>) -> Option<Stage> {
+        rust_stage_of(RUST, sent)
+    }
+
+    fn rust_stage_of(text: &str, sent: Arc<Recorder>) -> Option<Stage> {
         let mut keymaps = KeymapRegistry::new();
         install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
         let env = runtime::env_with_movement(
@@ -1003,7 +1010,7 @@ mod test {
         let runtime = env.live_config().load().runtime.clone();
         let languages = runtime.languages();
         let rust = languages.language_for_name("rust").expect("a built-in language");
-        let buffer = Buffer::builder().from_rope("shown", Rope::from(RUST));
+        let buffer = Buffer::builder().from_rope("shown", Rope::from(text));
         let buffer = buffer.with_language(rust).with_languages(languages).build();
         let buffer = buffer.expect("a buffer");
         if buffer.syntax().is_none() {
@@ -1035,6 +1042,18 @@ mod test {
     }
 
     #[test]
+    fn matching_a_bracket_passes_over_one_in_a_string() {
+        for (keys, from, to) in [("1 0 l m m", 14, 15), ("1 0 l v m m", 10, 15)] {
+            let Some(mut stage) = rust_stage_of("fn f() { g(\")\") }", Arc::default()) else {
+                return;
+            };
+            stage.press(keys);
+            let range = stage.act(|editor: &mut Editor, _| editor.document().selection().primary());
+            assert_eq!((range.from(), range.to()), (from, to), "{keys}");
+        }
+    }
+
+    #[test]
     fn objects_the_language_does_not_mark_are_reported() {
         let sent = Arc::new(Recorder::default());
         let Some(mut stage) = rust_stage(Arc::clone(&sent)) else { return };
@@ -1049,6 +1068,27 @@ mod test {
         stage.press("m i f");
         let sent = sent.take_events::<UserNotification>();
         assert!(sent.is_empty(), "Rust marks functions, though none is at the cursor: {sent:?}");
+    }
+
+    #[test]
+    fn the_primary_selection_rotates_around_the_ends_and_can_be_removed() {
+        let text = "ab\ncd\nef";
+        for (keys, expected) in [
+            ("2 C , r x", "ab\ncd\nxf"),
+            ("2 C ) , r x", "xb\ncd\nef"),
+            ("2 C ) ( , r x", "ab\ncd\nxf"),
+            ("2 C ( , r x", "ab\nxd\nef"),
+            ("2 C Alt+, r x", "xb\nxd\nef"),
+            ("Alt+, r x", "xb\ncd\nef"),
+        ] {
+            assert_eq!(text_after(text, keys), expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn trimming_only_whitespace_leaves_the_cursor() {
+        assert_eq!(text_after("a  b", "l v l _ r x"), "a xb");
+        assert_eq!(text_after("a  b", "v 2 l _ r x"), "x  b");
     }
 
     #[test]

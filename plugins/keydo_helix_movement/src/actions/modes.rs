@@ -15,6 +15,8 @@ use super::editor_action;
 use crate::EditorInsert;
 use crate::EditorNormal;
 use crate::EditorSelect;
+use crate::edit::insert_newline_above;
+use crate::edit::insert_newline_below;
 
 /// Set the editor's mode.
 fn set_editor_mode<M: Mode<Widget = Editor>>(ctx: &mut CtxMut<'_, Of<Editor>>) {
@@ -144,7 +146,7 @@ editor_action!(
     "Insert a blank line below the cursor's line without moving the cursor.",
     "Editing",
     |editor, ctx| {
-        editor.insert_newline_below(ctx.runtime());
+        insert_newline_below(editor, ctx.runtime());
         exit_select_mode_if_active(ctx);
     }
 );
@@ -156,7 +158,7 @@ editor_action!(
     "Insert a blank line above the cursor's line without moving the cursor.",
     "Editing",
     |editor, ctx| {
-        editor.insert_newline_above(ctx.runtime());
+        insert_newline_above(editor, ctx.runtime());
         exit_select_mode_if_active(ctx);
     }
 );

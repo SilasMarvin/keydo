@@ -7,7 +7,7 @@ use keydo_core::tui::widget::document::ViewAlign;
 use super::count;
 use super::editor_action;
 use super::go_to;
-use super::move_by;
+use super::move_counted;
 use crate::motion;
 use crate::motion::paragraph;
 use crate::motion::word;
@@ -18,7 +18,7 @@ editor_action!(
     "Move Character Left",
     "Move the cursor left by one character.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), motion::move_char_left, Movement::Move)
+    |editor, ctx| move_counted(editor, ctx.read_only(), motion::move_char_left, Movement::Move)
 );
 
 editor_action!(
@@ -27,7 +27,7 @@ editor_action!(
     "Move Character Right",
     "Move the cursor right by one character.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), motion::move_char_right, Movement::Move)
+    |editor, ctx| move_counted(editor, ctx.read_only(), motion::move_char_right, Movement::Move)
 );
 
 editor_action!(
@@ -96,7 +96,7 @@ editor_action!(
     "Move to Next Word Start",
     "Select up to the start of the next word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_next_word_start, Movement::Move)
+    |editor, ctx| move_counted(editor, ctx.read_only(), word::move_next_word_start, Movement::Move)
 );
 
 editor_action!(
@@ -105,7 +105,7 @@ editor_action!(
     "Move to Previous Word Start",
     "Select back to the start of the previous word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_prev_word_start, Movement::Move)
+    |editor, ctx| move_counted(editor, ctx.read_only(), word::move_prev_word_start, Movement::Move)
 );
 
 editor_action!(
@@ -114,7 +114,7 @@ editor_action!(
     "Move to Next Word End",
     "Select up to the end of the next word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_next_word_end, Movement::Move)
+    |editor, ctx| move_counted(editor, ctx.read_only(), word::move_next_word_end, Movement::Move)
 );
 
 editor_action!(
@@ -123,7 +123,7 @@ editor_action!(
     "Move to Previous Word End",
     "Select back to the end of the previous word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_prev_word_end, Movement::Move)
+    |editor, ctx| move_counted(editor, ctx.read_only(), word::move_prev_word_end, Movement::Move)
 );
 
 editor_action!(
@@ -132,7 +132,12 @@ editor_action!(
     "Move to Next Long Word Start",
     "Select up to the start of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_next_long_word_start, Movement::Move)
+    |editor, ctx| move_counted(
+        editor,
+        ctx.read_only(),
+        word::move_next_long_word_start,
+        Movement::Move
+    )
 );
 
 editor_action!(
@@ -141,7 +146,12 @@ editor_action!(
     "Move to Previous Long Word Start",
     "Select back to the start of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_prev_long_word_start, Movement::Move)
+    |editor, ctx| move_counted(
+        editor,
+        ctx.read_only(),
+        word::move_prev_long_word_start,
+        Movement::Move
+    )
 );
 
 editor_action!(
@@ -150,7 +160,12 @@ editor_action!(
     "Move to Next Long Word End",
     "Select up to the end of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_next_long_word_end, Movement::Move)
+    |editor, ctx| move_counted(
+        editor,
+        ctx.read_only(),
+        word::move_next_long_word_end,
+        Movement::Move
+    )
 );
 
 editor_action!(
@@ -159,7 +174,12 @@ editor_action!(
     "Move to Previous Long Word End",
     "Select back to the end of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), word::move_prev_long_word_end, Movement::Move)
+    |editor, ctx| move_counted(
+        editor,
+        ctx.read_only(),
+        word::move_prev_long_word_end,
+        Movement::Move
+    )
 );
 
 editor_action!(
@@ -168,7 +188,12 @@ editor_action!(
     "Move to Next Paragraph",
     "Select up to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), paragraph::move_next_paragraph, Movement::Move)
+    |editor, ctx| move_counted(
+        editor,
+        ctx.read_only(),
+        paragraph::move_next_paragraph,
+        Movement::Move
+    )
 );
 
 editor_action!(
@@ -177,7 +202,12 @@ editor_action!(
     "Move to Previous Paragraph",
     "Select back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), paragraph::move_prev_paragraph, Movement::Move)
+    |editor, ctx| move_counted(
+        editor,
+        ctx.read_only(),
+        paragraph::move_prev_paragraph,
+        Movement::Move
+    )
 );
 
 editor_action!(
@@ -274,7 +304,7 @@ editor_action!(
     "Go to Column",
     "Move the cursor to column <count> on its line.",
     "Movement",
-    |editor, ctx| move_by(editor, ctx.read_only(), motion::goto_column, Movement::Move)
+    |editor, ctx| move_counted(editor, ctx.read_only(), motion::goto_column, Movement::Move)
 );
 
 editor_action!(

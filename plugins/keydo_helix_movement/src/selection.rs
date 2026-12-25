@@ -2,7 +2,6 @@
 //! line.
 
 use keydo_core::line_ending::get_line_ending;
-use keydo_core::movement::backwards_skip_while;
 use keydo_core::movement::skip_while;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
@@ -118,6 +117,17 @@ pub fn split_on_newline(text: RopeSlice, selection: &Selection) -> Selection {
     }
 
     Selection::new(result, 0)
+}
+
+/// Index one past the last char before `pos` that fails `fun`, scanning
+/// backwards, or `None` if every char back to the document start matches.
+fn backwards_skip_while<F>(slice: RopeSlice, pos: usize, fun: F) -> Option<usize>
+where
+    F: Fn(char) -> bool,
+{
+    let mut chars_starting_from_next = slice.chars_at(pos);
+    let mut backwards = std::iter::from_fn(|| chars_starting_from_next.prev()).enumerate();
+    backwards.find_map(|(i, c)| if !fun(c) { Some(pos.saturating_sub(i)) } else { None })
 }
 
 #[cfg(test)]

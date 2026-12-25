@@ -30,22 +30,10 @@ fn move_rows(
         Rows::Page => area.height.max(1).into(),
     };
     let mode = Some(ctx.mode());
-    let selection = {
-        let laid = editor.document().laid(area, mode, ctx.in_window());
-        let mut annotations = laid.layout().annotations();
-        editor.document().selection().clone().transform(|range| {
-            caret::move_caret_vertically(
-                laid.text(),
-                range,
-                dir,
-                count,
-                behaviour,
-                laid.layout().format(),
-                &mut annotations,
-            )
-        })
-    };
-    editor.set_selection(selection);
+    let window = ctx.in_window();
+    editor.transform_selection_by_row(area, mode, window, |text, range, format, annotations| {
+        caret::move_caret_vertically(text, range, dir, count, behaviour, format, annotations)
+    });
 }
 
 #[derive(Clone, Copy)]

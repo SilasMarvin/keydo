@@ -13,17 +13,6 @@ use crate::selection::Range;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 
-/// Shared signature for vertical motion helpers.
-pub type VerticalMotion = fn(
-    RopeSlice<'_>,
-    Range,
-    Direction,
-    usize,
-    Movement,
-    &TextFormat,
-    &mut TextAnnotations<'_>,
-) -> Range;
-
 /// Move by logical lines, preserving the sticky visual column.
 #[allow(clippy::too_many_arguments)]
 pub fn move_vertically(
@@ -44,7 +33,7 @@ pub fn move_vertically(
     finish(slice, range, behaviour, target)
 }
 
-/// Where moving by row ends up. What [`visual_target`] finds.
+/// Where moving by row ends up. What [`textual_target`] and [`visual_target`] find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VerticalTarget {
@@ -55,8 +44,10 @@ pub struct VerticalTarget {
     pub kept: Position,
 }
 
-/// Where `count` logical lines from `pos` is.
-fn textual_target(
+/// Where `count` logical lines from `pos` is, for a cursor of any kind: on a character or between
+/// two. `kept` is the place kept to by the motion before, when this one carries on from it.
+#[allow(clippy::too_many_arguments)]
+pub fn textual_target(
     slice: RopeSlice,
     pos: usize,
     kept: Option<Position>,
@@ -102,8 +93,7 @@ pub fn move_vertically_visual(
     finish(slice, range, behaviour, target)
 }
 
-/// Where `count` rows as drawn from `pos` is, for a cursor of any kind: on a character or between
-/// two. `kept` is the place kept to by the motion before, when this one carries on from it.
+/// [`textual_target`], counting the rows soft wrap draws.
 #[allow(clippy::too_many_arguments)]
 pub fn visual_target(
     slice: RopeSlice,
@@ -409,6 +399,11 @@ mod tests {
         assert_eq!((second.char_idx, second.kept), (34, Position::new(0, 4)));
         let anew = target(&plain, first.char_idx, None, Direction::Forward, 1);
         assert_eq!((anew.char_idx, anew.kept), (32, Position::new(0, 2)));
+
+        let mut annotations = TextAnnotations::default();
+        let (format, down) = (soft_wrap_fmt(12), Direction::Forward);
+        let line = textual_target(slice, 4, None, down, 1, &format, &mut annotations);
+        assert_eq!((line.char_idx, line.kept), (29, Position::new(0, 4)), "over every row of it");
 
         // The first row holds twelve characters, and the indicator opens the next.
         let wrapped = target(&soft_wrap_fmt(12), 4, None, Direction::Forward, 1);
