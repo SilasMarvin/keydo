@@ -12,10 +12,10 @@ mod windows;
 
 pub use buffers::FilePosition;
 pub use buffers::GotoBuffer;
+pub use buffers::GotoBufferArgs;
 pub use buffers::NewScratchBuffer;
 pub use buffers::OpenFile;
 pub use buffers::OpenFileArgs;
-pub use buffers::ShowBufferArgs;
 pub use buffers::listed_buffers;
 pub use comment::ToggleBlockComments;
 pub use comment::ToggleComments;

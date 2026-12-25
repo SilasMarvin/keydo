@@ -127,6 +127,42 @@ fn words_that_name_no_id_are_all_searched_for() {
 }
 
 #[test]
+fn arguments_after_a_title_go_to_the_action() {
+    for (typed, switch) in [
+        ("toggle inlay hints off", Switch::Off),
+        ("inlay hints on", Switch::On),
+        ("inlay hint off", Switch::Off),
+        ("toggle inlay hints", Switch::Toggle),
+    ] {
+        let mut palette = Palette::open();
+        palette.edit_to(typed);
+
+        palette.accept();
+
+        let params = palette.sent.take_actions_of::<ToggleInlayHints>();
+        assert_eq!(params.iter().map(|it| **it).collect::<Vec<_>>(), [switch], "{typed}");
+    }
+
+    let mut palette = Palette::open();
+    palette.edit_to("wrap width 80");
+    palette.accept();
+    let params = palette.sent.take_actions_of::<SetWrapWidth>();
+    assert_eq!(params.iter().map(|it| **it).collect::<Vec<_>>(), [80]);
+}
+
+#[test]
+fn words_that_are_not_its_arguments_do_not_run_an_action() {
+    let mut palette = Palette::open();
+    palette.edit_to("toggle inlay hints sideways");
+
+    palette.accept();
+
+    assert!(palette.sent.take_actions().is_empty());
+    assert_eq!(palette.text(), format!("{} sideways", ToggleInlayHints::ID));
+    assert_eq!(palette.sent.take_events::<UserNotification>().len(), 1, "says what is wrong");
+}
+
+#[test]
 fn an_action_found_without_the_arguments_it_needs_is_completed() {
     let mut palette = Palette::open();
     palette.edit_to("wrap width");
@@ -148,7 +184,7 @@ fn arguments_an_action_refuses_are_reported() {
     palette.accept();
 
     assert_eq!(palette.sent.take_events::<UserNotification>().len(), 1);
-    assert_eq!(palette.text(), "toggle_inlay_ sideways");
+    assert_eq!(palette.text(), format!("{} sideways", ToggleInlayHints::ID));
 }
 
 #[test]

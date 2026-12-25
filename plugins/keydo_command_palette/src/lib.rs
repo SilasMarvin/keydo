@@ -181,6 +181,7 @@ struct ActionEntry {
     title: Tendril,
     category: Tendril,
     args_help: Option<Tendril>,
+    takes_args: bool,
     bindings: Vec<BindingInfo>,
     is_plugin: bool,
 }
@@ -252,15 +253,16 @@ impl CommandPaletteWidget {
             return Ok(WidgetActionOutcome::done());
         };
 
-        let (query, args) = self.split_input();
+        let is_id_typed = self.query == action_id;
         let request = ActionRequest::command_line(self.command_line_for_action(&action_id));
         match ctx.dispatch_request_in(ctx.origin().window_id, request) {
             Ok(()) => ctx.remove(),
             // Found by searching, so there was nowhere to give arguments yet.
-            Err(_) if args.is_empty() && query != action_id => self.complete_action(ctx.actions()),
+            Err(_) if !is_id_typed && self.args().is_empty() => self.complete_action(ctx.actions()),
             Err(err) => {
                 ctx.dispatch()
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
+                self.complete_action(ctx.actions());
             }
         }
         Ok(WidgetActionOutcome::done())
@@ -319,10 +321,39 @@ impl CommandPaletteWidget {
 
     /// The selected action with the arguments typed for it.
     fn command_line_for_action(&self, action_id: &str) -> String {
-        match self.split_input().1.as_str() {
+        match self.args().as_str() {
             "" => action_id.to_string(),
             args => format!("{action_id} {args}"),
         }
+    }
+
+    /// The arguments typed for the selected action.
+    ///
+    /// After words that were all searched for, they are what follows the last word that names the
+    /// action. The first word is always taken to.
+    fn args(&self) -> String {
+        let (query, args) = self.split_input();
+        let Some(action) = self.selected_action().filter(|action| action.takes_args) else {
+            return args;
+        };
+        if !args.is_empty() || self.is_id(&query) {
+            return args;
+        }
+        let mut rest = query.split_once(char::is_whitespace).map_or("", |(_, rest)| rest);
+        let mut args = rest;
+        while let Some(word) = rest.split_whitespace().next() {
+            rest = rest.trim_start()[word.len()..].trim_start();
+            if action.is_named_by(word) {
+                args = rest;
+            }
+        }
+        args.trim_start().to_string()
+    }
+
+    /// Whether `word` is an action's id, or looks like part of one.
+    fn is_id(&self, word: &str) -> bool {
+        word.contains(['.', '_']) && !word.contains(char::is_whitespace)
+            || self.action_index.contains_key(word)
     }
 
     /// What to search for, and the arguments after it.
@@ -333,9 +364,7 @@ impl CommandPaletteWidget {
         let text = self.input.text();
         let input = text.trim();
         match input.split_once(char::is_whitespace) {
-            Some((first, args))
-                if first.contains(['.', '_']) || self.action_index.contains_key(first) =>
-            {
+            Some((first, args)) if self.is_id(first) => {
                 (first.to_string(), args.trim_start().to_string())
             }
             _ => (input.to_string(), String::new()),
@@ -345,7 +374,7 @@ impl CommandPaletteWidget {
     /// Puts the selected action's id in the input, keeping the arguments typed for it.
     fn complete_action(&mut self, actions: &ActionRegistry) {
         let Some(action_id) = self.selected_action_id() else { return };
-        let args = self.split_input().1;
+        let args = self.args();
         self.input.set_text(format!("{action_id} {args}"));
         self.update_matches(actions);
     }
@@ -428,6 +457,12 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
 }
 
 impl ActionEntry {
+    /// Whether `word` starts a word of the title.
+    fn is_named_by(&self, word: &str) -> bool {
+        let word = word.to_lowercase();
+        self.title.to_lowercase().split(' ').any(|named| named.starts_with(&word))
+    }
+
     fn from_action(
         action: &keydo_core::action::registry::RegisteredAction,
         keymaps: &KeymapRegistry,
@@ -439,6 +474,7 @@ impl ActionEntry {
             title: action.metadata.title.clone(),
             category: action.metadata.category.clone(),
             args_help: action.args_help.full.clone(),
+            takes_args: action.params_type() != TypeId::of::<()>(),
             bindings,
             is_plugin,
         }

@@ -19,9 +19,9 @@ use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core_actions::GotoBuffer;
+use keydo_core_actions::GotoBufferArgs;
 use keydo_core_actions::SaveAs;
 use keydo_core_actions::SaveAsArgs;
-use keydo_core_actions::ShowBufferArgs;
 use keydo_core_actions::listed_buffers;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::OpenSelectionArgs;
@@ -81,7 +81,7 @@ pub(crate) fn relist<P>(
 }
 
 #[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct CloseBufferListSelectionArgs {
+pub struct CloseSelectedBufferArgs {
     /// Discard unsaved changes.
     #[arg(long)]
     pub force: bool,
@@ -99,7 +99,7 @@ pub fn open_selected(
             OpenTarget::Current => {
                 ctx.dispatch_action_in::<GotoBuffer>(
                     origin_window_id,
-                    ShowBufferArgs { buffer_id: item.buffer_id },
+                    GotoBufferArgs { buffer_id: item.buffer_id },
                 );
             }
             OpenTarget::NewPane => {
@@ -136,7 +136,7 @@ pub fn save_selected(
 
 pub fn close_selected(
     picker: &mut BufferListPicker,
-    payload: &ClapParams<CloseBufferListSelectionArgs>,
+    payload: &ClapParams<CloseSelectedBufferArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::done()) };

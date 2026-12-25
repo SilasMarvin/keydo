@@ -74,9 +74,9 @@ impl ActionSearch {
     ///
     /// Scoring priority (handled by dis-max + boosts + tweak_score):
     /// 1) Title token-set (all query tokens must appear in title or usage; order-independent), so
-    ///    "toggle soft wrap" finds "Set Soft Wrap", which takes `toggle`.
+    ///    "soft wrap off" finds "Toggle Soft Wrap", which takes `off`. Highest boost.
     /// 2) Title token-set fuzzy (typo tolerance; lower boost).
-    /// 3) raw-id prefix (exact prefix) — highest boost.
+    /// 3) raw-id prefix (exact prefix).
     /// 4) raw-id fuzzy — typo tolerance.
     /// 5) short-id prefix (last segment, exact prefix) — snake_case friendly.
     /// 6) short-id fuzzy — typo tolerance for short ids.

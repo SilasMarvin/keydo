@@ -139,7 +139,7 @@ fn new_scratch_buffer(
 pub struct GotoBuffer;
 
 #[derive(Debug, Clone, Parser, Serialize, Deserialize)]
-pub struct ShowBufferArgs {
+pub struct GotoBufferArgs {
     pub buffer_id: BufferId,
 }
 
@@ -149,7 +149,7 @@ impl Action for GotoBuffer {
     const DESCRIPTION: &'static str = "Show an open buffer in the current window.";
     const CATEGORY: &'static str = "Buffers";
     const SEARCHABLE: bool = false;
-    type Params = ClapParams<ShowBufferArgs>;
+    type Params = ClapParams<GotoBufferArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
@@ -157,7 +157,7 @@ register_action!(GotoBuffer, show_buffer);
 
 fn show_buffer(
     _: &mut CoreActionsPlugin,
-    params: &ClapParams<ShowBufferArgs>,
+    params: &ClapParams<GotoBufferArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
     let buffer_id = params.buffer_id;
@@ -223,7 +223,7 @@ mod tests {
 
     /// Shows `buffer_id` in a stage, returning how many jumps that made.
     fn jumps_after_showing(stage: &mut Stage, buffer_id: BufferId) -> usize {
-        let params = ClapParams::new(ShowBufferArgs { buffer_id });
+        let params = ClapParams::new(GotoBufferArgs { buffer_id });
         stage
             .handle(|ctx| show_buffer(&mut CoreActionsPlugin, &params, ctx))
             .expect("the buffer shows");

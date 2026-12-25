@@ -29,7 +29,7 @@ use crate::actions::SaveSelectedBuffer;
 use crate::actions::ShowBufferList;
 use crate::widget::BufferListItem;
 use crate::widget::BufferListPicker;
-use crate::widget::CloseBufferListSelectionArgs;
+use crate::widget::CloseSelectedBufferArgs;
 use crate::widget::open_buffers;
 use crate::widget::relist;
 
@@ -97,11 +97,11 @@ impl Plugin for BufferListPlugin {
         layer.bind::<BufferListMode>().action::<SaveSelectedBuffer>().keys("Ctrl+s");
         layer
             .bind::<BufferListMode>()
-            .action_with::<CloseSelectedBuffer>(CloseBufferListSelectionArgs { force: false })
+            .action_with::<CloseSelectedBuffer>(CloseSelectedBufferArgs { force: false })
             .keys("Ctrl+d");
         layer
             .bind::<BufferListMode>()
-            .action_with::<CloseSelectedBuffer>(CloseBufferListSelectionArgs { force: true })
+            .action_with::<CloseSelectedBuffer>(CloseSelectedBufferArgs { force: true })
             .keys("Alt+d");
         layer.bind::<BufferListMode>().action::<NextBufferItem>().keys("Down");
         layer.bind::<BufferListMode>().action::<PrevBufferItem>().keys("Up");

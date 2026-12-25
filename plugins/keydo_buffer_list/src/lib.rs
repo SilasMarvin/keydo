@@ -12,4 +12,4 @@ pub use actions::PrevBufferItem;
 pub use actions::SaveSelectedBuffer;
 pub use actions::ShowBufferList;
 pub use plugin::BufferListPlugin;
-pub use widget::CloseBufferListSelectionArgs;
+pub use widget::CloseSelectedBufferArgs;

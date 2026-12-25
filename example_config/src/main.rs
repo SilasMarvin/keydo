@@ -209,12 +209,27 @@ mod tests {
         Some(title.replace("Non Whitespace", "Non-Whitespace"))
     }
 
+    /// The id a type gives: `keydo_git.goto_next_hunk` for `keydo_git::nav::GotoNextHunk`.
+    fn id_of(type_name: &str) -> Option<String> {
+        let (package, _) = type_name.split_once("::")?;
+        let (_, name) = type_name.rsplit_once("::")?;
+        let mut id = format!("{package}.");
+        for (at, letter) in name.char_indices() {
+            if at > 0 && letter.is_uppercase() {
+                id.push('_');
+            }
+            id.extend(letter.to_lowercase());
+        }
+        Some(id)
+    }
+
     #[test]
     fn actions_are_named_by_the_rules() {
         let editor = build_editor().expect("the editor builds");
         for action in editor.actions().actions() {
             let id = action.id.as_str();
             let metadata = &action.metadata;
+            assert_eq!(id_of(action.type_name).as_deref(), Some(id));
             assert_eq!(title_of(id).as_deref(), Some(metadata.title.as_str()), "{id}");
             assert!(metadata.description.ends_with('.'), "{id}: {}", metadata.description);
         }

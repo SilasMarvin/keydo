@@ -9,7 +9,7 @@ use keydo_picker::OpenSelectionArgs;
 
 use crate::plugin::BufferListPlugin;
 use crate::widget::BufferListPicker;
-use crate::widget::CloseBufferListSelectionArgs;
+use crate::widget::CloseSelectedBufferArgs;
 
 pub const BUFFER_LIST_MODE: &str = "keydo_buffer_list.buffer_list";
 
@@ -89,7 +89,7 @@ impl Action for CloseSelectedBuffer {
         "Close the selected buffer, refusing unsaved changes unless forced.";
     const CATEGORY: &'static str = "Buffer List";
     const SEARCHABLE: bool = false;
-    type Params = ClapParams<CloseBufferListSelectionArgs>;
+    type Params = ClapParams<CloseSelectedBufferArgs>;
     type Target = WidgetTarget<BufferListPicker>;
 }
 

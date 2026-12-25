@@ -263,6 +263,8 @@ pub enum WidgetDispatch {
 #[non_exhaustive]
 pub struct RegisteredAction {
     action_type: TypeId,
+    /// The path of the action's type.
+    pub type_name: &'static str,
     pub id: ActionId,
     pub metadata: ActionMetadata,
     pub(crate) params_type: TypeId,
@@ -307,6 +309,7 @@ impl ActionRegistryBuilder {
         let widget = kind.is_widget();
         RegisteredAction {
             action_type: TypeId::of::<A>(),
+            type_name: std::any::type_name::<A>(),
             id: ActionId::of::<A>(),
             metadata: ActionMetadata::from_action::<A>(),
             params_type: TypeId::of::<A::Params>(),
