@@ -8,6 +8,7 @@
 //! [`crate::movement`], plus `align_*`/`scroll_*` for operations that move
 //! the viewport instead of the cursor.
 
+use keydo_stdx::rope::RopeSliceExt;
 use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
@@ -727,30 +728,32 @@ impl Editor {
 
     /// Replace characters starting at the cursor with copies of `ch`.
     ///
-    /// A count spans that many graphemes from the start of each range. Without one the
-    /// range is replaced as it stands -- in a block-cursor mode, the grapheme under the
-    /// cursor.
+    /// A count spans that many graphemes from the start of each range, stopping where the next
+    /// range starts. Without one the range is replaced as it stands -- in a block-cursor mode, the
+    /// grapheme under the cursor.
     pub fn replace_with_char(&mut self, ch: char, count: u16, runtime: &GlobalRuntime) {
         let spans = count.max(1) as usize;
         let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
-            let text_count: Tendril = ch.to_string().repeat(spans).into();
+            let selection = self.document.selection();
+            let copies = |count: usize| Some(Tendril::from(ch.to_string().repeat(count)));
 
-            let txn = Transaction::change_by_selection(
-                &buffer_guard.rope,
-                self.document.selection(),
-                |range| {
-                    if spans > 1 {
-                        let end = nth_next_grapheme_boundary(slice, range.from(), spans);
-                        (range.from(), end, Some(text_count.clone()))
-                    } else {
-                        let span = range.to() - range.from();
-                        let text: Tendril = ch.to_string().repeat(span).into();
-                        (range.from(), range.to(), Some(text))
+            let mut next_ranges = selection.iter().skip(1);
+            let txn = Transaction::change_by_selection(&buffer_guard.rope, selection, |range| {
+                let next_start = next_ranges.next().map(Range::from);
+                if spans == 1 {
+                    return (range.from(), range.to(), copies(range.len()));
+                }
+                let end = nth_next_grapheme_boundary(slice, range.from(), spans);
+                match next_start {
+                    Some(next) if next < end => {
+                        let replaced = slice.slice(range.from()..next).graphemes().count();
+                        (range.from(), next, copies(replaced))
                     }
-                },
-            );
+                    _ => (range.from(), end, copies(spans)),
+                }
+            });
 
             PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
         };
@@ -1550,6 +1553,25 @@ mod test {
 
         let buffer_guard = editor.document.buffer.read();
         assert_eq!(buffer_guard.rope.slice(..).to_string(), "xxxlo");
+    }
+
+    #[test]
+    fn test_replace_with_char_count_stops_at_the_next_cursor() {
+        for (text, cursors, expected) in [
+            ("abcdefgh", [0, 2], "xxxxxfgh"),
+            ("abcdefgh", [0, 3], "xxxxxxgh"),
+            ("abcdefgh", [0, 4], "xxxdxxxh"),
+            ("e\u{301}bcdefg", [0, 3], "xxxxxfg"),
+        ] {
+            let mut editor = editor(text);
+            editor
+                .set_selection(Selection::new(cursors.into_iter().map(Range::point).collect(), 0));
+            widen(&mut editor);
+
+            editor.replace_with_char('x', 3, test_runtime());
+
+            assert_eq!(editor.document.buffer.read().rope.to_string(), expected, "{text}");
+        }
     }
 
     #[test]

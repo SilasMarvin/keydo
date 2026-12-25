@@ -805,6 +805,12 @@ mod test {
     }
 
     #[test]
+    fn a_counted_replace_stops_at_the_next_cursor() {
+        assert_eq!(text_after("abc\nabc", "C 3 r z"), "zzz\nzzz");
+        assert_eq!(text_after("ab\nabcdef", "C 5 r z"), "zzzzzzzzf");
+    }
+
+    #[test]
     fn a_count_selects_that_many_lines() {
         let text = "one\ntwo\nthree\nfour\nfive\n";
 
