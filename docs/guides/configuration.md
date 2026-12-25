@@ -37,7 +37,7 @@ lists its keys.
 | [`keydo_vim_movement`](../../plugins/keydo_vim_movement/README.md) | `VimMovementFactory`, `VimMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorVisual`, `EditorVisualLine`, `EditorVisualBlock`, `EditorOperatorPending` | Vim, after Neovim |
 
 `kdc --setup` asks how you want to edit. To skip the menu, pass `--movement` with `helix`, `vim`,
-`simple` or `none`. Pick `none` to build your own.
+`simple` or `none`. Pick `none` to build your own in `src/movement.rs`.
 
 To switch later, change the factory and the plugin:
 

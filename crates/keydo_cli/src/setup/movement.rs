@@ -33,7 +33,7 @@ impl Movement {
             Self::Helix => "Select, then act",
             Self::Vim => "Like Neovim",
             Self::Simple => "Arrows, Shift to select, Ctrl+c to copy",
-            Self::None => "Build your own",
+            Self::None => "Build your own in src/movement.rs",
         }
     }
 
