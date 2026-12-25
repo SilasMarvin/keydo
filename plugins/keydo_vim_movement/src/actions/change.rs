@@ -1,4 +1,4 @@
-//! Changes that take no motion, and repeating, undoing and redoing them.
+//! Changes that take no motion, and undoing and redoing them.
 
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::tui::widget::editor::Editor;
@@ -8,7 +8,6 @@ use crate::change::Change;
 use crate::change::ChangeKind;
 use crate::change::InsertAt;
 use crate::edit::make;
-use crate::edit::repeat;
 use crate::edit::undo::redo;
 use crate::edit::undo::undo;
 use crate::engine::EditorCtx;
@@ -19,7 +18,7 @@ use crate::engine::take_pending;
 fn make_now(editor: &mut Editor, ctx: &mut EditorCtx<'_>, kind: ChangeKind) {
     let pending = take_pending(ctx);
     let (count, register) = (pending.count, pending.register);
-    make(editor, ctx, Change { kind, count, register, typed: None });
+    make(editor, ctx, Change { kind, count, register });
 }
 
 fn read_replacement(ctx: &mut EditorCtx<'_>) -> WidgetActionOutcome<Editor> {
@@ -156,15 +155,6 @@ editor_action!(
     "Editing",
     outcome | _editor,
     ctx | read_replacement(ctx)
-);
-
-editor_action!(
-    RepeatChange,
-    "repeat_change",
-    "Repeat Change",
-    "Make the last change again.",
-    "Editing",
-    |editor, ctx| repeat(editor, ctx)
 );
 
 editor_action!(

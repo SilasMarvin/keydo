@@ -15,6 +15,7 @@ use crate::block::Block;
 use crate::block::column_of;
 use crate::engine::EditorCtx;
 use crate::engine::set_mode;
+use crate::operator::Target;
 use crate::state::Caret;
 use crate::state::ShownSelection;
 use crate::state::window;
@@ -30,6 +31,11 @@ pub(crate) enum Shape {
 }
 
 impl Shape {
+    /// What an operator takes of a visual selection.
+    pub(crate) fn target(self) -> Target {
+        if self == Self::Block { Target::Block } else { Target::Selected }
+    }
+
     pub(crate) fn of(mode: ModeId) -> Self {
         if mode == ModeId::of::<EditorVisual>() {
             Self::Chars

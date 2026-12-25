@@ -1,5 +1,5 @@
-//! Vim-style modal editing: operators with motions and text objects, counts, registers, visual
-//! modes and `.`.
+//! Vim-style modal editing: operators with motions and text objects, counts, registers and visual
+//! modes.
 //!
 //! Give the editor [`VimMovementFactory`] and add [`VimMovementPlugin`] with the plugins it
 //! requires. The keys are in [`install_default_keymap`], and any of them can be bound again in a
@@ -420,7 +420,6 @@ fn bind_normal(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<JoinLinesAsIs>().keys("g J");
     layer.bind::<EditorNormal>().action::<AddToNumber>().keys("Ctrl+a");
     layer.bind::<EditorNormal>().action::<SubtractFromNumber>().keys("Ctrl+x");
-    layer.bind::<EditorNormal>().action::<RepeatChange>().keys(".");
     layer.bind::<EditorNormal>().action::<UndoChange>().keys("u");
     layer.bind::<EditorNormal>().action::<RedoChange>().keys("Ctrl+r");
 

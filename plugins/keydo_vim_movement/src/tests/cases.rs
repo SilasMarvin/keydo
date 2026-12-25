@@ -92,7 +92,7 @@ const OBJECTS: [&str; 20] = [
 const OPERATORS: [&str; 10] = ["d", "c", "y", ">", "<", "g u", "g U", "g ~", "2 d", "\" a d"];
 
 /// Whole commands that take no motion.
-const COMMANDS: [&str; 44] = [
+const COMMANDS: [&str; 41] = [
     "x",
     "3 x",
     "X",
@@ -133,9 +133,6 @@ const COMMANDS: [&str; 44] = [
     "S X Esc",
     "C X Esc",
     "c c X Esc",
-    "3 i a b Esc",
-    "2 A z Esc",
-    "3 o a b Esc",
     "o Esc",
 ];
 
@@ -145,48 +142,35 @@ const VISUAL_ENDS: [&str; 22] = [
 ];
 
 /// How a block selection can end, besides those.
-const BLOCK_ENDS: [&str; 10] = [
-    "I X Esc",
-    "A X Esc",
-    "$ A X Esc",
-    "$ d",
-    "$ y",
-    "O d",
-    "O I X Esc",
-    "2 I X Y Esc",
-    "I Esc",
-    "c Esc",
-];
+const BLOCK_ENDS: [&str; 9] =
+    ["I X Esc", "A X Esc", "$ A X Esc", "$ d", "$ y", "O d", "O I X Esc", "I Esc", "c Esc"];
 
 /// Commands that build on each other, each played on every text.
-const SEQUENCES: [&[&str]; 66] = [
+const SEQUENCES: [&[&str]; 61] = [
     &["\" a y w", "w", "\" A y w", "\" a p"],
     &["\" a y y", "\" b y w", "\" a P", "\" b p"],
     &["d d", "d d", "\" 2 p", "\" 1 P"],
     &["y w", "d w", "\" 0 P", "\" - p"],
     &["\" _ d w", "p"],
-    &["x p", "2 .", "."],
-    &["c w X Esc", "w", ".", "3 ."],
-    &["i a b Ctrl+w c Esc", "."],
-    &["A Space b Backspace c Esc", "j", "."],
-    &["A a b c Ctrl+u d Esc"],
+    &["x p"],
+    &["c w X Esc", "w"],
+    &["A Space b Backspace c Esc", "j"],
     &["a b Backspace Backspace X Esc"],
-    &["i a Enter b Esc", "."],
-    &["2 i a Enter b Esc"],
-    &["i a Left b Esc", "."],
+    &["i a Enter b Esc"],
+    &["i a Left b Esc"],
     &["i a b Left Left Right c Esc", "u g g 0"],
-    &["A X Home Y End Z Esc", "."],
+    &["A X Home Y End Z Esc"],
     &["i a Up b Down c Esc"],
-    &["o a Enter b Esc", ".", "u g g 0"],
-    &["O a Esc", "2 ."],
-    &["y w", "i Ctrl+r \" Esc", "."],
-    &["v l l Esc", "0", "g v d", "."],
+    &["o a Enter b Esc", "u g g 0"],
+    &["O a Esc"],
+    &["y w", "i Ctrl+r \" Esc"],
+    &["v l l Esc", "0", "g v d"],
     &["V j Esc", "g g", "g v y", "P"],
     &["v e o h y"],
     &["v e V d"],
     &["V v d"],
-    &["v 2 l U", "w", "."],
-    &["V >", "j", "."],
+    &["v 2 l U", "w"],
+    &["V >", "j"],
     &["v i w i w y"],
     &["v i ( i ( d"],
     &["v a ( a ( d"],
@@ -195,46 +179,35 @@ const SEQUENCES: [&[&str]; 66] = [
     &["v i p a p y"],
     &["3 x", "2 u g g 0", "Ctrl+r g g 0"],
     &["x", "x", "i X Y Esc", "3 u g g 0", "2 Ctrl+r g g 0"],
-    &["f e", ";", "2 ;", ",", "d ;", "."],
+    &["f e", ";", "2 ;", ",", "d ;"],
     &["/ e Enter", "n", "N", "2 n", "2 N"],
     &["? e Enter", "n", "N", "2 n", "2 N"],
     &["*", "n", "N", "N"],
     &["#", "n", "N", "N"],
-    &["/ e Enter", "d n", ".", "d N"],
-    &["d / e Enter", ".", "p"],
-    &["c / e Enter X Esc", "."],
+    &["/ e Enter", "d n", "d N"],
+    &["d / e Enter", "p"],
+    &["c / e Enter X Esc"],
     &["y ? e Enter", "P"],
     &["/ e Enter", "v n y", "V N d"],
     &["v / e Enter d", "u g g 0"],
     &["v l *", "n"],
     &["v l #", "n"],
     &["/ e Enter", "/ Enter", "? Enter", "n"],
-    &["Ctrl+v j l d", ".", "p", "P"],
+    &["Ctrl+v j l d", "p", "P"],
     &["Ctrl+v j l y", "$ p", "0 P", "2 p"],
     &["Ctrl+v j j y", "G p", "u g g 0"],
-    &["Ctrl+v j I X Y Esc", ".", "u g g 0", "Ctrl+r g g 0"],
-    &["Ctrl+v j l A X Esc", "."],
-    &["Ctrl+v j $ A X Esc", "."],
-    &["Ctrl+v j l c X Y Esc", "j", ".", "u g g 0"],
+    &["Ctrl+v j I X Y Esc", "u g g 0", "Ctrl+r g g 0"],
+    &["Ctrl+v j l A X Esc"],
+    &["Ctrl+v j $ A X Esc"],
+    &["Ctrl+v j l c X Y Esc", "j", "u g g 0"],
     &["Ctrl+v j l Esc", "g g 0", "g v d"],
     &["y w", "Ctrl+v j l p", "P"],
     &["d f Esc", "x", "d i Esc", "x"],
     &["2 d t Esc", "\" a r Esc", "x"],
-    &["3 a Backspace X Esc", "."],
-    &["o X Ctrl+u Y Esc", "."],
     &["G o Ctrl+u Esc", "G o X Ctrl+w Y Esc"],
-    &["d g j", ".", "d g k"],
+    &["d g j", "d g k"],
     &["v l l Esc", "0 i X X Esc", "g v y"],
     &["V >", "g v y"],
-];
-
-/// Typing that deletes text from before it, at places where repeating that stays on the line.
-/// Neovim repeats the keys, and so goes on to other lines.
-const DELETING: [&[&str]; 4] = [
-    &["a X Backspace Backspace Backspace Y Esc", "j $", "."],
-    &["i Delete X Delete Esc", "j 0", "."],
-    &["3 a Backspace Backspace X Y Esc"],
-    &["i X Ctrl+w Ctrl+w Y Esc"],
 ];
 
 /// The keys of `operator` over `target`, leaving insert mode if it goes there.
@@ -293,7 +266,6 @@ pub(super) fn listed() -> Vec<Case> {
             cases.push(case(text, line, column, keys));
         }
     }
-    cases.extend(DELETING.map(|keys| case("one two three\none two three\n", 0, 6, keys)));
     cases
 }
 
@@ -307,7 +279,7 @@ fn made_up(rng: &mut StdRng) -> Case {
     let text = TEXTS.choose(rng).expect("texts");
     let (line, column) = *places(text).choose(rng).expect("places");
     let mut keys: Vec<String> = Vec::new();
-    let (mut found, mut changed, mut pasted_over, mut searched) = (false, false, false, false);
+    let (mut found, mut changed, mut searched) = (false, false, false);
     for _ in 0..rng.random_range(1..=4) {
         let motion = *MOTIONS.choose(rng).expect("motions");
         let step = match rng.random_range(0..14) {
@@ -328,7 +300,6 @@ fn made_up(rng: &mut StdRng) -> Case {
                     if rng.random_range(0..4) == 0 { OBJECTS.choose(rng) } else { Some(&motion) };
                 let end = *VISUAL_ENDS.choose(rng).expect("ends");
                 changed = true;
-                pasted_over |= end == "p";
                 format!("{mode} {} {}", extend.expect("extensions"), end.trim())
             }
             10 => (*SEARCHES.choose(rng).expect("searches")).to_owned(),
@@ -338,12 +309,9 @@ fn made_up(rng: &mut StdRng) -> Case {
                 let end = *ends.choose(rng).expect("ends");
                 let down = if rng.random() { "j " } else { "" };
                 changed = true;
-                pasted_over |= end == "p";
                 format!("Ctrl+v {down}{motion} {}", end.trim())
             }
             8 if found => (if rng.random() { ";" } else { "," }).to_owned(),
-            // Neovim repeats only the delete of a paste over a selection.
-            9 if changed && !pasted_over => ".".to_owned(),
             // Undo leaves the cursor in another place than Neovim's, so it is put back.
             _ if changed => "u g g 0".to_owned(),
             _ => motion.to_owned(),

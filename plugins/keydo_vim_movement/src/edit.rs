@@ -1,4 +1,4 @@
-//! Changing text. Every change is a [`Change`], so `.` runs the same code as the keys did.
+//! Changing text.
 
 pub(crate) mod block;
 pub(crate) mod join;
@@ -7,7 +7,6 @@ pub(crate) mod operate;
 pub(crate) mod paste;
 pub(crate) mod registers;
 pub(crate) mod session;
-pub(crate) mod typing;
 pub(crate) mod undo;
 
 use keydo_core::Tendril;
@@ -28,10 +27,7 @@ use crate::carets::with_text;
 use crate::change::Change;
 use crate::change::ChangeKind;
 use crate::edit::block::beside;
-use crate::edit::block::insert;
-use crate::edit::block::operate_on_block;
 use crate::edit::block::paste_block;
-use crate::edit::block::sized_block;
 use crate::edit::join::join;
 use crate::edit::number::add;
 use crate::edit::operate::Taken;
@@ -41,22 +37,21 @@ use crate::edit::operate::recase;
 use crate::edit::paste::paste;
 use crate::edit::registers::read_register;
 use crate::edit::session::place_insert;
-use crate::edit::session::type_or_repeat;
+use crate::edit::session::start_insert;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
 use crate::engine::operated_from;
 use crate::engine::revision;
-use crate::engine::take_pending;
 use crate::engine::vertical;
 use crate::motion::Motion;
 use crate::operator::Case;
 use crate::operator::Target;
 use crate::operator::rows_span;
 use crate::state::Caret;
+use crate::state::Entered;
 use crate::state::LINE_ENDS;
 use crate::state::UndoGroup;
 use crate::state::UndoGroups;
-use crate::state::shared;
 
 pub(crate) type Edit = (usize, usize, Option<Tendril>);
 
@@ -131,8 +126,7 @@ fn without_overlaps(mut edits: Vec<Edit>) -> Vec<Edit> {
     edits
 }
 
-/// Makes a change typed in normal mode, or again by `.`, which `change` then already holds the
-/// typed text of.
+/// Makes a change typed in normal mode.
 pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change) {
     let undo_to = revision(editor);
     let carets = carets(editor, ctx);
@@ -140,16 +134,6 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
     let primary = carets.primary;
     let count = change.count;
     match change.kind {
-        ChangeKind::Operate { target: Target::Block(size), .. } => {
-            let block = sized_block(editor, ctx, cursors[primary], size);
-            operate_on_block(editor, ctx, change, block, undo_to);
-            return;
-        }
-        ChangeKind::InsertBlock { size, append } => {
-            let block = sized_block(editor, ctx, cursors[primary], size);
-            insert(editor, ctx, change, block, append, undo_to);
-            return;
-        }
         ChangeKind::Operate { operator, target } => {
             let tab_width = tab_width(editor, ctx);
             let mut taken = Vec::new();
@@ -183,7 +167,7 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
         }
         ChangeKind::Insert(at) => {
             place_insert(editor, ctx, at, &cursors, primary);
-            type_or_repeat(editor, ctx, change, undo_to, None);
+            start_insert(editor, ctx, undo_to, Entered::Insert);
             return;
         }
         ChangeKind::Paste { before } => {
@@ -260,23 +244,13 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
             add(editor, ctx, if negative { -amount } else { amount }, &cursors, primary);
         }
     }
-    finish(editor, ctx, change, undo_to);
+    group(editor, undo_to, false);
 }
 
 pub(crate) fn set_points(editor: &mut Editor, cursors: Vec<usize>, primary: usize) {
     let primary = primary.min(cursors.len() - 1);
     let ranges = cursors.into_iter().map(Range::point).collect();
     editor.set_selection(Selection::new(ranges, primary));
-}
-
-pub(crate) fn finish(
-    editor: &Editor,
-    ctx: &mut EditorCtx<'_>,
-    change: Change,
-    undo_to: RevisionId,
-) {
-    group(editor, undo_to, change.kind.is_blockwise());
-    shared(ctx, |state| state.last_change = Some(change));
 }
 
 /// Makes one undo take back every revision since `undo_to`, leaving one cursor if `blockwise`.
@@ -288,13 +262,4 @@ pub(crate) fn group(editor: &Editor, undo_to: RevisionId, blockwise: bool) {
         let group = UndoGroup { from: undo_to, to: now, blockwise };
         buffer.extensions_mut().get_or_default::<UndoGroups>().record(group);
     }
-}
-
-/// Makes the last change again. A count or register typed before it replaces its own.
-pub(crate) fn repeat(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
-    let pending = take_pending(ctx);
-    let Some(mut change) = shared(ctx, |state| state.last_change.clone()) else { return };
-    change.count = pending.count.or(change.count);
-    change.register = pending.register.or(change.register);
-    make(editor, ctx, change);
 }

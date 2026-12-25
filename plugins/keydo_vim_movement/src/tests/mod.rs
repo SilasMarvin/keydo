@@ -29,8 +29,6 @@ use crate::VimMovementFactory;
 use crate::VimMovementPlugin;
 use crate::actions::SearchCancelled;
 use crate::actions::SearchMatch;
-use crate::change::Change;
-use crate::change::ChangeKind;
 use crate::install_default_keymap;
 use crate::register::Yanked;
 use crate::state::SharedState;
@@ -56,11 +54,6 @@ struct Recorded {
 
 /// A window on `text` with nothing left in it, or in the registers, from another.
 fn stage(shared: &RuntimeEnv, text: &str, cursor: usize) -> Recorded {
-    let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
-    stage_over(shared, buffer.expect("a buffer"), cursor)
-}
-
-fn stage_over(shared: &RuntimeEnv, buffer: Buffer, cursor: usize) -> Recorded {
     let env = RuntimeEnv::new(RuntimeParts {
         buffers: Arc::default(),
         live_config: shared.live_config().clone(),
@@ -73,7 +66,8 @@ fn stage_over(shared: &RuntimeEnv, buffer: Buffer, cursor: usize) -> Recorded {
         cwd: shared.cwd().to_owned(),
     });
     let sent = Arc::new(Recorder::default());
-    let mut stage = Stage::new(env, buffer, sent.clone());
+    let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
+    let mut stage = Stage::new(env, buffer.expect("a buffer"), sent.clone());
     stage.act(|editor: &mut Editor, ctx| {
         editor.set_selection(Selection::point(cursor));
         // What the script starts Neovim with.
@@ -81,8 +75,6 @@ fn stage_over(shared: &RuntimeEnv, buffer: Buffer, cursor: usize) -> Recorded {
             let yanked =
                 Yanked { values: vec!["reg".to_owned()], linewise: false, blockwise: false };
             state.registers.yank(None, yanked);
-            let kind = ChangeKind::ToggleChars;
-            state.last_change = Some(Change { kind, count: None, register: None, typed: None });
         });
     });
     Recorded { stage, sent }

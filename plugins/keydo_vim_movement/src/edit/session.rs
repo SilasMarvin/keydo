@@ -1,33 +1,26 @@
-//! Insert sessions: what is typed between a command and `Esc`, which `.` and a count repeat.
+//! Insert mode, from the command that enters it to `Esc`, which one undo takes back.
 
 use keydo_core::history::RevisionId;
 use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::selection::Range;
-use keydo_core::selection::Selection;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::EditorInsert;
 use crate::carets::with_text;
-use crate::change::Change;
-use crate::change::ChangeKind;
 use crate::change::InsertAt;
-use crate::change::Typed;
 use crate::edit::Edit;
 use crate::edit::apply;
 use crate::edit::block::collapse;
-use crate::edit::finish;
 use crate::edit::group;
 use crate::edit::registers::read_register;
 use crate::edit::set_points;
-use crate::edit::typing::TypingPlace;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
 use crate::engine::revision;
 use crate::engine::set_mode;
-use crate::operator::Operator;
+use crate::state::Entered;
 use crate::state::InsertSession;
-use crate::state::shared;
 use crate::state::window;
 use crate::text::Text;
 
@@ -60,68 +53,6 @@ pub(crate) fn place_insert(
     }
 }
 
-/// Starts insert mode at the editor's cursors, or types what `change` typed the first time. A
-/// block's change then leaves the cursor at `home`.
-pub(crate) fn type_or_repeat(
-    editor: &mut Editor,
-    ctx: &mut EditorCtx<'_>,
-    change: Change,
-    undo_to: RevisionId,
-    home: Option<usize>,
-) {
-    if let Some(typed) = change.typed.clone() {
-        type_again(editor, ctx, &typed);
-        end_insert(editor, ctx, change, undo_to, home);
-        return;
-    }
-    start_session(editor, ctx, change, undo_to, home, false);
-    set_mode::<EditorInsert>(ctx);
-}
-
-fn start_session(
-    editor: &Editor,
-    ctx: &mut EditorCtx<'_>,
-    change: Change,
-    undo_to: RevisionId,
-    home: Option<usize>,
-    continues: bool,
-) {
-    // Something other than `Esc` may have left insert mode.
-    if let Some(left) = window(ctx, |state| state.insert.take())
-        && let Some(buffer) = ctx.buffers().get(left.buffer)
-    {
-        left.place.unmark(&mut buffer.write());
-    }
-    let mut buffer = editor.document().buffer().write();
-    let place = TypingPlace::mark(&mut buffer, editor.document().selection());
-    let session = InsertSession { buffer: buffer.id(), undo_to, place, change, home, continues };
-    drop(buffer);
-    window(ctx, |state| state.insert = Some(session));
-}
-
-/// Types what was typed before at every cursor, deleting what was deleted around it.
-fn type_again(editor: &mut Editor, ctx: &EditorCtx<'_>, typed: &Typed) {
-    let Typed { text, deleted_before, deleted_after } = typed;
-    if typed.is_empty() {
-        return;
-    }
-    let selection = editor.document().selection();
-    let primary = selection.primary_index();
-    let at: Vec<usize> = selection.iter().map(|range| range.head).collect();
-    let edits = with_text(editor, |shown| {
-        let shown = shown.while_typing();
-        let edit = |at: &usize| {
-            let line = shown.line_of(*at);
-            let start = at.saturating_sub(*deleted_before).max(shown.line_start(line));
-            let end = (at + deleted_after).min(shown.line_end(line)).max(*at);
-            (start, end, (!text.is_empty()).then(|| text.as_str().into()))
-        };
-        at.iter().map(edit).collect()
-    });
-    let cursors = apply(editor, ctx, edits, &at, Assoc::After);
-    set_points(editor, cursors, primary);
-}
-
 fn insert_at_cursors(editor: &mut Editor, ctx: &EditorCtx<'_>, text: &str) {
     if text.is_empty() {
         return;
@@ -134,111 +65,69 @@ fn insert_at_cursors(editor: &mut Editor, ctx: &EditorCtx<'_>, text: &str) {
     set_points(editor, cursors, primary);
 }
 
-/// Leaves insert mode: types a counted insert's other copies, and remembers what was typed.
-pub(crate) fn exit_insert(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
-    match close_session(editor, ctx) {
-        Some(Closed { change, undo_to, home }) => end_insert(editor, ctx, change, undo_to, home),
-        None => step_back(editor, ctx),
-    }
+/// Starts insert mode at the editor's cursors.
+pub(crate) fn start_insert(
+    editor: &Editor,
+    ctx: &mut EditorCtx<'_>,
+    undo_to: RevisionId,
+    entered: Entered,
+) {
+    let buffer = editor.document().buffer().read().id();
+    let session = InsertSession { buffer, undo_to, began: revision(editor), entered };
+    window(ctx, |state| state.insert = Some(session));
+    set_mode::<EditorInsert>(ctx);
 }
 
-/// Ends the typing so far, as moving the cursor in insert mode does, and starts anew after `go`.
-pub(crate) fn interrupt_insert(
+/// Leaves insert mode.
+pub(crate) fn exit_insert(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
+    let Some(session) = take_session(editor, ctx) else {
+        step_back(editor, ctx);
+        return;
+    };
+    let has_typed = revision(editor) != session.began;
+    if session.entered == Entered::Change && !has_typed {
+        drop_unused_indent(editor, ctx);
+    }
+    step_back(editor, ctx);
+    let home = match session.entered {
+        Entered::Block { home } => Some(home.filter(|_| has_typed)),
+        _ => None,
+    };
+    if let Some(home) = home {
+        collapse(editor, home);
+    }
+    group(editor, session.undo_to, home.is_some());
+}
+
+/// Moves the cursors in insert mode as `go` does, which ends what one undo takes back.
+pub(crate) fn move_in_insert(
     editor: &mut Editor,
     ctx: &mut EditorCtx<'_>,
     go: impl FnOnce(&mut Editor, &mut EditorCtx<'_>),
 ) {
-    let origin = editor.document().selection().clone();
+    let heads = |editor: &Editor| -> Vec<usize> {
+        editor.document().selection().iter().map(|range| range.head).collect()
+    };
+    let before = heads(editor);
     go(editor, ctx);
-    let mut moved = editor.document().selection().clone();
-    editor.set_selection(origin.clone());
-    if origin.iter().map(|range| range.head).eq(moved.iter().map(|range| range.head)) {
+    if heads(editor) == before {
         return;
     }
-    if let Some(Closed { change, undo_to, .. }) = close_session(editor, ctx) {
-        let blockwise = change.kind.is_blockwise();
-        group(editor, undo_to, blockwise);
-        shared(ctx, |state| state.last_change = Some(change));
+    if let Some(session) = take_session(editor, ctx) {
+        let blockwise = matches!(session.entered, Entered::Block { .. });
+        group(editor, session.undo_to, blockwise);
         if blockwise {
-            moved = Selection::point(moved.primary().head);
-        }
-    }
-    editor.set_selection(moved);
-    let kind = ChangeKind::Insert(InsertAt::Cursor);
-    let change = Change { kind, count: None, register: None, typed: None };
-    start_session(editor, ctx, change, revision(editor), None, true);
-}
-
-/// An insert session that has ended.
-struct Closed {
-    /// With what was typed.
-    change: Change,
-    undo_to: RevisionId,
-    home: Option<usize>,
-}
-
-/// Ends the insert session, if there is one that did anything to repeat.
-fn close_session(editor: &Editor, ctx: &mut EditorCtx<'_>) -> Option<Closed> {
-    let session = window(ctx, |state| state.insert.take())?;
-    let shown = editor.document().buffer().read().id();
-    let buffer = ctx.buffers().get(session.buffer)?;
-    let mut buffer = buffer.write();
-    let cursor = editor.document().selection().primary().head;
-    let typed = (shown == session.buffer).then(|| session.place.typed(&buffer, cursor));
-    session.place.unmark(&mut buffer);
-    let typed = typed??;
-    if session.continues && typed.is_empty() {
-        // Typing that was deleted again made revisions all the same.
-        drop(buffer);
-        group(editor, session.undo_to, false);
-        return None;
-    }
-    let typed = Some(typed);
-    let change = Change { typed, ..session.change };
-    Some(Closed { change, undo_to: session.undo_to, home: session.home })
-}
-
-fn end_insert(
-    editor: &mut Editor,
-    ctx: &mut EditorCtx<'_>,
-    change: Change,
-    undo_to: RevisionId,
-    home: Option<usize>,
-) {
-    let typed = change.typed.clone().unwrap_or_default();
-    let more = change.count.unwrap_or(1) - 1;
-    match change.kind {
-        ChangeKind::Insert(InsertAt::NewLineBelow | InsertAt::NewLineAbove) if more > 0 => {
-            let buffer = editor.document().buffer().read();
-            let ending = buffer.line_ending().as_str();
-            let text = Text::new(buffer.rope().slice(..));
             let cursor = editor.document().selection().primary().head;
-            // What the new line began with, as indentation or a comment's marker.
-            let began = cursor.saturating_sub(typed.text.chars().count());
-            let prefix = text.string(text.line_start(text.line_of(began)), began);
-            let copies = format!("{ending}{prefix}{}", typed.text).repeat(more);
-            drop(buffer);
-            insert_at_cursors(editor, ctx, &copies);
+            set_points(editor, vec![cursor], 0);
         }
-        ChangeKind::Insert(_) | ChangeKind::InsertBlock { .. } if more > 0 => {
-            if typed.deleted_before == 0 && typed.deleted_after == 0 {
-                insert_at_cursors(editor, ctx, &typed.text.repeat(more));
-            } else {
-                (0..more).for_each(|_| type_again(editor, ctx, &typed));
-            }
-        }
-        ChangeKind::Operate { operator: Operator::Change, .. }
-            if typed.is_empty() && !change.kind.is_blockwise() =>
-        {
-            drop_unused_indent(editor, ctx);
-        }
-        _ => {}
     }
-    step_back(editor, ctx);
-    if change.kind.is_blockwise() {
-        collapse(editor, home.filter(|_| !typed.is_empty()));
-    }
-    finish(editor, ctx, change, undo_to);
+    start_insert(editor, ctx, revision(editor), Entered::Insert);
+}
+
+/// Ends the insert session, if the editor still shows its buffer.
+fn take_session(editor: &Editor, ctx: &mut EditorCtx<'_>) -> Option<InsertSession> {
+    let shown = editor.document().buffer().read().id();
+    window(ctx, |state| state.insert.take()).filter(|session| session.buffer == shown)
 }
 
 /// Empties the lines `c` left only the indentation of, once nothing was typed after it.
@@ -278,29 +167,17 @@ pub(crate) fn insert_register(editor: &mut Editor, ctx: &mut EditorCtx<'_>, name
     insert_at_cursors(editor, ctx, &text);
 }
 
-/// How much each cursor has typed since insert mode began.
-fn typed_so_far(editor: &Editor, ctx: &mut EditorCtx<'_>) -> usize {
-    let cursor = editor.document().selection().primary().head;
-    let buffer = editor.document().buffer().read();
-    let typed = window(ctx, |state| state.insert.as_ref()?.place.typed(&buffer, cursor));
-    typed.map_or(0, |typed| typed.text.chars().count())
-}
-
-/// Deletes back from each cursor to where `to` says, while in insert mode. What was typed goes
-/// first, and what was there before only once none of that is left.
+/// Deletes back from each cursor to where `to` says, while in insert mode.
 pub(crate) fn delete_back(
     editor: &mut Editor,
     ctx: &mut EditorCtx<'_>,
     to: impl Fn(Text, usize) -> usize,
 ) {
-    let typed = typed_so_far(editor, ctx);
     let selection = editor.document().selection().clone();
     let edits: Vec<Edit> = with_text(editor, |text| {
         let text = text.while_typing();
         let edit = |range: &Range| {
             let start = to(text, range.head);
-            let typed_from = range.head.saturating_sub(typed);
-            let start = if typed > 0 { start.max(typed_from) } else { start };
             // At a line's start there is only the line end before it to take.
             let start = if start == range.head { text.prev(range.head) } else { start };
             (start, range.head, None)

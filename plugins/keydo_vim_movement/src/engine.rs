@@ -363,7 +363,7 @@ pub(crate) fn operate(
 ) {
     let Pending { count, register, .. } = pending;
     let kind = ChangeKind::Operate { operator, target };
-    edit::make(editor, ctx, Change { kind, count, register, typed: None });
+    edit::make(editor, ctx, Change { kind, count, register });
 }
 
 /// Where an operator that leaves the cursor at the start of what it took puts it.

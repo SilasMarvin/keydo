@@ -17,9 +17,6 @@ end
 local results = {}
 for index, case in ipairs(cases) do
   vim.cmd("silent enew!")
-  -- `~` as the last change, for `.` with none in the case.
-  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a" })
-  vim.api.nvim_feedkeys("~", "ntx", false)
   local lines = vim.split(case.text, "\n", { plain = true })
   if #lines > 1 then
     table.remove(lines)

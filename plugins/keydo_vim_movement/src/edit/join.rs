@@ -5,20 +5,16 @@ use keydo_core::tui::widget::editor::Editor;
 
 use crate::carets::Shape;
 use crate::carets::with_text;
-use crate::change::Change;
-use crate::change::ChangeKind;
 use crate::edit::Edit;
 use crate::edit::apply;
 use crate::edit::block::collapse;
-use crate::edit::finish;
+use crate::edit::group;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
 use crate::engine::revision;
 use crate::engine::take_pending;
-use crate::operator::Target;
 use crate::state::Caret;
 use crate::visual::remember_visual;
-use crate::visual::size_of;
 
 /// Joins each run of lines, dropping indentation and, `with_space`, putting a space between.
 pub(crate) fn join(
@@ -66,7 +62,6 @@ pub(crate) fn join_selection(editor: &mut Editor, ctx: &mut EditorCtx<'_>, with_
     take_pending(ctx);
     let shape = Shape::of(ctx.mode());
     let carets = remember_visual(editor, ctx);
-    let size = size_of(editor, ctx, &carets, shape);
     if shape == Shape::Block {
         // So that undoing it leaves one cursor.
         collapse(editor, None);
@@ -79,16 +74,10 @@ pub(crate) fn join_selection(editor: &mut Editor, ctx: &mut EditorCtx<'_>, with_
         };
         carets.all.iter().filter_map(run).collect()
     });
-    let count = match size {
-        Target::Selected { lines, .. } => Some(lines),
-        Target::Block(size) => Some(size.lines),
-        _ => None,
-    };
-    let kind = ChangeKind::Join { with_space };
     if runs.is_empty() {
         finish_at(editor, ctx, carets.all.iter().map(|caret| caret.from()), carets.primary);
     } else {
         join(editor, ctx, &runs, with_space, carets.primary);
     }
-    finish(editor, ctx, Change { kind, count, register: None, typed: None }, undo_to);
+    group(editor, undo_to, shape == Shape::Block);
 }

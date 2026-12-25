@@ -1,6 +1,6 @@
 //! What Vim remembers between keys: per window, the command being typed and the visual or insert
 //! session; per buffer, the undo groups; and for the whole editor, the registers and the last
-//! change and find.
+//! find.
 
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
@@ -10,8 +10,6 @@ use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::carets::Shape;
-use crate::change::Change;
-use crate::edit::typing::TypingPlace;
 use crate::motion::Find;
 use crate::operator::Operator;
 use crate::register::Registers;
@@ -84,17 +82,28 @@ pub(crate) struct LastVisual {
     pub(crate) shape: Shape,
 }
 
-/// Typing in insert mode, from the key that entered it.
+/// How insert mode was entered, for what leaving it does besides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entered {
+    Insert,
+    /// By `c`, whose indentation goes when nothing is typed after it.
+    Change,
+    /// With a cursor on each line of a block, of which one is left, at `home` if anything was
+    /// typed.
+    Block {
+        home: Option<usize>,
+    },
+}
+
+/// Insert mode, from the key that entered it.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct InsertSession {
     pub(crate) buffer: BufferId,
-    /// The revision before the command that entered insert mode, where one undo goes back to.
+    /// The revision before the command that entered it, where one undo goes back to.
     pub(crate) undo_to: RevisionId,
-    pub(crate) place: TypingPlace,
-    pub(crate) change: Change,
-    /// Where a block's typing leaves the cursor.
-    pub(crate) home: Option<usize>,
-    /// Whether moving the cursor in insert mode began it, so with nothing typed it is no change.
-    pub(crate) continues: bool,
+    /// The revision typing began at.
+    pub(crate) began: RevisionId,
+    pub(crate) entered: Entered,
 }
 
 #[derive(Default)]
@@ -108,7 +117,6 @@ pub(crate) struct WindowState {
 #[derive(Default)]
 pub(crate) struct SharedState {
     pub(crate) registers: Registers,
-    pub(crate) last_change: Option<Change>,
     pub(crate) last_find: Option<Find>,
 }
 

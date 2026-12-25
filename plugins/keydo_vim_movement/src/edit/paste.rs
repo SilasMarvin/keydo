@@ -25,7 +25,6 @@ use crate::engine::take_pending;
 use crate::object::Span;
 use crate::register::Yanked;
 use crate::visual::remember_visual;
-use crate::visual::size_of;
 
 /// Inserts a register beside each cursor, giving where the cursors go.
 pub(crate) fn paste(
@@ -100,9 +99,8 @@ pub(crate) fn paste_over(editor: &mut Editor, ctx: &mut EditorCtx<'_>, keeps: bo
     }
     let carets = remember_visual(editor, ctx);
     let taken = selected(editor, ctx, &carets, shape);
-    let target = size_of(editor, ctx, &carets, shape);
     if !keeps && taken.iter().any(|taken| taken.span.start < taken.span.end) {
-        store(editor, ctx, None, &taken, Some(target), false);
+        store(editor, ctx, None, &taken, Some(shape.target()), false);
     }
     let line_ending = editor.document().buffer().read().line_ending();
     let ending = line_ending.as_str();
@@ -161,14 +159,13 @@ fn paste_over_as_block(
     let undo_to = revision(editor);
     let shape = Shape::of(ctx.mode());
     let carets = remember_visual(editor, ctx);
-    let target = size_of(editor, ctx, &carets, shape);
     let block = (shape == Shape::Block).then(|| selected_block(editor, ctx, &carets));
     let taken = match block {
         Some(block) => block::taken(editor, ctx, block),
         None => selected(editor, ctx, &carets, shape),
     };
     if !keeps && !takes_nothing(&taken, shape == Shape::Block) {
-        store(editor, ctx, None, &taken, Some(target), shape == Shape::Block);
+        store(editor, ctx, None, &taken, Some(shape.target()), shape == Shape::Block);
     }
     let edits = taken.iter().map(|taken| (taken.span.start, taken.span.end, None)).collect();
     let starts: Vec<_> = taken.iter().map(|taken| taken.span.start).collect();

@@ -2,7 +2,6 @@
 
 use keydo_core::comment::CommentStyle;
 
-use crate::block::BlockSize;
 use crate::motion::Extent;
 use crate::motion::Motion;
 use crate::motion::Purpose;
@@ -43,7 +42,7 @@ impl Operator {
     }
 }
 
-/// What an operator applies to, in a form `.` can apply again elsewhere.
+/// What an operator applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
     Motion(Motion),
@@ -53,14 +52,10 @@ pub(crate) enum Target {
     },
     /// `count` lines from the cursor's, as `dd` takes.
     Lines,
-    /// As much text as a visual selection had: lines, and characters on the last of them.
-    Selected {
-        lines: usize,
-        chars: usize,
-        linewise: bool,
-    },
-    /// As large a block as a visual one was.
-    Block(BlockSize),
+    /// A visual selection of characters or lines.
+    Selected,
+    /// A visual block.
+    Block,
 }
 
 impl Target {
@@ -91,33 +86,8 @@ impl Target {
                 adjusted(text, span, false, operator)
             }
             Self::Motion(motion) => motion_span(text, from, count, operator, motion)?,
-            // One for each line, which `edit::block` finds.
-            Self::Block(_) => return None,
-            Self::Selected { lines: height, chars, linewise } => {
-                let last = (line + height - 1).min(text.last_line());
-                if linewise {
-                    lines(line, last)
-                } else {
-                    let first = if height == 1 { from } else { text.line_start(last) };
-                    let mut end = first;
-                    for _ in 0..chars {
-                        // Past the line's last character comes its end, if a line follows.
-                        if text.is_line_end(end) {
-                            if last < text.last_line() {
-                                end = text.next_line_start(last);
-                            }
-                            break;
-                        }
-                        end = text.next(end);
-                    }
-                    // Too few lines left can put the end before the cursor.
-                    if end <= from && height > 1 {
-                        let start = text.prev(end).max(first);
-                        return Some(Span { start, end: text.past(from), linewise: false });
-                    }
-                    Span { start: from, end, linewise: false }
-                }
-            }
+            // Taken from the carets, not from a cursor.
+            Self::Selected | Self::Block => return None,
         };
         Some(widened(text, span, operator))
     }

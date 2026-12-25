@@ -36,28 +36,21 @@ lists its keys.
 | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/README.md) | `SimpleMovementFactory`, `SimpleMovementPlugin` | `Editing` | Arrows, `Shift` to select, `Ctrl+c`, `Ctrl+v`, `Ctrl+z` |
 | [`keydo_vim_movement`](../../plugins/keydo_vim_movement/README.md) | `VimMovementFactory`, `VimMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorVisual`, `EditorVisualLine`, `EditorVisualBlock`, `EditorOperatorPending` | Vim, after Neovim |
 
-The starter uses Helix movement. To switch to simple movement:
-
-1. Run `cargo add keydo_simple_movement`.
-2. Replace the factory and the plugin.
-3. Bind your own keys in `Editing` instead of `EditorNormal`, and drop any that use
-   `ExitInsertMode`, as there is no other mode to go to.
-4. Choose a leader you do not type. With `Space` as the leader, a space waits for the next key.
-
 ```rust
-let mut config = GlobalConfig::new(Arc::new(SimpleMovementFactory), keydo_multiplexer::detect());
-config.leader = KeySequence::from("Ctrl+k");
+let config = GlobalConfig::new(Arc::new(VimMovementFactory), keydo_multiplexer::detect());
+let builder = Keydo::builder(config, LoggingConfig::from_env())
+    .add_plugin(VimMovementPlugin)?;
 ```
 
-To switch to Vim movement:
+Add the plugins that its `Requires` lists too.
 
-1. Run `cargo add keydo_vim_movement`.
-2. Replace the factory and the plugin. The other plugins it requires are in the starter.
-3. Import `EditorNormal`, and `EditorInsert` if you bind keys in it, from `keydo_vim_movement`.
-4. Bind `keydo_vim_movement::actions::ExitInsert` wherever you use `ExitInsertMode`, as for `j k`
-   below. Helix's goes to Helix's normal mode, where no Vim key works.
+Bind your own keys in the modes of the movement you use. Modes of the same name in two crates are
+different types, and so are the actions that go between them: `j k` leaves insert mode with
+`ExitInsertMode` in Helix movement and with `ExitInsert` in Vim movement.
 
-With `Space` as the leader, `Space` in normal mode waits for the next key instead of going right.
+Choose a leader that the mode you bind it in does not need. `Space` works in a normal mode, where it
+takes the place of Vim's `Space`. Simple movement types in its only mode, so use a chord such as
+`Ctrl+k`.
 
 `keydo_git` binds its default keys in Helix’s modes, so bind your own under other movement. Search
 keys belong to the movement: Helix and Vim bind theirs, and simple movement has none.

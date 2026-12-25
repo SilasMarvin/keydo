@@ -12,7 +12,7 @@ use crate::carets::with_text;
 use crate::edit::session::delete_back;
 use crate::edit::session::exit_insert;
 use crate::edit::session::insert_register;
-use crate::edit::session::interrupt_insert;
+use crate::edit::session::move_in_insert;
 use crate::engine::EditorCtx;
 use crate::motion::prev_word;
 use crate::text::Text;
@@ -75,7 +75,7 @@ editor_action!(
     "Insert Left",
     "Go left a character while inserting.",
     "Movement",
-    |editor, ctx| interrupt_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| {
+    |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| {
         if text.is_line_start(pos) { pos } else { text.prev(pos) }
     }))
 );
@@ -86,7 +86,7 @@ editor_action!(
     "Insert Right",
     "Go right a character while inserting.",
     "Movement",
-    |editor, ctx| interrupt_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| {
+    |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| {
         if text.is_line_end(pos) { pos } else { text.next(pos) }
     }))
 );
@@ -97,7 +97,7 @@ editor_action!(
     "Insert Up",
     "Go up a line while inserting.",
     "Movement",
-    |editor, ctx| interrupt_insert(editor, ctx, |editor, ctx| step_line(
+    |editor, ctx| move_in_insert(editor, ctx, |editor, ctx| step_line(
         editor,
         ctx,
         Direction::Backward
@@ -110,7 +110,7 @@ editor_action!(
     "Insert Down",
     "Go down a line while inserting.",
     "Movement",
-    |editor, ctx| interrupt_insert(editor, ctx, |editor, ctx| step_line(
+    |editor, ctx| move_in_insert(editor, ctx, |editor, ctx| step_line(
         editor,
         ctx,
         Direction::Forward
@@ -123,7 +123,7 @@ editor_action!(
     "Insert Line Start",
     "Go to the start of the line while inserting.",
     "Movement",
-    |editor, ctx| interrupt_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
+    |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
         .line_start(text.line_of(pos))))
 );
 
@@ -133,7 +133,7 @@ editor_action!(
     "Insert Line End",
     "Go to the end of the line while inserting.",
     "Movement",
-    |editor, ctx| interrupt_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
+    |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
         .line_end(text.line_of(pos))))
 );
 

@@ -158,7 +158,6 @@ every cursor but the primary when there is none (`CancelCommand`).
 | `g J` | Join lines, changing no whitespace | `JoinLinesAsIs` |
 | `Ctrl+a` | Add `<count>` to the number at or after the cursor | `AddToNumber` |
 | `Ctrl+x` | Subtract `<count>` from the number at or after the cursor | `SubtractFromNumber` |
-| `.` | Repeat the last change | `RepeatChange` |
 | `u` | Undo a command, with all it typed | `UndoChange` |
 | `Ctrl+r` | Redo | `RedoChange` |
 | `:` | Open the [command palette](#commands) | `OpenCommandPalette` |
@@ -257,8 +256,6 @@ move it.
 | `Ctrl+r` `<char>` | Insert register `<char>` | `InsertRegister` |
 | `Tab` | Insert a tab or spaces | `InsertTab` |
 
-`Ctrl+w` and `Ctrl+u` stop at where inserting began, and go past it when pressed again.
-
 ## Popups
 
 | Popup | Key | Description | Action |
@@ -284,12 +281,8 @@ move it.
 | `q`, `q!` | Close the window, without saving | `CloseWindow` |
 
 Anything else, such as `:e`, `:qa` or `:wqa`, is an ordinary search of the palette, so look at what
-it found before pressing `Enter`. Closing the last window
-loses unsaved changes. To add a name, use the builder's catalog of aliases:
-
-```rust
-builder.catalog_mut::<CommandAlias>().set(CommandAlias::to::<FormatBuffer>("fmt"));
-```
+it found before pressing `Enter`. Closing the last window loses unsaved changes. You can
+[add names](../../docs/guides/configuration.md#command-aliases) of your own.
 
 ## Registers
 
@@ -308,6 +301,7 @@ builder.catalog_mut::<CommandAlias>().set(CommandAlias::to::<FormatBuffer>("fmt"
 Not here:
 
 - Ex commands but for the names [above](#commands). Go to a line with `42 G`.
+- `.`, and a count before `i`, `a`, `o` or another key that starts inserting, which types once.
 - Macros, marks and folds.
 - Replace mode, sentences, and sentence and tag objects.
 - `Ctrl+a` and `Ctrl+x` over a selection.
@@ -322,17 +316,12 @@ Different:
 - `>` and `<` go to a whole number of steps, as with `shiftround`, and leave lines of only
   whitespace alone. Over a block they shift by exactly that much, as in Neovim.
 - `%` does not skip brackets in strings.
-- `.` after `p` over a selection repeats the change before it.
-- `.` repeats what was deleted back while inserting as a number of characters on the cursor's line.
-  Neovim repeats the keys, which can take more, or go on to another line. Whitespace deleted after
-  the cursor is not repeated when a line break was typed too.
 - `g v` selects the same lines and columns as before, wherever edits since have moved the text.
 - `n` repeats the last search made in the buffer, not one made in another.
 - `Enter` in insert mode drops the whitespace before the cursor and keeps what is after it.
-- `Home` and `End` in insert mode do not split the insert when the cursor is already there.
+- `Ctrl+w` and `Ctrl+u` in insert mode do not stop at where inserting began.
 - `Esc` right after a `c` that left only indentation on the line removes it, not only after `c c`.
 - `J` does not remove comment leaders, and with a count does nothing on the last line.
-- `.` changes nothing when it repeats a change over a search that finds no match.
 - Growing a selected string takes both its quotes, even with escaped quotes inside.
 - `#` over a selection that ends its line goes to the nearest match before it.
 - `p` of text within a line, over selected lines, leaves the cursor at its start.

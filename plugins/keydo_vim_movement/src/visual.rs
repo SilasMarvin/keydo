@@ -10,16 +10,13 @@ use crate::carets::carets;
 use crate::carets::set_carets;
 use crate::carets::tab_width;
 use crate::carets::with_text;
-use crate::edit::block::selected_block;
 use crate::engine::EditorCtx;
 use crate::engine::cancel;
 use crate::engine::finish_at;
 use crate::engine::take_pending;
 use crate::motion::Motion;
 use crate::motion::Purpose;
-use crate::operator::Target;
 use crate::state::Caret;
-use crate::state::LINE_ENDS;
 use crate::state::LastCaret;
 use crate::state::LastVisual;
 use crate::state::window;
@@ -76,32 +73,6 @@ pub(crate) fn remember_visual(editor: &Editor, ctx: &mut EditorCtx<'_>) -> Caret
     let last = LastVisual { buffer, carets: places, primary: carets.primary, shape };
     window(ctx, |state| state.last_visual = Some(last));
     carets
-}
-
-/// The size of a visual selection, for `.` to use again.
-pub(crate) fn size_of(
-    editor: &Editor,
-    ctx: &EditorCtx<'_>,
-    carets: &Carets,
-    shape: Shape,
-) -> Target {
-    let caret = carets.all[carets.primary];
-    if shape == Shape::Block {
-        return Target::Block(selected_block(editor, ctx, carets).size());
-    }
-    with_text(editor, |text| {
-        let (first, last) = (text.line_of(caret.from()), text.line_of(caret.to()));
-        let mut pos = if first == last { caret.from() } else { text.line_start(last) };
-        let mut chars = 1;
-        while pos < caret.to() {
-            pos = text.next(pos);
-            chars += 1;
-        }
-        if caret.column == Some(LINE_ENDS) {
-            chars = usize::MAX;
-        }
-        Target::Selected { lines: last - first + 1, chars, linewise: shape == Shape::Lines }
-    })
 }
 
 /// Selects what visual mode last did.

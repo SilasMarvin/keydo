@@ -1,7 +1,6 @@
 //! What Neovim cannot be asked about: several cursors, and how undo steps line up with commands.
 
 use keydo_buffer_search::LastSearch;
-use keydo_core::buffer::core::Buffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::movement::Direction;
 use keydo_core::selection::Range;
@@ -9,11 +8,9 @@ use keydo_core::selection::Selection;
 use keydo_core::test::runtime::Stage;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
-use ropey::Rope;
 
 use crate::tests::runtime;
 use crate::tests::stage;
-use crate::tests::stage_over;
 
 fn stage_at(text: &str, cursors: &[usize]) -> Stage {
     let mut stage = stage(&runtime(EditorConfig::default()), text, 0).stage;
@@ -52,21 +49,12 @@ fn what_each_cursor_yanked_is_pasted_back_at_it() {
 }
 
 #[test]
-fn a_change_is_typed_and_repeated_at_every_cursor() {
+fn a_change_is_typed_at_every_cursor() {
     let mut stage = stage_at("ab cd\nef gh\n", &[0, 6]);
 
-    stage.press("c w x y Esc w .");
+    stage.press("c w x y Esc");
 
-    assert_eq!(text(&mut stage), "xy xy\nxy xy\n");
-}
-
-#[test]
-fn a_counted_insert_repeats_at_every_cursor() {
-    let mut stage = stage_at("a\nb\n", &[0, 2]);
-
-    stage.press("3 i x Esc");
-
-    assert_eq!(text(&mut stage), "xxxa\nxxxb\n");
+    assert_eq!(text(&mut stage), "xy cd\nxy gh\n");
 }
 
 #[test]
@@ -237,28 +225,6 @@ fn edit_outside(stage: &mut Stage, at: usize, inserted: &str) {
 }
 
 #[test]
-fn typing_is_repeated_whatever_was_edited_elsewhere_meanwhile() {
-    let mut stage = stage_at("one\ntwo\n", &[4]);
-
-    stage.press("i a");
-    edit_outside(&mut stage, 0, "above\n");
-    stage.press("b Esc G $ .");
-
-    assert_eq!(text(&mut stage), "above\none\nabtwabo\n");
-}
-
-#[test]
-fn deleting_back_goes_by_what_the_cursor_typed_not_by_how_long_the_text_is() {
-    let mut stage = stage_at("one two\nend\n", &[7]);
-
-    stage.press("A x y");
-    edit_outside(&mut stage, 10, "much longer\n");
-    stage.press("Ctrl+w");
-
-    assert!(text(&mut stage).starts_with("one two\n"), "{:?}", text(&mut stage));
-}
-
-#[test]
 fn undo_after_the_history_went_elsewhere_takes_back_one_step() {
     let mut stage = stage_at("one\n", &[0]);
     stage.press("x x");
@@ -391,66 +357,12 @@ fn counts_apply_to_the_view() {
 }
 
 #[test]
-fn repeating_typing_with_a_line_break_keeps_the_text_around_it() {
-    for (before, at, keys, after) in [
-        ("aa bb cc dd\n", 3, "i Enter Esc w .", "aa\nbb \ncc dd\n"),
-        ("aa bb cc dd\n", 3, "i Enter z Esc w .", "aa\nzbb \nzcc dd\n"),
-        ("aa bb cc dd\n", 2, "a Enter Esc w .", "aa\nbb c\nc dd\n"),
-        ("aa bb cc dd\n", 3, "3 i Enter Esc", "aa\n\n\nbb cc dd\n"),
-        ("f{}\ng{}\n", 2, "i Enter x Esc j j $ .", "f{\n    x\n}\ng{\n    x}\n"),
-        ("    foo\n    bar\n", 4, "I Enter Esc j .", "\n    foo\n    \n    bar\n"),
-        ("    foo\n    bar\n", 4, "3 I Enter Esc", "\n    \n    \n    foo\n    bar\n"),
-        ("aXb\ncYd\n", 1, "a Backspace X Esc j .", "aXb\ncXd\n"),
-        ("one two\nabc def\n", 4, "i Enter Delete Esc j 0 w .", "one\nwo\nabc \nef\n"),
-    ] {
-        let mut stage = stage_at(before, &[at]);
-        stage.press(keys);
-        assert_eq!(text(&mut stage), after, "{keys} on {before:?} at {at}");
-    }
-}
-
-#[test]
-fn typing_keeps_apart_from_a_line_another_edit_puts_right_above() {
-    let mut stage = stage_at("one two\n", &[4]);
-
-    stage.press("i a");
-    edit_outside(&mut stage, 0, "above\n");
-    stage.press("b Esc 0 .");
-
-    assert_eq!(text(&mut stage), "above\nabone abtwo\n");
-}
-
-#[test]
 fn undoing_a_change_to_a_blocks_lines_leaves_one_cursor() {
     for keys in ["J", "S q Esc", "R q Esc", "D", "C q Esc"] {
         let mut stage = stage_at("abc\ndef\nghi\n", &[1]);
         stage.press(&format!("Ctrl+v j {keys} u"));
         assert_eq!(cursors(&mut stage).len(), 1, "{keys}");
         assert_eq!(text(&mut stage), "abc\ndef\nghi\n");
-    }
-}
-
-#[test]
-fn an_edit_before_the_cursor_on_its_line_is_not_typing() {
-    let mut stage = stage_at("x=1 y\nz\n", &[4]);
-
-    stage.press("3 i a");
-    edit_outside(&mut stage, 1, "  ");
-    stage.press("b Esc j 0 .");
-
-    assert_eq!(text(&mut stage), "x  =1 abababy\nabababz\n");
-}
-
-#[test]
-fn moving_after_typing_leaves_the_typing_to_repeat() {
-    for (keys, after) in [
-        ("c w n Right Right Esc j 0 .", "n two\nn two\n"),
-        ("A ; Home Esc j .", "one two;\none two;\n"),
-        ("x j i Esc 0 .", "ne two\none two\n"),
-    ] {
-        let mut stage = stage_at("one two\none two\n", &[0]);
-        stage.press(keys);
-        assert_eq!(text(&mut stage), after, "{keys}");
     }
 }
 
@@ -465,15 +377,11 @@ fn changing_a_line_between_a_split_line_ending_works() {
 
 #[test]
 fn a_movement_that_cannot_go_anywhere_leaves_the_insert_whole() {
-    for (keys, after) in [
-        ("3 A x Right Esc", "onexxx\nthree four\n"),
-        ("A x Up y Esc u", "one\nthree four\n"),
-        ("A n e w Right x Esc j .", "onenewx\nthree fournewx\n"),
-    ] {
-        let mut stage = stage_at("one\nthree four\n", &[0]);
-        stage.press(keys);
-        assert_eq!(text(&mut stage), after, "{keys}");
-    }
+    let mut stage = stage_at("one\nthree four\n", &[0]);
+
+    stage.press("A x Up y Esc u");
+
+    assert_eq!(text(&mut stage), "one\nthree four\n");
 }
 
 #[test]
@@ -496,38 +404,5 @@ fn typing_deleted_again_after_moving_is_undone_at_once() {
         let mut stage = stage_at(before, &[1]);
         stage.press(keys);
         assert_eq!(text(&mut stage), after, "{keys}");
-    }
-}
-
-#[test]
-fn repeating_typing_at_a_split_line_ending_works() {
-    let mut stage = stage_at("a\rQ\nb\rc\n", &[6]);
-
-    stage.press("O Ctrl+u { Esc .");
-
-    assert!(text(&mut stage).contains('{'));
-}
-
-#[test]
-fn new_lines_in_a_comment_each_keep_its_marker() {
-    let shared = runtime(EditorConfig::default());
-    let configured = shared.live_config().load().runtime.clone();
-    let languages = configured.languages();
-    for (keys, after) in [
-        ("2 o x Esc", "// aa bb\n// x\n// x\n// cc dd\n"),
-        ("2 O x Esc", "// x\n// x\n// aa bb\n// cc dd\n"),
-        ("o x Esc .", "// aa bb\n// x\n// x\n// cc dd\n"),
-        ("o Enter x Esc .", "// aa bb\n//\n// x\n//\n// x\n// cc dd\n"),
-        ("2 o Enter x Esc", "// aa bb\n//\n// x\n//\n// x\n// cc dd\n"),
-        ("3 i Enter Esc", "//\n//\n//\n// aa bb\n// cc dd\n"),
-    ] {
-        let buffer = Buffer::builder().from_rope("shown", Rope::from("// aa bb\n// cc dd\n"));
-        let rust = languages.language_for_name("rust").expect("rust");
-        let buffer = buffer.with_language(rust).with_languages(languages).build();
-        let mut stage = stage_over(&shared, buffer.expect("a buffer"), 3).stage;
-        stage.press(keys);
-        let shown = text(&mut stage);
-        let trimmed: String = shown.lines().map(|line| format!("{}\n", line.trim_end())).collect();
-        assert_eq!(trimmed, after, "{keys}");
     }
 }

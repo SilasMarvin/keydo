@@ -7,14 +7,6 @@ use crate::state::Caret;
 use crate::state::LINE_ENDS;
 use crate::text::Text;
 
-/// How large a block is, for `.` to use again elsewhere.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BlockSize {
-    pub(crate) lines: usize,
-    /// `None` when it goes to the ends of its lines, as after `$`.
-    columns: Option<usize>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Block {
     pub(crate) first: usize,
@@ -39,23 +31,6 @@ impl Block {
             right: (!to_ends).then(|| end(anchor).max(end(cursor))),
             tab_width,
         }
-    }
-
-    /// The block of a size whose first corner is at `from`.
-    pub(crate) fn sized(text: Text, from: usize, size: BlockSize, tab_width: usize) -> Self {
-        let (first, left) = (text.line_of(from), column_of(text, from, tab_width));
-        Self {
-            first,
-            last: (first + size.lines - 1).min(text.last_line()),
-            left,
-            right: size.columns.map(|columns| left + columns),
-            tab_width,
-        }
-    }
-
-    pub(crate) fn size(&self) -> BlockSize {
-        let columns = self.right.map(|right| right - self.left);
-        BlockSize { lines: self.last - self.first + 1, columns }
     }
 
     /// What the block has of `line`, or `None` when the line ends before it.

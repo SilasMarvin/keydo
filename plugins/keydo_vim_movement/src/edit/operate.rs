@@ -20,9 +20,9 @@ use crate::edit::Edit;
 use crate::edit::apply;
 use crate::edit::block::operate_on_block;
 use crate::edit::block::selected_block;
-use crate::edit::finish;
+use crate::edit::group;
 use crate::edit::registers::store;
-use crate::edit::session::type_or_repeat;
+use crate::edit::session::start_insert;
 use crate::edit::set_points;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
@@ -34,9 +34,9 @@ use crate::operator::Case;
 use crate::operator::Operator;
 use crate::operator::Target;
 use crate::state::Caret;
+use crate::state::Entered;
 use crate::state::Pending;
 use crate::text::Text;
-use crate::visual::size_of;
 
 /// What an operator takes for one cursor, and where that leaves the cursor.
 #[derive(Debug, Clone, Copy)]
@@ -72,9 +72,9 @@ pub(crate) fn operate_on_selection(
     shape: Shape,
 ) {
     let undo_to = revision(editor);
-    let kind = ChangeKind::Operate { operator, target: size_of(editor, ctx, carets, shape) };
+    let kind = ChangeKind::Operate { operator, target: shape.target() };
     let Pending { count, register, .. } = pending;
-    let change = Change { kind, count, register, typed: None };
+    let change = Change { kind, count, register };
     if shape == Shape::Block {
         let block = selected_block(editor, ctx, carets);
         operate_on_block(editor, ctx, change, block, undo_to);
@@ -133,8 +133,8 @@ pub(crate) fn apply_operator(
         overlaps
     });
     let cursors: Vec<usize> = taken.iter().map(|taken| taken.cursor).collect();
-    let is_empty = takes_nothing(&taken, change.kind.is_blockwise());
     let blockwise = change.kind.is_blockwise();
+    let is_empty = takes_nothing(&taken, blockwise);
     let has_text = with_text(editor, |text| text.len() > 0);
 
     match operator {
@@ -146,7 +146,6 @@ pub(crate) fn apply_operator(
         Operator::Delete => {
             if is_empty {
                 finish_at(editor, ctx, cursors, primary);
-                finish(editor, ctx, change, undo_to);
                 return;
             }
             store(editor, ctx, change.register, &taken, Some(target), blockwise);
@@ -158,14 +157,14 @@ pub(crate) fn apply_operator(
                 target,
                 Target::Motion(Motion::LineEnd | Motion::LastNonBlank)
                     | Target::Object { object: Object::Word { .. }, .. }
-                    | Target::Selected { .. }
-                    | Target::Block(_)
+                    | Target::Selected
+                    | Target::Block
             );
             if has_text && (!is_empty || took_all) {
                 store(editor, ctx, change.register, &taken, Some(target), blockwise);
             }
             clear(editor, ctx, &taken, primary);
-            type_or_repeat(editor, ctx, change, undo_to, None);
+            start_insert(editor, ctx, undo_to, Entered::Change);
             return;
         }
         Operator::Case(case) => {
@@ -198,13 +197,13 @@ pub(crate) fn apply_operator(
         }
         Operator::Indent | Operator::Unindent | Operator::Reindent | Operator::Comment(_) => {
             let levels = match target {
-                Target::Selected { .. } | Target::Block(_) => change.count.unwrap_or(1),
+                Target::Selected | Target::Block => change.count.unwrap_or(1),
                 _ => 1,
             };
             on_lines(editor, ctx, operator, levels, &taken, primary);
         }
     }
-    finish(editor, ctx, change, undo_to);
+    group(editor, undo_to, blockwise);
 }
 
 /// Whether there is nothing to put in a register. Lines of a block count even with no text.

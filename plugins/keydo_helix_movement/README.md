@@ -10,7 +10,7 @@ The tables follow the layout of [Helix's keymap](https://docs.helix-editor.com/k
 
 - Keys in one cell separated by commas are alternatives. Keys separated by spaces are pressed in
   order.
-- `Leader` is `config.leader`: `Space` in the starter, `Ctrl+k` if you do not set one.
+- `Leader` is `config.leader`, which is `Ctrl+k` unless you set it.
 - The Action column names the type to bind. [`install_default_keymap`](src/lib.rs) shows where each
   one that belongs to another plugin is imported from.
 - **(LSP)** needs a language server for the file, and **(TS)** a Tree-sitter grammar.
