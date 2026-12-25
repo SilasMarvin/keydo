@@ -42,9 +42,13 @@ use tarpc::server::Channel;
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_serde::formats::MessagePack;
 
 use crate::utils::spawn_detached_keydo_server;
+
+/// How long a server gets to accept connections once `kdc` has started it.
+const SERVER_START_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Snafu)]
 pub enum RunError {
@@ -334,15 +338,19 @@ async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClie
                 spawn_detached_keydo_server(server_id).context(SpawningKeydoUserInstanceSnafu)?;
 
                 // Wait for the server to bind its socket.
-                let mut wait_attempts = 0;
+                let deadline = Instant::now() + SERVER_START_TIMEOUT;
+                let mut delay = Duration::ZERO;
                 let conn = loop {
-                    match (wait_attempts > 24, UnixStream::connect(&socket_path).await) {
-                        (true, Err(e)) => return Err(e).context(ConnectingToUnixStreamSnafu),
-                        (_, Ok(conn)) => break conn,
-                        _ => (),
+                    let now = Instant::now();
+                    match UnixStream::connect(&socket_path).await {
+                        Ok(conn) => break conn,
+                        Err(e) if now >= deadline => {
+                            return Err(e).context(ConnectingToUnixStreamSnafu);
+                        }
+                        Err(_) => {}
                     }
-                    wait_attempts += 1;
-                    tokio::time::sleep(Duration::from_millis(wait_attempts * 2)).await;
+                    delay += Duration::from_millis(2);
+                    tokio::time::sleep_until(deadline.min(now + delay)).await;
                 };
                 Ok(KeydoServerClient::new(
                     client::Config::default(),

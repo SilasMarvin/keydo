@@ -16,9 +16,12 @@ opened it while that window is open. The server owns the buffer store, plugin in
 file watcher. The last disconnection shuts it down even if a buffer has unsaved changes.
 
 The two directions of the RPC protocol are defined in
-[`keydo_server_common`](../crates/keydo_server_common/src/lib.rs). The server sends
-a full terminal buffer or a diff, cursor information and terminal writes. The client
-forwards terminal events. A tool using `--action` with both `--server` and `--window`
+[`keydo_server_common`](../crates/keydo_server_common/src/lib.rs):
+
+- **Server:** a full terminal buffer or a diff, cursor information and terminal writes.
+- **Client:** terminal events.
+
+A tool using `--action` with both `--server` and `--window`
 connects to an existing server for a single request.
 
 The workspace lockfile keeps the CLI and example on the same dependencies. An
@@ -55,9 +58,14 @@ The `kdc --action` client returns as soon as the server queues a request.
 
 Before taking the snapshot, a save trims trailing whitespace from each line and ends the text
 with the buffer's line ending, as `Buffer::format_config` says. Trimming never removes a line
-break or joins a bare CR to the next line's LF. Each setting comes from `.editorconfig`
-(`trim_trailing_whitespace`, `insert_final_newline`), then the language's `editor.format`, then
-`EditorConfig::format`; both are off by default. The bundled Markdown language turns trimming
+break or joins a bare CR to the next line's LF. Both are off by default. The first of these to
+set one wins:
+
+1. `.editorconfig` (`trim_trailing_whitespace`, `insert_final_newline`)
+2. The language's `editor.format`
+3. `EditorConfig::format`
+
+The bundled Markdown language turns trimming
 off, since trailing spaces are hard line breaks, but as with every language setting a project
 `.editorconfig` that says `[*] trim_trailing_whitespace = true` overrides it. The buffer reads
 its `.editorconfig` when the file is opened, reloaded or saved to a new path; the editor and
@@ -222,9 +230,13 @@ while focus is elsewhere, and can wait for another. An action that takes one of 
 [choices](../crates/keydo_core/src/action/key_choices.rs) has them listed by `Ctx::key_continuations`.
 
 A matched binding can run an inline function or invoke a registered action.
-`WidgetDispatch` can target the focused widget, the main widget, the most recent
-matching focus entry, or a specific widget or attachment. Dispatch checks that
-the target still exists and can handle the action in its current mode.
+`WidgetDispatch` can target:
+
+- the focused or main widget
+- the most recent matching focus entry
+- a specific widget or attachment
+
+Dispatch checks that the target still exists and can handle the action in its current mode.
 
 ## Dispatch ordering
 

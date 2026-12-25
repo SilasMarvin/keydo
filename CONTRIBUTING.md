@@ -106,10 +106,14 @@ without uploading.
 
 ## Releasing
 
-Every crate shares one version. Change it in the workspace `Cargo.toml`, for the package and each
-Keydo dependency, and in the [starter's manifest](crates/keydo_cli/starter/Cargo.toml.in). Run
-`cargo update --workspace` and merge the change, then push a tag of that version on `main`, such as
-`v0.1.0`. The release workflow publishes every crate with the
+Every crate shares one version. To release:
+
+1. Change it in the workspace `Cargo.toml`, for the package and each Keydo dependency, and in the
+   [starter's manifest](crates/keydo_cli/starter/Cargo.toml.in).
+2. Run `cargo update --workspace` and merge.
+3. Push a tag of that version on `main`, such as `v0.1.0`.
+
+The release workflow publishes every crate with the
 `CARGO_REGISTRY_TOKEN` repository secret, a crates.io token that can publish new crates and updates.
 
 crates.io takes five new crates at once and then one every ten minutes. The workflow waits as

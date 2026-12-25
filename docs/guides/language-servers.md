@@ -1,8 +1,14 @@
 # Configuring a Language Server
 
-A language server gives you diagnostics, goto definition, declaration, type definition and
-implementation, references, hover, rename and symbol search. Servers and the languages that use them
-are defined in your editor's `src/main.rs`.
+A language server gives you:
+
+- Diagnostics
+- Goto definition, declaration, type definition and implementation
+- References and symbol search
+- Hover
+- Rename
+
+Define servers and the languages that use them in your editor's `src/main.rs`.
 
 ## Choosing a language's servers
 
@@ -69,13 +75,12 @@ definition. Reinstall the editor and restart the workspace server to pick up cha
 
 ## When more than one server is listed
 
-Each configured server receives the document. Keydo combines diagnostics, definitions,
-references, symbols, code actions, completion candidates and inlay hints from servers
-that support each feature. For hover it asks every capable server and shows the first
-nonempty answer in configuration order.
+Every listed server receives the document. Put the preferred one first. Keydo uses:
 
-Order also matters for rename, formatting, signature help and semantic highlighting.
-Keydo chooses one capable server for each of those features. Put the preferred server first.
+- **Every capable server** for diagnostics, definitions, references, symbols, code actions,
+  completion and inlay hints
+- **The first nonempty answer** for hover
+- **The first capable server** for rename, formatting, signature help and semantic highlighting
 
 ## Formatting
 
@@ -95,13 +100,14 @@ A save waits `FormatConfig::timeout`, 2 s by default, for the server, then saves
 ## Semantic highlighting
 
 A server that offers semantic tokens colours what it knows each name to be: a parameter, a field,
-a tactic, a type. Its colours are merged into the grammar's rather than painted over them. A
-definite answer (a struct, a parameter, an enum variant) replaces the grammar's guess. A broad one
-(a keyword, a variable, a function) gives way where the grammar already says as much or more, so
-rust-analyzer's plain `keyword` over the grammar's `keyword.control.import` keeps the import
-colour. Comments, strings, numbers, operators and punctuation are left to the grammar unless a
-server's definition says otherwise, and so is a `readonly` variable, which servers use for different
-things: a constant, a `const` binding, a builtin literal.
+a tactic, a type. Its colours are merged into the grammar's rather than painted over them:
+
+- **A definite answer** (a struct, a parameter, an enum variant) replaces the grammar's guess.
+- **A broad one** (a keyword, a variable, a function) gives way where the grammar already says as
+  much or more, so rust-analyzer's plain `keyword` over the grammar's `keyword.control.import` keeps
+  the import colour.
+- **Comments, strings, numbers, operators, punctuation and `readonly` variables** are left to the
+  grammar unless a server's definition says otherwise. Servers disagree on what `readonly` means.
 
 The colours come from your theme, under the same names the grammar uses: `variable.parameter`,
 `variable.other.member`, `type.enum.variant` and so on. A theme without a name falls
@@ -113,9 +119,11 @@ end of a name keeps its colour until the server answers again.
 
 Standard token types use shared rules. A server's `semantic_tokens` adds rules for its own types
 and modifiers. The server is told the client reads every type and modifier a rule names, and only
-those. Each rule is for a token type, optionally followed by modifiers (`*` for any type).
-`draw` replaces the grammar's highlight with a scope, `refine` gives way where the grammar's
-highlight is the scope or one beneath it, and `leave` keeps the grammar's.
+those. Each rule is for a token type, optionally followed by modifiers (`*` for any type):
+
+- `draw` replaces the grammar's highlight with a scope.
+- `refine` does too, except where the grammar's highlight is the scope or one beneath it.
+- `leave` keeps the grammar's.
 
 ```rust
 let tokens = &mut rust_analyzer.semantic_tokens;
@@ -125,8 +133,13 @@ tokens.leave("*.injected");
 tokens.leave("keyword.controlFlow.injected");
 ```
 
-Of the rules a token matches, the server's own win over the standard ones; among those, the one
-naming the most of its modifiers wins, then one naming its type over `*`, then the last added.
+When several rules match a token, the winner is decided by:
+
+1. The server's own over the standard ones
+2. The most modifiers named
+3. A named type over `*`
+4. The last added
+
 So `leave("variable")` turns off every variable for that server, readonly or not, and leaving
 `*.injected` needs `keyword.controlFlow.injected` beside it to beat the typed
 `keyword.controlFlow`. A rule replaces an earlier one for the same selector, bundled ones
@@ -146,7 +159,9 @@ before initialization finishes. The starter and the example display them through
 Keydo gives a server 30 seconds to answer `initialize`, or its `startup_timeout` if you set one.
 Indexing may continue after initialization.
 
-The default log is `~/Library/Application Support/com.keydo.keydo/keydo.log`
-on macOS and `$XDG_STATE_HOME/keydo/keydo.log` on Linux (normally
-`~/.local/state/keydo/keydo.log`). Set `KEYDO_LOG_PATH` before starting the
-workspace server to use a different file.
+The default log:
+
+- **macOS:** `~/Library/Application Support/com.keydo.keydo/keydo.log`
+- **Linux:** `$XDG_STATE_HOME/keydo/keydo.log`, normally `~/.local/state/keydo/keydo.log`
+
+To change it, set `KEYDO_LOG_PATH` before starting the workspace server.

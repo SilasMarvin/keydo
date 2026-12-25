@@ -40,7 +40,12 @@ layer
 2. `KEYDO_WINDOW_ID` -- the window that launched Yazi (set by `run_in_pane`)
 3. `KEYDO_YAZI_CONTEXT` -- set by the binding above so Yazi knows your editor launched it
 
-On the splash screen, `e` opens Yazi in the directory where the Keydo server started. When you bind the same command in `EditorNormal` with `.keys("Leader e")`, Yazi opens in the active file’s directory. Set `command.current_dir(...)` before calling `run_in_pane` to override either default.
+Yazi opens in:
+
+- The Keydo server’s starting directory, when bound on the splash screen
+- The active file’s directory, when bound in `EditorNormal`, such as with `.keys("Leader e")`
+
+To override either, set `command.current_dir(...)` before `run_in_pane`.
 
 ## 3. Configure Yazi
 
@@ -82,9 +87,12 @@ as a shell argument. The `_` fills Bash’s `$0`, leaving the hovered path in
 `$1`. Keep the path outside the shell script. The first binding also escapes
 backslashes and double quotes because Keydo parses the action’s arguments.
 
-When Keydo launches Yazi, `Enter` sends the action to the original window.
-`Ctrl+v` opens a second client on the same server. Each binding quits Yazi
-once the command succeeds. Outside Keydo both keys call Yazi’s `open` command.
+When Keydo launches Yazi:
+
+- `Enter` opens the file in the original window.
+- `Ctrl+v` opens it in a new pane on the same server.
+
+Both quit Yazi on success. Outside Keydo they call Yazi’s `open` command.
 
 ## Using tmux
 
