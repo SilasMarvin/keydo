@@ -5,7 +5,7 @@ on:
     paths:
       - .github/workflows/grammars.yml
       - Cargo.lock
-      - crates/keydo/src/grammars.rs
+      - crates/keydo/src/grammars/**
       - crates/keydo/src/health/**
       - crates/keydo_core/queries/**
       - crates/keydo_core/src/syntax/**

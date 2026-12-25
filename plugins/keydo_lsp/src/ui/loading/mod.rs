@@ -1,0 +1,271 @@
+//! A small floating panel that says a language server is still getting ready.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use keydo_core::context::Ctx;
+use keydo_core::context::Of;
+use keydo_core::dispatch::DispatchBus;
+use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::layout::Size;
+use keydo_core::plugin::deps::ratatui::text::Line;
+use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::plugin::deps::ratatui::widgets::Block;
+use keydo_core::plugin::deps::ratatui::widgets::BorderType;
+use keydo_core::plugin::deps::ratatui::widgets::Borders;
+use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
+use keydo_core::plugin::deps::ratatui::widgets::Widget;
+use keydo_core::theme::ui;
+use keydo_core::tui::popup::bottom_right;
+use keydo_core::tui::widget::Floatable;
+use keydo_core::tui::widget::RenderOnly;
+use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::editor::Editor;
+
+use crate::servers::status::State;
+use crate::servers::status::server_states;
+
+const WIDTH: u16 = 38;
+const TICK: Duration = Duration::from_millis(110);
+const FILLED: char = '█';
+const TRACK: char = '░';
+/// How much of an indeterminate bar the moving block covers, as a fraction of its width.
+const SWEEP_DIVISOR: usize = 5;
+/// Two borders around a phase line and a bar.
+const BLOCK_HEIGHT: u16 = 4;
+
+/// When the editor started, the origin for frame numbers.
+static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Which animation frame it is right now.
+fn frame() -> usize {
+    frame_at(EPOCH.elapsed())
+}
+
+/// Which animation frame `elapsed` since the epoch lands on.
+fn frame_at(elapsed: Duration) -> usize {
+    (elapsed.as_millis() / TICK.as_millis()) as usize
+}
+
+/// One server's entry in the panel.
+struct Row {
+    /// Titles the server's block.
+    name: String,
+    /// What it is doing, as the server reports it.
+    phase: String,
+    /// How far along, when the server reports it.
+    percentage: Option<u32>,
+}
+
+#[derive(Default)]
+pub struct LoadingWidget;
+
+impl LoadingWidget {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// The servers still getting ready, by name.
+    fn rows() -> Vec<Row> {
+        rows_from(server_states().worst_by_name())
+    }
+}
+
+/// Runs the spinner while something is loading, and not a frame longer.
+pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
+    if LoadingWidget::rows().is_empty() {
+        return;
+    }
+    if ticking.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    let ticking = Arc::clone(ticking);
+    let dispatch = dispatch.clone();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(TICK);
+            if LoadingWidget::rows().is_empty() {
+                // Cleared before the last look, so a server starting in the gap is not lost.
+                ticking.store(false, Ordering::Release);
+                if LoadingWidget::rows().is_empty() {
+                    // One last paint, or the panel stays on screen.
+                    dispatch.redraw();
+                    return;
+                }
+                if ticking
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            dispatch.redraw();
+        }
+    });
+}
+
+/// Keeps the servers that are still getting ready.
+fn rows_from(servers: Vec<(String, State)>) -> Vec<Row> {
+    servers
+        .into_iter()
+        .filter(|(_, state)| state.is_loading())
+        .map(|(name, state)| row(name, &state))
+        .collect()
+}
+
+fn row(name: String, state: &State) -> Row {
+    match state {
+        State::Loading { activity: Some(activity) } => {
+            Row { name, phase: activity.title.clone(), percentage: activity.percentage }
+        }
+        // "Starting" is waiting on the handshake; "loading" is a server already working.
+        State::Starting => Row { name, phase: "Starting".to_string(), percentage: None },
+        _ => Row { name, phase: "Loading".to_string(), percentage: None },
+    }
+}
+
+/// The filled part of a bar, left to right.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Fill {
+    left: Option<Range<usize>>,
+    right: Option<Range<usize>>,
+}
+
+impl Fill {
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn one(span: Range<usize>) -> Self {
+        if span.is_empty() {
+            return Self::empty();
+        }
+        Self { left: Some(span), right: None }
+    }
+
+    fn split(left: Range<usize>, right: Range<usize>) -> Self {
+        Self { left: Some(left), right: Some(right) }
+    }
+
+    /// The filled spans, in order and disjoint.
+    fn spans(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.left.iter().chain(self.right.iter()).cloned()
+    }
+}
+
+/// What of a bar `width` cells wide is filled on `frame`; without a percentage it sweeps.
+fn fill(width: usize, percentage: Option<u32>, frame: usize) -> Fill {
+    if width == 0 {
+        return Fill::empty();
+    }
+    if let Some(percentage) = percentage {
+        return Fill::one(0..(width * percentage.min(100) as usize).div_ceil(100));
+    }
+    let span = (width / SWEEP_DIVISOR).clamp(1, width);
+    if span == width {
+        return Fill::one(0..width);
+    }
+    let start = frame % width;
+    let end = start + span;
+    if end <= width {
+        return Fill::one(start..end);
+    }
+    // Off the right edge and back on at the left, in the same step.
+    Fill::split(0..(end - width), start..width)
+}
+
+/// `Indexing                52%`, with the phase trimmed to whatever is left before the number.
+fn label(row: &Row, width: usize) -> Line<'static> {
+    let percentage = row.percentage.map(|p| format!("{}%", p.min(100))).unwrap_or_default();
+    let room = width.saturating_sub(percentage.chars().count() + 1);
+    let phase = if row.phase.chars().count() > room {
+        row.phase.chars().take(room.saturating_sub(1)).chain(['…']).collect()
+    } else {
+        row.phase.clone()
+    };
+    let gap = width.saturating_sub(phase.chars().count() + percentage.chars().count());
+    Line::from(vec![Span::raw(phase), Span::raw(" ".repeat(gap)), Span::raw(percentage)])
+}
+
+/// Where each server's block goes: stacked from the top of `area`, one [`BLOCK_HEIGHT`] each.
+fn block_areas(area: Rect, rows: usize) -> Vec<Rect> {
+    (0..rows)
+        .map(|index| index as u16 * BLOCK_HEIGHT)
+        .take_while(|offset| offset + BLOCK_HEIGHT <= area.height)
+        .map(|offset| Rect {
+            x: area.x,
+            y: area.y + offset,
+            width: area.width,
+            height: BLOCK_HEIGHT,
+        })
+        .collect()
+}
+
+/// Whether there is anything to draw.
+fn shows(main_is_an_editor: bool, loading: usize) -> bool {
+    main_is_an_editor && loading > 0
+}
+
+impl Renderable for LoadingWidget {
+    type Mount = RenderOnly;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
+        let rows = Self::rows();
+        let theme = ctx.runtime().theme();
+        let accent = theme.get(ui::INFO);
+        let frame = frame();
+
+        for (row, slot) in rows.iter().zip(block_areas(area, rows.len())) {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(accent)
+                .title(Span::styled(format!(" {} ", row.name), accent));
+            let inner = block.inner(slot);
+            block.render(slot, buf);
+            let width = inner.width as usize;
+            if width == 0 {
+                continue;
+            }
+
+            let mut spans = Vec::new();
+            let mut at = 0;
+            for filled in fill(width, row.percentage, frame).spans() {
+                spans.push(Span::raw(TRACK.to_string().repeat(filled.start - at)));
+                spans.push(Span::styled(FILLED.to_string().repeat(filled.len()), accent));
+                at = filled.end;
+            }
+            spans.push(Span::raw(TRACK.to_string().repeat(width - at)));
+
+            Paragraph::new(vec![label(row, width), Line::from(spans)]).render(inner, buf);
+        }
+    }
+}
+
+/// Bottom right, sized to however many servers are loading. Zero when none is.
+fn area_for(rows: usize, main: Rect) -> Rect {
+    if rows == 0 {
+        return Rect { x: main.x, y: main.y, width: 0, height: 0 };
+    }
+    bottom_right(main, Size::new(WIDTH, (rows as u16).saturating_mul(BLOCK_HEIGHT)))
+}
+
+impl Floatable for LoadingWidget {
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+        let rows = Self::rows();
+        if !shows(ctx.read_main::<Editor>().is_some(), rows.len()) {
+            return None;
+        }
+        Some(area_for(rows.len(), ctx.main_area()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

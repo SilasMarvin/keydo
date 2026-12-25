@@ -1,0 +1,376 @@
+//! Methods a server adds to the protocol, such as Lean's `$/lean/plainGoal`: another plugin asks
+//! them with [`AskServer`], hears the answer as [`ServerAnswered`], hears the notifications
+//! this plugin does not act on itself as [`ServerNotified`], and hears a server come and go as
+//! [`ServerStarted`] and [`ServerStopped`].
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use keydo_core::action::Action;
+use keydo_core::action::ActionParams;
+use keydo_core::action::PluginTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
+use keydo_core::event::Event;
+use keydo_core::register_action;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
+use snafu::Snafu;
+
+use crate::DocumentRequest;
+use crate::LspPlugin;
+use crate::servers::Notice;
+use crate::servers::RequestFailed;
+use crate::servers::status::ServerKey;
+use crate::wire::position;
+use crate::wire::uri;
+
+/// One question for a server, about one buffer: [`AskServer`]'s params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig); only one attached
+    /// to the buffer is asked.
+    pub server: String,
+    pub buffer_id: BufferId,
+    pub method: String,
+    /// A char offset in the buffer, sent as `position`.
+    pub at: Option<usize>,
+    /// The rest of the params; `textDocument`, and `position` with `at`, are added to them.
+    pub params: Map<String, Value>,
+    /// Names a line of questions: the window's next ask sent on it withdraws this one.
+    pub channel: String,
+}
+
+impl ActionParams for Ask {}
+
+pub struct AskServer;
+
+impl Action for AskServer {
+    const ID: &'static str = "keydo_lsp.ask_server";
+    const TITLE: &'static str = "Ask Server";
+    const DESCRIPTION: &'static str = "Ask a language server a method of its own.";
+    const CATEGORY: &'static str = "LSP";
+    const SEARCHABLE: bool = false;
+    type Params = Ask;
+    type Target = PluginTarget<LspPlugin>;
+}
+
+register_action!(AskServer, crate::LspPlugin::ask_server);
+
+/// Why a question got no answer.
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
+pub enum AskFailed {
+    #[snafu(display("{server} is not attached to this buffer"))]
+    NotAttached { server: String },
+    /// The buffer holds an edit the server has not been told of yet.
+    #[snafu(display("the server has not been told of the latest edit"))]
+    Behind,
+    #[snafu(display("{server} refused {method}: {message}"))]
+    Refused { server: String, method: String, code: i64, message: String },
+    #[snafu(display("{server} went away before answering"))]
+    Disconnected { server: String },
+}
+
+/// A server answered a question asked with [`AskServer`], or could not be asked it; sent to the
+/// window that asked.
+pub struct ServerAnswered;
+
+impl Event for ServerAnswered {
+    type Payload = Answered;
+    type Scope = InWindow;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Answered {
+    pub window_id: WindowId,
+    pub channel: String,
+    pub buffer_id: BufferId,
+    /// The buffer's `mutation_epoch` the question was asked about.
+    pub asked_at: u64,
+    pub at: Option<usize>,
+    pub result: Result<Value, AskFailed>,
+}
+
+impl Answered {
+    pub fn new(
+        window_id: WindowId,
+        channel: impl Into<String>,
+        buffer_id: BufferId,
+        asked_at: u64,
+        at: Option<usize>,
+        result: Result<Value, AskFailed>,
+    ) -> Self {
+        Self { window_id, channel: channel.into(), buffer_id, asked_at, at, result }
+    }
+}
+
+/// A server sent a notification outside the protocol, which this plugin does not act on.
+pub struct ServerNotified;
+
+impl Event for ServerNotified {
+    type Payload = Notified;
+    type Scope = Global;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Notified {
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig).
+    pub server: String,
+    pub method: String,
+    /// The file its `textDocument.uri` names, when it names one.
+    pub path: Option<PathBuf>,
+    pub params: Value,
+}
+
+impl Notified {
+    /// A notification `server` sent; `path` is read from its `textDocument.uri`.
+    pub fn new(server: impl Into<String>, method: impl Into<String>, params: Value) -> Self {
+        let path = params["textDocument"]["uri"].as_str().and_then(uri::to_path);
+        Self { server: server.into(), method: method.into(), path, params }
+    }
+}
+
+/// A server that had started stopped running while files were open on it; what it said about them
+/// no longer holds.
+pub struct ServerStopped;
+
+impl Event for ServerStopped {
+    type Payload = Stopped;
+    type Scope = Global;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stopped {
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig).
+    pub server: String,
+    /// The buffers it was attached to.
+    pub buffer_ids: Vec<BufferId>,
+}
+
+impl Stopped {
+    pub fn new(server: impl Into<String>, buffer_ids: Vec<BufferId>) -> Self {
+        Self { server: server.into(), buffer_ids }
+    }
+}
+
+/// A server finished starting, a restart included, and can be asked about the files open on it.
+pub struct ServerStarted;
+
+impl Event for ServerStarted {
+    type Payload = Started;
+    type Scope = Global;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Started {
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig).
+    pub server: String,
+    /// The buffers it is attached to.
+    pub buffer_ids: Vec<BufferId>,
+}
+
+impl Started {
+    pub fn new(server: impl Into<String>, buffer_ids: Vec<BufferId>) -> Self {
+        Self { server: server.into(), buffer_ids }
+    }
+}
+
+/// Buffers whose files one server forgets and is told of afresh, as Lean's "Restart File" does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reopen {
+    /// The server's name in its [`ServerConfig`](crate::config::ServerConfig); buffers it is not
+    /// attached to are left alone.
+    pub server: String,
+    pub buffer_ids: Vec<BufferId>,
+}
+
+impl ActionParams for Reopen {}
+
+pub struct ReopenDocuments;
+
+impl Action for ReopenDocuments {
+    const ID: &'static str = "keydo_lsp.reopen_documents";
+    const TITLE: &'static str = "Reopen Documents";
+    const DESCRIPTION: &'static str = "Close and reopen buffers' files on a language server.";
+    const CATEGORY: &'static str = "LSP";
+    const SEARCHABLE: bool = false;
+    type Params = Reopen;
+    type Target = PluginTarget<LspPlugin>;
+}
+
+register_action!(ReopenDocuments, crate::LspPlugin::reopen_documents);
+
+/// A server's answer to an [`AskServer`], on its way back to check it is still wanted.
+pub(crate) struct AskResolved;
+
+impl Event for AskResolved {
+    type Payload = ResolvedAsk;
+    type Scope = Global;
+}
+
+pub(crate) struct ResolvedAsk {
+    pub server: ServerKey,
+    pub id: i64,
+    pub answered: Answered,
+}
+
+impl LspPlugin {
+    pub(crate) fn ask_server(
+        &mut self,
+        ask: &Ask,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let window_id = ctx.window_id();
+        let asked_at =
+            ctx.buffers().get(ask.buffer_id).map(|buffer| buffer.read().history().mutation_epoch());
+        let answered = Answered {
+            window_id,
+            channel: ask.channel.clone(),
+            buffer_id: ask.buffer_id,
+            asked_at: asked_at.unwrap_or_default(),
+            at: ask.at,
+            result: Ok(Value::Null),
+        };
+        if let Err(failed) = self.send_ask(ask, answered.clone(), ctx) {
+            let result = Err(failed);
+            ctx.dispatch_event_here::<ServerAnswered>(Answered { result, ..answered });
+        }
+        Ok(())
+    }
+
+    /// Puts `ask` to its server, withdrawing the last question on its channel once this one is
+    /// sent; `answered` arrives with the answer filled in.
+    fn send_ask(
+        &mut self,
+        ask: &Ask,
+        mut answered: Answered,
+        ctx: &CtxMut<'_, InWindow>,
+    ) -> Result<(), AskFailed> {
+        let not_attached = || AskFailed::NotAttached { server: ask.server.clone() };
+        let tracked = self.tracked.get(&ask.buffer_id).ok_or_else(not_attached)?;
+        let server = tracked
+            .servers
+            .iter()
+            .find(|attached| attached.name == ask.server)
+            .cloned()
+            .ok_or_else(not_attached)?;
+        let buffer_arc = ctx.buffers().get(ask.buffer_id).ok_or_else(not_attached)?;
+        let rope = buffer_arc.read().rope().clone();
+        if !self.servers_hold(&tracked.path, &rope) {
+            return Err(AskFailed::Behind);
+        }
+        let asking = (server.clone(), answered.window_id, ask.channel.clone());
+        if let Some(previous) = self.in_flight_asks.remove(&asking) {
+            self.servers.cancel(&server, previous.id);
+        }
+        let mut params = ask.params.clone();
+        params.insert("textDocument".into(), json!(tracked.document()));
+        if let Some(at) = ask.at {
+            params.insert("position".into(), json!(position::char_to_position(rope.slice(..), at)));
+        }
+
+        let id = self.servers.next_request_id();
+        let dispatch = ctx.dispatch().clone();
+        let key = server.clone();
+        self.servers.request_method(
+            &server,
+            id,
+            ask.method.clone().into(),
+            Value::Object(params),
+            // Dispatched even on failure, so the request stops counting as in flight.
+            Box::new(move |answer| {
+                answered.result = answer.map_err(|failed| failed_ask(&key, failed));
+                dispatch.dispatch_event::<AskResolved>(ResolvedAsk { server: key, id, answered });
+            }),
+        );
+        self.in_flight_asks.insert(asking, DocumentRequest { buffer_id: ask.buffer_id, id });
+        Ok(())
+    }
+
+    pub(crate) fn reopen_documents(
+        &mut self,
+        reopen: &Reopen,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let mut reopened = HashSet::new();
+        for buffer_id in &reopen.buffer_ids {
+            let Some(tracked) = self.tracked.get(buffer_id) else { continue };
+            let Some(server) =
+                tracked.servers.iter().find(|attached| attached.name == reopen.server)
+            else {
+                continue;
+            };
+            let Some(held) = self.sent.get(&tracked.path) else { continue };
+            if !reopened.insert(tracked.path.clone()) {
+                continue;
+            }
+            tracing::debug!(server = %server.name, path = %tracked.path.display(), "reopening");
+            self.servers.notify(server, Notice::DidClose { uri: tracked.uri.clone() });
+            let opened = Notice::DidOpen {
+                uri: tracked.uri.clone(),
+                language_id: tracked.language_id.clone(),
+                version: held.version,
+                text: held.text.clone(),
+            };
+            self.servers.notify(server, opened);
+        }
+        let buffer_ids: Vec<BufferId> =
+            reopened.iter().flat_map(|path| self.buffers_for_path(path)).collect();
+        for buffer_id in buffer_ids {
+            self.forget_tokens(buffer_id);
+            self.ask_when_settled(buffer_id, ctx.dispatch());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn withdraw_asks(&mut self, asked: impl Fn(WindowId, BufferId) -> bool) {
+        let withdrawn = self
+            .in_flight_asks
+            .extract_if(|(_, window, _), request| asked(*window, request.buffer_id));
+        for ((server, _, _), request) in withdrawn {
+            self.servers.cancel(&server, request.id);
+        }
+    }
+
+    /// Passes an answer on, unless a newer question on its channel withdrew it.
+    pub(crate) fn on_ask_resolved(
+        &mut self,
+        resolved: &ResolvedAsk,
+        ctx: &mut CtxMut<'_, Global>,
+    ) -> anyhow::Result<()> {
+        let answered = &resolved.answered;
+        let asking = (resolved.server.clone(), answered.window_id, answered.channel.clone());
+        if self.in_flight_asks.get(&asking).map(|request| request.id) != Some(resolved.id) {
+            return Ok(());
+        }
+        self.in_flight_asks.remove(&asking);
+        ctx.dispatch().dispatch_event_in::<ServerAnswered>(answered.window_id, answered.clone());
+        Ok(())
+    }
+}
+
+fn failed_ask(server: &ServerKey, failed: RequestFailed) -> AskFailed {
+    let server = server.name.clone();
+    match failed {
+        RequestFailed::Server { method, code, message } => {
+            AskFailed::Refused { server, method: method.into_owned(), code, message }
+        }
+        RequestFailed::Disconnected { .. } | RequestFailed::Cancelled => {
+            AskFailed::Disconnected { server }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

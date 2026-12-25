@@ -16,7 +16,7 @@ and its tests work. This guide shows how the parts fit together, and the code ha
 | Draw a popup that goes away on a timer | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
 | Show the keys that can come next, or draw a popup from the window's state alone | [`keydo_which_key`](../../plugins/keydo_which_key/src/lib.rs) |
 | Run work on a thread and draw in the gutter | [`keydo_git`](../../plugins/keydo_git/src/lib.rs) |
-| Format a buffer for core | [`keydo_lsp` formatting](../../plugins/keydo_lsp/src/format.rs) |
+| Format a buffer for core | [`keydo_lsp` formatting](../../plugins/keydo_lsp/src/format/mod.rs) |
 | Attach messages to lines of text | [`keydo_lsp` diagnostics](../../plugins/keydo_lsp/src/diagnostic/mod.rs) |
 | Add to the status line | [The starter](../../crates/keydo_cli/starter/src/status_line.rs) |
 | Replace how editing works | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) |
@@ -142,7 +142,7 @@ are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
   or to a word or paragraph: `MoveCharLeft`, `MoveToNextWordStart`. In a plugin that extends
   selections, `Extend` or `Select` replaces the verb: `ExtendToLineEnd`.
 - Something that is on or off is one action, `ToggleBlame`, whose params are a
-  [`Switch`](../../crates/keydo_core/src/action/switch.rs). It takes `on`, `off` or `toggle`, and
+  [`Switch`](../../crates/keydo_core/src/action/switch/mod.rs). It takes `on`, `off` or `toggle`, and
   toggles without one. A setting with a value is `SetScrolloff`.
 - Commands people look up by name are separate actions, such as `PasteAfter` and `PasteBefore`. Use
   params for a value or an option, and give them a default when one choice is usual.
@@ -247,4 +247,4 @@ waits for a key gets the next one, as in the editor. Three limits to know:
 - `press` panics on a key bound with `.func` or to an attachment's action.
 - To test an event handler, wrap the plugin in `Plugged` and pass it to `Stage::deliver`.
 
-All of these are in [`test.rs`](../../crates/keydo_core/src/test.rs).
+All of these are in [`keydo_core::test`](../../crates/keydo_core/src/test/mod.rs).

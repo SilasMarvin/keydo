@@ -1,0 +1,287 @@
+//! Hunks picker: every git-style hunk across the working tree's changed files (against the
+//! current base). A hunk here is a *context-merged change region* — the same unit the diff
+//! preview shows and what git delimits with `@@`, so the list and preview agree 1:1
+//! (changes within `2 * context` lines collapse into one entry, not several). Enter opens
+//! the file in the originating window at the hunk. Finer per-change stepping inside a file
+//! is the editor's `GotoNextHunk`/`GotoPrevHunk`; this is the cross-file jump list.
+
+use std::any::Any;
+use std::path::PathBuf;
+
+use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
+use keydo_core::action::PluginTarget;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetTarget;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
+use keydo_core::mode::Mode;
+use keydo_core::plugin::deps::ratatui::layout::Constraint;
+use keydo_core::register_action;
+use keydo_core::register_mode;
+use keydo_core_actions::FilePosition;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
+use keydo_picker::ColumnSpec;
+use keydo_picker::NucleoMatcher;
+use keydo_picker::PickerConfig;
+use keydo_picker::PickerInjector;
+use keydo_picker::PickerItem;
+use keydo_picker::PickerRow;
+use keydo_picker::PickerWidget;
+use keydo_stdx::error::with_causes;
+
+use crate::GitPlugin;
+use crate::diff::DEFAULT_CONTEXT;
+use crate::diff::DiffBase;
+use crate::diff::DiffRegion;
+use crate::diff::RowKind;
+use crate::diff::file_diff;
+use crate::pickers::BaseArgs;
+use crate::pickers::mount_picker;
+use crate::pickers::preview::DiffTarget;
+use crate::pickers::preview::GitDiffPreview;
+use crate::pickers::spawn_float_picker;
+use crate::repo::changed_files_against;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHunkItem {
+    pub path: PathBuf,
+    pub rel: String,
+    /// 0-based document line the hunk starts on.
+    pub line: usize,
+    pub code: char,
+}
+
+impl GitHunkItem {
+    fn location(&self) -> String {
+        format!("{}:{}", self.rel, self.line + 1)
+    }
+}
+
+impl PickerItem for GitHunkItem {
+    fn filter_text(&self) -> String {
+        self.location()
+    }
+
+    fn render_row(&self) -> PickerRow {
+        PickerRow::new().cell(self.code.to_string()).cell(self.location())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A region's jump target (0-based new line) and change code (`A`/`M`/`D`). The target is
+/// the first added line, else the first line carrying a new-side number (context around a
+/// pure deletion), else line 0 (a fully-deleted file).
+fn region_summary(region: &DiffRegion) -> (usize, char) {
+    let has_add = region.rows.iter().any(|row| row.kind == RowKind::Added);
+    let has_rem = region.rows.iter().any(|row| row.kind == RowKind::Removed);
+    let code = match (has_add, has_rem) {
+        (true, true) => 'M',
+        (false, true) => 'D',
+        _ => 'A',
+    };
+    let line = region
+        .rows
+        .iter()
+        .find(|row| row.kind == RowKind::Added)
+        .and_then(|row| row.new_line)
+        .or_else(|| region.rows.iter().find_map(|row| row.new_line))
+        .unwrap_or(1)
+        - 1;
+    (line, code)
+}
+
+pub type HunksWidget = PickerWidget<NucleoMatcher<GitHunkItem>, GitHunkItem>;
+
+pub struct HunksMode;
+
+impl Mode for HunksMode {
+    const ID: &'static str = "keydo_git.hunks";
+    const TITLE: &'static str = "Hunks";
+    const DESCRIPTION: &'static str = "Git hunks picker.";
+    type Widget = HunksWidget;
+}
+
+register_mode!(HunksMode);
+
+fn show(ctx: &mut CtxMut<'_, InWindow>, base: DiffBase) {
+    let preview_base = base.clone();
+    let preview = GitDiffPreview::new(
+        Box::new(move |item: &GitHunkItem| {
+            Some(DiffTarget {
+                path: item.path.clone(),
+                base: preview_base.clone(),
+                focus: Some(item.line),
+            })
+        }),
+        ctx.read_only(),
+    );
+    let config = PickerConfig {
+        title: "Hunks".into(),
+        placeholder: "Filter hunks…".into(),
+        columns: vec![
+            ColumnSpec::new("", Constraint::Length(2)),
+            ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start(),
+        ],
+        preview: Some(Box::new(preview)),
+        debounce_ms: 0,
+        recreate_injector_on_query_change: false,
+    };
+    mount_picker::<HunksMode, _>(ctx, config, move |root, injector| {
+        spawn_hunk_walker(root, base, injector);
+    });
+}
+
+fn spawn_hunk_walker(root: PathBuf, base: DiffBase, injector: PickerInjector<GitHunkItem>) {
+    let spawned = std::thread::Builder::new().name("keydo.git-hunks".into()).spawn(move || {
+        for file in changed_files_against(&root, &base) {
+            // A deleted file has no worktree contents; the base then diffs as all-removed.
+            let content = std::fs::read_to_string(&file.path).unwrap_or_default();
+            let Some(diff) = file_diff(&file.path, &content, &base, DEFAULT_CONTEXT) else {
+                continue;
+            };
+            let regions = diff.regions;
+            for region in &regions {
+                let (line, code) = region_summary(region);
+                injector.push(GitHunkItem {
+                    path: file.path.clone(),
+                    rel: file.rel.clone(),
+                    line,
+                    code,
+                });
+            }
+        }
+    });
+    if let Err(err) = spawned {
+        tracing::error!("Could not spawn git hunks walker: {}", with_causes(&err));
+    }
+}
+
+fn open_selected(
+    picker: &mut HunksWidget,
+    _payload: &(),
+    ctx: &mut CtxMut<'_, Of<HunksWidget>>,
+) -> anyhow::Result<WidgetActionOutcome<HunksWidget>> {
+    let origin = ctx.origin().window_id;
+    if let Some(item) = picker.selected_item() {
+        let position = FilePosition { line: item.line + 1, column: None };
+        ctx.dispatch_action_in::<OpenFile>(
+            origin,
+            OpenFileArgs { path: item.path, position: Some(position) },
+        );
+    }
+    picker.close();
+    ctx.remove();
+    Ok(WidgetActionOutcome::done())
+}
+
+// ── Actions ─────────────────────────────────────────────────────────────────
+
+pub struct OpenHunks;
+
+impl Action for OpenHunks {
+    const ID: &'static str = "keydo_git.open_hunks";
+    const TITLE: &'static str = "Open Hunks";
+    const DESCRIPTION: &'static str =
+        "List the hunks changed since a base, HEAD unless another is given.";
+    const CATEGORY: &'static str = "Git";
+    type Params = ClapParams<BaseArgs>;
+    type Target = PluginTarget<GitPlugin>;
+}
+
+register_action!(OpenHunks, open_hunks);
+
+fn open_hunks(
+    _: &mut GitPlugin,
+    params: &ClapParams<BaseArgs>,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    spawn_float_picker(ctx, ShowHunks::ID, &params.base)
+}
+
+pub struct ShowHunks;
+
+impl Action for ShowHunks {
+    const ID: &'static str = "keydo_git.show_hunks";
+    const TITLE: &'static str = "Show Hunks";
+    const DESCRIPTION: &'static str = "Show the hunks picker in the current window.";
+    const CATEGORY: &'static str = "Git";
+    const SEARCHABLE: bool = false;
+    type Params = ClapParams<BaseArgs>;
+    type Target = PluginTarget<GitPlugin>;
+}
+
+register_action!(ShowHunks, show_hunks);
+
+fn show_hunks(
+    _: &mut GitPlugin,
+    params: &ClapParams<BaseArgs>,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    show(ctx, DiffBase::parse(&params.base));
+    Ok(())
+}
+
+pub struct OpenSelectedHunk;
+
+impl Action for OpenSelectedHunk {
+    const ID: &'static str = "keydo_git.open_selected_hunk";
+    const TITLE: &'static str = "Open Selected Hunk";
+    const DESCRIPTION: &'static str = "Open the selected hunk's file at its line.";
+    const CATEGORY: &'static str = "Git";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<HunksWidget>;
+}
+
+register_action!(OpenSelectedHunk, in HunksMode, open_selected);
+
+pub struct NextHunkItem;
+
+impl Action for NextHunkItem {
+    const ID: &'static str = "keydo_git.next_hunk_item";
+    const TITLE: &'static str = "Next Hunk Item";
+    const DESCRIPTION: &'static str = "Move to the next hunk in the list.";
+    const CATEGORY: &'static str = "Git";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<HunksWidget>;
+}
+
+register_action!(NextHunkItem, in HunksMode, HunksWidget::select_next);
+
+pub struct PrevHunkItem;
+
+impl Action for PrevHunkItem {
+    const ID: &'static str = "keydo_git.prev_hunk_item";
+    const TITLE: &'static str = "Previous Hunk Item";
+    const DESCRIPTION: &'static str = "Move to the previous hunk in the list.";
+    const CATEGORY: &'static str = "Git";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<HunksWidget>;
+}
+
+register_action!(PrevHunkItem, in HunksMode, HunksWidget::select_prev);
+
+pub struct CancelHunks;
+
+impl Action for CancelHunks {
+    const ID: &'static str = "keydo_git.cancel_hunks";
+    const TITLE: &'static str = "Cancel Hunks";
+    const DESCRIPTION: &'static str = "Close the hunks picker.";
+    const CATEGORY: &'static str = "Git";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<HunksWidget>;
+}
+
+register_action!(CancelHunks, in HunksMode, HunksWidget::cancel);
+
+#[cfg(test)]
+mod tests;

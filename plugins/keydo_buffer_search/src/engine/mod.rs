@@ -1,0 +1,99 @@
+//! Pure search engine: build a smart-case regex and find matches over a rope.
+//!
+//! Matching runs directly over the rope via `regex-cursor` (the same engine
+//! Helix uses) — no rope-to-string allocation. All offsets returned are **char**
+//! indices, ready to drop into a `Selection`.
+
+use std::ops::Range;
+
+use keydo_core::movement::Direction;
+use keydo_stdx::rope::RegexOptions;
+use keydo_stdx::rope::RopeRegex;
+use ropey::RopeSlice;
+
+/// Compile a pattern with Helix's smart-case rule: case-insensitive unless the
+/// pattern contains an uppercase character. Returns `None` for an empty or
+/// invalid pattern (the caller treats both as "don't move").
+pub fn build_regex(pattern: &str) -> Option<RopeRegex> {
+    if pattern.is_empty() {
+        return None;
+    }
+    let smart_case = !pattern.chars().any(|c| c.is_uppercase());
+    let options = RegexOptions::default().with_case_insensitive(smart_case);
+    RopeRegex::with_options(pattern, options).ok()
+}
+
+fn to_char_range(slice: RopeSlice, byte_range: Range<usize>) -> Range<usize> {
+    slice.byte_to_char(byte_range.start)..slice.byte_to_char(byte_range.end)
+}
+
+/// First match at or after `from_char`, wrapping around to the start of the
+/// buffer if there is none ahead.
+pub fn next_match(re: &RopeRegex, slice: RopeSlice, from_char: usize) -> Option<Range<usize>> {
+    let from_byte = slice.char_to_byte(from_char.min(slice.len_chars()));
+    let len = slice.len_bytes();
+    re.find(slice, from_byte..len)
+        .or_else(|| re.find(slice, 0..len))
+        .map(|m| to_char_range(slice, m))
+}
+
+/// Last match ending at or before `from_char`, wrapping around to the last
+/// match in the buffer if there is none behind.
+pub fn prev_match(re: &RopeRegex, slice: RopeSlice, from_char: usize) -> Option<Range<usize>> {
+    let from_byte = slice.char_to_byte(from_char.min(slice.len_chars()));
+    let len = slice.len_bytes();
+    re.find_iter(slice, 0..from_byte)
+        .last()
+        .or_else(|| re.find_iter(slice, 0..len).last())
+        .map(|m| to_char_range(slice, m))
+}
+
+/// Next match strictly making progress from `from` in `direction`, with wrap —
+/// what `n`/`N` use. A zero-width match sitting exactly at `from` (reachable
+/// with patterns like `x*` or `^`) would otherwise be re-found on every press
+/// and stall the cursor in place, so we step one position past it and search
+/// again.
+pub fn advancing_match(
+    re: &RopeRegex,
+    slice: RopeSlice,
+    from: usize,
+    direction: Direction,
+) -> Option<Range<usize>> {
+    let find = |from| match direction {
+        Direction::Forward => next_match(re, slice, from),
+        Direction::Backward => prev_match(re, slice, from),
+    };
+    let hit = find(from);
+    if hit.as_ref().is_some_and(|r| r.is_empty() && r.start == from) {
+        let stepped = match direction {
+            Direction::Forward => Some(from + 1),
+            Direction::Backward => from.checked_sub(1),
+        };
+        if let Some(p) = stepped {
+            return find(p).or(hit);
+        }
+    }
+    hit
+}
+
+/// Total match count and the 1-based index of the match starting at
+/// `current_start_char`, for the `[i/n]` prompt readout. `0` index means the
+/// current match wasn't found in the set (shouldn't happen in practice).
+pub fn count_and_index(
+    re: &RopeRegex,
+    slice: RopeSlice,
+    current_start_char: usize,
+) -> (usize, usize) {
+    let mut total = 0;
+    let mut index = 0;
+    for m in re.find_iter(slice, 0..slice.len_bytes()) {
+        total += 1;
+        if slice.byte_to_char(m.start) == current_start_char {
+            index = total;
+        }
+    }
+    (total, index)
+}
+
+#[cfg(test)]
+mod tests;
