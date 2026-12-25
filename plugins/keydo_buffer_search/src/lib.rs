@@ -559,14 +559,14 @@ editor_search_action!(
 editor_search_action!(
     UseSelectionForSearch,
     "keydo_buffer_search.use_selection_for_search",
-    "Use Selection For Search",
+    "Use Selection for Search",
     "Make the selected text the search pattern, matching it only as whole words.",
     search_selection_bounded
 );
 editor_search_action!(
     UseSelectionForSearchWithoutWordBoundaries,
     "keydo_buffer_search.use_selection_for_search_without_word_boundaries",
-    "Use Selection For Search Without Word Boundaries",
+    "Use Selection for Search Without Word Boundaries",
     "Make the selected text the search pattern, matching it inside words too.",
     search_selection_plain
 );

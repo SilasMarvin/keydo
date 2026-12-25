@@ -94,7 +94,7 @@ paste_action!(
 paste_action!(
     ReplaceWithYankedText,
     "keydo_clipboard.replace_with_yanked_text",
-    "Replace With Yanked Text",
+    "Replace with Yanked Text",
     "Replace the selection with the yank register.",
     PasteSource::Register,
     PastePlacement::Replace
@@ -121,7 +121,7 @@ paste_action!(
 paste_action!(
     ReplaceWithSystemClipboard,
     "keydo_clipboard.replace_with_system_clipboard",
-    "Replace With System Clipboard",
+    "Replace with System Clipboard",
     "Replace the selection with the system clipboard's contents.",
     PasteSource::System(ClipboardTarget::System),
     PastePlacement::Replace
@@ -148,7 +148,7 @@ paste_action!(
 paste_action!(
     ReplaceWithPrimaryClipboard,
     "keydo_clipboard.replace_with_primary_clipboard",
-    "Replace With Primary Clipboard",
+    "Replace with Primary Clipboard",
     "Replace the selection with the primary clipboard's contents.",
     PasteSource::System(ClipboardTarget::Primary),
     PastePlacement::Replace

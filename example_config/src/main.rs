@@ -200,7 +200,10 @@ mod tests {
             "goto" => "Go to".to_owned(),
             "prev" => "Previous".to_owned(),
             "char" => "Character".to_owned(),
-            "a" | "an" | "and" | "at" | "in" | "of" | "on" | "or" | "the" | "to" if at > 0 => {
+            "a" | "an" | "and" | "at" | "for" | "in" | "of" | "on" | "or" | "the" | "to"
+            | "with"
+                if at > 0 =>
+            {
                 word.to_owned()
             }
             _ => word[..1].to_uppercase() + &word[1..],

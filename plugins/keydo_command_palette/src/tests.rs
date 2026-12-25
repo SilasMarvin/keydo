@@ -144,6 +144,7 @@ fn arguments_after_a_title_are_shown_before_the_action_runs() {
         ("wrap width 80", "test.set_wrap_width 80"),
         ("save file", "test.save_as file"),
         ("save as a", "test.save_as a"),
+        ("save as blame", "test.save_as blame"),
     ] {
         assert_eq!(completed(typed).as_deref(), Some(command), "{typed}");
     }
@@ -232,4 +233,41 @@ fn a_binding_lists_its_own_title_and_none_when_it_goes_by_its_actions() {
     let titles: Vec<_> =
         bindings.iter().map(|it| (it.sequence.as_str(), it.title.as_str())).collect();
     assert_eq!(titles, [("a", ""), ("b", "Commands")]);
+}
+
+#[test]
+fn an_action_picked_by_hand_runs_unless_that_drops_its_arguments() {
+    let pick = |typed: &str, id: &str| {
+        let mut palette = Palette::open();
+        palette.edit_to(typed);
+        palette.act(|palette, _| {
+            let is_wanted = |index: &usize| palette.all_actions[*index].id == id;
+            palette.selected = palette.matches.iter().position(is_wanted).expect("found");
+            palette.is_picked = true;
+        });
+        palette.accept();
+        palette
+    };
+    let mut palette = pick("test", ToggleBlame::ID);
+    assert_eq!(palette.sent.take_actions_of::<ToggleBlame>().len(), 1);
+
+    palette = pick("test off", ToggleInlayHints::ID);
+    assert!(palette.sent.take_actions().is_empty());
+    assert_eq!(palette.text(), "test_lsp.toggle_inlay_hints off");
+}
+
+#[test]
+fn moving_the_selection_picks_it_until_the_search_changes() {
+    let mut palette = Palette::open();
+    palette.edit_to("toggle");
+    palette.act(|palette, ctx| palette.select_next(&(), ctx)).expect("moved");
+    assert!(palette.act(|palette, _| palette.is_picked));
+    palette.edit_to("toggle b");
+    assert!(!palette.act(|palette, _| palette.is_picked));
+}
+
+#[test]
+fn one_word_that_several_actions_share_is_shown_before_one_runs() {
+    assert!(completed("toggle").is_some());
+    assert_eq!(completed("hunk"), None, "only one action has it");
 }
