@@ -858,6 +858,7 @@ mod test {
     fn the_last_insert_is_repeated_with_the_key_that_started_it() {
         for (text, steps, expected) in [
             ("ab ab", &["i x y Esc", "w w ."][..], "xyab xyab"),
+            ("ab ab", &["i x y Esc", "."], "xyxyab ab"),
             ("one two", &["e a x Esc", "e ."], "onex twox"),
             ("ab\ncd\n", &["A x Esc", "j ."], "abx\ncdx\n"),
             ("ab\ncd\n", &["l I x Esc", "j ."], "xab\nxcd\n"),
@@ -865,7 +866,7 @@ mod test {
             ("ab\n", &["O x Esc", "."], "x\nx\nab\n"),
             ("one two", &["e c x Esc", "w w ."], "x x"),
             ("ab\n", &["2 o x Esc", "g g ,  ."], "ab\nx\nx\nx\n"),
-            ("ab\n", &["i x Enter y Esc", "."], "x\nx\nyyab\n"),
+            ("ab\n", &["i x Enter y Esc", "."], "x\nyx\nyab\n"),
             ("ab", &["A x y Backspace Esc", "."], "abxx"),
         ] {
             let texts = texts_after(text, steps);
@@ -885,7 +886,7 @@ mod test {
         assert_eq!(texts_after("ab", &["A x Esc", "3 .", "u"]), ["abx", "abxxxx", "abx"]);
         assert_eq!(texts_after("abc", &["a x y Esc", "3 ."])[1], "axyxyxyxybc");
         let changed = texts_after("one two three four", &["e c x Esc", "w w 3 ."]);
-        assert_eq!(changed[1], "x xthree four");
+        assert_eq!(changed[1], "x two xxxur");
         // Each time leaves insert mode, which empties the last line.
         let opened = texts_after("  a\n", &["o Enter x Enter Esc", "g g 2 ."]);
         let one_by_one = texts_after("  a\n", &["o Enter x Enter Esc", "g g .", "."]);

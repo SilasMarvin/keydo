@@ -108,23 +108,30 @@ pub(crate) fn repeat_insert(editor: &mut Editor, ctx: &mut CtxMut<'_, Of<Editor>
         entry.go(editor, ctx, 1);
         editor.insert_again(&typed, &ctx.config().editor, ctx.runtime());
         editor.drop_unused_indentation(ctx.runtime());
-        step_back(editor);
+        settle_cursor(editor, Some(entry));
     }
     editor.undo_as_one(since);
 }
 
-/// Like helix, leaving insert mode moves the cursor one grapheme left, without crossing the start
-/// of the line, and selects what it is on.
-pub(crate) fn step_back(editor: &mut Editor) {
+/// Leaves insert mode's cursor where Helix does: after `a`, back on what was typed, and otherwise
+/// on what follows it.
+pub(crate) fn leave_insert(editor: &mut Editor, ctx: &CtxMut<'_, Of<Editor>>) {
+    let entry = ctx.read_only().read_extensions().and_then(|all| all.get::<Entered>()?.0);
+    settle_cursor(editor, entry);
+}
+
+fn settle_cursor(editor: &mut Editor, entry: Option<InsertEntry>) {
+    let steps_back = matches!(entry, Some(InsertEntry::AfterSelection));
     let selection = {
         let buffer = editor.document().buffer().read();
         let text = buffer.rope().slice(..);
-        let back = editor.document().selection().clone().transform(|range| {
+        let settled = editor.document().selection().clone().transform(|range| {
             let pos = range.cursor(text);
             let line_start = text.line_to_char(text.char_to_line(pos));
-            Range::point(prev_grapheme_boundary(text, pos).max(line_start))
+            let back = prev_grapheme_boundary(text, pos).max(line_start);
+            Range::point(if steps_back { back } else { pos })
         });
-        back.min_width_1(text)
+        settled.min_width_1(text)
     };
     editor.set_selection(selection);
 }

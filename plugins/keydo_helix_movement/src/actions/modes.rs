@@ -18,8 +18,8 @@ use crate::EditorSelect;
 use crate::last_insert::InsertEntry;
 use crate::last_insert::enter_insert;
 use crate::last_insert::finish_insert;
+use crate::last_insert::leave_insert;
 use crate::last_insert::repeat_insert;
-use crate::last_insert::step_back;
 
 /// Set the editor's mode.
 fn set_editor_mode<M: Mode<Widget = Editor>>(ctx: &mut CtxMut<'_, Of<Editor>>) {
@@ -142,7 +142,7 @@ editor_action!(
     "Return to normal mode.",
     "Modes",
     |editor, ctx| {
-        step_back(editor);
+        leave_insert(editor, ctx);
         set_editor_mode::<EditorNormal>(ctx);
     }
 );
