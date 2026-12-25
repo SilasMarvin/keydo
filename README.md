@@ -74,8 +74,7 @@ Panes share everything in the server, including unsaved edits. Each has its own 
 view.
 
 By default, Keydo does not manage splits itself. When your editor needs another pane, tiled or
-floating, it asks your [multiplexer](/docs/guides/multiplexers.md) to open one. Any program can run
-there, including another `kdc` on the same server.
+floating, it asks your [multiplexer](/docs/guides/multiplexers.md) to open one.
 
 `kdc` starts the server if the project has none. The server stops when its last pane closes.
 
