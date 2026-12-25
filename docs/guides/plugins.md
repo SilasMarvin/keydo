@@ -129,6 +129,27 @@ Keydo and its plugins each define events, so search the codebase for the one you
 are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
 [`window/window.rs`](../../crates/keydo_core/src/window/window.rs).
 
+## Naming actions
+
+- The type is a verb phrase that makes sense without its crate: `CountTodos`, `RestartLeanFile`.
+- The id is the crate and the type in snake case, `keydo_git.goto_next_hunk`. The title is the type's
+  words, "Go to Next Hunk", with `Prev` written "Previous" and `Char` "Character".
+- `Goto` goes to a place or to the next of a kind: `GotoLineEnd`, `GotoNextHunk`. `Move` steps by a unit
+  or to a word or paragraph: `MoveCharLeft`, `MoveToNextWordStart`. In a plugin that extends
+  selections, `Extend` or `Select` replaces the verb: `ExtendToLineEnd`.
+- Something that is on or off is one action, `ToggleBlame`, whose params are a
+  [`Switch`](../../crates/keydo_core/src/action/switch.rs). It takes `on`, `off` or `toggle`, and
+  toggles without one. A setting with a value is `SetScrolloff`.
+- Commands people look up by name are separate actions, such as `PasteAfter` and `PasteBefore`. Use
+  params for a value or an option, and give them a default when one choice is usual.
+- A picker has `OpenHunks`, a hidden `ShowHunks` that puts it in the current window, and `CancelHunks`.
+  Its rows have `NextHunkItem`, `PrevHunkItem` and `OpenSelectedHunk`. One that can open a row in a new
+  pane takes `keydo_picker::OpenSelectionArgs`.
+- In a prompt, Enter is `ConfirmSearch` and Esc is `CancelSearch`.
+- Set `SEARCHABLE` to `false` for an action that works only inside a picker, prompt or popup, or that
+  only plugins send.
+- The description is a sentence that starts with a verb and says what the action does.
+
 ## Default keys
 
 Bind default keys in `setup`:

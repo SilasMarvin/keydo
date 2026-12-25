@@ -213,14 +213,14 @@ impl Floatable for Prompt {
 }
 
 macro_rules! prompt_action {
-    ($action:ident, $id:literal, $title:literal, $handler:ident) => {
+    ($action:ident, $id:literal, $title:literal, $desc:literal, $handler:ident) => {
         struct $action;
 
         impl Action for $action {
             const ID: &'static str = concat!("keydo_core_actions.", $id);
             const TITLE: &'static str = $title;
-            const DESCRIPTION: &'static str = $title;
-            const CATEGORY: &'static str = "Core";
+            const DESCRIPTION: &'static str = $desc;
+            const CATEGORY: &'static str = "Buffers";
             const SEARCHABLE: bool = false;
             type Params = ();
             type Target = WidgetTarget<Prompt>;
@@ -230,13 +230,25 @@ macro_rules! prompt_action {
     };
 }
 
-prompt_action!(Confirm, "confirm_save_as", "Confirm Save As", confirm);
-prompt_action!(Cancel, "cancel_save_as", "Cancel Save As", cancel);
+prompt_action!(
+    ConfirmSaveAs,
+    "confirm_save_as",
+    "Confirm Save As",
+    "Save the buffer under the path typed.",
+    confirm
+);
+prompt_action!(
+    CancelSaveAs,
+    "cancel_save_as",
+    "Cancel Save As",
+    "Close the save as prompt without saving.",
+    cancel
+);
 
 pub(crate) fn bind(registrar: &mut PluginRegistrar<'_, CoreActionsPlugin>) {
     let layer = registrar.default_keys();
-    layer.bind::<SaveAsMode>().action::<Confirm>().keys("Enter");
-    layer.bind::<SaveAsMode>().action::<Cancel>().keys("Esc");
+    layer.bind::<SaveAsMode>().action::<ConfirmSaveAs>().keys("Enter");
+    layer.bind::<SaveAsMode>().action::<CancelSaveAs>().keys("Esc");
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ pub struct YankToSystemClipboard;
 
 impl Action for YankToSystemClipboard {
     const ID: &'static str = "keydo_clipboard.yank_to_system_clipboard";
-    const TITLE: &'static str = "Yank To System Clipboard";
+    const TITLE: &'static str = "Yank to System Clipboard";
     const DESCRIPTION: &'static str = "Copy the selection to the system clipboard.";
     const CATEGORY: &'static str = "Clipboard";
     type Params = ();
@@ -44,19 +44,19 @@ impl Action for YankToSystemClipboard {
 
 register_action!(YankToSystemClipboard, in *, yank_to_system_clipboard);
 
-pub struct YankToSystemPrimary;
+pub struct YankToPrimaryClipboard;
 
-impl Action for YankToSystemPrimary {
-    const ID: &'static str = "keydo_clipboard.yank_to_system_primary";
-    const TITLE: &'static str = "Yank To System Primary Selection";
+impl Action for YankToPrimaryClipboard {
+    const ID: &'static str = "keydo_clipboard.yank_to_primary_clipboard";
+    const TITLE: &'static str = "Yank to Primary Clipboard";
     const DESCRIPTION: &'static str =
-        "Copy the selection to the primary selection (middle-click paste on X11 and Wayland).";
+        "Copy the selection to the primary clipboard (middle-click paste on X11 and Wayland).";
     const CATEGORY: &'static str = "Clipboard";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(YankToSystemPrimary, in *, yank_to_system_primary);
+register_action!(YankToPrimaryClipboard, in *, yank_to_system_primary);
 
 fn yank_to_register(
     editor: &mut Editor,

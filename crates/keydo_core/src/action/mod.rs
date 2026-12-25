@@ -87,10 +87,12 @@ pub(crate) mod registration;
 pub mod registry;
 pub mod request;
 pub mod search;
+mod switch;
 
 #[doc(hidden)]
 pub use claim::KeyClaim;
 pub use key_choices::KeyChoices;
+pub use switch::Switch;
 
 #[derive(Debug, Clone)]
 pub struct ActionParamsHelp {

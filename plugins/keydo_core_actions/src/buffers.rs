@@ -76,7 +76,7 @@ impl Action for OpenFile {
     const ID: &'static str = "keydo_core_actions.open_file";
     const TITLE: &'static str = "Open File";
     const DESCRIPTION: &'static str = "Open a file path or file:// URL in the current window.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ClapParams<OpenFileArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
@@ -119,7 +119,7 @@ impl Action for NewScratchBuffer {
     const ID: &'static str = "keydo_core_actions.new_scratch_buffer";
     const TITLE: &'static str = "New Scratch Buffer";
     const DESCRIPTION: &'static str = "Open an empty buffer in memory in the current window.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }
@@ -136,24 +136,24 @@ fn new_scratch_buffer(
     Ok(())
 }
 
-pub struct ShowBuffer;
+pub struct GotoBuffer;
 
 #[derive(Debug, Clone, Parser, Serialize, Deserialize)]
 pub struct ShowBufferArgs {
     pub buffer_id: BufferId,
 }
 
-impl Action for ShowBuffer {
-    const ID: &'static str = "keydo_core_actions.show_buffer";
-    const TITLE: &'static str = "Show Buffer";
+impl Action for GotoBuffer {
+    const ID: &'static str = "keydo_core_actions.goto_buffer";
+    const TITLE: &'static str = "Go to Buffer";
     const DESCRIPTION: &'static str = "Show an open buffer in the current window.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<ShowBufferArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-register_action!(ShowBuffer, show_buffer);
+register_action!(GotoBuffer, show_buffer);
 
 fn show_buffer(
     _: &mut CoreActionsPlugin,

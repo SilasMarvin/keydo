@@ -3,7 +3,7 @@
 //! preview shows and what git delimits with `@@`, so the list and preview agree 1:1
 //! (changes within `2 * context` lines collapse into one entry, not several). Enter opens
 //! the file in the originating window at the hunk. Finer per-change stepping inside a file
-//! is the editor's `NextHunk`/`PrevHunk`; this is the cross-file jump list.
+//! is the editor's `GotoNextHunk`/`GotoPrevHunk`; this is the cross-file jump list.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -184,10 +184,10 @@ fn open_selected(
 pub struct OpenHunks;
 
 impl Action for OpenHunks {
-    const ID: &'static str = "keydo_git.hunks";
-    const TITLE: &'static str = "Hunks";
+    const ID: &'static str = "keydo_git.open_hunks";
+    const TITLE: &'static str = "Open Hunks";
     const DESCRIPTION: &'static str =
-        "Open the git hunks picker in a floating client, comparing against the given base.";
+        "List the hunks changed since a base, HEAD unless another is given.";
     const CATEGORY: &'static str = "Git";
     type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
@@ -200,7 +200,7 @@ fn open_hunks(
     params: &ClapParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    spawn_float_picker(ctx, "keydo_git.show_hunks", &params.base)
+    spawn_float_picker(ctx, ShowHunks::ID, &params.base)
 }
 
 pub struct ShowHunks;
@@ -208,7 +208,7 @@ pub struct ShowHunks;
 impl Action for ShowHunks {
     const ID: &'static str = "keydo_git.show_hunks";
     const TITLE: &'static str = "Show Hunks";
-    const DESCRIPTION: &'static str = "Mount the hunks picker in the current window.";
+    const DESCRIPTION: &'static str = "Show the hunks picker in the current window.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<BaseArgs>;
@@ -226,11 +226,11 @@ fn show_hunks(
     Ok(())
 }
 
-pub struct OpenHunkSelection;
+pub struct OpenSelectedHunk;
 
-impl Action for OpenHunkSelection {
-    const ID: &'static str = "keydo_git.open_hunk";
-    const TITLE: &'static str = "Open Hunk";
+impl Action for OpenSelectedHunk {
+    const ID: &'static str = "keydo_git.open_selected_hunk";
+    const TITLE: &'static str = "Open Selected Hunk";
     const DESCRIPTION: &'static str = "Open the selected hunk's file at its line.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
@@ -238,14 +238,14 @@ impl Action for OpenHunkSelection {
     type Target = WidgetTarget<HunksWidget>;
 }
 
-register_action!(OpenHunkSelection, in HunksMode, open_selected);
+register_action!(OpenSelectedHunk, in HunksMode, open_selected);
 
 pub struct NextHunkItem;
 
 impl Action for NextHunkItem {
-    const ID: &'static str = "keydo_git.hunks.next";
-    const TITLE: &'static str = "Next Hunk (picker)";
-    const DESCRIPTION: &'static str = "Move selection down.";
+    const ID: &'static str = "keydo_git.next_hunk_item";
+    const TITLE: &'static str = "Next Hunk Item";
+    const DESCRIPTION: &'static str = "Move to the next hunk in the list.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -257,9 +257,9 @@ register_action!(NextHunkItem, in HunksMode, HunksWidget::select_next);
 pub struct PrevHunkItem;
 
 impl Action for PrevHunkItem {
-    const ID: &'static str = "keydo_git.hunks.prev";
-    const TITLE: &'static str = "Previous Hunk (picker)";
-    const DESCRIPTION: &'static str = "Move selection up.";
+    const ID: &'static str = "keydo_git.prev_hunk_item";
+    const TITLE: &'static str = "Previous Hunk Item";
+    const DESCRIPTION: &'static str = "Move to the previous hunk in the list.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -271,9 +271,9 @@ register_action!(PrevHunkItem, in HunksMode, HunksWidget::select_prev);
 pub struct CancelHunks;
 
 impl Action for CancelHunks {
-    const ID: &'static str = "keydo_git.hunks.cancel";
+    const ID: &'static str = "keydo_git.cancel_hunks";
     const TITLE: &'static str = "Cancel Hunks";
-    const DESCRIPTION: &'static str = "Close the picker.";
+    const DESCRIPTION: &'static str = "Close the hunks picker.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ();

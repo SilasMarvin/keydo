@@ -365,39 +365,41 @@ fn apply_selected(
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 
-pub struct CodeActions;
+pub struct OpenCodeActions;
 
-impl Action for CodeActions {
-    const ID: &'static str = "keydo_lsp.code_actions";
-    const TITLE: &'static str = "Code Actions";
-    const DESCRIPTION: &'static str = "Offer what the server can do to the code under the cursor.";
+impl Action for OpenCodeActions {
+    const ID: &'static str = "keydo_lsp.open_code_actions";
+    const TITLE: &'static str = "Open Code Actions";
+    const DESCRIPTION: &'static str =
+        "List what the language server can do to the code under the cursor.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-register_action!(CodeActions, crate::LspPlugin::code_actions);
+register_action!(OpenCodeActions, crate::LspPlugin::open_code_actions);
 
-pub(crate) struct OpenCodeActions;
+pub(crate) struct OpenCodeActionsPane;
 
-impl Action for OpenCodeActions {
-    const ID: &'static str = "keydo_lsp.open_code_actions";
-    const TITLE: &'static str = "Open Code Actions";
-    const DESCRIPTION: &'static str = "Open the code actions picker in a floating client.";
+impl Action for OpenCodeActionsPane {
+    const ID: &'static str = "keydo_lsp.open_code_actions_pane";
+    const TITLE: &'static str = "Open Code Actions Pane";
+    const DESCRIPTION: &'static str =
+        "Open a pane listing the code actions a server answered with.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-register_action!(OpenCodeActions, crate::LspPlugin::open_code_actions);
+register_action!(OpenCodeActionsPane, crate::LspPlugin::open_code_actions_pane);
 
 pub(crate) struct ShowCodeActions;
 
 impl Action for ShowCodeActions {
     const ID: &'static str = "keydo_lsp.show_code_actions";
     const TITLE: &'static str = "Show Code Actions";
-    const DESCRIPTION: &'static str = "Mount the code actions picker in the current window.";
+    const DESCRIPTION: &'static str = "Show the code actions picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<picker::BatchArgs>;
@@ -431,54 +433,54 @@ pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, batch: u64) -> anyhow::Result<
     picker::spawn_float(ctx, format!("{} {batch}", ShowCodeActions::ID))
 }
 
-pub(crate) struct ApplyCodeActionSelection;
+pub(crate) struct ApplySelectedCodeAction;
 
-impl Action for ApplyCodeActionSelection {
-    const ID: &'static str = "keydo_lsp.code_actions.apply";
-    const TITLE: &'static str = "Apply Code Action";
-    const DESCRIPTION: &'static str = "Apply the selected action.";
+impl Action for ApplySelectedCodeAction {
+    const ID: &'static str = "keydo_lsp.apply_selected_code_action";
+    const TITLE: &'static str = "Apply Selected Code Action";
+    const DESCRIPTION: &'static str = "Apply the selected code action.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_action!(ApplyCodeActionSelection, in CodeActionsMode, apply_selected);
+register_action!(ApplySelectedCodeAction, in CodeActionsMode, apply_selected);
 
-pub(crate) struct NextCodeAction;
+pub(crate) struct NextCodeActionItem;
 
-impl Action for NextCodeAction {
-    const ID: &'static str = "keydo_lsp.code_actions.next";
-    const TITLE: &'static str = "Next Code Action";
-    const DESCRIPTION: &'static str = "Move selection down.";
+impl Action for NextCodeActionItem {
+    const ID: &'static str = "keydo_lsp.next_code_action_item";
+    const TITLE: &'static str = "Next Code Action Item";
+    const DESCRIPTION: &'static str = "Move to the next code action in the list.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_action!(NextCodeAction, in CodeActionsMode, CodeActionsWidget::select_next);
+register_action!(NextCodeActionItem, in CodeActionsMode, CodeActionsWidget::select_next);
 
-pub(crate) struct PrevCodeAction;
+pub(crate) struct PrevCodeActionItem;
 
-impl Action for PrevCodeAction {
-    const ID: &'static str = "keydo_lsp.code_actions.prev";
-    const TITLE: &'static str = "Previous Code Action";
-    const DESCRIPTION: &'static str = "Move selection up.";
+impl Action for PrevCodeActionItem {
+    const ID: &'static str = "keydo_lsp.prev_code_action_item";
+    const TITLE: &'static str = "Previous Code Action Item";
+    const DESCRIPTION: &'static str = "Move to the previous code action in the list.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CodeActionsWidget>;
 }
 
-register_action!(PrevCodeAction, in CodeActionsMode, CodeActionsWidget::select_prev);
+register_action!(PrevCodeActionItem, in CodeActionsMode, CodeActionsWidget::select_prev);
 
 pub(crate) struct CancelCodeActions;
 
 impl Action for CancelCodeActions {
-    const ID: &'static str = "keydo_lsp.code_actions.cancel";
+    const ID: &'static str = "keydo_lsp.cancel_code_actions";
     const TITLE: &'static str = "Cancel Code Actions";
-    const DESCRIPTION: &'static str = "Close the picker.";
+    const DESCRIPTION: &'static str = "Close the code actions picker.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -496,7 +498,7 @@ pub(crate) struct ParkedActions {
 impl LspPlugin {
     /// Asks every attached server that offers them what it can do to the code the selection
     /// covers.
-    pub(crate) fn code_actions(
+    pub(crate) fn open_code_actions(
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
@@ -562,12 +564,12 @@ impl LspPlugin {
             return Ok(());
         }
         let batch = self.code_actions.park(ParkedActions { origin: resolved.origin, offered });
-        ctx.dispatch_action_here::<OpenCodeActions>(picker::BatchArgs { batch });
+        ctx.dispatch_action_here::<OpenCodeActionsPane>(picker::BatchArgs { batch });
         Ok(())
     }
 
     /// Launches the floating client that will hold the picker.
-    pub(crate) fn open_code_actions(
+    pub(crate) fn open_code_actions_pane(
         &mut self,
         payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,

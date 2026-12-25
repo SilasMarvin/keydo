@@ -69,36 +69,36 @@ editor_action!(
 );
 
 editor_action!(
-    MoveLineStart,
-    "move_line_start",
-    "Move Line Start",
+    GotoLineStart,
+    "goto_line_start",
+    "Go to Line Start",
     "Move the cursor to the first character on the line, or to its first column from there.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::LineStart, Movement::Move)
 );
 
 editor_action!(
-    MoveLineEnd,
-    "move_line_end",
-    "Move Line End",
+    GotoLineEnd,
+    "goto_line_end",
+    "Go to Line End",
     "Move the cursor to the end of the line.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::LineEnd, Movement::Move)
 );
 
 editor_action!(
-    MoveBufferStart,
-    "move_buffer_start",
-    "Move Buffer Start",
+    GotoBufferStart,
+    "goto_buffer_start",
+    "Go to Buffer Start",
     "Move the cursor to the start of the buffer.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::BufferStart, Movement::Move)
 );
 
 editor_action!(
-    MoveBufferEnd,
-    "move_buffer_end",
-    "Move Buffer End",
+    GotoBufferEnd,
+    "goto_buffer_end",
+    "Go to Buffer End",
     "Move the cursor to the end of the buffer.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::BufferEnd, Movement::Move)
@@ -177,36 +177,36 @@ editor_action!(
 );
 
 editor_action!(
-    SelectLineStart,
-    "select_line_start",
-    "Select Line Start",
+    SelectToLineStart,
+    "select_to_line_start",
+    "Select to Line Start",
     "Move the cursor to the first character on the line, or to its first column from there, selecting what it crosses.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::LineStart, Movement::Extend)
 );
 
 editor_action!(
-    SelectLineEnd,
-    "select_line_end",
-    "Select Line End",
+    SelectToLineEnd,
+    "select_to_line_end",
+    "Select to Line End",
     "Move the cursor to the end of the line, selecting what it crosses.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::LineEnd, Movement::Extend)
 );
 
 editor_action!(
-    SelectBufferStart,
-    "select_buffer_start",
-    "Select Buffer Start",
+    SelectToBufferStart,
+    "select_to_buffer_start",
+    "Select to Buffer Start",
     "Move the cursor to the start of the buffer, selecting what it crosses.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::BufferStart, Movement::Extend)
 );
 
 editor_action!(
-    SelectBufferEnd,
-    "select_buffer_end",
-    "Select Buffer End",
+    SelectToBufferEnd,
+    "select_to_buffer_end",
+    "Select to Buffer End",
     "Move the cursor to the end of the buffer, selecting what it crosses.",
     "Movement",
     |editor, _ctx| editor.move_caret(CaretMotion::BufferEnd, Movement::Extend)
@@ -253,7 +253,7 @@ editor_action!(
     "select_all",
     "Select All",
     "Select the whole buffer.",
-    "Movement",
+    "Selection",
     |editor, _ctx| editor.select_all()
 );
 
@@ -262,7 +262,7 @@ editor_action!(
     "clear_selection",
     "Clear Selection",
     "Select nothing, leaving one cursor where it is.",
-    "Movement",
+    "Selection",
     |editor, _ctx| {
         let cursor = editor.document().selection().primary().head;
         editor.set_selection(Selection::point(cursor));

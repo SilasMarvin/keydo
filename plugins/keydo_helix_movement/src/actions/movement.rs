@@ -26,10 +26,10 @@ editor_action!(
 );
 
 editor_action!(
-    MoveLineUp,
-    "keydo_helix_movement.move_line_up",
-    "Move Line Up",
-    "Move the cursor up by one logical line; soft-wrap-agnostic.",
+    MoveUpLine,
+    "keydo_helix_movement.move_up_line",
+    "Move Up Line",
+    "Move the cursor up by one line, counting a wrapped line once.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_up(
         count(ctx.read_only()),
@@ -41,10 +41,10 @@ editor_action!(
 );
 
 editor_action!(
-    MoveLineDown,
-    "keydo_helix_movement.move_line_down",
-    "Move Line Down",
-    "Move the cursor down by one logical line; soft-wrap-agnostic.",
+    MoveDownLine,
+    "keydo_helix_movement.move_down_line",
+    "Move Down Line",
+    "Move the cursor down by one line, counting a wrapped line once.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_down(
         count(ctx.read_only()),
@@ -56,10 +56,10 @@ editor_action!(
 );
 
 editor_action!(
-    MoveVisualLineUp,
-    "keydo_helix_movement.move_visual_line_up",
-    "Move Visual Line Up",
-    "Move the cursor up by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    MoveUpVisualLine,
+    "keydo_helix_movement.move_up_visual_line",
+    "Move Up Visual Line",
+    "Move the cursor up by one row, counting each row of a wrapped line.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_up(
         count(ctx.read_only()),
@@ -71,10 +71,10 @@ editor_action!(
 );
 
 editor_action!(
-    MoveVisualLineDown,
-    "keydo_helix_movement.move_visual_line_down",
-    "Move Visual Line Down",
-    "Move the cursor down by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    MoveDownVisualLine,
+    "keydo_helix_movement.move_down_visual_line",
+    "Move Down Visual Line",
+    "Move the cursor down by one row, counting each row of a wrapped line.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_down(
         count(ctx.read_only()),
@@ -86,90 +86,90 @@ editor_action!(
 );
 
 editor_action!(
-    MoveNextWordStart,
-    "keydo_helix_movement.move_next_word_start",
-    "Move Next Word Start",
+    MoveToNextWordStart,
+    "keydo_helix_movement.move_to_next_word_start",
+    "Move to Next Word Start",
     "Select up to the start of the next word.",
     "Movement",
     |editor, ctx| editor.move_next_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MovePrevWordStart,
-    "keydo_helix_movement.move_prev_word_start",
-    "Move Previous Word Start",
+    MoveToPrevWordStart,
+    "keydo_helix_movement.move_to_prev_word_start",
+    "Move to Previous Word Start",
     "Select back to the start of the previous word.",
     "Movement",
     |editor, ctx| editor.move_prev_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MoveNextWordEnd,
-    "keydo_helix_movement.move_next_word_end",
-    "Move Next Word End",
+    MoveToNextWordEnd,
+    "keydo_helix_movement.move_to_next_word_end",
+    "Move to Next Word End",
     "Select up to the end of the next word.",
     "Movement",
     |editor, ctx| editor.move_next_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MovePrevWordEnd,
-    "keydo_helix_movement.move_prev_word_end",
-    "Move Previous Word End",
+    MoveToPrevWordEnd,
+    "keydo_helix_movement.move_to_prev_word_end",
+    "Move to Previous Word End",
     "Select back to the end of the previous word.",
     "Movement",
     |editor, ctx| editor.move_prev_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MoveNextLongWordStart,
-    "keydo_helix_movement.move_next_long_word_start",
-    "Move Next Long Word Start",
+    MoveToNextLongWordStart,
+    "keydo_helix_movement.move_to_next_long_word_start",
+    "Move to Next Long Word Start",
     "Select up to the start of the next whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_next_long_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MovePrevLongWordStart,
-    "keydo_helix_movement.move_prev_long_word_start",
-    "Move Previous Long Word Start",
+    MoveToPrevLongWordStart,
+    "keydo_helix_movement.move_to_prev_long_word_start",
+    "Move to Previous Long Word Start",
     "Select back to the start of the previous whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_prev_long_word_start(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MoveNextLongWordEnd,
-    "keydo_helix_movement.move_next_long_word_end",
-    "Move Next Long Word End",
+    MoveToNextLongWordEnd,
+    "keydo_helix_movement.move_to_next_long_word_end",
+    "Move to Next Long Word End",
     "Select up to the end of the next whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_next_long_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MovePrevLongWordEnd,
-    "keydo_helix_movement.move_prev_long_word_end",
-    "Move Previous Long Word End",
+    MoveToPrevLongWordEnd,
+    "keydo_helix_movement.move_to_prev_long_word_end",
+    "Move to Previous Long Word End",
     "Select back to the end of the previous whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_prev_long_word_end(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MoveNextParagraph,
-    "keydo_helix_movement.move_next_paragraph",
-    "Move Next Paragraph",
+    MoveToNextParagraph,
+    "keydo_helix_movement.move_to_next_paragraph",
+    "Move to Next Paragraph",
     "Select up to the start of the next paragraph.",
     "Movement",
     |editor, ctx| editor.move_next_paragraph(count(ctx.read_only()), Movement::Move)
 );
 
 editor_action!(
-    MovePrevParagraph,
-    "keydo_helix_movement.move_prev_paragraph",
-    "Move Previous Paragraph",
+    MoveToPrevParagraph,
+    "keydo_helix_movement.move_to_prev_paragraph",
+    "Move to Previous Paragraph",
     "Select back to the start of the previous paragraph.",
     "Movement",
     |editor, ctx| editor.move_prev_paragraph(count(ctx.read_only()), Movement::Move)
@@ -194,9 +194,9 @@ editor_action!(
 );
 
 editor_action!(
-    GotoLineEndNewline,
-    "keydo_helix_movement.goto_line_end_newline",
-    "Go to Line End (Newline)",
+    GotoLineBreak,
+    "keydo_helix_movement.goto_line_break",
+    "Go to Line Break",
     "Move the cursor one past the last character of the line.",
     "Movement",
     |editor, _ctx| editor.goto_line_end_newline(Movement::Move)
@@ -204,7 +204,7 @@ editor_action!(
 
 editor_action!(
     GotoFirstNonWhitespace,
-    "keydo_helix_movement.goto_first_nonwhitespace",
+    "keydo_helix_movement.goto_first_non_whitespace",
     "Go to First Non-Whitespace",
     "Move the cursor to the first non-whitespace character of the line.",
     "Movement",

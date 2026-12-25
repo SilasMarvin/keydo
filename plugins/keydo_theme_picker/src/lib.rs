@@ -161,9 +161,9 @@ impl Plugin for ThemePickerPlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer = registrar.default_keys();
-        layer.bind::<ThemePickerMode>().action::<PickTheme>().keys("Enter");
-        layer.bind::<ThemePickerMode>().action::<NextThemePickerMatch>().keys("Down");
-        layer.bind::<ThemePickerMode>().action::<PrevThemePickerMatch>().keys("Up");
+        layer.bind::<ThemePickerMode>().action::<ApplySelectedTheme>().keys("Enter");
+        layer.bind::<ThemePickerMode>().action::<NextThemeItem>().keys("Down");
+        layer.bind::<ThemePickerMode>().action::<PrevThemeItem>().keys("Up");
         layer.bind::<ThemePickerMode>().action::<CancelThemePicker>().keys("Esc");
         Ok(())
     }
@@ -172,7 +172,7 @@ impl Plugin for ThemePickerPlugin {
 pub struct OpenThemePicker;
 
 impl Action for OpenThemePicker {
-    const ID: &'static str = "keydo_theme_picker.open";
+    const ID: &'static str = "keydo_theme_picker.open_theme_picker";
     const TITLE: &'static str = "Open Theme Picker";
     const DESCRIPTION: &'static str =
         "Pick a theme for the session, seeing each as it is selected.";
@@ -183,49 +183,52 @@ impl Action for OpenThemePicker {
 
 register_action!(OpenThemePicker, ThemePickerPlugin::open);
 
-pub struct PickTheme;
+pub struct ApplySelectedTheme;
 
-impl Action for PickTheme {
-    const ID: &'static str = "keydo_theme_picker.pick";
-    const TITLE: &'static str = "Pick Theme";
+impl Action for ApplySelectedTheme {
+    const ID: &'static str = "keydo_theme_picker.apply_selected_theme";
+    const TITLE: &'static str = "Apply Selected Theme";
     const DESCRIPTION: &'static str = "Keep the selected theme for the session.";
     const CATEGORY: &'static str = "Theme Picker";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ThemePicker>;
 }
 
-register_action!(PickTheme, in ThemePickerMode, pick);
+register_action!(ApplySelectedTheme, in ThemePickerMode, pick);
 
-pub struct NextThemePickerMatch;
+pub struct NextThemeItem;
 
-impl Action for NextThemePickerMatch {
-    const ID: &'static str = "keydo_theme_picker.next_match";
-    const TITLE: &'static str = "Next Theme Picker Match";
-    const DESCRIPTION: &'static str = "Move selection to the next theme.";
+impl Action for NextThemeItem {
+    const ID: &'static str = "keydo_theme_picker.next_theme_item";
+    const TITLE: &'static str = "Next Theme Item";
+    const DESCRIPTION: &'static str = "Move to the next theme in the list.";
     const CATEGORY: &'static str = "Theme Picker";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ThemePicker>;
 }
 
-register_action!(NextThemePickerMatch, in ThemePickerMode, ThemePicker::select_next);
+register_action!(NextThemeItem, in ThemePickerMode, ThemePicker::select_next);
 
-pub struct PrevThemePickerMatch;
+pub struct PrevThemeItem;
 
-impl Action for PrevThemePickerMatch {
-    const ID: &'static str = "keydo_theme_picker.prev_match";
-    const TITLE: &'static str = "Previous Theme Picker Match";
-    const DESCRIPTION: &'static str = "Move selection to the previous theme.";
+impl Action for PrevThemeItem {
+    const ID: &'static str = "keydo_theme_picker.prev_theme_item";
+    const TITLE: &'static str = "Previous Theme Item";
+    const DESCRIPTION: &'static str = "Move to the previous theme in the list.";
     const CATEGORY: &'static str = "Theme Picker";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ThemePicker>;
 }
 
-register_action!(PrevThemePickerMatch, in ThemePickerMode, ThemePicker::select_prev);
+register_action!(PrevThemeItem, in ThemePickerMode, ThemePicker::select_prev);
 
 pub struct CancelThemePicker;
 
 impl Action for CancelThemePicker {
-    const ID: &'static str = "keydo_theme_picker.cancel";
+    const ID: &'static str = "keydo_theme_picker.cancel_theme_picker";
     const TITLE: &'static str = "Cancel Theme Picker";
     const DESCRIPTION: &'static str =
         "Close the theme picker and go back to the theme it opened with.";

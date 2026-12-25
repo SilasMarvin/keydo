@@ -12,7 +12,7 @@ impl Action for Undo {
     const ID: &'static str = "keydo_core_actions.undo";
     const TITLE: &'static str = "Undo";
     const DESCRIPTION: &'static str = "Undo the last edit on the focused buffer.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Editing";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }

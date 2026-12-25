@@ -12,6 +12,8 @@ use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_picker::ColumnSpec;
+use keydo_picker::OpenSelectionArgs;
+use keydo_picker::OpenTarget;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::buffer::BufferPreviewWidget;
@@ -19,17 +21,15 @@ use keydo_picker::preview::buffer::BufferTarget;
 
 use crate::actions::BufferListMode;
 use crate::actions::CancelBufferList;
-use crate::actions::CloseBufferListSelection;
-use crate::actions::NextBufferListMatch;
-use crate::actions::OpenBufferListSelection;
-use crate::actions::PrevBufferListMatch;
-use crate::actions::SaveBufferListSelection;
+use crate::actions::CloseSelectedBuffer;
+use crate::actions::NextBufferItem;
+use crate::actions::OpenSelectedBuffer;
+use crate::actions::PrevBufferItem;
+use crate::actions::SaveSelectedBuffer;
 use crate::actions::ShowBufferList;
 use crate::widget::BufferListItem;
-use crate::widget::BufferListOpenTarget;
 use crate::widget::BufferListPicker;
 use crate::widget::CloseBufferListSelectionArgs;
-use crate::widget::OpenBufferListSelectionArgs;
 use crate::widget::open_buffers;
 use crate::widget::relist;
 
@@ -85,26 +85,26 @@ impl Plugin for BufferListPlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer = registrar.default_keys();
-        let open = |target| OpenBufferListSelectionArgs { target };
+        let open = |target| OpenSelectionArgs { target };
         layer
             .bind::<BufferListMode>()
-            .action_with::<OpenBufferListSelection>(open(BufferListOpenTarget::Current))
+            .action_with::<OpenSelectedBuffer>(open(OpenTarget::Current))
             .keys("Enter");
         layer
             .bind::<BufferListMode>()
-            .action_with::<OpenBufferListSelection>(open(BufferListOpenTarget::NewPane))
+            .action_with::<OpenSelectedBuffer>(open(OpenTarget::NewPane))
             .keys("Ctrl+v");
-        layer.bind::<BufferListMode>().action::<SaveBufferListSelection>().keys("Ctrl+s");
+        layer.bind::<BufferListMode>().action::<SaveSelectedBuffer>().keys("Ctrl+s");
         layer
             .bind::<BufferListMode>()
-            .action_with::<CloseBufferListSelection>(CloseBufferListSelectionArgs { force: false })
+            .action_with::<CloseSelectedBuffer>(CloseBufferListSelectionArgs { force: false })
             .keys("Ctrl+d");
         layer
             .bind::<BufferListMode>()
-            .action_with::<CloseBufferListSelection>(CloseBufferListSelectionArgs { force: true })
+            .action_with::<CloseSelectedBuffer>(CloseBufferListSelectionArgs { force: true })
             .keys("Alt+d");
-        layer.bind::<BufferListMode>().action::<NextBufferListMatch>().keys("Down");
-        layer.bind::<BufferListMode>().action::<PrevBufferListMatch>().keys("Up");
+        layer.bind::<BufferListMode>().action::<NextBufferItem>().keys("Down");
+        layer.bind::<BufferListMode>().action::<PrevBufferItem>().keys("Up");
         layer.bind::<BufferListMode>().action::<CancelBufferList>().keys("Esc");
         Ok(())
     }

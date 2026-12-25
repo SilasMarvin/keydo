@@ -6,10 +6,10 @@ use super::count;
 use super::editor_action;
 
 editor_action!(
-    ExtendLineBelow,
-    "keydo_helix_movement.extend_line_below",
-    "Extend Line Below",
-    "Select the current line; repeat to extend one line down.",
+    ExpandLineSelection,
+    "keydo_helix_movement.expand_line_selection",
+    "Expand Line Selection",
+    "Select the current line, then one more line each time.",
     "Selection",
     |editor, ctx| editor.extend_line_below(count(ctx.read_only()))
 );
@@ -78,9 +78,9 @@ editor_action!(
 );
 
 editor_action!(
-    CopySelectionOnNextLine,
-    "keydo_helix_movement.copy_selection_on_next_line",
-    "Copy Selection on Next Line",
+    AddSelectionOnNextLine,
+    "keydo_helix_movement.add_selection_on_next_line",
+    "Add Selection on Next Line",
     "Add a copy of every selection on the next line long enough for it, or on as many lines as \
      the count prefix.",
     "Selection",
@@ -91,9 +91,9 @@ editor_action!(
 );
 
 editor_action!(
-    CopySelectionOnPrevLine,
-    "keydo_helix_movement.copy_selection_on_prev_line",
-    "Copy Selection on Previous Line",
+    AddSelectionOnPrevLine,
+    "keydo_helix_movement.add_selection_on_prev_line",
+    "Add Selection on Previous Line",
     "Add a copy of every selection on the previous line long enough for it, or on as many lines \
      as the count prefix.",
     "Selection",
@@ -140,8 +140,8 @@ editor_action!(
 );
 
 editor_action!(
-    SplitSelectionOnNewline,
-    "keydo_helix_movement.split_selection_on_newline",
+    SplitSelectionOnNewlines,
+    "keydo_helix_movement.split_selection_on_newlines",
     "Split Selection on Newlines",
     "Split every selection into one selection per line.",
     "Selection",

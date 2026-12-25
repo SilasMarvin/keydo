@@ -21,8 +21,7 @@ use keydo_core::multiplexer::LaunchMode;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
 use keydo_core_actions::SaveBufferArgs;
-use keydo_core_actions::settings::SetSoftWrap;
-use keydo_core_actions::settings::Switch;
+use keydo_core_actions::settings::ToggleSoftWrap;
 use keydo_file_search::FileSearchPlugin;
 use keydo_flash::FlashPlugin;
 use keydo_git::BaseArgs;
@@ -36,13 +35,14 @@ use keydo_helix_movement::HelixMovementPlugin;
 use keydo_helix_movement::actions::modes::ExitInsertMode;
 use keydo_jump_list::JumpListPlugin;
 use keydo_lean::LeanPlugin;
+use keydo_lean::goal::ToggleLeanGoals;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_lsp::LspPlugin;
-use keydo_lsp::settings::SetInlayHints;
+use keydo_lsp::settings::ToggleInlayHints;
 use keydo_notification_toast::NotificationToastPlugin;
 use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
@@ -138,11 +138,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_buffer_list::OpenBufferList>().keys("Leader b");
     layer.bind::<EditorNormal>().action::<keydo_theme_picker::OpenThemePicker>().keys("Leader t");
-    layer
-        .bind::<EditorNormal>()
-        .action_with::<SetSoftWrap>(Switch::Toggle)
-        .title("Toggle Soft Wrap")
-        .keys("Leader w");
+    layer.bind::<EditorNormal>().action::<ToggleSoftWrap>().keys("Leader w");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
@@ -172,8 +168,8 @@ fn build_editor() -> Result<Keydo, Error> {
 
     // Keymaps: LSP and Lean
     let mut language = layer.group::<EditorNormal>("Leader l").title("Language");
-    language.action_with::<SetInlayHints>(Switch::Toggle).title("Toggle Inlay Hints").keys("i");
-    language.action::<keydo_lean::goal::ToggleGoals>().keys("g");
+    language.action::<ToggleInlayHints>().keys("i");
+    language.action::<ToggleLeanGoals>().keys("g");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to
@@ -192,7 +188,37 @@ fn open_yazi(ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    // Links in its actions, which this editor does not use.
+    use keydo_simple_movement as _;
+
     use super::*;
+
+    /// The title an id gives: "Go to Next Hunk" for `keydo_git.goto_next_hunk`.
+    fn title_of(id: &str) -> Option<String> {
+        let (_, name) = id.split_once('.')?;
+        let words = name.split('_').enumerate().map(|(at, word)| match word {
+            "goto" => "Go to".to_owned(),
+            "prev" => "Previous".to_owned(),
+            "char" => "Character".to_owned(),
+            "a" | "an" | "and" | "at" | "in" | "of" | "on" | "or" | "the" | "to" if at > 0 => {
+                word.to_owned()
+            }
+            _ => word[..1].to_uppercase() + &word[1..],
+        });
+        let title = words.collect::<Vec<_>>().join(" ");
+        Some(title.replace("Non Whitespace", "Non-Whitespace"))
+    }
+
+    #[test]
+    fn actions_are_named_by_the_rules() {
+        let editor = build_editor().expect("the editor builds");
+        for action in editor.actions().actions() {
+            let id = action.id.as_str();
+            let metadata = &action.metadata;
+            assert_eq!(title_of(id).as_deref(), Some(metadata.title.as_str()), "{id}");
+            assert!(metadata.description.ends_with('.'), "{id}: {}", metadata.description);
+        }
+    }
 
     /// Registration smoke test: builds the full plugin set and compiles keymaps. Catches
     /// runtime-only failures — duplicate action IDs, a plugin action with no loaded owner,

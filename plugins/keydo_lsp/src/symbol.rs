@@ -427,39 +427,39 @@ fn search_as_typed(
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 
-pub struct DocumentSymbols;
+pub struct OpenDocumentSymbols;
 
-impl Action for DocumentSymbols {
-    const ID: &'static str = "keydo_lsp.document_symbols";
-    const TITLE: &'static str = "Document Symbols";
-    const DESCRIPTION: &'static str = "List what is in this file.";
+impl Action for OpenDocumentSymbols {
+    const ID: &'static str = "keydo_lsp.open_document_symbols";
+    const TITLE: &'static str = "Open Document Symbols";
+    const DESCRIPTION: &'static str = "List the symbols in this file.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-register_action!(DocumentSymbols, crate::LspPlugin::document_symbols);
+register_action!(OpenDocumentSymbols, crate::LspPlugin::open_document_symbols);
 
-pub(crate) struct OpenDocumentSymbols;
+pub(crate) struct OpenDocumentSymbolsPane;
 
-impl Action for OpenDocumentSymbols {
-    const ID: &'static str = "keydo_lsp.open_document_symbols";
-    const TITLE: &'static str = "Open Document Symbols";
-    const DESCRIPTION: &'static str = "Open the document symbols picker in a floating client.";
+impl Action for OpenDocumentSymbolsPane {
+    const ID: &'static str = "keydo_lsp.open_document_symbols_pane";
+    const TITLE: &'static str = "Open Document Symbols Pane";
+    const DESCRIPTION: &'static str = "Open a pane listing the symbols a server answered with.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-register_action!(OpenDocumentSymbols, crate::LspPlugin::open_document_symbols);
+register_action!(OpenDocumentSymbolsPane, crate::LspPlugin::open_document_symbols_pane);
 
 pub(crate) struct ShowDocumentSymbols;
 
 impl Action for ShowDocumentSymbols {
     const ID: &'static str = "keydo_lsp.show_document_symbols";
     const TITLE: &'static str = "Show Document Symbols";
-    const DESCRIPTION: &'static str = "Mount the document symbols picker in the current window.";
+    const DESCRIPTION: &'static str = "Show the document symbols picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<picker::BatchArgs>;
@@ -468,25 +468,25 @@ impl Action for ShowDocumentSymbols {
 
 register_action!(ShowDocumentSymbols, crate::LspPlugin::show_document_symbols);
 
-pub struct WorkspaceSymbols;
+pub struct OpenWorkspaceSymbols;
 
-impl Action for WorkspaceSymbols {
-    const ID: &'static str = "keydo_lsp.workspace_symbols";
-    const TITLE: &'static str = "Workspace Symbols";
-    const DESCRIPTION: &'static str = "Search the whole project for a symbol by name.";
+impl Action for OpenWorkspaceSymbols {
+    const ID: &'static str = "keydo_lsp.open_workspace_symbols";
+    const TITLE: &'static str = "Open Workspace Symbols";
+    const DESCRIPTION: &'static str = "Search the project's symbols by name.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-register_action!(WorkspaceSymbols, crate::LspPlugin::workspace_symbols);
+register_action!(OpenWorkspaceSymbols, crate::LspPlugin::open_workspace_symbols);
 
 pub(crate) struct ShowWorkspaceSymbols;
 
 impl Action for ShowWorkspaceSymbols {
     const ID: &'static str = "keydo_lsp.show_workspace_symbols";
     const TITLE: &'static str = "Show Workspace Symbols";
-    const DESCRIPTION: &'static str = "Mount the workspace symbols picker in the current window.";
+    const DESCRIPTION: &'static str = "Show the workspace symbols picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<picker::BatchArgs>;
@@ -518,54 +518,55 @@ pub(crate) fn spawn_workspace_float(ctx: Ctx<'_, InWindow>, batch: u64) -> anyho
     picker::spawn_float(ctx, format!("{} {batch}", ShowWorkspaceSymbols::ID))
 }
 
-pub(crate) struct OpenSymbolSelection;
+pub(crate) struct OpenSelectedSymbol;
 
-impl Action for OpenSymbolSelection {
-    const ID: &'static str = "keydo_lsp.symbols.open";
-    const TITLE: &'static str = "Open Symbol";
-    const DESCRIPTION: &'static str = "Jump to the selected symbol in the originating window.";
+impl Action for OpenSelectedSymbol {
+    const ID: &'static str = "keydo_lsp.open_selected_symbol";
+    const TITLE: &'static str = "Open Selected Symbol";
+    const DESCRIPTION: &'static str =
+        "Go to the selected symbol in the window the picker was opened from.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<SymbolsWidget>;
 }
 
-register_action!(OpenSymbolSelection, in SymbolsMode, picker::open_selected);
+register_action!(OpenSelectedSymbol, in SymbolsMode, picker::open_selected);
 
-pub(crate) struct NextSymbol;
+pub(crate) struct NextSymbolItem;
 
-impl Action for NextSymbol {
-    const ID: &'static str = "keydo_lsp.symbols.next";
-    const TITLE: &'static str = "Next Symbol";
-    const DESCRIPTION: &'static str = "Move selection down.";
+impl Action for NextSymbolItem {
+    const ID: &'static str = "keydo_lsp.next_symbol_item";
+    const TITLE: &'static str = "Next Symbol Item";
+    const DESCRIPTION: &'static str = "Move to the next symbol in the list.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<SymbolsWidget>;
 }
 
-register_action!(NextSymbol, in SymbolsMode, SymbolsWidget::select_next);
+register_action!(NextSymbolItem, in SymbolsMode, SymbolsWidget::select_next);
 
-pub(crate) struct PrevSymbol;
+pub(crate) struct PrevSymbolItem;
 
-impl Action for PrevSymbol {
-    const ID: &'static str = "keydo_lsp.symbols.prev";
-    const TITLE: &'static str = "Previous Symbol";
-    const DESCRIPTION: &'static str = "Move selection up.";
+impl Action for PrevSymbolItem {
+    const ID: &'static str = "keydo_lsp.prev_symbol_item";
+    const TITLE: &'static str = "Previous Symbol Item";
+    const DESCRIPTION: &'static str = "Move to the previous symbol in the list.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<SymbolsWidget>;
 }
 
-register_action!(PrevSymbol, in SymbolsMode, SymbolsWidget::select_prev);
+register_action!(PrevSymbolItem, in SymbolsMode, SymbolsWidget::select_prev);
 
 pub(crate) struct CancelSymbols;
 
 impl Action for CancelSymbols {
-    const ID: &'static str = "keydo_lsp.symbols.cancel";
+    const ID: &'static str = "keydo_lsp.cancel_symbols";
     const TITLE: &'static str = "Cancel Symbols";
-    const DESCRIPTION: &'static str = "Close the picker.";
+    const DESCRIPTION: &'static str = "Close the symbols picker.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -576,7 +577,7 @@ register_action!(CancelSymbols, in SymbolsMode, SymbolsWidget::cancel);
 
 impl LspPlugin {
     /// Asks every attached server that offers it what is in this file.
-    pub(crate) fn document_symbols(
+    pub(crate) fn open_document_symbols(
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,
@@ -639,12 +640,12 @@ impl LspPlugin {
             return Ok(());
         }
         let batch = self.document_symbols.park(symbols);
-        ctx.dispatch_action_here::<OpenDocumentSymbols>(picker::BatchArgs { batch });
+        ctx.dispatch_action_here::<OpenDocumentSymbolsPane>(picker::BatchArgs { batch });
         Ok(())
     }
 
     /// Launches the floating client that will hold the picker.
-    pub(crate) fn open_document_symbols(
+    pub(crate) fn open_document_symbols_pane(
         &mut self,
         payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
@@ -666,7 +667,7 @@ impl LspPlugin {
     }
 
     /// Opens the project search.
-    pub(crate) fn workspace_symbols(
+    pub(crate) fn open_workspace_symbols(
         &mut self,
         _payload: &(),
         ctx: &mut CtxMut<'_, InWindow>,

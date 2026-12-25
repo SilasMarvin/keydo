@@ -77,7 +77,7 @@ let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader o");
 
 // Run an action with parameters.
-layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle).keys("Leader z");
+layer.bind::<EditorNormal>().action_with::<ToggleSoftWrap>(Switch::On).keys("Leader z");
 
 // Run code. This leaves insert mode and saves.
 layer
@@ -102,8 +102,8 @@ of its own when it runs code, or when its parameters set it apart from the actio
 ```rust
 layer
     .bind::<EditorNormal>()
-    .action_with::<SetSoftWrap>(Switch::Toggle)
-    .title("Toggle Soft Wrap")
+    .action_with::<ToggleSoftWrap>(Switch::On)
+    .title("Turn On Soft Wrap")
     .keys("Leader z");
 ```
 
@@ -210,5 +210,5 @@ The starter sets `config.theme = ThemeConfig::from_env()` instead, which reads t
 `KEYDO_THEME`. See [Themes](languages-and-themes.md#themes).
 
 [`GlobalConfig` and `EditorConfig`](../../crates/keydo_core/src/config.rs) list every setting.
-Actions in `keydo_core_actions::settings`, such as `SetSoftWrap`, change some of them until the
+Actions in `keydo_core_actions::settings`, such as `ToggleSoftWrap`, change some of them until the
 server stops.

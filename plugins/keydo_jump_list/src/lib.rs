@@ -26,10 +26,10 @@ use crate::list::Jump;
 use crate::list::JumpId;
 use crate::list::JumpList;
 use crate::picker::CancelJumpList;
+use crate::picker::GotoSelectedJump;
 use crate::picker::JumpListMode;
-use crate::picker::NextJumpListMatch;
-use crate::picker::PickJump;
-use crate::picker::PrevJumpListMatch;
+use crate::picker::NextJumpItem;
+use crate::picker::PrevJumpItem;
 
 /// A selection in a buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,9 +253,9 @@ impl Plugin for JumpListPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         registrar.on::<WindowClosed>().call(forget_window);
         let layer = registrar.default_keys();
-        layer.bind::<JumpListMode>().action::<PickJump>().keys("Enter");
-        layer.bind::<JumpListMode>().action::<NextJumpListMatch>().keys("Down");
-        layer.bind::<JumpListMode>().action::<PrevJumpListMatch>().keys("Up");
+        layer.bind::<JumpListMode>().action::<GotoSelectedJump>().keys("Enter");
+        layer.bind::<JumpListMode>().action::<NextJumpItem>().keys("Down");
+        layer.bind::<JumpListMode>().action::<PrevJumpItem>().keys("Up");
         layer.bind::<JumpListMode>().action::<CancelJumpList>().keys("Esc");
         Ok(())
     }

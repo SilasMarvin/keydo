@@ -112,8 +112,8 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_lsp::completion::CompletionList;
     use keydo_lsp::completion::NextCompletion;
     use keydo_lsp::completion::PrevCompletion;
-    use keydo_snippet::session::NextTabstop;
-    use keydo_snippet::session::PrevTabstop;
+    use keydo_snippet::session::GotoNextTabstop;
+    use keydo_snippet::session::GotoPrevTabstop;
     use keydo_snippet::session::SnippetSession;
 
     layer.bind::<Editing>().action::<MoveLeft>().keys("Left");
@@ -122,10 +122,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<Editing>().action::<MoveDown>().keys("Down");
     layer.bind::<Editing>().action::<MovePageUp>().keys("PageUp");
     layer.bind::<Editing>().action::<MovePageDown>().keys("PageDown");
-    layer.bind::<Editing>().action::<MoveLineStart>().keys("Home");
-    layer.bind::<Editing>().action::<MoveLineEnd>().keys("End");
-    layer.bind::<Editing>().action::<MoveBufferStart>().keys("Ctrl+Home");
-    layer.bind::<Editing>().action::<MoveBufferEnd>().keys("Ctrl+End");
+    layer.bind::<Editing>().action::<GotoLineStart>().keys("Home");
+    layer.bind::<Editing>().action::<GotoLineEnd>().keys("End");
+    layer.bind::<Editing>().action::<GotoBufferStart>().keys("Ctrl+Home");
+    layer.bind::<Editing>().action::<GotoBufferEnd>().keys("Ctrl+End");
 
     layer.bind::<Editing>().action::<SelectLeft>().keys("Shift+Left");
     layer.bind::<Editing>().action::<SelectRight>().keys("Shift+Right");
@@ -133,10 +133,10 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<Editing>().action::<SelectDown>().keys("Shift+Down");
     layer.bind::<Editing>().action::<SelectPageUp>().keys("Shift+PageUp");
     layer.bind::<Editing>().action::<SelectPageDown>().keys("Shift+PageDown");
-    layer.bind::<Editing>().action::<SelectLineStart>().keys("Shift+Home");
-    layer.bind::<Editing>().action::<SelectLineEnd>().keys("Shift+End");
-    layer.bind::<Editing>().action::<SelectBufferStart>().keys("Ctrl+Shift+Home");
-    layer.bind::<Editing>().action::<SelectBufferEnd>().keys("Ctrl+Shift+End");
+    layer.bind::<Editing>().action::<SelectToLineStart>().keys("Shift+Home");
+    layer.bind::<Editing>().action::<SelectToLineEnd>().keys("Shift+End");
+    layer.bind::<Editing>().action::<SelectToBufferStart>().keys("Ctrl+Shift+Home");
+    layer.bind::<Editing>().action::<SelectToBufferEnd>().keys("Ctrl+Shift+End");
     layer.bind::<Editing>().action::<SelectAll>().keys("Ctrl+a");
     layer.bind::<Editing>().action::<ClearSelection>().keys("Esc");
 
@@ -189,6 +189,6 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
         layer.bind::<CompletionList>().action::<PrevCompletion>().keys(keys);
     }
     layer.bind::<CompletionList>().action::<CancelCompletion>().keys("Esc");
-    layer.bind::<SnippetSession>().action::<NextTabstop>().keys("Tab");
-    layer.bind::<SnippetSession>().action::<PrevTabstop>().keys("Shift+Tab");
+    layer.bind::<SnippetSession>().action::<GotoNextTabstop>().keys("Tab");
+    layer.bind::<SnippetSession>().action::<GotoPrevTabstop>().keys("Shift+Tab");
 }

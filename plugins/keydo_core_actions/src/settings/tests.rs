@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use keydo_core::action::ActionParams as _;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
@@ -48,25 +49,12 @@ fn a_setting_action_asks_the_runner_for_its_change() {
 #[test]
 fn toggling_a_flag_flips_it_each_time() {
     let mut config = config();
-    let toggle = SettingChange::new::<SetSoftWrap>(Switch::Toggle);
+    let toggle = SettingChange::new::<ToggleSoftWrap>(Switch::Toggle);
 
     assert!(toggle.apply(&mut config));
     assert!(config.editor.soft_wrap.enable);
     assert!(toggle.apply(&mut config));
     assert!(!config.editor.soft_wrap.enable);
-}
-
-#[test]
-fn a_switch_reads_on_off_and_toggle() {
-    let parse = |word| Switch::parse(&argv(&[word])).expect("parses");
-
-    assert_eq!(parse("on"), Switch::On);
-    assert_eq!(parse("true"), Switch::On);
-    assert_eq!(parse("off"), Switch::Off);
-    assert_eq!(parse("false"), Switch::Off);
-    assert_eq!(parse("toggle"), Switch::Toggle);
-    assert!(Switch::parse(&argv(&["yes"])).is_err());
-    assert!(Switch::parse(&argv(&[])).is_err());
 }
 
 #[test]
@@ -87,6 +75,6 @@ fn text_takes_one_argument_as_typed() {
 fn comment_continuation_switches_off() {
     let mut config = config();
 
-    assert!(SettingChange::new::<SetContinueComments>(Switch::Off).apply(&mut config));
+    assert!(SettingChange::new::<ToggleCommentContinuation>(Switch::Off).apply(&mut config));
     assert!(!config.editor.continue_comments);
 }

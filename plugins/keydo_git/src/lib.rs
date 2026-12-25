@@ -5,13 +5,13 @@
 mod blame;
 mod decoration;
 mod diff;
+mod inline_diff;
 mod nav;
 mod pickers;
 mod repo;
 mod signs;
 mod state;
 mod statusline;
-mod toggle;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -42,21 +42,22 @@ use crate::decoration::RemovedLinesLayout;
 pub use crate::diff::DiffBase;
 use crate::diff::DiffHunk;
 use crate::diff::diff_for_path;
-pub use crate::nav::NextHunk;
-pub use crate::nav::PrevHunk;
+pub use crate::inline_diff::ToggleInlineDiff;
+pub use crate::nav::GotoNextHunk;
+pub use crate::nav::GotoPrevHunk;
 pub use crate::nav::ResetHunk;
 pub use crate::pickers::BaseArgs;
 use crate::pickers::changed_files::CancelChangedFiles;
 use crate::pickers::changed_files::ChangedFilesMode;
-use crate::pickers::changed_files::NextChangedFile;
-use crate::pickers::changed_files::OpenChangedFileSelection;
+use crate::pickers::changed_files::NextChangedFileItem;
 pub use crate::pickers::changed_files::OpenChangedFiles;
-use crate::pickers::changed_files::PrevChangedFile;
+use crate::pickers::changed_files::OpenSelectedChangedFile;
+use crate::pickers::changed_files::PrevChangedFileItem;
 use crate::pickers::hunks::CancelHunks;
 use crate::pickers::hunks::HunksMode;
 use crate::pickers::hunks::NextHunkItem;
-use crate::pickers::hunks::OpenHunkSelection;
 pub use crate::pickers::hunks::OpenHunks;
+use crate::pickers::hunks::OpenSelectedHunk;
 use crate::pickers::hunks::PrevHunkItem;
 use crate::repo::BlameLineInfo;
 use crate::signs::GitSignsGutter;
@@ -68,7 +69,6 @@ pub use crate::statusline::branch;
 pub use crate::statusline::branch_text;
 pub use crate::statusline::dirty;
 pub use crate::statusline::is_dirty;
-pub use crate::toggle::ToggleInlineDiff;
 
 /// A resolved branch lookup, posted by the worker thread back onto the editor loop.
 struct ResolvedBranch {
@@ -132,7 +132,7 @@ impl GitPlugin {
     }
 
     /// Spawn a blame worker for one buffer, if blame is currently shown. No-op when blame is
-    /// toggled off (blame is expensive — never compute it invisibly) or already in flight
+    /// turned off (blame is expensive — never compute it invisibly) or already in flight
     /// (coalesced like [`request_diff`], re-run once when the worker returns).
     fn request_blame(&self, buffer_id: BufferId, ctx: &CtxMut<'_, Global>) {
         if !self.shared.blame_visible.load(Ordering::Relaxed) {
@@ -166,7 +166,7 @@ impl GitPlugin {
         }
     }
 
-    /// Recompute blame for every open buffer — used when blame is toggled on.
+    /// Recompute blame for every open buffer — used when blame is turned on.
     pub(crate) fn recompute_all_blame(&self, ctx: &CtxMut<'_, Global>) {
         let ids: Vec<BufferId> =
             ctx.buffers().values().iter().map(|buffer| buffer.read().id()).collect();
@@ -365,8 +365,8 @@ impl Plugin for GitPlugin {
         let layer = registrar.default_keys();
         let mut git = layer.group::<EditorNormal>("Leader g").title("Git");
         git.action::<ToggleInlineDiff>().keys("d");
-        git.action::<NextHunk>().keys("n");
-        git.action::<PrevHunk>().keys("p");
+        git.action::<GotoNextHunk>().keys("n");
+        git.action::<GotoPrevHunk>().keys("p");
         git.action::<ResetHunk>().keys("r");
         git.action::<ToggleBlame>().keys("a");
         // Comparison pickers default to HEAD (working-tree dirty). Bind a second key with a
@@ -374,17 +374,17 @@ impl Plugin for GitPlugin {
         git.action_with::<OpenChangedFiles>(BaseArgs::default()).keys("s");
         git.action_with::<OpenHunks>(BaseArgs::default()).keys("h");
 
-        layer.bind::<EditorNormal>().action::<NextHunk>().keys("] g");
-        layer.bind::<EditorNormal>().action::<PrevHunk>().keys("[ g");
+        layer.bind::<EditorNormal>().action::<GotoNextHunk>().keys("] g");
+        layer.bind::<EditorNormal>().action::<GotoPrevHunk>().keys("[ g");
 
         // Changed-files picker bindings.
-        layer.bind::<ChangedFilesMode>().action::<OpenChangedFileSelection>().keys("Enter");
-        layer.bind::<ChangedFilesMode>().action::<NextChangedFile>().keys("Down");
-        layer.bind::<ChangedFilesMode>().action::<PrevChangedFile>().keys("Up");
+        layer.bind::<ChangedFilesMode>().action::<OpenSelectedChangedFile>().keys("Enter");
+        layer.bind::<ChangedFilesMode>().action::<NextChangedFileItem>().keys("Down");
+        layer.bind::<ChangedFilesMode>().action::<PrevChangedFileItem>().keys("Up");
         layer.bind::<ChangedFilesMode>().action::<CancelChangedFiles>().keys("Esc");
 
         // Hunks picker bindings.
-        layer.bind::<HunksMode>().action::<OpenHunkSelection>().keys("Enter");
+        layer.bind::<HunksMode>().action::<OpenSelectedHunk>().keys("Enter");
         layer.bind::<HunksMode>().action::<NextHunkItem>().keys("Down");
         layer.bind::<HunksMode>().action::<PrevHunkItem>().keys("Up");
         layer.bind::<HunksMode>().action::<CancelHunks>().keys("Esc");
@@ -396,6 +396,7 @@ impl Plugin for GitPlugin {
 mod tests {
     use std::sync::Arc;
 
+    use keydo_core::action::Switch;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::test::runtime;
@@ -423,5 +424,23 @@ mod tests {
             }
         });
         assert_eq!(stage.read_only(branch_text).as_deref(), Some("current"));
+    }
+
+    #[test]
+    fn blame_is_switched_on_and_off_or_toggled() {
+        let buffer = Buffer::builder().from_rope("notes", "one\n".into()).build().unwrap();
+        let mut stage =
+            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+        let mut git = GitPlugin::new();
+        for (switch, shown) in [
+            (Switch::On, true),
+            (Switch::On, true),
+            (Switch::Toggle, false),
+            (Switch::Off, false),
+            (Switch::Toggle, true),
+        ] {
+            stage.handle(|ctx| blame::toggle_blame(&mut git, &switch, ctx)).unwrap();
+            assert_eq!(git.shared.blame_visible.load(Ordering::Relaxed), shown, "{switch:?}");
+        }
     }
 }

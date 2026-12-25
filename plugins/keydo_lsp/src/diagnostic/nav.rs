@@ -103,38 +103,38 @@ macro_rules! goto_diagnostic {
 }
 
 goto_diagnostic!(
-    NextDiagnostic,
+    GotoNextDiagnostic,
     next_diagnostic,
     Goto::Next,
-    "keydo_lsp.next_diagnostic",
-    "Next Diagnostic",
+    "keydo_lsp.goto_next_diagnostic",
+    "Go to Next Diagnostic",
     "Select the next diagnostic in the focused editor, going around at the end."
 );
 
 goto_diagnostic!(
-    PrevDiagnostic,
+    GotoPrevDiagnostic,
     prev_diagnostic,
     Goto::Prev,
-    "keydo_lsp.prev_diagnostic",
-    "Previous Diagnostic",
+    "keydo_lsp.goto_prev_diagnostic",
+    "Go to Previous Diagnostic",
     "Select the previous diagnostic in the focused editor, going around at the start."
 );
 
 goto_diagnostic!(
-    FirstDiagnostic,
+    GotoFirstDiagnostic,
     first_diagnostic,
     Goto::First,
-    "keydo_lsp.first_diagnostic",
-    "First Diagnostic",
+    "keydo_lsp.goto_first_diagnostic",
+    "Go to First Diagnostic",
     "Select the first diagnostic in the focused editor."
 );
 
 goto_diagnostic!(
-    LastDiagnostic,
+    GotoLastDiagnostic,
     last_diagnostic,
     Goto::Last,
-    "keydo_lsp.last_diagnostic",
-    "Last Diagnostic",
+    "keydo_lsp.goto_last_diagnostic",
+    "Go to Last Diagnostic",
     "Select the last diagnostic in the focused editor."
 );
 

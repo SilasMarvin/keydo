@@ -1,13 +1,14 @@
 //! The goals at the cursor, in a sidebar docked to the right of each window showing a Lean file:
 //! what is left to prove there, and the type the term there is expected to have.
 //!
-//! [`ToggleGoals`] puts the sidebar away in every window for the rest of the session, a window
+//! [`ToggleLeanGoals`] puts the sidebar away in every window for the rest of the session, a window
 //! opened meanwhile included, and brings it back; [`LeanPlugin::auto_open`] starts it put away.
 //! It stays docked where there is nothing to prove, so moving in and out of a proof never shifts
 //! the text.
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
+use keydo_core::action::Switch;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -159,19 +160,18 @@ impl Renderable for GoalPanel {
     }
 }
 
-pub struct ToggleGoals;
+pub struct ToggleLeanGoals;
 
-impl Action for ToggleGoals {
-    const ID: &'static str = "keydo_lean.toggle_goals";
-    const TITLE: &'static str = "Toggle Goals";
-    const DESCRIPTION: &'static str =
-        "Show or put away the goals sidebar in every window showing a Lean file.";
+impl Action for ToggleLeanGoals {
+    const ID: &'static str = "keydo_lean.toggle_lean_goals";
+    const TITLE: &'static str = "Toggle Lean Goals";
+    const DESCRIPTION: &'static str = "Show the goals sidebar in every window showing a Lean file.";
     const CATEGORY: &'static str = "Lean";
-    type Params = ();
+    type Params = Switch;
     type Target = PluginTarget<LeanPlugin>;
 }
 
-register_action!(ToggleGoals, crate::LeanPlugin::toggle_goals);
+register_action!(ToggleLeanGoals, crate::LeanPlugin::toggle_goals);
 
 impl LeanPlugin {
     pub(crate) fn on_selection_changed(
@@ -195,15 +195,19 @@ impl LeanPlugin {
     /// Puts the panel away in every window, or brings it back in each showing a Lean file.
     pub(crate) fn toggle_goals(
         &mut self,
-        _payload: &(),
+        switch: &Switch,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        self.hidden = !self.hidden;
+        let mut shown = !self.hidden;
+        if !switch.apply(&mut shown) {
+            return Ok(());
+        }
+        self.hidden = !shown;
         self.windows.insert(ctx.window_id());
         self.refresh_goals(None, &mut ctx.global_mut())
     }
 
-    /// Rebuilds the panels for one buffer after a path change, or every panel after a toggle.
+    /// Rebuilds the panels for one buffer after a path change, or every panel after a switch.
     pub(crate) fn refresh_goals(
         &mut self,
         buffer_id: Option<BufferId>,

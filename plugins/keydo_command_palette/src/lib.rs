@@ -74,9 +74,9 @@ register_action!(ShowCommandPalette, CommandPalettePlugin::show);
 pub struct OpenCommandPalette;
 
 impl Action for OpenCommandPalette {
-    const ID: &'static str = "keydo_command_palette.open";
+    const ID: &'static str = "keydo_command_palette.open_command_palette";
     const TITLE: &'static str = "Open Command Palette";
-    const DESCRIPTION: &'static str = "Open the command palette widget.";
+    const DESCRIPTION: &'static str = "Search for an action and run it.";
     const CATEGORY: &'static str = "Command Palette";
     type Params = ();
     type Target = PluginTarget<CommandPalettePlugin>;
@@ -85,33 +85,33 @@ impl Action for OpenCommandPalette {
 pub struct ShowCommandPalette;
 
 impl Action for ShowCommandPalette {
-    const ID: &'static str = "keydo_command_palette.show";
+    const ID: &'static str = "keydo_command_palette.show_command_palette";
     const TITLE: &'static str = "Show Command Palette";
-    const DESCRIPTION: &'static str = "Show the command palette widget in the current window.";
+    const DESCRIPTION: &'static str = "Show the command palette in the current window.";
     const CATEGORY: &'static str = "Command Palette";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = PluginTarget<CommandPalettePlugin>;
 }
 
-struct AcceptCommandPalette;
+struct RunSelectedCommand;
 
-impl Action for AcceptCommandPalette {
-    const ID: &'static str = "keydo_command_palette.accept";
-    const TITLE: &'static str = "Accept Command Palette";
-    const DESCRIPTION: &'static str = "Execute the current command and close the palette.";
+impl Action for RunSelectedCommand {
+    const ID: &'static str = "keydo_command_palette.run_selected_command";
+    const TITLE: &'static str = "Run Selected Command";
+    const DESCRIPTION: &'static str = "Run the selected command and close the palette.";
     const CATEGORY: &'static str = "Command Palette";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_action!(AcceptCommandPalette, in CommandPaletteMode, CommandPaletteWidget::accept);
+register_action!(RunSelectedCommand, in CommandPaletteMode, CommandPaletteWidget::accept);
 
 struct CancelCommandPalette;
 
 impl Action for CancelCommandPalette {
-    const ID: &'static str = "keydo_command_palette.cancel";
+    const ID: &'static str = "keydo_command_palette.cancel_command_palette";
     const TITLE: &'static str = "Cancel Command Palette";
     const DESCRIPTION: &'static str = "Close the command palette without running a command.";
     const CATEGORY: &'static str = "Command Palette";
@@ -122,50 +122,53 @@ impl Action for CancelCommandPalette {
 
 register_action!(CancelCommandPalette, in CommandPaletteMode, CommandPaletteWidget::cancel);
 
-struct CompleteCommandPalette;
+struct CompleteSelectedCommand;
 
-impl Action for CompleteCommandPalette {
-    const ID: &'static str = "keydo_command_palette.complete";
-    const TITLE: &'static str = "Complete Command Palette";
-    const DESCRIPTION: &'static str = "Complete the selected command palette action.";
+impl Action for CompleteSelectedCommand {
+    const ID: &'static str = "keydo_command_palette.complete_selected_command";
+    const TITLE: &'static str = "Complete Selected Command";
+    const DESCRIPTION: &'static str =
+        "Fill in the selected command's id, keeping the arguments typed.";
     const CATEGORY: &'static str = "Command Palette";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_action!(CompleteCommandPalette, in CommandPaletteMode, CommandPaletteWidget::complete);
+register_action!(CompleteSelectedCommand, in CommandPaletteMode, CommandPaletteWidget::complete);
 
-struct NextCommandPaletteMatch;
+struct NextCommandItem;
 
-impl Action for NextCommandPaletteMatch {
-    const ID: &'static str = "keydo_command_palette.next_match";
-    const TITLE: &'static str = "Next Command Palette Match";
-    const DESCRIPTION: &'static str = "Move selection to the next command palette match.";
+impl Action for NextCommandItem {
+    const ID: &'static str = "keydo_command_palette.next_command_item";
+    const TITLE: &'static str = "Next Command Item";
+    const DESCRIPTION: &'static str = "Move to the next command in the palette.";
     const CATEGORY: &'static str = "Command Palette";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_action!(NextCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_next);
+register_action!(NextCommandItem, in CommandPaletteMode, CommandPaletteWidget::select_next);
 
-struct PrevCommandPaletteMatch;
+struct PrevCommandItem;
 
-impl Action for PrevCommandPaletteMatch {
-    const ID: &'static str = "keydo_command_palette.prev_match";
-    const TITLE: &'static str = "Previous Command Palette Match";
-    const DESCRIPTION: &'static str = "Move selection to the previous command palette match.";
+impl Action for PrevCommandItem {
+    const ID: &'static str = "keydo_command_palette.prev_command_item";
+    const TITLE: &'static str = "Previous Command Item";
+    const DESCRIPTION: &'static str = "Move to the previous command in the palette.";
     const CATEGORY: &'static str = "Command Palette";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_action!(PrevCommandPaletteMatch, in CommandPaletteMode, CommandPaletteWidget::select_prev);
+register_action!(PrevCommandItem, in CommandPaletteMode, CommandPaletteWidget::select_prev);
 
 struct CommandPaletteWidget {
     input: InputLine,
+    /// What `matches` are the matches of.
+    query: String,
     all_actions: Vec<ActionEntry>,
     action_index: HashMap<String, usize>,
     matches: Vec<usize>,
@@ -209,18 +212,17 @@ impl CommandPaletteWidget {
             all_actions.push(entry);
         }
 
-        let mut widget = Self {
-            // Enter stays bound to AcceptCommandPalette.
+        Self {
+            // Enter stays bound to RunSelectedCommand.
             input: InputLine::new()
                 .with_prefix("› ")
                 .with_mapper(TextInputMapper::new(TextInputConfig::single_line())),
+            matches: (0..all_actions.len()).collect(),
             all_actions,
             action_index,
-            matches: Vec::new(),
+            query: String::new(),
             selected: 0,
-        };
-        widget.update_matches(action_registry);
-        widget
+        }
     }
 }
 
@@ -250,10 +252,12 @@ impl CommandPaletteWidget {
             return Ok(WidgetActionOutcome::done());
         };
 
-        let command_line = self.command_line_for_action(&action_id);
-        let request = ActionRequest::command_line(command_line);
+        let (query, args) = self.split_input();
+        let request = ActionRequest::command_line(self.command_line_for_action(&action_id));
         match ctx.dispatch_request_in(ctx.origin().window_id, request) {
             Ok(()) => ctx.remove(),
+            // Found by searching, so there was nowhere to give arguments yet.
+            Err(_) if args.is_empty() && query != action_id => self.complete_action(ctx.actions()),
             Err(err) => {
                 ctx.dispatch()
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
@@ -300,10 +304,7 @@ impl CommandPaletteWidget {
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
-        if self.apply_tab_completion() {
-            self.update_matches(ctx.actions());
-            self.selected = 0;
-        }
+        self.complete_action(ctx.actions());
         Ok(WidgetActionOutcome::done())
     }
 
@@ -316,36 +317,47 @@ impl CommandPaletteWidget {
         self.selected_action().map(|entry| entry.id.clone())
     }
 
+    /// The selected action with the arguments typed for it.
     fn command_line_for_action(&self, action_id: &str) -> String {
-        let raw = self.input.text();
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return action_id.to_string();
-        }
-
-        let mut splitter = trimmed.splitn(2, char::is_whitespace);
-        let first = splitter.next().unwrap_or("");
-        let rest = splitter.next().unwrap_or("").trim_start();
-        if first == action_id {
-            if rest.is_empty() { action_id.to_string() } else { format!("{action_id} {rest}") }
-        } else {
-            action_id.to_string()
+        match self.split_input().1.as_str() {
+            "" => action_id.to_string(),
+            args => format!("{action_id} {args}"),
         }
     }
 
-    fn apply_tab_completion(&mut self) -> bool {
-        let Some(action_id) = self.selected_action_id() else {
-            return false;
-        };
-
-        self.input.set_text(format!("{action_id} "));
-        true
+    /// What to search for, and the arguments after it.
+    ///
+    /// A first word that is an action's id, or part of one, is the whole search. Other words are
+    /// all searched for, since a title has spaces too.
+    fn split_input(&self) -> (String, String) {
+        let text = self.input.text();
+        let input = text.trim();
+        match input.split_once(char::is_whitespace) {
+            Some((first, args))
+                if first.contains(['.', '_']) || self.action_index.contains_key(first) =>
+            {
+                (first.to_string(), args.trim_start().to_string())
+            }
+            _ => (input.to_string(), String::new()),
+        }
     }
 
+    /// Puts the selected action's id in the input, keeping the arguments typed for it.
+    fn complete_action(&mut self, actions: &ActionRegistry) {
+        let Some(action_id) = self.selected_action_id() else { return };
+        let args = self.split_input().1;
+        self.input.set_text(format!("{action_id} {args}"));
+        self.update_matches(actions);
+    }
+
+    /// Searches again if what is searched for changed. Typing arguments leaves the selection alone.
     fn update_matches(&mut self, actions: &ActionRegistry) {
-        let query = self.action_query();
-        if query.is_empty() {
-            self.matches = (0..self.all_actions.len()).collect();
+        let query = self.split_input().0;
+        if query == self.query {
+            return;
+        }
+        self.matches = if query.is_empty() {
+            (0..self.all_actions.len()).collect()
         } else {
             let results = match actions.search_actions(&query, self.all_actions.len().max(1)) {
                 Ok(r) => r,
@@ -354,25 +366,16 @@ impl CommandPaletteWidget {
                     Vec::new()
                 }
             };
-            self.matches = results
+            // An id typed in full comes first, whatever else scores as well.
+            let exact = self.action_index.get(&query).copied();
+            let found = results
                 .into_iter()
                 .filter_map(|result| self.action_index.get(result.action.id.as_str()).copied())
-                .collect();
-        }
-
-        if self.selected >= self.matches.len() {
-            self.selected = 0;
-        }
-    }
-
-    fn action_query(&self) -> String {
-        let raw = self.input.text();
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return String::new();
-        }
-        let first = trimmed.split_whitespace().next().unwrap_or("");
-        if self.action_index.contains_key(first) { first.to_string() } else { trimmed.to_string() }
+                .filter(|index| Some(*index) != exact);
+            exact.into_iter().chain(found).collect()
+        };
+        self.query = query;
+        self.selected = 0;
     }
 
     fn layout(area: Rect) -> [Rect; 3] {
@@ -650,7 +653,6 @@ impl Focusable for CommandPaletteWidget {
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
         if self.input.edit(input, &ctx.config().editor) {
             self.update_matches(ctx.actions());
-            self.selected = 0;
         }
     }
 }
@@ -671,7 +673,7 @@ impl CommandPalettePlugin {
     fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
-        command.arg("keydo_command_palette.show");
+        command.arg(ShowCommandPalette::ID);
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
@@ -698,38 +700,16 @@ impl Plugin for CommandPalettePlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer = registrar.default_keys();
-        layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");
+        layer.bind::<CommandPaletteMode>().action::<RunSelectedCommand>().keys("Enter");
         layer.bind::<CommandPaletteMode>().action::<CancelCommandPalette>().keys("Esc");
-        layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Tab");
-        layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Shift+Tab");
-        layer.bind::<CommandPaletteMode>().action::<NextCommandPaletteMatch>().keys("Down");
-        layer.bind::<CommandPaletteMode>().action::<PrevCommandPaletteMatch>().keys("Up");
+        layer.bind::<CommandPaletteMode>().action::<CompleteSelectedCommand>().keys("Tab");
+        layer.bind::<CommandPaletteMode>().action::<CompleteSelectedCommand>().keys("Shift+Tab");
+        layer.bind::<CommandPaletteMode>().action::<NextCommandItem>().keys("Down");
+        layer.bind::<CommandPaletteMode>().action::<PrevCommandItem>().keys("Up");
 
         Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use keydo_core::keymap::LayerId;
-
-    use super::*;
-
-    #[test]
-    fn a_binding_lists_its_own_title_and_none_when_it_goes_by_its_actions() {
-        let mut keymaps = KeymapRegistry::new();
-        let layer = keymaps.push_layer(LayerId::new("user"), 0);
-        layer.bind::<CommandPaletteMode>().action::<OpenCommandPalette>().keys("a");
-        layer
-            .bind::<CommandPaletteMode>()
-            .action::<OpenCommandPalette>()
-            .title("Commands")
-            .keys("b");
-
-        let bindings = bindings_for_action(&ActionId::of::<OpenCommandPalette>(), &keymaps);
-
-        let titles: Vec<_> =
-            bindings.iter().map(|it| (it.sequence.as_str(), it.title.as_str())).collect();
-        assert_eq!(titles, [("a", ""), ("b", "Commands")]);
-    }
-}
+mod tests;

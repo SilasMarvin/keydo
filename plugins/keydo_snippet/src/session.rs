@@ -50,11 +50,11 @@ pub struct TabstopMark {
     number: u32,
 }
 
-pub struct NextTabstop;
+pub struct GotoNextTabstop;
 
-impl Action for NextTabstop {
-    const ID: &'static str = "keydo_snippet.next_tabstop";
-    const TITLE: &'static str = "Next Tabstop";
+impl Action for GotoNextTabstop {
+    const ID: &'static str = "keydo_snippet.goto_next_tabstop";
+    const TITLE: &'static str = "Go to Next Tabstop";
     const DESCRIPTION: &'static str = "Select the snippet's next tabstop.";
     const CATEGORY: &'static str = "Snippet";
     const SEARCHABLE: bool = false;
@@ -62,13 +62,13 @@ impl Action for NextTabstop {
     type Target = AttachmentTarget<SnippetSession>;
 }
 
-register_action!(NextTabstop, SnippetSession::next);
+register_action!(GotoNextTabstop, SnippetSession::next);
 
-pub struct PrevTabstop;
+pub struct GotoPrevTabstop;
 
-impl Action for PrevTabstop {
-    const ID: &'static str = "keydo_snippet.prev_tabstop";
-    const TITLE: &'static str = "Previous Tabstop";
+impl Action for GotoPrevTabstop {
+    const ID: &'static str = "keydo_snippet.goto_prev_tabstop";
+    const TITLE: &'static str = "Go to Previous Tabstop";
     const DESCRIPTION: &'static str = "Select the snippet's previous tabstop.";
     const CATEGORY: &'static str = "Snippet";
     const SEARCHABLE: bool = false;
@@ -76,7 +76,7 @@ impl Action for PrevTabstop {
     type Target = AttachmentTarget<SnippetSession>;
 }
 
-register_action!(PrevTabstop, SnippetSession::prev);
+register_action!(GotoPrevTabstop, SnippetSession::prev);
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 

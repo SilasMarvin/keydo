@@ -28,7 +28,7 @@ use crate::forget_window;
 use crate::list::CAPACITY;
 use crate::list::JumpId;
 use crate::list::JumpList;
-use crate::picker::GoToJumpArgs;
+use crate::picker::GotoJumpArgs;
 use crate::picker::items;
 
 fn memory(name: &str, text: &str) -> Buffer {
@@ -417,9 +417,9 @@ fn picking_a_jump_in_the_shown_buffer_moves_the_editor_there() {
     let mut stage = stage("one\ntwo\nthree\n");
     let shown = stage.buffer().id();
     push(&mut stage, at(shown, 4));
-    let params = ClapParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
+    let params = ClapParams::new(GotoJumpArgs { jump: id_at(&stage, 0) });
 
-    stage.handle(|ctx| JumpListPlugin.go_to_jump(&params, ctx)).expect("the jump goes");
+    stage.handle(|ctx| JumpListPlugin.goto_jump(&params, ctx)).expect("the jump goes");
 
     assert_eq!(selection(&mut stage), Selection::point(4));
 }
@@ -429,9 +429,9 @@ fn picking_a_jump_in_another_buffer_shows_it() {
     let mut stage = stage("one\ntwo\n");
     let other = open(&stage, "alpha\nbeta\n").id();
     push(&mut stage, at(other, 6));
-    let params = ClapParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
+    let params = ClapParams::new(GotoJumpArgs { jump: id_at(&stage, 0) });
 
-    stage.handle(|ctx| JumpListPlugin.go_to_jump(&params, ctx)).expect("the jump goes");
+    stage.handle(|ctx| JumpListPlugin.goto_jump(&params, ctx)).expect("the jump goes");
 
     assert_eq!(stage.window().active_buffer_id(), Some(other));
     assert_eq!(selection(&mut stage), Selection::point(6));

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use ignore::WalkBuilder;
+use keydo_core::action::Action;
 use keydo_core::command::CommandExt;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
@@ -9,6 +10,8 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_picker::ColumnSpec;
+use keydo_picker::OpenSelectionArgs;
+use keydo_picker::OpenTarget;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerWidget;
@@ -17,12 +20,12 @@ use keydo_picker::preview::file::FileTarget;
 
 use crate::actions::CancelFileSearch;
 use crate::actions::FileSearchPickerMode;
-use crate::actions::NextFileSearchMatch;
-use crate::actions::OpenFileSearchSelection;
-use crate::actions::PrevFileSearchMatch;
+use crate::actions::NextFileItem;
+use crate::actions::OpenSelectedFile;
+use crate::actions::PrevFileItem;
+use crate::actions::ShowFileSearch;
 use crate::widget::FileSearchItem;
 use crate::widget::FileSearchPickerWidget;
-use crate::widget::OpenFileSearchSelectionArgs;
 
 pub struct FileSearchPlugin;
 
@@ -40,7 +43,7 @@ impl FileSearchPlugin {
     pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
-        command.arg("keydo_file_search.show");
+        command.arg(ShowFileSearch::ID);
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
@@ -86,18 +89,14 @@ impl Plugin for FileSearchPlugin {
         let layer = registrar.default_keys();
         layer
             .bind::<FileSearchPickerMode>()
-            .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {
-                target: crate::widget::FileSearchOpenTarget::Current,
-            })
+            .action_with::<OpenSelectedFile>(OpenSelectionArgs { target: OpenTarget::Current })
             .keys("Enter");
         layer
             .bind::<FileSearchPickerMode>()
-            .action_with::<OpenFileSearchSelection>(OpenFileSearchSelectionArgs {
-                target: crate::widget::FileSearchOpenTarget::NewPane,
-            })
+            .action_with::<OpenSelectedFile>(OpenSelectionArgs { target: OpenTarget::NewPane })
             .keys("Ctrl+v");
-        layer.bind::<FileSearchPickerMode>().action::<NextFileSearchMatch>().keys("Down");
-        layer.bind::<FileSearchPickerMode>().action::<PrevFileSearchMatch>().keys("Up");
+        layer.bind::<FileSearchPickerMode>().action::<NextFileItem>().keys("Down");
+        layer.bind::<FileSearchPickerMode>().action::<PrevFileItem>().keys("Up");
         layer.bind::<FileSearchPickerMode>().action::<CancelFileSearch>().keys("Esc");
         Ok(())
     }

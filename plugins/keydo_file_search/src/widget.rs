@@ -1,15 +1,13 @@
 use std::path::PathBuf;
 
-use clap::Parser;
-use clap::ValueEnum;
 use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_picker::NucleoMatcher;
+use keydo_picker::OpenSelectionArgs;
+use keydo_picker::OpenTarget;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
-use serde::Deserialize;
-use serde::Serialize;
 
 pub type FileSearchPickerWidget = PickerWidget<NucleoMatcher<FileSearchItem>, FileSearchItem>;
 
@@ -51,34 +49,22 @@ use keydo_core::multiplexer::LaunchMode;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
-pub enum FileSearchOpenTarget {
-    Current,
-    NewPane,
-}
-
-#[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct OpenFileSearchSelectionArgs {
-    #[arg(long, value_enum)]
-    pub target: FileSearchOpenTarget,
-}
-
 pub fn open_selected(
     picker_widget: &mut FileSearchPickerWidget,
-    payload: &ClapParams<OpenFileSearchSelectionArgs>,
+    payload: &ClapParams<OpenSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<FileSearchPickerWidget>>,
 ) -> anyhow::Result<WidgetActionOutcome<FileSearchPickerWidget>> {
     let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {
         match payload.target {
-            FileSearchOpenTarget::Current => {
+            OpenTarget::Current => {
                 ctx.dispatch_action_in::<OpenFile>(
                     origin_window_id,
                     OpenFileArgs { path: item.path().clone(), position: None },
                 );
             }
-            FileSearchOpenTarget::NewPane => {
+            OpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
                 command.add_server_arg(ctx.read_only());
                 command.arg(item.path().as_os_str());

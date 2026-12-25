@@ -38,6 +38,8 @@ pub enum ActionSearchError {
 }
 
 const ID_LEN_FIELD_NAME: &str = "id_len";
+/// Above what the n-gram clause gives an action that shares only some of the words.
+const BOOST_TITLE: f32 = 100.0;
 const BOOST_ID_RAW_PREFIX: f32 = 25.0;
 const BOOST_ID_RAW_FUZZY: f32 = 8.0;
 const BOOST_ID_SHORT_RAW_PREFIX: f32 = 20.0;
@@ -71,7 +73,8 @@ impl ActionSearch {
     /// - `id_len` (fast + stored): length of the id for a small length bonus.
     ///
     /// Scoring priority (handled by dis-max + boosts + tweak_score):
-    /// 1) Title token-set (all query tokens must appear in title; order-independent).
+    /// 1) Title token-set (all query tokens must appear in title or usage; order-independent), so
+    ///    "toggle soft wrap" finds "Set Soft Wrap", which takes `toggle`.
     /// 2) Title token-set fuzzy (typo tolerance; lower boost).
     /// 3) raw-id prefix (exact prefix) — highest boost.
     /// 4) raw-id fuzzy — typo tolerance.
@@ -207,8 +210,10 @@ impl ActionSearch {
         query_parser.set_field_fuzzy(desc_field, false, 2, true);
         query_parser.set_field_fuzzy(category_field, false, 1, true);
 
-        let mut title_parser = tantivy::query::QueryParser::for_index(&index, vec![title_field]);
+        let mut title_parser =
+            tantivy::query::QueryParser::for_index(&index, vec![title_field, usage_field]);
         title_parser.set_conjunction_by_default();
+        title_parser.set_field_boost(title_field, 2.0);
 
         let mut title_fuzzy_parser =
             tantivy::query::QueryParser::for_index(&index, vec![title_field]);
@@ -232,7 +237,7 @@ impl ActionSearch {
 
     fn build_query(&self, query_l: &str) -> DisjunctionMaxQuery {
         // Priority encoded in scoring:
-        // 1) Title token-set (all tokens present, any order), boosted.
+        // 1) Title and usage token-set (all tokens present, any order), boosted.
         // 2) Title token-set fuzzy, lower boost.
         // 3) Prefix on id_raw (any length), high boost.
         // 4) Fuzzy on id_raw to allow small typos.
@@ -244,7 +249,7 @@ impl ActionSearch {
         let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(9);
 
         if let Ok(title_query) = self.title_parser.parse_query(query_l) {
-            clauses.push(Box::new(BoostQuery::new(title_query, 18.0)));
+            clauses.push(Box::new(BoostQuery::new(title_query, BOOST_TITLE)));
         }
         if let Ok(title_fuzzy_query) = self.title_fuzzy_parser.parse_query(query_l) {
             clauses.push(Box::new(BoostQuery::new(title_fuzzy_query, 6.0)));
@@ -344,6 +349,7 @@ impl ActionSearch {
 mod tests {
     use crate::action::Action;
     use crate::action::PluginTarget;
+    use crate::action::Switch;
     use crate::action::registry::ActionRegistry;
     use crate::action::registry::ActionRegistryBuilder;
     use crate::plugin::Plugin;
@@ -356,7 +362,7 @@ mod tests {
 
     struct ActFileSearch;
     impl Action for ActFileSearch {
-        const ID: &'static str = "keydo_file_search.open";
+        const ID: &'static str = "keydo_file_search.open_file_search";
         const TITLE: &'static str = "Open File Search";
         const DESCRIPTION: &'static str = "Open the file search panel";
         const CATEGORY: &'static str = "navigation";
@@ -365,7 +371,7 @@ mod tests {
     }
     struct ActCommand;
     impl Action for ActCommand {
-        const ID: &'static str = "keydo_command_palette.open";
+        const ID: &'static str = "keydo_command_palette.open_command_palette";
         const TITLE: &'static str = "Open Command Palette";
         const DESCRIPTION: &'static str = "Open the command palette";
         const CATEGORY: &'static str = "navigation";
@@ -374,11 +380,29 @@ mod tests {
     }
     struct ActMove;
     impl Action for ActMove {
-        const ID: &'static str = "keydo_simple_movement.move_line_down";
-        const TITLE: &'static str = "Move Line Down";
+        const ID: &'static str = "keydo_simple_movement.move_down_line";
+        const TITLE: &'static str = "Move Down Line";
         const DESCRIPTION: &'static str = "Move the cursor down one line";
         const CATEGORY: &'static str = "navigation";
         type Params = ();
+        type Target = PluginTarget<TestPlugin>;
+    }
+    struct ToggleComments;
+    impl Action for ToggleComments {
+        const ID: &'static str = "keydo_core_actions.toggle_comments";
+        const TITLE: &'static str = "Toggle Comments";
+        const DESCRIPTION: &'static str = "Comment or uncomment the selected lines";
+        const CATEGORY: &'static str = "editing";
+        type Params = ();
+        type Target = PluginTarget<TestPlugin>;
+    }
+    struct ToggleBlame;
+    impl Action for ToggleBlame {
+        const ID: &'static str = "keydo_git.toggle_blame";
+        const TITLE: &'static str = "Toggle Blame";
+        const DESCRIPTION: &'static str = "Show the blame gutter";
+        const CATEGORY: &'static str = "git";
+        type Params = Switch;
         type Target = PluginTarget<TestPlugin>;
     }
     struct ActHidden;
@@ -418,21 +442,24 @@ mod tests {
             "keydo_fi results: {:?}",
             res_fi.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
         );
-        assert_eq!(res_fi.first().map(|r| r.action.id.0), Some("keydo_file_search.open"));
-        assert_eq!(top_id(&reg, "keydo_"), Some("keydo_file_search.open"));
-        assert_eq!(top_id(&reg, "k"), Some("keydo_file_search.open"));
+        assert_eq!(
+            res_fi.first().map(|r| r.action.id.0),
+            Some("keydo_file_search.open_file_search")
+        );
+        assert_eq!(top_id(&reg, "keydo_"), Some("keydo_file_search.open_file_search"));
+        assert_eq!(top_id(&reg, "k"), Some("keydo_file_search.open_file_search"));
     }
 
     #[test]
     fn fuzzy_matches_raw_id() {
         let reg = registry();
-        assert_eq!(top_id(&reg, "keydo_file"), Some("keydo_file_search.open"));
+        assert_eq!(top_id(&reg, "keydo_file"), Some("keydo_file_search.open_file_search"));
     }
 
     #[test]
     fn content_matches_still_work() {
         let reg = registry();
-        assert_eq!(top_id(&reg, "file"), Some("keydo_file_search.open"));
+        assert_eq!(top_id(&reg, "file"), Some("keydo_file_search.open_file_search"));
     }
 
     #[test]
@@ -443,7 +470,20 @@ mod tests {
             "fi results: {:?}",
             results.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
         );
-        assert_eq!(results.first().map(|r| r.action.id.0), Some("keydo_file_search.open"));
+        assert_eq!(
+            results.first().map(|r| r.action.id.0),
+            Some("keydo_file_search.open_file_search")
+        );
+    }
+
+    #[test]
+    fn an_actions_arguments_count_with_its_title() {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_plugin_action::<ToggleComments>().unwrap();
+        builder.register_plugin_action::<ToggleBlame>().unwrap();
+        let reg = builder.finish().unwrap();
+        assert_eq!(top_id(&reg, "toggle blame"), Some("keydo_git.toggle_blame"));
+        assert_eq!(top_id(&reg, "toggle comments"), Some("keydo_core_actions.toggle_comments"));
     }
 
     #[test]

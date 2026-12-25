@@ -18,7 +18,7 @@ use super::modes::exit_select_mode_if_active;
 pub struct IndentSelection;
 
 impl Action for IndentSelection {
-    const ID: &'static str = "keydo_helix_movement.indent";
+    const ID: &'static str = "keydo_helix_movement.indent_selection";
     const TITLE: &'static str = "Indent Selection";
     const DESCRIPTION: &'static str =
         "Indent every line touched by the selection by the count prefix.";
@@ -45,7 +45,7 @@ register_action!(IndentSelection, in *, indent_handler);
 pub struct UnindentSelection;
 
 impl Action for UnindentSelection {
-    const ID: &'static str = "keydo_helix_movement.unindent";
+    const ID: &'static str = "keydo_helix_movement.unindent_selection";
     const TITLE: &'static str = "Unindent Selection";
     const DESCRIPTION: &'static str =
         "Remove up to the count prefix indent levels from every selected line.";

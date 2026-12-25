@@ -22,8 +22,8 @@ pub struct CloseWindow;
 impl Action for CloseWindow {
     const ID: &'static str = "keydo_core_actions.close_window";
     const TITLE: &'static str = "Close Window";
-    const DESCRIPTION: &'static str = "Close a window. Defaults to the current";
-    const CATEGORY: &'static str = "Core";
+    const DESCRIPTION: &'static str = "Close a window, the current one unless another is given.";
+    const CATEGORY: &'static str = "Window";
     type Params = ClapParams<CloseWindowArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }

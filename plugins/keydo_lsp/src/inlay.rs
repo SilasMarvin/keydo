@@ -295,6 +295,7 @@ impl LayoutProvider for InlayLayout {
 #[cfg(test)]
 mod tests {
 
+    use keydo_core::action::Switch;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
@@ -304,14 +305,13 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::providing;
     use keydo_core::tui::widget::document::formatter::TextFormat;
-    use keydo_core_actions::settings::Switch;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
     use crate::Held;
     use crate::servers::Outbound;
-    use crate::settings::SetInlayHints;
+    use crate::settings::ToggleInlayHints;
     use crate::tests::key;
     use crate::tests::sent;
     use crate::tests::silent;
@@ -350,7 +350,7 @@ mod tests {
         };
         let env = runtime::env(EditorConfig::default());
         let mut config = GlobalConfig::clone(&env.live_config().load().config);
-        let toggle = SettingChange::new::<SetInlayHints>(Switch::Toggle);
+        let toggle = SettingChange::new::<ToggleInlayHints>(Switch::Toggle);
 
         assert!(enabled(&config), "on by default");
         assert!(toggle.apply(&mut config));

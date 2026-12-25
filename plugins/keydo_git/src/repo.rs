@@ -164,7 +164,7 @@ pub fn changed_files(root: &Path) -> Vec<ChangedFile> {
 /// list when comparing against `base`. It is the union of the working-tree status
 /// (unstaged + untracked, via [`changed_files`]) and, for a *tree* base (`Rev`/`Branch`),
 /// the files that changed between the base's tree and `HEAD` — the committed changes the
-/// working-tree status can't see. This is what makes `keydo_git.hunks HEAD~1` list the
+/// working-tree status can't see. This is what makes `keydo_git.open_hunks HEAD~1` list the
 /// files `git diff HEAD~1` shows, not just the currently-dirty ones.
 ///
 /// `Head`/`Index` need no tree pass: their file set *is* the working-tree status (nothing is
@@ -261,7 +261,7 @@ pub struct BlameLineInfo {
 /// `None` so the gutter renders GitHub-style grouped blocks. `None` return ⇒ outside a
 /// repo, an unborn HEAD, or blame failed. Blame is against HEAD, so on a dirty buffer the
 /// line mapping drifts for locally-changed regions. Blocking (traverses history); call on a
-/// worker, and only when blame is toggled on.
+/// worker, and only when blame is turned on.
 pub fn blame_for_path(path: &Path) -> Option<Vec<Option<BlameLineInfo>>> {
     let dir = path.parent().unwrap_or(path);
     let repo = gix::discover(dir).ok()?;
@@ -362,7 +362,7 @@ fn blob_from_index(repo: &Repository, rel: &Path) -> BaseBlob {
 }
 
 /// Enumeration parity with `git diff <rev>`: the pickers must list files that changed in a
-/// commit even when the working tree is clean (the bug that made `keydo_git.hunks HEAD~1`
+/// commit even when the working tree is clean (the bug that made `keydo_git.open_hunks HEAD~1`
 /// show nothing). Builds the fixture with the `git` CLI; skips when `git` is absent.
 #[cfg(test)]
 mod enumerate_tests {

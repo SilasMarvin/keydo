@@ -151,7 +151,7 @@ pub struct GotoDefinition;
 impl Action for GotoDefinition {
     const ID: &'static str = "keydo_lsp.goto_definition";
     const TITLE: &'static str = "Go to Definition";
-    const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is defined.";
+    const DESCRIPTION: &'static str = "Go to where the symbol under the cursor is defined.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
     type Target = PluginTarget<crate::LspPlugin>;
@@ -164,7 +164,7 @@ pub struct GotoDeclaration;
 impl Action for GotoDeclaration {
     const ID: &'static str = "keydo_lsp.goto_declaration";
     const TITLE: &'static str = "Go to Declaration";
-    const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is declared.";
+    const DESCRIPTION: &'static str = "Go to where the symbol under the cursor is declared.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
     type Target = PluginTarget<crate::LspPlugin>;
@@ -178,7 +178,7 @@ impl Action for GotoTypeDefinition {
     const ID: &'static str = "keydo_lsp.goto_type_definition";
     const TITLE: &'static str = "Go to Type Definition";
     const DESCRIPTION: &'static str =
-        "Jump to where the type of the symbol under the cursor is defined.";
+        "Go to where the type of the symbol under the cursor is defined.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
     type Target = PluginTarget<crate::LspPlugin>;
@@ -191,7 +191,7 @@ pub struct GotoImplementation;
 impl Action for GotoImplementation {
     const ID: &'static str = "keydo_lsp.goto_implementation";
     const TITLE: &'static str = "Go to Implementation";
-    const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is implemented.";
+    const DESCRIPTION: &'static str = "Go to where the symbol under the cursor is implemented.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
     type Target = PluginTarget<crate::LspPlugin>;

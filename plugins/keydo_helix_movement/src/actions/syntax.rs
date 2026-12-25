@@ -21,8 +21,8 @@ use keydo_core::tui::widget::editor::Editor;
 use super::editor_action;
 
 editor_action!(
-    MoveParentNodeEnd,
-    "keydo_helix_movement.move_parent_node_end",
+    MoveToParentNodeEnd,
+    "keydo_helix_movement.move_to_parent_node_end",
     "Move to Parent Node End",
     "Move each cursor past the end of the syntax node it is in.",
     "Movement",
@@ -30,8 +30,8 @@ editor_action!(
 );
 
 editor_action!(
-    MoveParentNodeStart,
-    "keydo_helix_movement.move_parent_node_start",
+    MoveToParentNodeStart,
+    "keydo_helix_movement.move_to_parent_node_start",
     "Move to Parent Node Start",
     "Move each cursor to the start of the syntax node it is in.",
     "Movement",
@@ -39,8 +39,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendParentNodeEnd,
-    "keydo_helix_movement.extend_parent_node_end",
+    ExtendToParentNodeEnd,
+    "keydo_helix_movement.extend_to_parent_node_end",
     "Extend to Parent Node End",
     "Extend each selection past the end of the syntax node it is in.",
     "Selection",
@@ -48,8 +48,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendParentNodeStart,
-    "keydo_helix_movement.extend_parent_node_start",
+    ExtendToParentNodeStart,
+    "keydo_helix_movement.extend_to_parent_node_start",
     "Extend to Parent Node Start",
     "Extend each selection to the start of the syntax node it is in.",
     "Selection",

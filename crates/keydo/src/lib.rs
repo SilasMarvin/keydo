@@ -280,6 +280,11 @@ impl Keydo {
         KeydoBuilder::new(config, logging)
     }
 
+    /// Every action the editor was built with.
+    pub fn actions(&self) -> &ActionRegistry {
+        &self.actions
+    }
+
     /// Runs what the command line asks for: a workspace server, or one of the jobs `kdc` hands to
     /// the installed editor because only it knows its languages.
     ///

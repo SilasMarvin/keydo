@@ -22,10 +22,10 @@ use super::goto_object::report_unmarked;
 use super::list_delimiters;
 
 /// Select inside the text object the next key names.
-pub struct SelectTextObjectInside;
+pub struct SelectInsideTextObject;
 
-impl Action for SelectTextObjectInside {
-    const ID: &'static str = "keydo_helix_movement.select_textobject_inside";
+impl Action for SelectInsideTextObject {
+    const ID: &'static str = "keydo_helix_movement.select_inside_text_object";
     const TITLE: &'static str = "Select Inside Text Object";
     const DESCRIPTION: &'static str = "Select inside the object the next key names: w word, \
         W WORD, p paragraph, f function, t type, a parameter or argument, c comment, T test, e entry, \
@@ -35,7 +35,7 @@ impl Action for SelectTextObjectInside {
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(SelectTextObjectInside, in *, select_inside);
+register_action!(SelectInsideTextObject, in *, select_inside);
 
 fn select_inside(
     _editor: &mut Editor,
@@ -46,10 +46,10 @@ fn select_inside(
 }
 
 /// Select around the text object the next key names.
-pub struct SelectTextObjectAround;
+pub struct SelectAroundTextObject;
 
-impl Action for SelectTextObjectAround {
-    const ID: &'static str = "keydo_helix_movement.select_textobject_around";
+impl Action for SelectAroundTextObject {
+    const ID: &'static str = "keydo_helix_movement.select_around_text_object";
     const TITLE: &'static str = "Select Around Text Object";
     const DESCRIPTION: &'static str = "Select the object the next key names with its surrounding \
         space or delimiters: w word, W WORD, p paragraph, f function, t type, a parameter or argument, \
@@ -59,7 +59,7 @@ impl Action for SelectTextObjectAround {
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(SelectTextObjectAround, in *, select_around);
+register_action!(SelectAroundTextObject, in *, select_around);
 
 fn select_around(
     _editor: &mut Editor,

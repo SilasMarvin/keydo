@@ -20,8 +20,8 @@ editor_action!(
 );
 
 editor_action!(
-    DeleteSelectionNoYank,
-    "keydo_helix_movement.delete_selection_no_yank",
+    DeleteSelectionWithoutYanking,
+    "keydo_helix_movement.delete_selection_without_yanking",
     "Delete Selection Without Yanking",
     "Delete the selected text, leaving the yank register untouched.",
     "Editing",
@@ -32,9 +32,9 @@ editor_action!(
 );
 
 editor_action!(
-    JoinSelections,
-    "keydo_helix_movement.join_selections",
-    "Join Selections",
+    JoinLines,
+    "keydo_helix_movement.join_lines",
+    "Join Lines",
     "Join the lines of each selection, or a one-line selection with the count prefix of lines \
      below, dropping indentation and repeated comment tokens.",
     "Editing",
@@ -47,10 +47,10 @@ editor_action!(
 );
 
 editor_action!(
-    JoinSelectionsSpace,
-    "keydo_helix_movement.join_selections_space",
-    "Join Selections and Select Spaces",
-    "Join lines as Join Selections does and select the spaces put between them.",
+    JoinLinesAndSelectSpaces,
+    "keydo_helix_movement.join_lines_and_select_spaces",
+    "Join Lines and Select Spaces",
+    "Join lines as Join Lines does and select the spaces put between them.",
     "Editing",
     |editor, ctx| {
         let lines = count(ctx.read_only());

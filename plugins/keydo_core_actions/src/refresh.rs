@@ -18,26 +18,26 @@ impl Action for RefreshBuffer {
     const TITLE: &'static str = "Refresh Buffer";
     const DESCRIPTION: &'static str =
         "Reload the focused buffer from disk. Undo brings back what it replaced.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }
 
 register_action!(RefreshBuffer, in *, refresh_buffer);
 
-pub struct RefreshAll;
+pub struct RefreshAllBuffers;
 
-impl Action for RefreshAll {
-    const ID: &'static str = "keydo_core_actions.refresh_all";
-    const TITLE: &'static str = "Refresh All";
+impl Action for RefreshAllBuffers {
+    const ID: &'static str = "keydo_core_actions.refresh_all_buffers";
+    const TITLE: &'static str = "Refresh All Buffers";
     const DESCRIPTION: &'static str =
         "Reload every open file from disk. Undo brings back what each replaced.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-register_action!(RefreshAll, refresh_all);
+register_action!(RefreshAllBuffers, refresh_all);
 
 fn refresh_buffer(
     editor: &mut Editor,
