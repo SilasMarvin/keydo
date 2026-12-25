@@ -36,6 +36,11 @@ lists its keys.
 | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/README.md) | `SimpleMovementFactory`, `SimpleMovementPlugin` | `Editing` | Arrows, `Shift` to select, `Ctrl+c`, `Ctrl+v`, `Ctrl+z` |
 | [`keydo_vim_movement`](../../plugins/keydo_vim_movement/README.md) | `VimMovementFactory`, `VimMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorVisual`, `EditorVisualLine`, `EditorVisualBlock`, `EditorOperatorPending` | Vim, after Neovim |
 
+`kdc --setup` asks how you want to edit. To skip the menu, pass `--movement` with `helix`, `vim`,
+`simple` or `none`. Pick `none` to build your own.
+
+To switch later, change the factory and the plugin:
+
 ```rust
 let config = GlobalConfig::new(Arc::new(VimMovementFactory), keydo_multiplexer::detect());
 let builder = Keydo::builder(config, LoggingConfig::from_env())
@@ -52,7 +57,8 @@ takes the place of Vim's `Space`. Simple movement types in its only mode, so use
 `Ctrl+k`.
 
 `keydo_git` binds its default keys in Helix’s modes, so bind your own under other movement. Search
-keys belong to the movement: Helix and Vim bind theirs, and simple movement has none.
+keys belong to the movement: Helix and Vim bind theirs, and simple movement has none. The editors
+`kdc --setup` creates already have keys for both.
 
 To write your own, implement `EditorMovementFactory` and `EditorMovement`.
 [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) is the smaller example.

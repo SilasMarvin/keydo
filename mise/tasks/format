@@ -17,4 +17,6 @@ for arg in "$@"; do
 done
 
 cargo +nightly fmt --all -- "${args[@]}"
-rustfmt +nightly --edition 2024 "${args[@]}" crates/keydo_cli/starter/src/main.rs
+# Each main file is formatted alone, as its modules are beside it only once setup writes them.
+rustfmt +nightly --edition 2024 "${args[@]}" --skip-children \
+  crates/keydo_cli/starter/src/*.rs crates/keydo_cli/starter/src/main/*.rs

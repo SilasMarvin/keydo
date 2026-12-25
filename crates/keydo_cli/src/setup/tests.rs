@@ -10,6 +10,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use super::*;
+use crate::setup::movement::STARTER_CARGO_TOML;
 
 thread_local! {
     static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -39,9 +40,20 @@ struct Outcome {
 
 /// Runs setup with scripted answers.
 fn run_with(path: &Path, answers: &str, yes: bool, steps: &Steps) -> Outcome {
+    run_as(path, None, answers, yes, steps)
+}
+
+/// Runs setup with `--movement` and scripted answers.
+fn run_as(
+    path: &Path,
+    movement: Option<Movement>,
+    answers: &str,
+    yes: bool,
+    steps: &Steps,
+) -> Outcome {
     CALLS.with(|calls| calls.borrow_mut().clear());
     let mut prompt = Prompt { input: Cursor::new(answers.as_bytes()), output: Vec::new(), yes };
-    let result = run(path, &mut prompt, steps);
+    let result = run(path, movement, &mut prompt, steps);
     let output = String::from_utf8(prompt.output).unwrap();
     Outcome { result, output, calls: CALLS.with(|calls| calls.take()) }
 }
@@ -53,7 +65,7 @@ fn yes_writes_the_starter_and_runs_every_step() {
     let outcome = run_with(&dir, "", true, &RECORDING);
     outcome.result.unwrap();
 
-    for (file, contents) in STARTER_FILES {
+    for (file, contents) in Movement::Helix.files() {
         assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), contents);
     }
     assert!(outcome.output.contains(
@@ -93,7 +105,7 @@ fn declining_creation_writes_nothing() {
 fn declined_steps_are_printed_as_commands() {
     let scratch = TempDir::new().unwrap();
     let dir = scratch.path().join("keydo");
-    let outcome = run_with(&dir, "\nn\nno\n", false, &RECORDING);
+    let outcome = run_with(&dir, "\n\nn\nno\n", false, &RECORDING);
     outcome.result.unwrap();
 
     assert!(dir.join("src/main.rs").exists());
@@ -220,5 +232,114 @@ fn starter_depends_on_this_keydo_version() {
     assert!(!keydo.is_empty());
     for (name, requirement) in keydo {
         assert_eq!(requirement.as_str(), Some(env!("CARGO_PKG_VERSION")), "{name}");
+    }
+}
+
+#[test]
+fn the_menu_takes_a_number_or_a_name_and_asks_again_otherwise() {
+    for (answers, expected) in [
+        ("\n", Movement::Helix),
+        ("2\n", Movement::Vim),
+        ("SIMPLE\n", Movement::Simple),
+        ("0\n5\nemacs\n4\n", Movement::None),
+    ] {
+        let scratch = TempDir::new().unwrap();
+        let dir = scratch.path().join("keydo");
+        let outcome = run_with(&dir, &format!("\n{answers}n\nn\n"), false, &RECORDING);
+        outcome.result.unwrap();
+        assert_eq!(outcome.output.matches("Movement [1]: ").count(), answers.lines().count());
+        for (file, contents) in expected.files() {
+            assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), contents, "{expected:?}");
+        }
+        assert_eq!(dir.join("src/movement.rs").exists(), expected == Movement::None);
+    }
+}
+
+#[test]
+fn end_of_input_at_the_menu_writes_nothing() {
+    let scratch = TempDir::new().unwrap();
+    let dir = scratch.path().join("keydo");
+    let outcome = run_with(&dir, "\n", false, &RECORDING);
+    outcome.result.unwrap();
+    assert!(!dir.exists());
+    assert!(outcome.output.ends_with("Nothing written.\n"));
+}
+
+#[test]
+fn the_movement_flag_skips_the_menu() {
+    let scratch = TempDir::new().unwrap();
+    let outcome = run_as(scratch.path(), Some(Movement::Vim), "", true, &RECORDING);
+    outcome.result.unwrap();
+    assert!(!outcome.output.contains("How do you want to edit?"));
+    assert!(outcome.output.contains(" with Vim movement\n"));
+    let main = fs::read_to_string(scratch.path().join("src/main.rs")).unwrap();
+    assert!(main.contains("VimMovementPlugin"));
+}
+
+#[test]
+fn an_editor_that_has_a_movement_is_not_asked_for_one() {
+    let scratch = TempDir::new().unwrap();
+    run_as(scratch.path(), Some(Movement::Vim), "", true, &RECORDING).result.unwrap();
+    fs::remove_file(scratch.path().join("README.md")).unwrap();
+
+    let outcome = run_as(scratch.path(), Some(Movement::Simple), "", true, &RECORDING);
+    outcome.result.unwrap();
+    assert!(outcome.output.contains("--movement changes nothing"));
+    assert!(!outcome.output.contains("How do you want to edit?"));
+    assert!(scratch.path().join("README.md").exists());
+    let main = fs::read_to_string(scratch.path().join("src/main.rs")).unwrap();
+    assert!(main.contains("VimMovementPlugin"));
+}
+
+#[test]
+fn a_kept_manifest_or_main_is_named_before_the_menu() {
+    for kept in ["Cargo.toml", "src/main.rs"] {
+        let scratch = TempDir::new().unwrap();
+        fs::create_dir(scratch.path().join("src")).unwrap();
+        fs::write(scratch.path().join(kept), "mine").unwrap();
+        let outcome = run_with(scratch.path(), "", true, &RECORDING);
+        outcome.result.unwrap();
+        assert!(outcome.output.contains(&format!("Keeping your {kept}. Pick the movement")));
+    }
+}
+
+#[test]
+fn each_starter_depends_on_exactly_the_crates_it_uses() {
+    for &movement in Movement::value_variants() {
+        let files = movement.files();
+        let manifest: toml::Table = files[0].1.parse().unwrap();
+        let sources: String = files
+            .iter()
+            .filter(|(file, _)| file.ends_with(".rs"))
+            .map(|(_, contents)| contents.as_ref())
+            .collect();
+        for (name, _) in
+            STARTER_CARGO_TOML.parse::<toml::Table>().unwrap()["dependencies"].as_table().unwrap()
+        {
+            assert_eq!(
+                manifest["dependencies"].get(name).is_some(),
+                sources.contains(&format!("{name}::")),
+                "{name} in {movement:?}"
+            );
+        }
+    }
+}
+
+/// Catches a plugin added to one starter and forgotten in the others.
+#[test]
+fn starters_differ_only_in_movement_plugins() {
+    let plugins = |movement: Movement| -> Vec<String> {
+        let files = movement.files();
+        let (_, main) = files.iter().find(|(file, _)| *file == "src/main.rs").unwrap();
+        main.lines()
+            .filter_map(|line| line.trim().strip_prefix(".add_plugin("))
+            .filter(|plugin| !plugin.contains("Movement") && !plugin.starts_with("Flash"))
+            .map(str::to_string)
+            .collect()
+    };
+    let helix = plugins(Movement::Helix);
+    assert!(!helix.is_empty());
+    for &movement in Movement::value_variants() {
+        assert_eq!(plugins(movement), helix, "{movement:?}");
     }
 }
