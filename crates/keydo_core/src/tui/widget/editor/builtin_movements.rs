@@ -27,7 +27,6 @@ use crate::context::Ctx;
 use crate::context::InWindow;
 use crate::graphemes::nth_next_grapheme_boundary;
 use crate::indent::Open;
-use crate::line_ending;
 use crate::mode::ModeId;
 use crate::movement;
 use crate::movement::Direction;
@@ -44,6 +43,7 @@ use crate::runtime::GlobalRuntime;
 use crate::selection;
 use crate::selection::Range;
 use crate::selection::Selection;
+use crate::transaction::Assoc;
 use crate::transaction::Change;
 use crate::transaction::Transaction;
 use crate::tui::widget::document::Laid;
@@ -795,20 +795,26 @@ impl Editor {
         let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
+            let selection = self.document.selection();
             let line_ending = Tendril::from(buffer_guard.line_ending.as_str());
-            let txn = Transaction::change_by_selection(
-                &buffer_guard.rope,
-                self.document.selection(),
-                |range| {
-                    let line = range.cursor_line(slice);
-                    let at = match open {
-                        Open::Below => line_ending::line_end_char_index(&slice, line),
-                        Open::Above => slice.line_to_char(line),
-                    };
-                    (at, at, Some(line_ending.clone()))
-                },
-            );
-            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
+            let txn = Transaction::change_by_selection(&buffer_guard.rope, selection, |range| {
+                let line = range.cursor_line(slice);
+                // After the line's own ending, which the cursor can be on.
+                let at = slice.line_to_char(match open {
+                    Open::Below => line + 1,
+                    Open::Above => line,
+                });
+                (at, at, Some(line_ending.clone()))
+            });
+            // A cursor at the end of the text is where a line below it goes, and would follow it.
+            let end = slice.len_chars();
+            let mut kept = selection.clone().map_no_normalize(txn.changes());
+            let last = selection.len() - 1;
+            if open == Open::Below && selection.ranges()[last] == Range::point(end) {
+                let end = txn.changes().map_pos(end, Assoc::Before);
+                kept = kept.replace(last, Range::point(end));
+            }
+            PreparedEdit::new(txn.with_selection(kept), buffer_guard.history.mutation_epoch())
         };
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
@@ -832,7 +838,10 @@ mod test {
     use crate::indent::IndentWidth;
     use crate::indent::Indentation;
     use crate::indent::TabWidth;
+    use crate::line_ending::LineEnding;
     use crate::position::Position;
+    use crate::test::plain;
+    use crate::test::print;
     use crate::test::runtime;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -1328,6 +1337,36 @@ mod test {
             1,
             "cursor column relative to 'world' should be unchanged",
         );
+    }
+
+    #[test]
+    fn test_blank_lines_leave_every_selection_on_its_text() {
+        let cases: [(&str, &str, &str); 10] = [
+            ("#[\n|]#b", "#[\n|]#\nb", "\n#[\n|]#b"),
+            ("a#[\n|]#b", "a#[\n|]#\nb", "\na#[\n|]#b"),
+            ("#[a\n|]#b", "#[a\n|]#\nb", "\n#[a\n|]#b"),
+            ("#[|a\n]#b", "#[|a\n]#\nb", "\n#[|a\n]#b"),
+            ("a#[\n|]##(b|)#", "a#[\n|]#\n#(b|)#\n", "\na#[\n|]#\n#(b|)#"),
+            ("a#[\r\n|]#b\r\n", "a#[\r\n|]#\r\nb\r\n", "\r\na#[\r\n|]#b\r\n"),
+            ("#[|]#", "#[|]#\n", "\n#[|]#"),
+            ("a#[|]#", "a#[|]#\n", "\na#[|]#"),
+            ("a\n#[|]#", "a\n#[|]#\n", "a\n\n#[|]#"),
+            ("#[a|]#b#(|)#", "#[a|]#b#(|)#\n\n", "\n\n#[a|]#b#(|)#"),
+        ];
+        for (before, below, above) in cases {
+            for (open, after) in [(Open::Below, below), (Open::Above, above)] {
+                let (text, selection) = print(before);
+                let mut editor = editor(&text);
+                editor.document.buffer.write().line_ending =
+                    if text.contains('\r') { LineEnding::Crlf } else { LineEnding::LF };
+                editor.set_selection(selection);
+
+                editor.add_blank_lines(test_runtime(), open);
+
+                let rope = editor.document.buffer.read().rope.clone();
+                assert_eq!(plain(rope, editor.document.selection()), after, "{before:?}");
+            }
+        }
     }
 
     // Two cursors on the same line should produce ONE new line per cursor

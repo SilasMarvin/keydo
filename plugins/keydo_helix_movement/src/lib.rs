@@ -826,6 +826,13 @@ mod test {
     }
 
     #[test]
+    fn a_blank_line_added_below_leaves_the_cursor() {
+        assert_eq!(text_after("\n\nb", "] Space i x"), "x\n\n\nb");
+        assert_eq!(text_after("a\nb", "g l l ] Space i x"), "ax\n\nb");
+        assert_eq!(selected_after("a\nb", "x ] Space"), "a\n");
+    }
+
+    #[test]
     fn the_last_edit_is_returned_to() {
         let text = "one\ntwo\nthree\nfour\n";
         let cursor = |keys: &str| {
