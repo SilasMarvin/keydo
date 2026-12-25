@@ -16,17 +16,16 @@ use crate::carets::tab_width;
 use crate::carets::with_text;
 use crate::change::Change;
 use crate::change::ChangeKind;
+use crate::change::Made;
+use crate::change::VisualChange;
 use crate::edit::Edit;
 use crate::edit::apply;
 use crate::edit::block::operate_on_block;
-use crate::edit::block::selected_block;
 use crate::edit::group;
 use crate::edit::registers::store;
-use crate::edit::session::start_insert;
 use crate::edit::set_points;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
-use crate::engine::revision;
 use crate::motion::Motion;
 use crate::object::Object;
 use crate::object::Span;
@@ -35,8 +34,8 @@ use crate::operator::Operator;
 use crate::operator::Target;
 use crate::state::Caret;
 use crate::state::Entered;
-use crate::state::Pending;
 use crate::text::Text;
+use crate::visual::Selected;
 
 /// What an operator takes for one cursor, and where that leaves the cursor.
 #[derive(Debug, Clone, Copy)]
@@ -67,21 +66,19 @@ pub(crate) fn operate_on_selection(
     editor: &mut Editor,
     ctx: &mut EditorCtx<'_>,
     operator: Operator,
-    pending: Pending,
-    carets: &Carets,
-    shape: Shape,
-) {
-    let undo_to = revision(editor);
-    let kind = ChangeKind::Operate { operator, target: shape.target() };
-    let Pending { count, register, .. } = pending;
+    VisualChange { count, register, .. }: VisualChange,
+    on: Selected,
+    undo_to: RevisionId,
+) -> Made {
+    let kind = ChangeKind::Operate { operator, target: on.shape().target() };
     let change = Change { kind, count, register };
-    if shape == Shape::Block {
-        let block = selected_block(editor, ctx, carets);
-        operate_on_block(editor, ctx, change, block, undo_to);
-        return;
+    match on {
+        Selected::Block(block) => operate_on_block(editor, ctx, change, block, undo_to),
+        Selected::Carets(carets, shape) => {
+            let taken = selected(editor, ctx, &carets, shape);
+            apply_operator(editor, ctx, change, taken, carets.primary, undo_to)
+        }
     }
-    let taken = selected(editor, ctx, carets, shape);
-    apply_operator(editor, ctx, change, taken, carets.primary, undo_to);
 }
 
 /// The text of each visual selection.
@@ -122,8 +119,8 @@ pub(crate) fn apply_operator(
     mut taken: Vec<Taken>,
     primary: usize,
     undo_to: RevisionId,
-) {
-    let ChangeKind::Operate { operator, target } = change.kind else { return };
+) -> Made {
+    let ChangeKind::Operate { operator, target } = change.kind else { return Made::Nothing };
     // Cursors close together can take the same text, which goes once.
     taken.dedup_by(|next, kept| {
         let overlaps = next.span.start < kept.span.end;
@@ -141,12 +138,12 @@ pub(crate) fn apply_operator(
         Operator::Yank => {
             store(editor, ctx, change.register, &taken, None, blockwise);
             finish_at(editor, ctx, cursors, primary);
-            return;
+            return Made::Nothing;
         }
         Operator::Delete => {
             if is_empty {
                 finish_at(editor, ctx, cursors, primary);
-                return;
+                return Made::Changed;
             }
             store(editor, ctx, change.register, &taken, Some(target), blockwise);
             delete(editor, ctx, &taken, primary);
@@ -164,8 +161,7 @@ pub(crate) fn apply_operator(
                 store(editor, ctx, change.register, &taken, Some(target), blockwise);
             }
             clear(editor, ctx, &taken, primary);
-            start_insert(editor, ctx, undo_to, Entered::Change);
-            return;
+            return Made::Inserting(Entered::Change);
         }
         Operator::Case(case) => {
             let spans: Vec<_> =
@@ -204,6 +200,7 @@ pub(crate) fn apply_operator(
         }
     }
     group(editor, undo_to, blockwise);
+    Made::Changed
 }
 
 /// Whether there is nothing to put in a register. Lines of a block count even with no text.

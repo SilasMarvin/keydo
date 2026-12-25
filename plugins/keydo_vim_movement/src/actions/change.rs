@@ -7,7 +7,8 @@ use super::editor_action;
 use crate::change::Change;
 use crate::change::ChangeKind;
 use crate::change::InsertAt;
-use crate::edit::make;
+use crate::edit::repeat::make;
+use crate::edit::repeat::repeat;
 use crate::edit::undo::redo;
 use crate::edit::undo::undo;
 use crate::engine::EditorCtx;
@@ -155,6 +156,15 @@ editor_action!(
     "Editing",
     outcome | _editor,
     ctx | read_replacement(ctx)
+);
+
+editor_action!(
+    RepeatLastChange,
+    "repeat_last_change",
+    "Repeat Last Change",
+    "Make the last change again, with what was typed after it.",
+    "Editing",
+    |editor, ctx| repeat(editor, ctx)
 );
 
 editor_action!(

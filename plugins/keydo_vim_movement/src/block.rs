@@ -15,7 +15,7 @@ pub(crate) struct Block {
     pub(crate) left: usize,
     /// The column past its last, or `None` when it goes to the ends of its lines.
     pub(crate) right: Option<usize>,
-    tab_width: usize,
+    pub(crate) tab_width: usize,
 }
 
 impl Block {

@@ -8,13 +8,16 @@ use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::editor_action;
+use super::internal_action;
 use crate::carets::with_text;
-use crate::edit::session::delete_back;
 use crate::edit::session::exit_insert;
+use crate::edit::session::finish_insert;
 use crate::edit::session::insert_register;
+use crate::edit::session::line_back;
 use crate::edit::session::move_in_insert;
+use crate::edit::session::restart_insert;
+use crate::edit::session::word_back;
 use crate::engine::EditorCtx;
-use crate::motion::prev_word;
 use crate::text::Text;
 
 fn step(editor: &mut Editor, to: impl Fn(Text, usize) -> usize) {
@@ -46,11 +49,6 @@ fn step_line(editor: &mut Editor, ctx: &mut EditorCtx<'_>, direction: Direction)
     if is_past_end {
         editor.set_selection(before);
     }
-}
-
-fn word_back(text: Text, pos: usize) -> usize {
-    let line_start = text.line_start(text.line_of(pos));
-    prev_word(text, pos, 1, false).map_or(line_start, |start| start.max(line_start))
 }
 
 fn read_register() -> WidgetActionOutcome<Editor> {
@@ -123,8 +121,10 @@ editor_action!(
     "Go to Line Start in Insert Mode",
     "Go to the start of the line while inserting.",
     "Movement",
-    |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
-        .line_start(text.line_of(pos))))
+    |editor, ctx| {
+        step(editor, |text, pos| text.line_start(text.line_of(pos)));
+        restart_insert(editor, ctx);
+    }
 );
 
 editor_action!(
@@ -133,8 +133,10 @@ editor_action!(
     "Go to Line End in Insert Mode",
     "Go to the end of the line while inserting.",
     "Movement",
-    |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
-        .line_end(text.line_of(pos))))
+    |editor, ctx| {
+        step(editor, |text, pos| text.line_end(text.line_of(pos)));
+        restart_insert(editor, ctx);
+    }
 );
 
 editor_action!(
@@ -143,7 +145,7 @@ editor_action!(
     "Delete Word Back",
     "Delete the word before the cursor while inserting.",
     "Editing",
-    |editor, ctx| delete_back(editor, ctx, word_back)
+    |editor, ctx| editor.delete_to(word_back, &ctx.config().editor, ctx.runtime())
 );
 
 editor_action!(
@@ -152,7 +154,7 @@ editor_action!(
     "Delete Line Back",
     "Delete to the start of the line while inserting.",
     "Editing",
-    |editor, ctx| delete_back(editor, ctx, |text, pos| text.line_start(text.line_of(pos)))
+    |editor, ctx| editor.delete_to(line_back, &ctx.config().editor, ctx.runtime())
 );
 
 editor_action!(
@@ -163,4 +165,13 @@ editor_action!(
     "Clipboard",
     outcome | _editor,
     _ctx | read_register()
+);
+
+internal_action!(
+    FinishInsert,
+    "finish_insert",
+    "Finish Insert",
+    "Keep what was inserted, for the last change to be repeated.",
+    "Modes",
+    |editor, ctx| finish_insert(editor, ctx)
 );

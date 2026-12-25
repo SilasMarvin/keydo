@@ -6,6 +6,7 @@ pub(crate) mod number;
 pub(crate) mod operate;
 pub(crate) mod paste;
 pub(crate) mod registers;
+pub(crate) mod repeat;
 pub(crate) mod session;
 pub(crate) mod undo;
 
@@ -26,22 +27,27 @@ use crate::carets::tab_width;
 use crate::carets::with_text;
 use crate::change::Change;
 use crate::change::ChangeKind;
+use crate::change::Made;
+use crate::change::VisualChange;
+use crate::change::VisualCommand;
 use crate::edit::block::beside;
+use crate::edit::block::insert_at_block;
 use crate::edit::block::paste_block;
 use crate::edit::join::join;
+use crate::edit::join::join_selection;
 use crate::edit::number::add;
 use crate::edit::operate::Taken;
 use crate::edit::operate::apply_operator;
 use crate::edit::operate::column;
+use crate::edit::operate::operate_on_selection;
 use crate::edit::operate::recase;
 use crate::edit::paste::paste;
+use crate::edit::paste::paste_over;
 use crate::edit::registers::read_register;
 use crate::edit::session::place_insert;
-use crate::edit::session::start_insert;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
 use crate::engine::operated_from;
-use crate::engine::revision;
 use crate::engine::vertical;
 use crate::motion::Motion;
 use crate::operator::Case;
@@ -52,6 +58,7 @@ use crate::state::Entered;
 use crate::state::LINE_ENDS;
 use crate::state::UndoGroup;
 use crate::state::UndoGroups;
+use crate::visual::Selected;
 
 pub(crate) type Edit = (usize, usize, Option<Tendril>);
 
@@ -126,9 +133,33 @@ fn without_overlaps(mut edits: Vec<Edit>) -> Vec<Edit> {
     edits
 }
 
-/// Makes a change typed in normal mode.
-pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change) {
-    let undo_to = revision(editor);
+/// Makes `change` to a visual selection.
+pub(crate) fn make_visual(
+    editor: &mut Editor,
+    ctx: &mut EditorCtx<'_>,
+    change: VisualChange,
+    selected: Selected,
+    undo_to: RevisionId,
+) -> Made {
+    match change.command {
+        VisualCommand::Operate(operator) => {
+            operate_on_selection(editor, ctx, operator, change, selected, undo_to)
+        }
+        VisualCommand::Insert { append } => insert_at_block(editor, ctx, selected, append),
+        VisualCommand::Paste { keeps } => paste_over(editor, ctx, change, selected, keeps, undo_to),
+        VisualCommand::Join { with_space } => {
+            join_selection(editor, ctx, selected, with_space, undo_to)
+        }
+    }
+}
+
+/// Makes `change` at the cursors.
+pub(crate) fn make(
+    editor: &mut Editor,
+    ctx: &mut EditorCtx<'_>,
+    change: Change,
+    undo_to: RevisionId,
+) -> Made {
     let carets = carets(editor, ctx);
     let cursors: Vec<usize> = carets.all.iter().map(|caret| caret.cursor).collect();
     let primary = carets.primary;
@@ -160,18 +191,17 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
                     let all = carets.all.iter().map(to_end).collect();
                     set_carets(editor, ctx, Carets { all, primary }, Shape::Cursor);
                 }
-                return;
+                return Made::Nothing;
             }
-            apply_operator(editor, ctx, change, taken, primary, undo_to);
-            return;
+            return apply_operator(editor, ctx, change, taken, primary, undo_to);
         }
         ChangeKind::Insert(at) => {
             place_insert(editor, ctx, at, &cursors, primary);
-            start_insert(editor, ctx, undo_to, Entered::Insert);
-            return;
+            return Made::Inserting(Entered::Insert);
         }
         ChangeKind::Paste { before } => {
-            let Some(yanked) = read_register(ctx, change.register) else { return };
+            // `.` repeats a paste of nothing too, as in Neovim.
+            let Some(yanked) = read_register(ctx, change.register) else { return Made::Changed };
             let count = count.unwrap_or(1);
             let one_each = cursors.len() > 1 && cursors.len() == yanked.values.len();
             if yanked.blockwise && !one_each {
@@ -194,7 +224,9 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
                 cursors.iter().filter_map(joined).collect::<Vec<_>>()
             });
             if lines.is_empty() {
-                return;
+                // As in Neovim, `.` repeats a failed join only when it was given a count above 2.
+                let asks_for_more = count.is_some_and(|count| count > 2);
+                return if asks_for_more { Made::Changed } else { Made::Nothing };
             }
             join(editor, ctx, &lines, with_space, primary);
         }
@@ -215,7 +247,7 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
                 cursors.iter().filter_map(edit).collect()
             });
             if edits.is_empty() {
-                return;
+                return Made::Nothing;
             }
             let ends: Vec<_> = edits.iter().map(|(_, to)| *to).collect();
             let text: Tendril = ch.to_string().repeat(count).into();
@@ -235,6 +267,9 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
                 };
                 cursors.iter().map(span).filter(|(from, to)| from < to).collect()
             });
+            if spans.is_empty() {
+                return Made::Nothing;
+            }
             let ends: Vec<_> = spans.iter().map(|(_, to)| *to).collect();
             let ends = recase(editor, ctx, &spans, Case::Toggle, &ends);
             finish_at(editor, ctx, ends, primary);
@@ -245,6 +280,7 @@ pub(crate) fn make(editor: &mut Editor, ctx: &mut EditorCtx<'_>, change: Change)
         }
     }
     group(editor, undo_to, false);
+    Made::Changed
 }
 
 pub(crate) fn set_points(editor: &mut Editor, cursors: Vec<usize>, primary: usize) {

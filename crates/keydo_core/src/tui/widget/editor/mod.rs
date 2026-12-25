@@ -5,6 +5,7 @@ mod editor;
 pub mod events;
 mod indenting;
 pub mod movement;
+pub mod recording;
 #[cfg(test)]
 mod screen_tests;
 mod surround;

@@ -70,11 +70,15 @@ The editor starts in normal mode. `Esc` returns to it from insert and select mod
 
 `Alt+.` repeats `f`, `F`, `t`, `T`, `m i`, `m a`, the paragraph and syntax tree motions under `]` and
 `[`, and `Alt+` with `o`, `i`, `p`, `n`, `b` or `e`, each with the count it was given. As in Helix, it
-does not repeat others such as `w`. Diagnostics (`] d`) are another plugin's and are not repeated
-either. It extends the selection in select mode and moves it in normal mode; Helix repeats finds,
-`Alt+b` and `Alt+e` as they were first made.
+does not repeat others such as `w`. Diagnostics (`] d`) and changes (`] g`) are other plugins' and
+are not repeated either. It extends the selection in select mode and moves it in normal mode; Helix
+repeats finds, `Alt+b` and `Alt+e` as they were first made.
 
 ### Changes
+
+`.` repeats inserts alone, as in Helix: `c` and what was typed after it, and not `d` or `r`. What
+is typed after an arrow key has left the inserted text is repeated on its own; Helix repeats the
+arrow key too. Keys that changed nothing are not repeated.
 
 `y`, `d`, `c`, `p`, `P` and `R` use Keydo's own yank register. The system clipboard is under
 [`Leader`](#leader).
@@ -92,6 +96,7 @@ either. It extends the selection in select mode and moves it in normal mode; Hel
 | `A` | Insert at the end of the line | `AppendAtLineEnd` |
 | `o` | Open a line below the selection | `OpenLineBelow` |
 | `O` | Open a line above the selection | `OpenLineAbove` |
+| `.` | Make the last insert again, with the key that started it, `<count>` times | `RepeatLastInsert` |
 | `u` | Undo | `Undo` |
 | `U` | Redo | `Redo` |
 | `y` | Yank the selection | `Yank` |

@@ -16,6 +16,7 @@ use crate::carets::tab_width;
 use crate::carets::with_text;
 use crate::change::Change;
 use crate::change::ChangeKind;
+use crate::change::Made;
 use crate::edit::Edit;
 use crate::edit::apply;
 use crate::edit::group;
@@ -23,17 +24,14 @@ use crate::edit::operate::Taken;
 use crate::edit::operate::apply_operator;
 use crate::edit::operate::clear;
 use crate::edit::registers::store;
-use crate::edit::session::start_insert;
 use crate::edit::set_points;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
-use crate::engine::revision;
-use crate::engine::take_pending;
 use crate::object::Span;
 use crate::operator::Operator;
 use crate::register::Yanked;
 use crate::state::Entered;
-use crate::visual::remember_visual;
+use crate::visual::Selected;
 
 /// The block selected, in visual block mode.
 pub(crate) fn selected_block(editor: &Editor, ctx: &EditorCtx<'_>, carets: &Carets) -> Block {
@@ -77,13 +75,13 @@ pub(crate) fn operate_on_block(
     change: Change,
     block: Block,
     undo_to: RevisionId,
-) {
-    let ChangeKind::Operate { operator, target } = change.kind else { return };
+) -> Made {
+    let ChangeKind::Operate { operator, target } = change.kind else { return Made::Nothing };
     if matches!(operator, Operator::Indent | Operator::Unindent) {
         shift(editor, ctx, &change, operator, block);
         collapse(editor, None);
         group(editor, undo_to, true);
-        return;
+        return Made::Changed;
     }
     let mut taken = taken(editor, ctx, block);
     if operator == Operator::Change {
@@ -94,11 +92,11 @@ pub(crate) fn operate_on_block(
         // Lines that end before the block are typed on no more than they are deleted from.
         taken.retain(|taken| taken.missing == 0);
         clear(editor, ctx, &taken, 0);
-        start_insert(editor, ctx, undo_to, Entered::Block { home: None });
-        return;
+        return Made::Inserting(Entered::Block { home: None });
     }
-    apply_operator(editor, ctx, change, taken, 0, undo_to);
+    let made = apply_operator(editor, ctx, change, taken, 0, undo_to);
     collapse(editor, None);
+    made
 }
 
 /// Moves the text from the block's first column on by levels of indentation.
@@ -138,13 +136,15 @@ fn shift(
     finish_at(editor, ctx, starts, 0);
 }
 
-/// `I` and `A` over a visual block: starts typing before it, or after it, where lines too short
-/// for it are made longer.
-pub(crate) fn insert_at_selection(editor: &mut Editor, ctx: &mut EditorCtx<'_>, append: bool) {
-    let undo_to = revision(editor);
-    take_pending(ctx);
-    let carets = remember_visual(editor, ctx);
-    let block = selected_block(editor, ctx, &carets);
+/// `I` and `A` over a visual block: goes to where to type, before it, or after it, where lines too
+/// short for it are made longer.
+pub(crate) fn insert_at_block(
+    editor: &mut Editor,
+    ctx: &EditorCtx<'_>,
+    selected: Selected,
+    append: bool,
+) -> Made {
+    let Selected::Block(block) = selected else { return Made::Nothing };
     let tab_width = tab_width(editor, ctx);
     let (edits, at, home) = with_text(editor, |text| {
         let (mut edits, mut at): (Vec<Edit>, Vec<usize>) = Default::default();
@@ -166,11 +166,11 @@ pub(crate) fn insert_at_selection(editor: &mut Editor, ctx: &mut EditorCtx<'_>, 
         (edits, at, at_column(text, block.first, block.left, tab_width).0)
     });
     if at.is_empty() {
-        return;
+        return Made::Nothing;
     }
     let at = apply(editor, ctx, edits, &at, Assoc::After);
     set_points(editor, at, 0);
-    start_insert(editor, ctx, undo_to, Entered::Block { home: Some(home) });
+    Made::Inserting(Entered::Block { home: Some(home) })
 }
 
 /// Where to paste a block at a cursor: its line, and the column before or after it.
