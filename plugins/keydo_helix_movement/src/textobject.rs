@@ -3,25 +3,25 @@
 //!
 //! Word, paragraph and syntax objects are ported from helix-core.
 
+use keydo_core::chars::CharCategory;
+use keydo_core::chars::categorize_char;
+use keydo_core::chars::char_is_whitespace;
+use keydo_core::graphemes::next_grapheme_boundary;
+use keydo_core::graphemes::prev_grapheme_boundary;
+use keydo_core::line_ending::rope_is_line_ending;
+use keydo_core::movement::Direction;
+use keydo_core::movement::Movement;
+use keydo_core::movement::pair::FoundPair;
+use keydo_core::movement::pair::Pair;
+use keydo_core::movement::pair::PairSearch;
+use keydo_core::selection::Range;
+use keydo_core::selection::Selection;
+use keydo_core::syntax::LanguageRegistry;
+use keydo_core::syntax::Syntax;
+use keydo_core::syntax::textobject::ObjectPart;
+use keydo_core::syntax::textobject::ObjectSearch;
+use keydo_core::syntax::textobject::SyntaxObject;
 use ropey::RopeSlice;
-
-use crate::chars::CharCategory;
-use crate::chars::categorize_char;
-use crate::chars::char_is_whitespace;
-use crate::graphemes::next_grapheme_boundary;
-use crate::graphemes::prev_grapheme_boundary;
-use crate::line_ending::rope_is_line_ending;
-use crate::movement::Direction;
-use crate::movement::pair::FoundPair;
-use crate::movement::pair::Pair;
-use crate::movement::pair::PairSearch;
-use crate::selection::Range;
-use crate::selection::Selection;
-use crate::syntax::LanguageRegistry;
-use crate::syntax::Syntax;
-use crate::syntax::textobject::ObjectPart;
-use crate::syntax::textobject::ObjectSearch;
-use crate::syntax::textobject::SyntaxObject;
 
 /// Something in the text to select from anywhere within it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +50,14 @@ pub enum Extent {
     Around,
 }
 
-/// `selection` with each range replaced by the `object` at its cursor, as
-/// [`Editor::select_textobject`](crate::tui::widget::editor::Editor::select_textobject) describes.
-/// `syntax` is the text's tree, which holds the syntax objects and tells delimiters in code from
-/// those in strings and comments. `None` when no language at a cursor marks the syntax object.
-pub(crate) fn select_textobject(
+/// `selection` with each range replaced by the `object` at its cursor. `None` when it is a syntax
+/// object whose `extent` no language at a cursor marks.
+///
+/// `count` is how many paragraphs to select, or how many pairs out to go; the other objects ignore
+/// it. A range with no such pair or syntax object around it is unchanged. On whitespace there is no
+/// word, and only the cursor is left. `syntax` is the text's tree, which holds the syntax objects
+/// and tells delimiters in code from those in strings and comments.
+pub fn select_textobject(
     slice: RopeSlice,
     syntax: Option<&Syntax>,
     languages: &LanguageRegistry,
@@ -74,7 +77,9 @@ pub(crate) fn select_textobject(
         TextObject::Pair(pair) => {
             let mut search = PairSearch::new(slice, syntax, pair, count);
             selection.transform(|range| {
-                let Some(FoundPair { open, close }) = search.around(range) else { return range };
+                let Some(FoundPair { open, close, .. }) = search.around(range) else {
+                    return range;
+                };
                 let (from, to) = match extent {
                     Extent::Inside => (next_grapheme_boundary(slice, open), close),
                     Extent::Around => (open, next_grapheme_boundary(slice, close)),
@@ -90,33 +95,44 @@ pub(crate) fn select_textobject(
             };
             let mut search = ObjectSearch::new(slice, syntax, languages, object, part);
             let selected = selection.transform(|range| {
-                let cursor = slice.char_to_byte(range.cursor(slice));
-                let Some(found) = search.around(cursor) else { return range };
-                Range::new(slice.byte_to_char(found.start), slice.byte_to_char(found.end))
-                    .with_direction(range.direction())
+                let Some(found) = search.around(range.cursor(slice)) else { return range };
+                Range::new(found.start, found.end).with_direction(range.direction())
             });
             return search.is_marked().then_some(selected);
         }
     })
 }
 
-/// The `count`th object `search` finds from the cursor of `range` in `direction`, or the last one
-/// there is, with the cursor at its far end. `range` itself when there is none.
-pub(crate) fn goto_object(
+/// `selection` with each range at the `count`th `object` after or before its cursor, or the last
+/// there is, with the cursor at its far end. With [`Movement::Extend`], each extends to there
+/// instead. `None` when no language at a cursor marks such objects.
+///
+/// Only the languages at a cursor are searched: from HTML, the functions in a script are not
+/// found. A range with no object in that direction is unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn goto_object(
     slice: RopeSlice,
-    search: &mut ObjectSearch,
-    range: Range,
+    syntax: &Syntax,
+    languages: &LanguageRegistry,
+    selection: Selection,
+    object: SyntaxObject,
     direction: Direction,
     count: usize,
-) -> Range {
-    let mut range = range;
-    for _ in 0..count {
-        let cursor = slice.char_to_byte(range.cursor(slice));
-        let Some(found) = search.beside(cursor, direction) else { break };
-        range = Range::new(slice.byte_to_char(found.start), slice.byte_to_char(found.end))
-            .with_direction(direction);
-    }
-    range
+    behaviour: Movement,
+) -> Option<Selection> {
+    let mut search = ObjectSearch::new(slice, syntax, languages, object, ObjectPart::Movement);
+    let went = selection.transform(|range| {
+        let mut found = range;
+        for _ in 0..count {
+            let Some(next) = search.beside(found.cursor(slice), direction) else { break };
+            found = Range::new(next.start, next.end).with_direction(direction);
+        }
+        match behaviour {
+            Movement::Move => found,
+            Movement::Extend => range.put_cursor(slice, found.cursor(slice), true),
+        }
+    });
+    search.is_marked().then_some(went)
 }
 
 fn select_word(slice: RopeSlice, range: Range, extent: Extent, long: bool) -> Range {

@@ -2580,6 +2580,7 @@ dependencies = [
  "keydo_jump_list",
  "keydo_lsp",
  "keydo_snippet",
+ "keydo_stdx",
  "ropey",
  "tracing",
 ]
@@ -2727,6 +2728,7 @@ dependencies = [
  "keydo_core_actions",
  "keydo_lsp",
  "keydo_snippet",
+ "keydo_stdx",
  "ropey",
  "tracing",
 ]

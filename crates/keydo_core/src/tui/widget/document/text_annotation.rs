@@ -218,7 +218,7 @@ impl Debug for TextAnnotations<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Default for TextAnnotations<'_> {
     fn default() -> Self {
         Self::new()

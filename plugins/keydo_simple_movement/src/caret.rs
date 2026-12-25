@@ -1,23 +1,22 @@
 //! Motions of a caret, the cursor of an editor without modes: it sits between characters, at a
 //! range's head, and a selection is exactly the text between anchor and head.
 //!
-//! The motions beside this module are for a block cursor, which covers the last character
-//! selected.
+//! [`Editor::transform_selection`](keydo_core::tui::widget::editor::Editor::transform_selection)
+//! moves every caret by one.
 
+use keydo_core::chars::categorize_char;
+use keydo_core::chars::char_is_whitespace;
+use keydo_core::graphemes::next_grapheme_boundary;
+use keydo_core::graphemes::prev_grapheme_boundary;
+use keydo_core::line_ending::line_end_char_index;
+use keydo_core::movement::Direction;
+use keydo_core::movement::Movement;
+use keydo_core::movement::vertical::visual_target;
+use keydo_core::selection::Range;
+use keydo_core::tui::widget::document::formatter::TextFormat;
+use keydo_core::tui::widget::document::text_annotation::TextAnnotations;
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
-
-use crate::chars::categorize_char;
-use crate::chars::char_is_whitespace;
-use crate::graphemes::next_grapheme_boundary;
-use crate::graphemes::prev_grapheme_boundary;
-use crate::line_ending::line_end_char_index;
-use crate::movement::Direction;
-use crate::movement::Movement;
-use crate::movement::vertical::visual_target;
-use crate::selection::Range;
-use crate::tui::widget::document::formatter::TextFormat;
-use crate::tui::widget::document::text_annotation::TextAnnotations;
 
 /// Where a caret can go without the layout of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +71,7 @@ pub fn move_caret_vertically(
     count: usize,
     behaviour: Movement,
     text_fmt: &TextFormat,
-    annotations: &mut TextAnnotations,
+    annotations: &TextAnnotations,
 ) -> Range {
     let from = match (behaviour, dir) {
         (Movement::Extend, _) => range.head,
@@ -80,13 +79,14 @@ pub fn move_caret_vertically(
         (Movement::Move, Direction::Forward) => range.to(),
     };
     let kept = range.old_visual_position.filter(|_| from == range.head);
-    let (to, sticky) = visual_target(text, (from, kept), dir, count, text_fmt, annotations);
+    let target = visual_target(text, from, kept, dir, count, text_fmt, annotations);
+    let to = target.char_idx;
     match dir {
         Direction::Backward if to >= from => put(range, 0, behaviour),
         Direction::Forward if to <= from => put(range, text.len_chars(), behaviour),
         _ => {
             let mut moved = put(range, to, behaviour);
-            moved.old_visual_position = Some(sticky);
+            moved.old_visual_position = Some(target.kept);
             moved
         }
     }

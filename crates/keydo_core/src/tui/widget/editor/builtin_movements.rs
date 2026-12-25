@@ -1,12 +1,19 @@
-//! Built-in movement and selection operations on the editor widget.
+//! What movement plugins share on the editor widget.
 //!
-//! These are thin wrappers over the pure functions in [`crate::movement`]
-//! that lock the buffer and apply the motion to every range in the
-//! selection. Movement plugins bind these to keys via widget actions.
+//! [`Editor::transform_selection`] and [`Editor::transform_selection_by_row`] apply a plugin's own
+//! motions. The rest edits and reshapes the selection, or needs the layout, indentation or language
+//! that core has.
 //!
-//! Names follow the `move_*`/`goto_*`/`extend_*` convention documented in
-//! [`crate::movement`], plus `align_*`/`scroll_*` for operations that move
-//! the viewport instead of the cursor.
+//! A method that uses where the cursor is, and not only the text selected, takes it to be a block
+//! on a character: moving by row or scrolling the view does, as does adding a line beside the
+//! cursor's. For a caret between characters, apply [`visual_target`] or [`textual_target`] with
+//! [`Editor::transform_selection_by_row`].
+//!
+//! Names follow [`crate::movement`], plus `align_*`/`scroll_*` for operations that move the
+//! viewport instead of the cursor.
+//!
+//! [`textual_target`]: crate::movement::vertical::textual_target
+//! [`visual_target`]: crate::movement::vertical::visual_target
 
 use ratatui::layout::Rect;
 use ropey::RopeSlice;
@@ -24,10 +31,7 @@ use crate::mode::ModeId;
 use crate::movement;
 use crate::movement::Direction;
 use crate::movement::Movement;
-use crate::movement::caret;
-use crate::movement::caret::CaretMotion;
 use crate::movement::line_copy::copy_selection_on_line;
-use crate::movement::vertical::VerticalMotion;
 use crate::movement::vertical::move_vertically;
 use crate::movement::vertical::move_vertically_visual;
 use crate::position::char_idx_at_visual_offset;
@@ -44,62 +48,56 @@ use crate::transaction::Transaction;
 use crate::tui::widget::document::Laid;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::ViewPosition;
+use crate::tui::widget::document::formatter::TextFormat;
+use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::editor::Editor;
 use crate::tui::widget::editor::movement::PreparedEdit;
 
-impl Editor {
-    /// Apply a pure range transform to every range in the selection.
-    fn transform_selection<F>(&mut self, mut f: F)
-    where
-        F: FnMut(RopeSlice<'_>, Range) -> Range,
-    {
-        self.transform_selection_in_buffer(|buffer, range| f(buffer.rope.slice(..), range));
-    }
+/// [`move_vertically`] or [`move_vertically_visual`].
+type VerticalMotion = fn(
+    RopeSlice<'_>,
+    Range,
+    Direction,
+    usize,
+    Movement,
+    &TextFormat,
+    &TextAnnotations<'_>,
+) -> Range;
 
-    /// [`transform_selection`](Self::transform_selection), by more of the buffer than its text.
-    fn transform_selection_in_buffer<F>(&mut self, mut f: F)
-    where
-        F: FnMut(&Buffer, Range) -> Range,
-    {
-        let buffer = self.document.buffer.read();
-        let selection = self.document.selection().clone().transform(|range| f(&buffer, range));
-        drop(buffer);
+impl Editor {
+    /// Replace every range of the selection with what `transform` makes of it, given the buffer it
+    /// is in. This is how a motion that needs nothing but the text or its syntax tree is applied.
+    ///
+    /// The buffer is locked for reading while `transform` runs, so it must not lock it itself.
+    /// Ranges that come to overlap are merged.
+    pub fn transform_selection(&mut self, mut transform: impl FnMut(&Buffer, Range) -> Range) {
+        let selection = {
+            let buffer = self.document.buffer.read();
+            self.document.selection().clone().transform(|range| transform(&buffer, range))
+        };
         self.set_selection(selection);
     }
 
-    pub fn move_char_left(&mut self, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::move_horizontally(doc, range, Direction::Backward, count as usize, behaviour)
-        });
-    }
-
-    pub fn move_char_right(&mut self, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::move_horizontally(doc, range, Direction::Forward, count as usize, behaviour)
-        });
-    }
-
-    /// Move every caret; see [`caret`](crate::movement::caret) for how it differs from a block
-    /// cursor.
-    pub fn move_caret(&mut self, motion: CaretMotion, behaviour: Movement) {
-        self.transform_selection(|doc, range| caret::move_caret(doc, range, motion, behaviour));
-    }
-
-    /// Move every caret by `count` rows as drawn.
-    pub fn move_caret_vertically(
+    /// [`Self::transform_selection`] for a motion by row, which also needs how the text is drawn in
+    /// `area` in `mode`: its format, and what else is drawn among it. The buffer is locked in the
+    /// same way.
+    pub fn transform_selection_by_row(
         &mut self,
-        dir: Direction,
-        count: u16,
-        behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
         ctx: Ctx<'_, InWindow>,
+        mut transform: impl FnMut(RopeSlice<'_>, Range, &TextFormat, &TextAnnotations<'_>) -> Range,
     ) {
-        let motion = caret::move_caret_vertically;
-        self.move_line(count, dir, behaviour, area, mode, ctx, motion);
+        let selection = {
+            let laid = self.document.laid(area, mode, ctx);
+            let (text, format) = (laid.text(), laid.layout().format());
+            let annotations = laid.layout().annotations();
+            let selection = self.document.selection().clone();
+            selection.transform(|range| transform(text, range, format, &annotations))
+        };
+        self.set_selection(selection);
     }
 
-    /// Apply a vertical motion to every range.
     #[allow(clippy::too_many_arguments)]
     fn move_line(
         &mut self,
@@ -111,22 +109,9 @@ impl Editor {
         ctx: Ctx<'_, InWindow>,
         motion: VerticalMotion,
     ) {
-        let selection = {
-            let laid = self.document.laid(area, mode, ctx);
-            let mut annotations = laid.layout().annotations();
-            self.document.selection().clone().transform(|range| {
-                motion(
-                    laid.text(),
-                    range,
-                    dir,
-                    count as usize,
-                    behaviour,
-                    laid.layout().format(),
-                    &mut annotations,
-                )
-            })
-        };
-        self.set_selection(selection);
+        self.transform_selection_by_row(area, mode, ctx, |text, range, format, annotations| {
+            motion(text, range, dir, count.into(), behaviour, format, annotations)
+        });
     }
 
     /// Move the cursor up by logical lines.
@@ -193,138 +178,10 @@ impl Editor {
         );
     }
 
-    /// Apply a word motion to every range in the selection. With
-    /// [`Movement::Extend`] only the head follows the motion's cursor; the
-    /// anchor stays put.
-    fn word_motion(
-        &mut self,
-        motion: fn(RopeSlice<'_>, Range, usize) -> Range,
-        count: u16,
-        behaviour: Movement,
-    ) {
-        self.transform_selection(|doc, range| {
-            let result = motion(doc, range, count as usize);
-            match behaviour {
-                Movement::Move => result,
-                Movement::Extend => range.put_cursor(doc, result.cursor(doc), true),
-            }
-        });
-    }
-
-    pub fn move_next_word_start(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_next_word_start, count, behaviour);
-    }
-
-    pub fn move_prev_word_start(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_prev_word_start, count, behaviour);
-    }
-
-    pub fn move_next_word_end(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_next_word_end, count, behaviour);
-    }
-
-    pub fn move_prev_word_end(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_prev_word_end, count, behaviour);
-    }
-
-    pub fn move_next_long_word_start(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_next_long_word_start, count, behaviour);
-    }
-
-    pub fn move_prev_long_word_start(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_prev_long_word_start, count, behaviour);
-    }
-
-    pub fn move_next_long_word_end(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_next_long_word_end, count, behaviour);
-    }
-
-    pub fn move_prev_long_word_end(&mut self, count: u16, behaviour: Movement) {
-        self.word_motion(movement::move_prev_long_word_end, count, behaviour);
-    }
-
-    pub fn move_next_paragraph(&mut self, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::move_next_paragraph(doc, range, count as usize, behaviour)
-        });
-    }
-
-    pub fn move_prev_paragraph(&mut self, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::move_prev_paragraph(doc, range, count as usize, behaviour)
-        });
-    }
-
-    pub fn goto_line_start(&mut self, behaviour: Movement) {
-        self.transform_selection(|doc, range| movement::goto_line_start(doc, range, behaviour));
-    }
-
-    pub fn goto_line_end(&mut self, behaviour: Movement) {
-        self.transform_selection(|doc, range| movement::goto_line_end(doc, range, behaviour));
-    }
-
-    pub fn goto_line_end_newline(&mut self, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::goto_line_end_newline(doc, range, behaviour)
-        });
-    }
-
-    pub fn goto_first_nonwhitespace(&mut self, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::goto_first_nonwhitespace(doc, range, behaviour)
-        });
-    }
-
-    /// Move every cursor to the bracket matching the one under it.
-    pub fn goto_matching_bracket(&mut self, behaviour: Movement) {
-        self.transform_selection_in_buffer(|buffer, range| {
-            let doc = buffer.rope.slice(..);
-            movement::goto_matching_bracket(doc, buffer.syntax(), range, behaviour)
-        });
-    }
-
-    /// Move every cursor to the `count`th next occurrence of `ch`, landing on it.
-    pub fn find_next_char(&mut self, ch: char, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::find_next_char(doc, range, ch, count as usize, behaviour)
-        });
-    }
-
-    /// Move every cursor to the `count`th previous occurrence of `ch`, landing on it.
-    pub fn find_prev_char(&mut self, ch: char, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::find_prev_char(doc, range, ch, count as usize, behaviour)
-        });
-    }
-
-    /// Move every cursor to just before the `count`th next occurrence of `ch`.
-    pub fn find_till_char(&mut self, ch: char, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::find_till_char(doc, range, ch, count as usize, behaviour)
-        });
-    }
-
-    /// Move every cursor to just after the `count`th previous occurrence of `ch`.
-    pub fn till_prev_char(&mut self, ch: char, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::till_prev_char(doc, range, ch, count as usize, behaviour)
-        });
-    }
-
-    pub fn goto_file_start(&mut self, behaviour: Movement) {
-        self.transform_selection(|doc, range| movement::goto_file_start(doc, range, behaviour));
-    }
-
-    pub fn goto_last_line(&mut self, behaviour: Movement) {
-        self.transform_selection(|doc, range| movement::goto_last_line(doc, range, behaviour));
-    }
-
     pub fn goto_line(&mut self, line: usize, behaviour: Movement) {
-        self.transform_selection(|doc, range| movement::goto_line(doc, range, line, behaviour));
-    }
-
-    pub fn goto_column(&mut self, column: usize, behaviour: Movement) {
-        self.transform_selection(|doc, range| movement::goto_column(doc, range, column, behaviour));
+        self.transform_selection(|buffer, range| {
+            movement::goto_line(buffer.rope.slice(..), range, line, behaviour)
+        });
     }
 
     /// Move the cursor up by half the rows its area shows.
@@ -590,24 +447,30 @@ impl Editor {
     /// Select `count` lines from the current one; repeating extends the selection
     /// `count` lines further down.
     pub fn extend_line_below(&mut self, count: u16) {
-        self.transform_selection(|slice, range| {
-            movement::extend_line_below(slice, range, count.into())
+        self.transform_selection(|buffer, range| {
+            movement::extend_line_below(buffer.rope.slice(..), range, count.into())
         });
     }
 
     /// Collapse every range to a point at its block cursor.
     pub fn collapse_selection(&mut self) {
-        self.transform_selection(movement::collapse_selection);
+        self.transform_selection(|buffer, range| {
+            movement::collapse_selection(buffer.rope.slice(..), range)
+        });
     }
 
     /// Extend every range to cover the full lines it touches.
     pub fn extend_to_line_bounds(&mut self) {
-        self.transform_selection(movement::extend_to_line_bounds);
+        self.transform_selection(|buffer, range| {
+            movement::extend_to_line_bounds(buffer.rope.slice(..), range)
+        });
     }
 
     /// Shrink every range to the line boundaries inside it.
     pub fn shrink_to_line_bounds(&mut self) {
-        self.transform_selection(movement::shrink_to_line_bounds);
+        self.transform_selection(|buffer, range| {
+            movement::shrink_to_line_bounds(buffer.rope.slice(..), range)
+        });
     }
 
     /// Select the entire document as a single range.
@@ -1311,7 +1174,10 @@ mod test {
         );
 
         // Horizontal move clears it.
-        editor.move_char_left(1, Movement::Move);
+        editor.transform_selection(|buffer, range| {
+            let text = buffer.rope().slice(..);
+            range.put_cursor(text, range.cursor(text) - 1, false)
+        });
         assert_eq!(editor.document.selection().primary().old_visual_position, None);
     }
 
@@ -1973,5 +1839,49 @@ mod test {
         assert_eq!(buffer_guard.rope.to_string(), "hello");
         assert_eq!(ed.document.selection().primary().from(), 2);
         assert_eq!(ed.document.selection().primary().to(), 2);
+    }
+
+    #[test]
+    fn test_transform_selection_gives_each_range_its_buffer_and_merges_what_overlaps() {
+        let mut editor = editor("one\ntwo\nsix");
+        let ranges = smallvec![Range::point(1), Range::new(5, 6), Range::point(9)];
+        editor.set_selection(Selection::new(ranges, 1));
+
+        let mut given = Vec::new();
+        editor.transform_selection(|buffer, range| {
+            assert_eq!(buffer.rope().len_lines(), 3);
+            given.push((range.anchor, range.head));
+            Range::new(range.anchor + 1, range.head + 2)
+        });
+        assert_eq!(given, [(1, 1), (5, 6), (9, 9)]);
+        let selection = editor.document.selection();
+        assert_eq!(selection.ranges(), [Range::new(2, 3), Range::new(6, 8), Range::new(10, 11)]);
+        assert_eq!(selection.primary_index(), 1);
+
+        editor.transform_selection(|_, range| Range::new(0, range.head));
+        assert_eq!(editor.document.selection().ranges(), [Range::new(0, 11)]);
+        assert_eq!(editor.document.selection().primary_index(), 0);
+    }
+
+    #[test]
+    fn test_transform_selection_by_row_gives_how_the_text_is_drawn() {
+        let mut editor = editor("one\ntwo");
+        let ranges = smallvec![Range::point(1), Range::point(5)];
+        editor.set_selection(Selection::new(ranges, 1));
+
+        let mut config = test_config();
+        config.soft_wrap.enable = true;
+        let mut given = Vec::new();
+        laid_out(&config, |area, view| {
+            editor.transform_selection_by_row(area, None, view, |text, range, format, _| {
+                assert!(format.soft_wrap);
+                given.push((text.len_chars(), range.head));
+                Range::point(range.head + 1)
+            });
+        });
+        assert_eq!(given, [(7, 1), (7, 5)]);
+        let selection = editor.document.selection();
+        assert_eq!(selection.ranges(), [Range::point(2), Range::point(6)]);
+        assert_eq!(selection.primary_index(), 1);
     }
 }

@@ -1,9 +1,9 @@
+use keydo_core::test::plain;
+use keydo_core::test::print;
 use ropey::Rope;
 
 use super::Extent::*;
 use super::*;
-use crate::test::plain;
-use crate::test::print;
 
 #[track_caller]
 fn assert_selects(before: &str, object: TextObject, extent: Extent, count: usize, after: &str) {

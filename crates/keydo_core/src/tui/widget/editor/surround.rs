@@ -1,4 +1,4 @@
-//! Selecting and moving between text objects, and editing the delimiters around a selection.
+//! Editing the delimiters around a selection.
 
 use std::collections::BTreeMap;
 
@@ -6,94 +6,17 @@ use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::buffer::core::Buffer;
-use crate::movement::Direction;
-use crate::movement::Movement;
 use crate::movement::pair::FoundPair;
 use crate::movement::pair::Pair;
 use crate::movement::pair::PairSearch;
-use crate::movement::textobject::Extent;
-use crate::movement::textobject::TextObject;
-use crate::movement::textobject::goto_object;
-use crate::movement::textobject::select_textobject;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Range;
 use crate::selection::Selection;
-use crate::syntax::textobject::ObjectPart;
-use crate::syntax::textobject::ObjectSearch;
-use crate::syntax::textobject::SyntaxObject;
 use crate::transaction::Transaction;
 use crate::tui::widget::editor::Editor;
 use crate::tui::widget::editor::movement::PreparedEdit;
 
 impl Editor {
-    /// Select the `object` at every cursor. `false` when it is a syntax object whose `extent` no
-    /// language at a cursor marks.
-    ///
-    /// `count` is how many paragraphs to select, or how many pairs out to go; the other objects
-    /// ignore it. A range with no such pair or syntax object around it is unchanged. On whitespace
-    /// there is no word, and only the cursor is left.
-    pub fn select_textobject(
-        &mut self,
-        object: TextObject,
-        extent: Extent,
-        count: u16,
-        runtime: &GlobalRuntime,
-    ) -> bool {
-        let selected = {
-            let buffer = self.document.buffer.read();
-            let selection = self.document.selection().clone();
-            select_textobject(
-                buffer.rope.slice(..),
-                buffer.syntax(),
-                runtime.languages(),
-                selection,
-                object,
-                extent,
-                count as usize,
-            )
-        };
-        let Some(selected) = selected else { return false };
-        self.set_selection(selected);
-        true
-    }
-
-    /// Select the `count`th `object` after or before every cursor, or the last there is, with the
-    /// cursor at its far end. With [`Movement::Extend`], extend to there instead. `false` when no
-    /// language at a cursor marks such objects.
-    ///
-    /// Only the languages at a cursor are searched: from HTML, the functions in a script are not
-    /// found. A range with no object in that direction is unchanged.
-    pub fn goto_object(
-        &mut self,
-        object: SyntaxObject,
-        direction: Direction,
-        count: u16,
-        behaviour: Movement,
-        runtime: &GlobalRuntime,
-    ) -> bool {
-        let selected = {
-            let buffer = self.document.buffer.read();
-            let Some(syntax) = buffer.syntax() else { return false };
-            let text = buffer.rope.slice(..);
-            let languages = runtime.languages();
-            let mut search =
-                ObjectSearch::new(text, syntax, languages, object, ObjectPart::Movement);
-            let selected = self.document.selection().clone().transform(|range| {
-                let found = goto_object(text, &mut search, range, direction, count as usize);
-                match behaviour {
-                    Movement::Move => found,
-                    Movement::Extend => range.put_cursor(text, found.cursor(text), true),
-                }
-            });
-            if !search.is_marked() {
-                return false;
-            }
-            selected
-        };
-        self.set_selection(selected);
-        true
-    }
-
     /// Put `open` before every range and `close` after it, and select them with it.
     pub fn surround_add(&mut self, open: &str, close: &str, runtime: &GlobalRuntime) -> bool {
         let added = open.chars().count() + close.chars().count();

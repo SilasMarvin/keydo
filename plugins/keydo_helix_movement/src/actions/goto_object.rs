@@ -11,6 +11,7 @@ use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
 use super::editor_action;
+use crate::textobject::goto_object;
 
 /// Tells the user that no language at a cursor marks `object`, or the `part` of it asked for.
 pub(super) fn report_unmarked(
@@ -45,18 +46,26 @@ fn goto(
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) {
     let count = count(ctx.read_only());
-    let runtime = ctx.runtime().clone();
-    let mut is_marked = false;
-    keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
-        is_marked = editor.goto_object(object, direction, count, behaviour, &runtime);
-    });
-    if !is_marked {
-        report_unmarked(editor, "", object, ctx);
+    let found = {
+        let buffer = editor.document().buffer().read();
+        let selection = editor.document().selection().clone();
+        let text = buffer.rope().slice(..);
+        let languages = ctx.runtime().languages();
+        buffer.syntax().and_then(|syntax| {
+            let count = count.into();
+            goto_object(text, syntax, languages, selection, object, direction, count, behaviour)
+        })
+    };
+    match found {
+        Some(found) => keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
+            editor.set_selection(found);
+        }),
+        None => report_unmarked(editor, "", object, ctx),
     }
 }
 
 /// The four actions that go or extend to the next or previous `$object`.
-macro_rules! goto_object {
+macro_rules! goto_actions {
     ($object:ident, $id:literal, $title:literal, $what:literal,
      $goto_next:ident, $goto_prev:ident, $extend_next:ident, $extend_prev:ident) => {
         editor_action!(
@@ -118,7 +127,7 @@ macro_rules! goto_object {
     };
 }
 
-goto_object!(
+goto_actions!(
     Function,
     "function",
     "Function",
@@ -129,7 +138,7 @@ goto_object!(
     ExtendToPrevFunction
 );
 
-goto_object!(
+goto_actions!(
     Type,
     "type",
     "Type",
@@ -140,7 +149,7 @@ goto_object!(
     ExtendToPrevType
 );
 
-goto_object!(
+goto_actions!(
     Parameter,
     "parameter",
     "Parameter",
@@ -151,7 +160,7 @@ goto_object!(
     ExtendToPrevParameter
 );
 
-goto_object!(
+goto_actions!(
     Comment,
     "comment",
     "Comment",
@@ -162,7 +171,7 @@ goto_object!(
     ExtendToPrevComment
 );
 
-goto_object!(
+goto_actions!(
     Test,
     "test",
     "Test",
@@ -173,7 +182,7 @@ goto_object!(
     ExtendToPrevTest
 );
 
-goto_object!(
+goto_actions!(
     Entry,
     "entry",
     "Entry",
@@ -184,7 +193,7 @@ goto_object!(
     ExtendToPrevEntry
 );
 
-goto_object!(
+goto_actions!(
     Element,
     "element",
     "Element",

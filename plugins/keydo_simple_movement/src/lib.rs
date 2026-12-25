@@ -25,6 +25,7 @@ use keydo_core_actions::CoreActionsPlugin;
 use keydo_lsp::LspPlugin;
 
 pub mod actions;
+pub mod caret;
 #[cfg(test)]
 mod tests;
 

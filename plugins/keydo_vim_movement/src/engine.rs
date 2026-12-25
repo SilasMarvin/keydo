@@ -7,7 +7,8 @@ use keydo_core::history::RevisionId;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::movement::Direction;
-use keydo_core::movement::Movement;
+use keydo_core::movement::vertical::textual_target;
+use keydo_core::movement::vertical::visual_target;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::position::Position;
 use keydo_core::selection::Range;
@@ -123,7 +124,7 @@ pub(crate) fn travel(
 
 /// Where `motion` takes a caret's cursor, and the column it then keeps.
 fn moved(
-    editor: &mut Editor,
+    editor: &Editor,
     ctx: &mut EditorCtx<'_>,
     caret: Caret,
     motion: Motion,
@@ -159,14 +160,14 @@ fn moved(
     Some((on_char(editor, landing.pos), column))
 }
 
-/// Moves a caret's cursor over lines, or over drawn rows, keeping its column. The editor does it,
-/// as columns depend on how text is drawn.
+/// Where a caret's cursor is after moving over lines, or over drawn rows, and the column it keeps.
+/// Columns depend on how text is drawn, so this needs the window's layout.
 pub(crate) fn vertical(
-    editor: &mut Editor,
+    editor: &Editor,
     ctx: &mut EditorCtx<'_>,
     caret: Caret,
     direction: Direction,
-    mut lines: usize,
+    lines: usize,
     rows: bool,
 ) -> (usize, Option<usize>) {
     if caret.column == Some(LINE_ENDS) && !rows {
@@ -181,37 +182,22 @@ pub(crate) fn vertical(
     }
     let Some(area) = ctx.area() else { return (caret.cursor, caret.column) };
 
-    let shown = editor.document().selection().clone();
-    let mut range = Range::point(caret.cursor);
-    range.old_visual_position = caret.column.map(|col| Position { row: 0, col });
-    editor.set_selection(range.into());
-    let mode = Some(ctx.mode());
-    while lines > 0 {
-        let step = lines.min(u16::MAX.into()) as u16;
-        lines -= usize::from(step);
-        let (stay, window) = (Movement::Move, ctx.in_window());
-        match (direction, rows) {
-            (Direction::Forward, false) => editor.move_line_down(step, stay, area, mode, window),
-            (Direction::Backward, false) => editor.move_line_up(step, stay, area, mode, window),
-            (Direction::Forward, true) => {
-                editor.move_visual_line_down(step, stay, area, mode, window);
-            }
-            (Direction::Backward, true) => {
-                editor.move_visual_line_up(step, stay, area, mode, window);
-            }
-        }
+    if lines == 0 {
+        return (caret.cursor, caret.column);
     }
-    // The editor goes on to the empty line a rope has after a final newline.
-    let is_past_end = |editor: &Editor| {
-        let head = editor.document().selection().primary().from();
-        with_text(editor, |text| text.slice().char_to_line(head) > text.last_line())
-    };
-    if rows && direction == Direction::Forward && is_past_end(editor) {
-        editor.move_visual_line_up(1, Movement::Move, area, mode, ctx.in_window());
+    let last_line = with_text(editor, |text| text.last_line());
+    let laid = editor.document().laid(area, Some(ctx.mode()), ctx.in_window());
+    let annotations = laid.layout().annotations();
+    let (text, format) = (laid.text(), laid.layout().format());
+    let find = if rows { visual_target } else { textual_target };
+    let kept = caret.column.map(|col| Position { row: 0, col });
+    let mut to = find(text, caret.cursor, kept, direction, lines, format, &annotations);
+    // The last row is of the empty line a rope has after a final newline.
+    if rows && direction == Direction::Forward && text.char_to_line(to.char_idx) > last_line {
+        let back = Direction::Backward;
+        to = visual_target(text, to.char_idx, Some(to.kept), back, 1, format, &annotations);
     }
-    let landed = editor.document().selection().primary();
-    editor.set_selection(shown);
-    (landed.from(), landed.old_visual_position.map(|position| position.col))
+    (to.char_idx, Some(to.kept.col))
 }
 
 /// Runs an editor movement that depends on the view, then puts the primary caret where it left

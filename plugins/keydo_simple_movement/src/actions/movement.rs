@@ -4,11 +4,18 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::movement::Direction;
 use keydo_core::movement::Movement;
-use keydo_core::movement::caret::CaretMotion;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::editor_action;
+use crate::caret;
+use crate::caret::CaretMotion;
+
+fn move_carets(editor: &mut Editor, motion: CaretMotion, behaviour: Movement) {
+    editor.transform_selection(|buffer, range| {
+        caret::move_caret(buffer.rope().slice(..), range, motion, behaviour)
+    });
+}
 
 fn move_rows(
     editor: &mut Editor,
@@ -20,10 +27,13 @@ fn move_rows(
     let Some(area) = ctx.area() else { return };
     let count = match rows {
         Rows::One => 1,
-        Rows::Page => area.height.max(1),
+        Rows::Page => area.height.max(1).into(),
     };
     let mode = Some(ctx.mode());
-    editor.move_caret_vertically(dir, count, behaviour, area, mode, ctx.in_window());
+    let window = ctx.in_window();
+    editor.transform_selection_by_row(area, mode, window, |text, range, format, annotations| {
+        caret::move_caret_vertically(text, range, dir, count, behaviour, format, annotations)
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -38,7 +48,7 @@ editor_action!(
     "Move Left",
     "Move the cursor one character left.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::Left, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::Left, Movement::Move)
 );
 
 editor_action!(
@@ -47,7 +57,7 @@ editor_action!(
     "Move Right",
     "Move the cursor one character right.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::Right, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::Right, Movement::Move)
 );
 
 editor_action!(
@@ -56,7 +66,7 @@ editor_action!(
     "Move Word Left",
     "Move the cursor to the start of the word before it.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::WordLeft, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::WordLeft, Movement::Move)
 );
 
 editor_action!(
@@ -65,7 +75,7 @@ editor_action!(
     "Move Word Right",
     "Move the cursor to the end of the word after it.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::WordRight, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::WordRight, Movement::Move)
 );
 
 editor_action!(
@@ -74,7 +84,7 @@ editor_action!(
     "Go to Line Start",
     "Move the cursor to the first character on the line, or to its first column from there.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::LineStart, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::LineStart, Movement::Move)
 );
 
 editor_action!(
@@ -83,7 +93,7 @@ editor_action!(
     "Go to Line End",
     "Move the cursor to the end of the line.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::LineEnd, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::LineEnd, Movement::Move)
 );
 
 editor_action!(
@@ -92,7 +102,7 @@ editor_action!(
     "Go to Buffer Start",
     "Move the cursor to the start of the buffer.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::BufferStart, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::BufferStart, Movement::Move)
 );
 
 editor_action!(
@@ -101,7 +111,7 @@ editor_action!(
     "Go to Buffer End",
     "Move the cursor to the end of the buffer.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::BufferEnd, Movement::Move)
+    |editor, _ctx| move_carets(editor, CaretMotion::BufferEnd, Movement::Move)
 );
 
 editor_action!(
@@ -146,7 +156,7 @@ editor_action!(
     "Select Left",
     "Move the cursor one character left, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::Left, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::Left, Movement::Extend)
 );
 
 editor_action!(
@@ -155,7 +165,7 @@ editor_action!(
     "Select Right",
     "Move the cursor one character right, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::Right, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::Right, Movement::Extend)
 );
 
 editor_action!(
@@ -164,7 +174,7 @@ editor_action!(
     "Select Word Left",
     "Move the cursor to the start of the word before it, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::WordLeft, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::WordLeft, Movement::Extend)
 );
 
 editor_action!(
@@ -173,7 +183,7 @@ editor_action!(
     "Select Word Right",
     "Move the cursor to the end of the word after it, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::WordRight, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::WordRight, Movement::Extend)
 );
 
 editor_action!(
@@ -182,7 +192,7 @@ editor_action!(
     "Select to Line Start",
     "Move the cursor to the first character on the line, or to its first column from there, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::LineStart, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::LineStart, Movement::Extend)
 );
 
 editor_action!(
@@ -191,7 +201,7 @@ editor_action!(
     "Select to Line End",
     "Move the cursor to the end of the line, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::LineEnd, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::LineEnd, Movement::Extend)
 );
 
 editor_action!(
@@ -200,7 +210,7 @@ editor_action!(
     "Select to Buffer Start",
     "Move the cursor to the start of the buffer, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::BufferStart, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::BufferStart, Movement::Extend)
 );
 
 editor_action!(
@@ -209,7 +219,7 @@ editor_action!(
     "Select to Buffer End",
     "Move the cursor to the end of the buffer, selecting what it crosses.",
     "Movement",
-    |editor, _ctx| editor.move_caret(CaretMotion::BufferEnd, Movement::Extend)
+    |editor, _ctx| move_carets(editor, CaretMotion::BufferEnd, Movement::Extend)
 );
 
 editor_action!(

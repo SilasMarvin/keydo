@@ -54,10 +54,13 @@ impl SyntaxObject {
     }
 }
 
-/// Which capture of an object to look for.
+/// How much of an object to look for, as the query marks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ObjectPart {
+#[non_exhaustive]
+pub enum ObjectPart {
+    /// Its body, or the object alone.
     Inside,
+    /// The whole of it, or the object with what sets it apart, such as the comma after a parameter.
     Around,
     /// What a jump stops at: `movement` where the query has it, or else `around`, or `inside`.
     Movement,
@@ -94,12 +97,13 @@ impl TextObjectQuery {
     }
 }
 
-/// Finds one kind of object around or beside places in a text, in bytes.
+/// Finds one kind of object around or beside places in a text. Places and what is found are in
+/// chars, and nothing is found past the end of the text.
 ///
 /// Each language embedded at a place is tried from the innermost out, so a function around a macro
 /// or a comment is found from within it. Every tree is searched once, however many places are
 /// asked about.
-pub(crate) struct ObjectSearch<'a> {
+pub struct ObjectSearch<'a> {
     text: RopeSlice<'a>,
     syntax: &'a Syntax,
     languages: &'a LanguageRegistry,
@@ -109,7 +113,7 @@ pub(crate) struct ObjectSearch<'a> {
     is_marked: bool,
 }
 
-/// The objects in one tree, outer ones before those that start or end with them.
+/// The objects in one tree, in bytes, outer ones before those that start or end with them.
 #[derive(Default)]
 struct Objects {
     by_start: Vec<Range<usize>>,
@@ -117,7 +121,9 @@ struct Objects {
 }
 
 impl<'a> ObjectSearch<'a> {
-    pub(crate) fn new(
+    /// A search of `text` for a `part` of each `object`. `syntax` is the text's tree, and
+    /// `languages` has the queries of the languages in it.
+    pub fn new(
         text: RopeSlice<'a>,
         syntax: &'a Syntax,
         languages: &'a LanguageRegistry,
@@ -128,22 +134,22 @@ impl<'a> ObjectSearch<'a> {
     }
 
     /// Whether a language at any place asked about so far marks this part of this kind of object.
-    pub(crate) fn is_marked(&self) -> bool {
+    pub fn is_marked(&self) -> bool {
         self.is_marked
     }
 
-    /// The smallest object `byte` is in.
-    pub(crate) fn around(&mut self, byte: usize) -> Option<Range<usize>> {
-        self.find(byte, |objects| {
+    /// The smallest object the character at `pos` is in.
+    pub fn around(&mut self, pos: usize) -> Option<Range<usize>> {
+        self.find(pos, |objects, byte| {
             let started = objects.by_start.partition_point(|object| object.start <= byte);
             let holding = objects.by_start[..started].iter().filter(|object| byte < object.end);
             holding.min_by_key(|object| object.len()).cloned()
         })
     }
 
-    /// The next object that starts after `byte`, or the last that ends at or before it.
-    pub(crate) fn beside(&mut self, byte: usize, direction: Direction) -> Option<Range<usize>> {
-        self.find(byte, |objects| match direction {
+    /// The next object that starts after `pos`, or the last that ends at or before it.
+    pub fn beside(&mut self, pos: usize, direction: Direction) -> Option<Range<usize>> {
+        self.find(pos, |objects, byte| match direction {
             Direction::Forward => {
                 let next = objects.by_start.partition_point(|object| object.start <= byte);
                 objects.by_start.get(next).cloned()
@@ -157,18 +163,24 @@ impl<'a> ObjectSearch<'a> {
         })
     }
 
+    /// What `choose` picks for the byte at `pos` from the innermost tree there that has any.
     fn find(
         &mut self,
-        byte: usize,
-        choose: impl Fn(&Objects) -> Option<Range<usize>>,
+        pos: usize,
+        choose: impl Fn(&Objects, usize) -> Option<Range<usize>>,
     ) -> Option<Range<usize>> {
-        self.layers_at(byte).into_iter().find_map(|layer| {
+        if pos > self.text.len_chars() {
+            return None;
+        }
+        let byte = self.text.char_to_byte(pos);
+        let found = self.layers_at(byte).into_iter().find_map(|layer| {
             if !self.found.contains_key(&layer) {
                 let objects = self.objects_in(layer);
                 self.found.insert(layer, objects);
             }
-            choose(&self.found[&layer])
-        })
+            choose(&self.found[&layer], byte)
+        })?;
+        Some(self.text.byte_to_char(found.start)..self.text.byte_to_char(found.end))
     }
 
     /// The layers at `byte`, innermost first.

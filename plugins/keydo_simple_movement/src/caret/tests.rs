@@ -201,8 +201,8 @@ fn rows(text: &str, dir: Direction, count: usize, behaviour: Movement) -> String
 }
 
 fn by_rows(rope: &Rope, range: Range, dir: Direction, count: usize, behaviour: Movement) -> Range {
-    let (format, mut annotations) = (TextFormat::default(), TextAnnotations::default());
-    move_caret_vertically(rope.slice(..), range, dir, count, behaviour, &format, &mut annotations)
+    let (format, annotations) = (TextFormat::default(), TextAnnotations::default());
+    move_caret_vertically(rope.slice(..), range, dir, count, behaviour, &format, &annotations)
 }
 
 #[test]
