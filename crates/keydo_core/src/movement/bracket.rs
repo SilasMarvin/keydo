@@ -17,22 +17,30 @@ pub(super) const BRACKETS: [(char, char); 9] = [
     ('\u{FF08}', '\u{FF09}'), // （ ）
 ];
 
-/// Cap on how many characters or sibling nodes a search looks at, so a pathological document
-/// can't stall input handling or drawing (same limit as helix).
+/// Cap on how many characters or sibling nodes a search looks at while drawing, so a pathological
+/// document can't stall it (same limit as helix).
 const SEARCH_LIMIT: usize = 16384;
+
+/// Cap on how far apart two brackets the syntax tree does not pair can be.
+pub(super) const BRACKET_LIMIT: usize = 1 << 18;
 
 /// The brackets `ch` is one of.
 pub(super) fn bracket_pair(ch: char) -> Option<(char, char)> {
     BRACKETS.into_iter().find(|&(open, close)| open == ch || close == ch)
 }
 
-/// The char index of the bracket matching the one at `pos`; `None` when `pos` is not on a
-/// bracket or no match is found near enough.
+/// The char index of the bracket matching the one at `pos`. `None` when `pos` is not on a bracket,
+/// is past the end, or has no match near enough.
 ///
 /// With a syntax tree, brackets the grammar pairs match each other. Others match by counting
 /// through the text, as all do without a tree, but only one in the same kind of place: a bracket
 /// in a comment never matches one in code, and a `<` the grammar does not pair is an operator.
-pub(crate) fn matching_bracket(
+pub fn matching_bracket(text: RopeSlice, syntax: Option<&Syntax>, pos: usize) -> Option<usize> {
+    matching_bracket_within(text, syntax, pos, BRACKET_LIMIT)
+}
+
+/// [`matching_bracket`], near enough to look for on every frame.
+pub(crate) fn nearby_matching_bracket(
     text: RopeSlice,
     syntax: Option<&Syntax>,
     pos: usize,
@@ -261,6 +269,16 @@ mod tests {
     fn a_bracket_beside_an_empty_node_matches() {
         assert_pairs_in("typescript", "function f(p: ¦{a: string¦}): void {}");
         assert_pairs_in("html", "<script src=\"a.js\">¦</script¦>");
+    }
+
+    #[test]
+    fn only_drawing_gives_up_on_a_bracket_far_away() {
+        let far = SEARCH_LIMIT + 10;
+        let text = Rope::from(format!("({})", " ".repeat(far)));
+        let text = text.slice(..);
+        assert_eq!(matching_bracket(text, None, 0), Some(far + 1));
+        assert_eq!(matching_bracket(text, None, far + 1), Some(0));
+        assert_eq!(nearby_matching_bracket(text, None, 0), None);
     }
 
     #[test]

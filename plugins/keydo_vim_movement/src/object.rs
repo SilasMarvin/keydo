@@ -1,9 +1,13 @@
 //! Text objects: what `i` and `a` select, as functions of the text alone. They follow Neovim's
 //! `textobject.c`, whose corner cases are the behavior.
 
-use crate::motion::closing;
+use keydo_core::movement::bracket::matching_bracket;
+use keydo_core::movement::pair::Pair;
+use keydo_core::movement::pair::PairSearch;
+use keydo_core::selection::Range;
+
+use crate::motion::is_left_open;
 use crate::motion::next_word;
-use crate::motion::opening;
 use crate::motion::opening_ahead;
 use crate::motion::word_end;
 use crate::state::Caret;
@@ -333,30 +337,38 @@ fn bracketed(
     around: bool,
 ) -> Option<Span> {
     let mut inside = from;
-    if selected_to.is_none() {
-        if open == '{' && text.is_in_indent(from) {
-            inside = text.indent_end(text.line_of(from));
-        }
-        if text.char(inside) == Some(open) {
-            inside += 1;
-        }
+    if selected_to.is_none() && open == '{' && text.is_in_indent(from) {
+        inside = text.indent_end(text.line_of(from));
     }
-    let mut start = match opening(text, inside, open, close, 1) {
-        Some(_) => opening(text, inside, open, close, count)?,
-        None => (0..count).try_fold(inside, |pos, _| opening_ahead(text, pos, open, close))?,
+    let around_nth = |count| {
+        let mut search = PairSearch::new(text.slice(), text.syntax(), Pair::Of(open), count);
+        search.around(Range::point(inside))
     };
-    loop {
-        let end = closing(text, start + 1, open, close, 1)?;
-        if around {
-            return Span::within(start, end + 1);
+    let Some(innermost) = around_nth(1) else {
+        // One still open around the cursor is what the object is about, not a pair ahead.
+        if is_left_open(text, inside, open, close) {
+            return None;
         }
-        let inner = inside_brackets(text, start, end);
-        let Some(selected_to) = selected_to else { return Some(inner) };
-        if inner.start < from || inner.end > selected_to + 1 {
-            return Some(inner);
+        let start = (0..count).try_fold(inside, |pos, _| opening_ahead(text, pos, open, close))?;
+        let end = matching_bracket(text.slice(), text.syntax(), start)?;
+        return within(text, start, end, around);
+    };
+    // A selection that starts on the bracket looks around it.
+    let skipped = usize::from(selected_to.is_some() && innermost.open == from);
+    for count in count + skipped.. {
+        let pair = around_nth(count)?;
+        let span = within(text, pair.open, pair.close, around)?;
+        let grows = |to| span.start < from || span.end > to + 1;
+        if around || selected_to.is_none_or(grows) {
+            return Some(span);
         }
-        start = opening(text, start, open, close, 1)?;
     }
+    None
+}
+
+/// The brackets at `open` and `close` and the text between them, or only that text.
+fn within(text: Text, open: usize, close: usize, around: bool) -> Option<Span> {
+    if around { Span::within(open, close + 1) } else { Some(inside_brackets(text, open, close)) }
 }
 
 /// The text between brackets at `open` and `close`. A closing bracket first on its line keeps it,

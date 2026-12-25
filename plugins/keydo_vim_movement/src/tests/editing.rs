@@ -1,22 +1,40 @@
 //! What Neovim cannot be asked about: several cursors, and how undo steps line up with commands.
 
 use keydo_buffer_search::LastSearch;
+use keydo_core::buffer::core::Buffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::movement::Direction;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::test::runtime::Stage;
+use keydo_core::test::skip_without_grammar;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::tests::runtime;
 use crate::tests::stage;
+use crate::tests::stage_of;
 
 fn stage_at(text: &str, cursors: &[usize]) -> Stage {
     let mut stage = stage(&runtime(EditorConfig::default()), text, 0).stage;
     let ranges = cursors.iter().map(|at| Range::point(*at)).collect();
     stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::new(ranges, 0)));
     stage
+}
+
+/// A stage showing `text` as Rust, or `None` when its grammar isn't built.
+fn rust_stage_at(text: &str, cursor: usize) -> Option<Stage> {
+    let env = runtime(EditorConfig::default());
+    let configured = env.live_config().load();
+    let languages = configured.runtime.languages();
+    let rust = languages.language_for_name("rust").expect("a built-in language");
+    let buffer = Buffer::builder().from_rope("shown", text.into());
+    let buffer = buffer.with_language(rust).with_languages(languages).build().expect("a buffer");
+    if buffer.syntax().is_none() {
+        skip_without_grammar("rust");
+        return None;
+    }
+    Some(stage_of(&env, buffer, cursor).stage)
 }
 
 fn text(stage: &mut Stage) -> String {
@@ -405,4 +423,45 @@ fn typing_deleted_again_after_moving_is_undone_at_once() {
         stage.press(keys);
         assert_eq!(text(&mut stage), after, "{keys}");
     }
+}
+
+#[test]
+fn a_bracket_in_a_string_does_not_match_one_in_code() {
+    let source = "fn f() { g(\")\", 1) }\n";
+    let open = source.find("(\"").expect("a bracket");
+    let close = source.find(") }").expect("a bracket");
+    for (keys, from, to) in [("%", open, close), ("%", close, open)] {
+        let Some(mut stage) = rust_stage_at(source, from) else { return };
+        stage.press(keys);
+        assert_eq!(cursors(&mut stage), [to]);
+    }
+
+    for (keys, expected) in [
+        ("d i (", "fn f() { g() }\n"),
+        ("d a (", "fn f() { g }\n"),
+        ("d i {", "fn f() {}\n"),
+        ("v i ( d", "fn f() { g() }\n"),
+    ] {
+        let Some(mut stage) = rust_stage_at(source, close - 1) else { return };
+        stage.press(keys);
+        assert_eq!(text(&mut stage), expected, "{keys}");
+    }
+}
+
+#[test]
+fn a_bracket_left_open_is_not_passed_over_for_a_pair_ahead() {
+    let source = "f(a\ng(b)\n";
+    for keys in ["d i (", "d a (", "v i ( Esc"] {
+        let mut stage = stage_at(source, &[2]);
+        stage.press(keys);
+        assert_eq!((text(&mut stage).as_str(), cursors(&mut stage)), (source, vec![2]), "{keys}");
+    }
+
+    let mut stage = stage_at("f()\ng(b)\n", &[0]);
+    stage.press("d i (");
+    assert_eq!(text(&mut stage), "f()\ng(b)\n", "the pair ahead on the line is empty");
+
+    let mut stage = stage_at("f a\ng(b)\n", &[2]);
+    stage.press("d i (");
+    assert_eq!(text(&mut stage), "f a\ng()\n");
 }

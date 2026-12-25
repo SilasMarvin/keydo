@@ -2,9 +2,12 @@
 //! character, and no line after a final terminator.
 
 use keydo_buffer_search::LastSearch;
+use keydo_core::chars::char_is_word;
 use keydo_core::graphemes::next_grapheme_boundary;
 use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::line_ending::line_end_char_index;
+use keydo_core::movement::last_nonblank_line;
+use keydo_core::syntax::Syntax;
 use ropey::RopeSlice;
 
 use crate::state::Place;
@@ -34,6 +37,8 @@ pub(crate) struct Text<'a> {
     slice: RopeSlice<'a>,
     /// What it was last searched for, which `n` goes to.
     search: Option<&'a LastSearch>,
+    /// Its tree, which tells brackets in code from those in strings.
+    syntax: Option<&'a Syntax>,
     /// Whether the empty line after a final terminator counts, as it does for a cursor typing
     /// there.
     typing: bool,
@@ -41,11 +46,15 @@ pub(crate) struct Text<'a> {
 
 impl<'a> Text<'a> {
     pub(crate) fn new(slice: RopeSlice<'a>) -> Self {
-        Self { slice, search: None, typing: false }
+        Self { slice, search: None, syntax: None, typing: false }
     }
 
     pub(crate) fn searched_for(self, search: Option<&'a LastSearch>) -> Self {
         Self { search, ..self }
+    }
+
+    pub(crate) fn parsed_as(self, syntax: Option<&'a Syntax>) -> Self {
+        Self { syntax, ..self }
     }
 
     pub(crate) fn while_typing(self) -> Self {
@@ -54,6 +63,10 @@ impl<'a> Text<'a> {
 
     pub(crate) fn search(&self) -> Option<&'a LastSearch> {
         self.search
+    }
+
+    pub(crate) fn syntax(&self) -> Option<&'a Syntax> {
+        self.syntax
     }
 
     pub(crate) fn slice(&self) -> RopeSlice<'a> {
@@ -67,12 +80,7 @@ impl<'a> Text<'a> {
     /// The last line, which is not the empty one a rope has after a final terminator unless
     /// typing.
     pub(crate) fn last_line(&self) -> usize {
-        let last = self.slice.len_lines() - 1;
-        if !self.typing && last > 0 && self.slice.line_to_char(last) == self.len() {
-            last - 1
-        } else {
-            last
-        }
+        if self.typing { self.slice.len_lines() - 1 } else { last_nonblank_line(self.slice) }
     }
 
     pub(crate) fn line_of(&self, pos: usize) -> usize {
@@ -145,7 +153,7 @@ impl<'a> Text<'a> {
         match self.char(pos) {
             None => Class::Blank,
             Some(ch) if ch.is_whitespace() => Class::Blank,
-            Some(ch) if long || ch.is_alphanumeric() || ch == '_' => Class::Word,
+            Some(ch) if long || char_is_word(ch) => Class::Word,
             Some(_) => Class::Punctuation,
         }
     }

@@ -2,11 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
 
-use crate::graphemes::next_column;
+use crate::graphemes::char_at_column;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::graphemes::visual_width;
 use crate::line_ending::line_end_char_index;
@@ -151,23 +150,16 @@ impl Lines<'_> {
         if *width > 0 && *width <= column {
             return None;
         }
-        let mut pos = self.text.line_to_char(line);
-        let slice = self.text.slice(pos..line_end_char_index(&self.text, line));
+        let start = self.text.line_to_char(line);
+        let slice = self.text.slice(start..line_end_char_index(&self.text, line));
         if *width == 0 {
             *width = visual_width(slice, self.tab_width) + 1;
             if *width <= column {
                 return None;
             }
         }
-        let mut at = 0;
-        for grapheme in slice.graphemes() {
-            if at >= column {
-                break;
-            }
-            at = next_column(grapheme, at, self.tab_width);
-            pos += grapheme.len_chars();
-        }
-        (at == column).then_some(pos)
+        let found = char_at_column(slice, column, self.tab_width);
+        (found.column == column).then_some(start + found.char_idx)
     }
 }
 

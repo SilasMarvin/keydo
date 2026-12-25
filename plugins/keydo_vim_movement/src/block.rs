@@ -1,7 +1,8 @@
 //! Blocks of text: the same columns, as drawn, of some lines.
 
-use keydo_core::graphemes::grapheme_width;
-use keydo_core::graphemes::tab_width_at;
+use keydo_core::graphemes;
+use keydo_core::graphemes::next_column;
+use keydo_core::graphemes::visual_width;
 
 use crate::state::Caret;
 use crate::state::LINE_ENDS;
@@ -49,22 +50,15 @@ impl Block {
 
 /// The column `pos` is drawn at.
 pub(crate) fn column_of(text: Text, pos: usize, tab_width: usize) -> usize {
-    let mut at = text.line_start(text.line_of(pos));
-    let mut column = 0;
-    while at < pos {
-        column += width_at(text, at, column, tab_width);
-        at = text.next(at);
-    }
-    column
+    visual_width(text.slice().slice(text.line_start(text.line_of(pos))..pos), tab_width)
 }
 
 /// The columns the character at `pos` takes, being drawn at `column`. A line's end takes one.
 pub(crate) fn width_at(text: Text, pos: usize, column: usize, tab_width: usize) -> usize {
-    match text.char(pos) {
-        None => 1,
-        Some('\t') => tab_width_at(column, tab_width),
-        Some(_) => grapheme_width(&text.string(pos, text.next(pos))),
+    if text.is_line_end(pos) {
+        return 1;
     }
+    next_column(text.slice().slice(pos..text.next(pos)), column, tab_width) - column
 }
 
 /// The first position of `line` at `column` or after, or the line's end, and its own column.
@@ -74,13 +68,10 @@ pub(crate) fn at_column(
     column: usize,
     tab_width: usize,
 ) -> (usize, usize) {
-    let (mut pos, end) = (text.line_start(line), text.line_end(line));
-    let mut at = 0;
-    while at < column && pos < end {
-        at += width_at(text, pos, at, tab_width);
-        pos = text.next(pos);
-    }
-    (pos, at)
+    let start = text.line_start(line);
+    let on_line = text.slice().slice(start..text.line_end(line));
+    let found = graphemes::char_at_column(on_line, column, tab_width);
+    (start + found.char_idx, found.column)
 }
 
 /// The character of `line` drawn at `column`, or the line's end when it is shorter.

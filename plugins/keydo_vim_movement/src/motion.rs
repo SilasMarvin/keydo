@@ -2,6 +2,7 @@
 //! `textobject.c`, whose corner cases are the behavior.
 
 use keydo_core::movement::Direction;
+use keydo_core::movement::bracket::matching_bracket;
 
 use crate::text::Class;
 use crate::text::Step;
@@ -239,7 +240,7 @@ impl Motion {
                     let target = (percent.min(100) * lines).div_ceil(100).max(1) - 1;
                     (percent <= 100).then(|| linewise(text.first_non_blank(target)))?
                 }
-                None => inclusive(matching_bracket(text, text.on_char(from))?),
+                None => inclusive(bracket(text, text.on_char(from))?),
             },
             Self::Paragraph(direction) => paragraph(text, line, steps, direction),
             Self::Search { reversed: backwards, from_word } => {
@@ -484,65 +485,30 @@ fn paragraph(text: Text, line: usize, count: usize, direction: Direction) -> Opt
     Some(Landing { pos: text.line_start(line), extent: Extent::Exclusive })
 }
 
-const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
-
 /// The bracket matching the first one at or after `from` on its line.
-fn matching_bracket(text: Text, from: usize) -> Option<usize> {
+fn bracket(text: Text, from: usize) -> Option<usize> {
     let end = text.line_end(text.line_of(from));
-    let (at, ch) = (from..end)
-        .filter_map(|pos| Some((pos, text.char(pos)?)))
-        .find(|(_, ch)| BRACKETS.iter().any(|(open, close)| ch == open || ch == close))?;
-    let (open, close) = *BRACKETS.iter().find(|(open, close)| ch == *open || ch == *close)?;
-    if ch == open {
-        closing(text, at + 1, open, close, 1)
-    } else {
-        opening(text, at, open, close, 1)
-    }
+    let is_bracket = |pos: &usize| {
+        text.char(*pos).is_some_and(|ch| matches!(ch, '(' | ')' | '[' | ']' | '{' | '}'))
+    };
+    matching_bracket(text.slice(), text.syntax(), (from..end).find(is_bracket)?)
 }
 
-/// The `close` that ends the `depth`th pair open at `from`.
-pub(crate) fn closing(
-    text: Text,
-    from: usize,
-    open: char,
-    close: char,
-    mut depth: usize,
-) -> Option<usize> {
-    for (offset, ch) in text.slice().chars_at(from).enumerate() {
-        if ch == close {
-            depth -= 1;
-            if depth == 0 {
-                return Some(from + offset);
-            }
-        } else if ch == open {
-            depth += 1;
-        }
-    }
-    None
-}
-
-/// The `open` that starts the `depth`th pair around the text just before `from`.
-pub(crate) fn opening(
-    text: Text,
-    from: usize,
-    open: char,
-    close: char,
-    mut depth: usize,
-) -> Option<usize> {
-    let mut chars = text.slice().chars_at(from);
-    let mut pos = from;
+/// Whether the text up to and at `from` has an `open` that it does not close.
+pub(crate) fn is_left_open(text: Text, from: usize, open: char, close: char) -> bool {
+    let mut depth = 0;
+    let mut chars = text.slice().chars_at((from + 1).min(text.len()));
     while let Some(ch) = chars.prev() {
-        pos -= 1;
-        if ch == open {
-            depth -= 1;
-            if depth == 0 {
-                return Some(pos);
-            }
-        } else if ch == close {
+        if ch == close {
             depth += 1;
+        } else if ch == open {
+            if depth == 0 {
+                return true;
+            }
+            depth -= 1;
         }
     }
-    None
+    false
 }
 
 /// The next `open` after `from` that the text between does not close.

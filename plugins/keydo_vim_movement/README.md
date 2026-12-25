@@ -315,7 +315,8 @@ Different:
 - Undo puts the cursor back where it was before the change, and redo where the change ended.
 - `>` and `<` go to a whole number of steps, as with `shiftround`, and leave lines of only
   whitespace alone. Over a block they shift by exactly that much, as in Neovim.
-- `%` does not skip brackets in strings.
+- `%` and the bracket objects go by the language's grammar where there is one, so a bracket in a
+  string or comment does not match one in code.
 - `g v` selects the same lines and columns as before, wherever edits since have moved the text.
 - `n` repeats the last search made in the buffer, not one made in another.
 - `Enter` in insert mode drops the whitespace before the cursor and keeps what is after it.

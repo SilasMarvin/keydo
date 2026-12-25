@@ -67,7 +67,9 @@ pub(crate) struct Carets {
 
 pub(crate) fn with_text<R>(editor: &Editor, f: impl FnOnce(Text) -> R) -> R {
     let buffer = editor.document().buffer().read();
-    f(Text::new(buffer.rope().slice(..)).searched_for(LastSearch::of(&buffer)))
+    f(Text::new(buffer.rope().slice(..))
+        .searched_for(LastSearch::of(&buffer))
+        .parsed_as(buffer.syntax()))
 }
 
 pub(crate) fn tab_width(editor: &Editor, ctx: &EditorCtx<'_>) -> usize {

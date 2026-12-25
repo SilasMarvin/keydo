@@ -54,6 +54,11 @@ struct Recorded {
 
 /// A window on `text` with nothing left in it, or in the registers, from another.
 fn stage(shared: &RuntimeEnv, text: &str, cursor: usize) -> Recorded {
+    let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
+    stage_of(shared, buffer.expect("a buffer"), cursor)
+}
+
+fn stage_of(shared: &RuntimeEnv, buffer: Buffer, cursor: usize) -> Recorded {
     let env = RuntimeEnv::new(RuntimeParts {
         buffers: Arc::default(),
         live_config: shared.live_config().clone(),
@@ -66,8 +71,7 @@ fn stage(shared: &RuntimeEnv, text: &str, cursor: usize) -> Recorded {
         cwd: shared.cwd().to_owned(),
     });
     let sent = Arc::new(Recorder::default());
-    let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
-    let mut stage = Stage::new(env, buffer.expect("a buffer"), sent.clone());
+    let mut stage = Stage::new(env, buffer, sent.clone());
     stage.act(|editor: &mut Editor, ctx| {
         editor.set_selection(Selection::point(cursor));
         // What the script starts Neovim with.

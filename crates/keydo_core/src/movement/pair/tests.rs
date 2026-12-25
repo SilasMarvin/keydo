@@ -45,7 +45,7 @@ fn assert_around(language: Option<&str>, marked: &str, pair: Pair, count: usize)
     };
     let mut search = PairSearch::new(text.slice(..), syntax.as_ref(), pair, count);
     let found = search.around(Range::new(cursor, cursor + 1));
-    let found = found.map_or(vec![], |(open, close)| vec![open, close]);
+    let found = found.map_or(vec![], |pair| vec![pair.open, pair.close]);
     assert_eq!(found, expected, "{marked}");
 }
 
@@ -100,9 +100,9 @@ fn the_closest_pair_is_around_all_that_is_selected_and_more_than_it() {
     let closest = |start, end| {
         PairSearch::new(text.slice(..), None, Pair::Closest, 1).around(Range::new(start, end))
     };
-    assert_eq!(closest(4, 7), Some((3, 7)), "what is inside the brackets");
-    assert_eq!(closest(3, 8), Some((0, 10)), "the brackets themselves");
-    assert_eq!(closest(1, 5), Some((0, 10)), "across a bracket");
+    assert_eq!(closest(4, 7), Some(FoundPair { open: 3, close: 7 }), "what is inside the brackets");
+    assert_eq!(closest(3, 8), Some(FoundPair { open: 0, close: 10 }), "the brackets themselves");
+    assert_eq!(closest(1, 5), Some(FoundPair { open: 0, close: 10 }), "across a bracket");
     assert_eq!(closest(0, 11), None);
 }
 
@@ -210,9 +210,9 @@ fn a_long_pair_is_still_the_closest() {
 fn a_pair_that_is_selected_can_be_asked_for() {
     let text = Rope::from("((a))");
     let mut search = PairSearch::new(text.slice(..), None, Pair::Closest, 1);
-    assert_eq!(search.around_or_selected(Range::new(1, 4)), Some((1, 3)));
+    assert_eq!(search.around_or_selected(Range::new(1, 4)), Some(FoundPair { open: 1, close: 3 }));
     let mut search = PairSearch::new(text.slice(..), None, Pair::Closest, 1);
-    assert_eq!(search.around(Range::new(1, 4)), Some((0, 4)));
+    assert_eq!(search.around(Range::new(1, 4)), Some(FoundPair { open: 0, close: 4 }));
 }
 
 /// One search over many ranges skips what it has passed, and must still find what a new one does.
@@ -241,7 +241,24 @@ fn ranges_searched_together_find_what_each_finds_alone() {
                     let found = together.around(range);
                     assert_eq!(found, new().around(range), "{text} {pair:?} {count} {range:?}");
                 }
+                let mut backward = new();
+                for &range in ranges.iter().rev() {
+                    let found = backward.around(range);
+                    assert_eq!(found, new().around(range), "{text} {pair:?} {count} {range:?}");
+                }
             }
+        }
+    }
+}
+
+#[test]
+fn a_range_with_nothing_in_it_is_the_character_after_it() {
+    let text = Rope::from("a (b (c) d)");
+    for at in 0..text.len_chars() {
+        for count in 1..3 {
+            let mut search = PairSearch::new(text.slice(..), None, Pair::Of('('), count);
+            let point = search.around(Range::point(at));
+            assert_eq!(point, search.around(Range::new(at, at + 1)), "{at} {count}");
         }
     }
 }
