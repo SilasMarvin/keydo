@@ -66,15 +66,17 @@ These guides cover the details.
 Keydo runs as two binaries.
 
 - **The server** is your editor. You build it from your `main.rs`, and it runs once per project.
-- **The client** is `kdc`. It comes ready to use and connects a terminal pane to the server.
+- **The client** is `kdc`. It runs in a terminal pane, sends your key presses to the server and
+  draws what the server sends back.
 
-![Several terminal panes each run kdc, which connects to one server, your editor. The server holds the buffers, undo history, language servers and plugins.](/docs/assets/architecture.svg)
+![Your multiplexer holds several panes, each running kdc. Each pane sends key presses to one server, your editor, which sends back what to draw. The server holds the open files, undo history and your plugins.](/docs/assets/architecture.svg)
 
 Panes share everything in the server, including unsaved edits. Each has its own cursor and
 view.
 
-Keydo is built to work with your [multiplexer](/docs/guides/multiplexers.md). It asks the
-multiplexer to open file pickers, the command palette and new panes.
+Keydo has no splits of its own. When your editor needs another pane, tiled or floating, it asks your
+[multiplexer](/docs/guides/multiplexers.md) to open one. Any program can run there, including another
+`kdc` on the same server.
 
 `kdc` starts the server if the project has none. The server stops when its last pane closes.
 

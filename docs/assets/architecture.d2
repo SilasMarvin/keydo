@@ -2,25 +2,31 @@
 #   d2 --layout elk --theme 0 --dark-theme 200 --pad 20 docs/assets/architecture.d2 docs/assets/architecture.svg
 direction: right
 
-pane1: "Terminal pane\nkdc"
-pane2: "Terminal pane\nkdc"
-pane3: "Terminal pane\nkdc"
-pane*.width: 170
-pane*.height: 70
-
-server: "Server (your editor)" {
-  grid-columns: 2
-  grid-gap: 16
-  *.width: 190
-  *.height: 60
+multiplexer: "Your multiplexer" {
   style.font-size: 22
+  pane*.width: 150
+  pane*.height: 80
 
-  buffers: "Buffers"
-  undo: "Undo history"
-  lsp: "Language servers"
-  plugins: "Plugins"
+  pane1: "Pane\nkdc"
+  pane2: "Pane\nkdc"
+  pane3: "Pane\nkdc"
 }
 
-pane1 <-> server
-pane2 <-> server
-pane3 <-> server
+server: "Server (your editor)" {
+  grid-columns: 1
+  grid-gap: 16
+  *.width: 210
+  *.height: 80
+  style.font-size: 22
+
+  buffers: "Open files"
+  undo: "Undo history"
+  plugins: "Your plugins"
+}
+
+multiplexer.pane1 -> server: "key presses"
+multiplexer.pane1 <- server: "what to draw"
+multiplexer.pane2 -> server: "key presses"
+multiplexer.pane2 <- server: "what to draw"
+multiplexer.pane3 -> server: "key presses"
+multiplexer.pane3 <- server: "what to draw"
