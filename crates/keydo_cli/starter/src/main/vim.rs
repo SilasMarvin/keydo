@@ -20,11 +20,15 @@ use keydo_core_actions::SaveAs;
 use keydo_core_actions::SaveBuffer;
 use keydo_file_search::FileSearchPlugin;
 use keydo_file_search::OpenFileSearch;
-use keydo_flash::FlashPlugin;
+use keydo_git::BaseArgs;
 use keydo_git::GitPlugin;
-use keydo_helix_movement::EditorNormal;
-use keydo_helix_movement::HelixMovementFactory;
-use keydo_helix_movement::HelixMovementPlugin;
+use keydo_git::GotoNextHunk;
+use keydo_git::GotoPrevHunk;
+use keydo_git::OpenChangedFiles;
+use keydo_git::OpenHunks;
+use keydo_git::ResetHunk;
+use keydo_git::ToggleBlame;
+use keydo_git::ToggleInlineDiff;
 use keydo_jump_list::JumpListPlugin;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
@@ -36,6 +40,9 @@ use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
 use keydo_theme_picker::OpenThemePicker;
 use keydo_theme_picker::ThemePickerPlugin;
+use keydo_vim_movement::EditorNormal;
+use keydo_vim_movement::VimMovementFactory;
+use keydo_vim_movement::VimMovementPlugin;
 use keydo_which_key::WhichKeyPlugin;
 
 mod status_line;
@@ -46,15 +53,14 @@ async fn main() -> Result<(), Error> {
 }
 
 fn build_editor() -> Result<Keydo, Error> {
-    let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
+    let mut config = GlobalConfig::new(Arc::new(VimMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
     config.theme = ThemeConfig::from_env();
 
     let mut builder = Keydo::builder(config, LoggingConfig::from_env())
         .add_plugin(CoreActionsPlugin::new())?
-        .add_plugin(HelixMovementPlugin)?
+        .add_plugin(VimMovementPlugin)?
         .add_plugin(JumpListPlugin)?
-        .add_plugin(FlashPlugin)?
         .add_plugin(BufferSearchPlugin)?
         .add_plugin(GitPlugin::new())?
         .add_plugin(LspPlugin::new())?
@@ -81,7 +87,6 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<Splash>().action::<OpenBufferList>().keys("b");
     layer.bind::<Splash>().action::<CloseWindow>().keys("q");
 
-    layer.bind::<EditorNormal>().action::<OpenCommandPalette>().keys(":");
     layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<OpenBufferList>().keys("Leader b");
@@ -89,6 +94,18 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<SaveBuffer>().keys("Ctrl+s");
     layer.bind::<EditorNormal>().action::<SaveAs>().keys("Leader w");
     layer.bind::<EditorNormal>().action::<CloseWindow>().keys("Ctrl+q");
+
+    // The Git plugin binds these for Helix movement only.
+    let mut git = layer.group::<EditorNormal>("Leader g").title("Git");
+    git.action::<ToggleInlineDiff>().keys("d");
+    git.action::<GotoNextHunk>().keys("n");
+    git.action::<GotoPrevHunk>().keys("p");
+    git.action::<ResetHunk>().keys("r");
+    git.action::<ToggleBlame>().keys("a");
+    git.action_with::<OpenChangedFiles>(BaseArgs::default()).keys("s");
+    git.action_with::<OpenHunks>(BaseArgs::default()).keys("h");
+    layer.bind::<EditorNormal>().action::<GotoNextHunk>().keys("] g");
+    layer.bind::<EditorNormal>().action::<GotoPrevHunk>().keys("[ g");
 
     builder.build()
 }

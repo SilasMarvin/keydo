@@ -17,6 +17,8 @@ use snafu::ensure;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 
+use crate::setup::movement::Movement;
+
 mod editor;
 mod install;
 mod run;
@@ -57,7 +59,7 @@ Open files (default):\n\
 {tab}    --action <ACTION>\n\
 {tab}    --origin-window <WINDOW_ID>\n\n\
 Setup (create your editor, interactively):\n\
-{tab}kdc --setup [--config <PATH>] [--yes]\n\n\
+{tab}kdc --setup [--config <PATH>] [--movement <MOVEMENT>] [--yes]\n\n\
 Install (build and install your editor):\n\
 {tab}kdc --install --config <PATH>\n\n\
 Grammar (fetch/build tree-sitter grammars):\n\
@@ -84,6 +86,9 @@ struct Args {
 
     #[arg(long)]
     yes: bool,
+
+    #[arg(long, value_enum, value_name = "MOVEMENT")]
+    movement: Option<Movement>,
 
     #[arg(long)]
     install: bool,
@@ -147,7 +152,7 @@ async fn main() -> Result<(), Error> {
     init_logging(mode);
 
     match mode {
-        CommandMode::Setup => Ok(setup::setup(args.config.as_deref(), args.yes)?),
+        CommandMode::Setup => Ok(setup::setup(args.config.as_deref(), args.movement, args.yes)?),
         CommandMode::Install => {
             let config = args.config.as_ref().expect("validated config when using --install");
             Ok(install::install(config)?)
@@ -271,6 +276,10 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         !args.yes || mode == CommandMode::Setup,
         ParseSnafu { message: "--yes is only valid with --setup.".to_string() }
     );
+    ensure!(
+        args.movement.is_none() || mode == CommandMode::Setup,
+        ParseSnafu { message: "--movement is only valid with --setup.".to_string() }
+    );
 
     match mode {
         CommandMode::Setup => {
@@ -280,7 +289,8 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
                     && args.action.is_none()
                     && args.window.is_none(),
                 ParseSnafu {
-                    message: "Only --config and --yes are valid with --setup.".to_string(),
+                    message: "Only --config, --movement and --yes are valid with --setup."
+                        .to_string(),
                 }
             );
         }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -7,6 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
+use clap::ValueEnum;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
@@ -15,18 +17,10 @@ use crate::editor;
 use crate::editor::EditorError;
 use crate::install;
 use crate::install::InstallError;
+use crate::setup::movement::Movement;
 use crate::utils::expand_home;
 
-const STARTER_CARGO_TOML: &str = include_str!("../starter/Cargo.toml.in");
-
-/// The files `kdc --setup` writes, relative to the editor's directory.
-const STARTER_FILES: [(&str, &str); 5] = [
-    ("Cargo.toml", STARTER_CARGO_TOML),
-    ("README.md", include_str!("../starter/README.md")),
-    ("AGENTS.md", include_str!("../starter/AGENTS.md")),
-    ("src/main.rs", include_str!("../starter/src/main.rs")),
-    ("src/status_line.rs", include_str!("../starter/src/status_line.rs")),
-];
+pub mod movement;
 
 #[derive(Debug, Snafu)]
 pub enum SetupError {
@@ -56,7 +50,11 @@ pub enum SetupError {
 }
 
 /// Runs `kdc --setup` against the terminal.
-pub fn setup(config: Option<&Path>, yes: bool) -> Result<(), SetupError> {
+pub fn setup(
+    config: Option<&Path>,
+    movement: Option<Movement>,
+    yes: bool,
+) -> Result<(), SetupError> {
     ensure!(yes || io::stdin().is_terminal(), NotInteractiveSnafu);
     let home = std::env::var_os("HOME");
     let path = match config {
@@ -67,7 +65,12 @@ pub fn setup(config: Option<&Path>, yes: bool) -> Result<(), SetupError> {
     };
     let path = std::path::absolute(&path).context(ResolvePathSnafu { path: &path })?;
     let mut prompt = Prompt { input: io::stdin().lock(), output: io::stdout(), yes };
-    run(&path, &mut prompt, &Steps { install: install::install, grammars: build_grammars })
+    run(
+        &path,
+        movement,
+        &mut prompt,
+        &Steps { install: install::install, grammars: build_grammars },
+    )
 }
 
 fn build_grammars() -> Result<(), EditorError> {
@@ -91,29 +94,58 @@ struct Steps {
 
 fn run<R: BufRead, W: Write>(
     path: &Path,
+    movement: Option<Movement>,
     prompt: &mut Prompt<R, W>,
     steps: &Steps,
 ) -> Result<(), SetupError> {
     check_target(path)?;
     let shown = shell_word(path);
 
-    let missing: Vec<_> = STARTER_FILES
-        .iter()
-        .filter(|(file, _)| fs::symlink_metadata(path.join(file)).is_err())
-        .collect();
-    if missing.is_empty() {
-        prompt.say(&format!("Found your editor at {shown}"))?;
-    } else {
+    let is_missing = |file: &str| fs::symlink_metadata(path.join(file)).is_err();
+    // Only these two depend on the movement, and they have to agree on it.
+    let has_manifest = !is_missing("Cargo.toml");
+    let has_main = !is_missing("src/main.rs");
+    let has_movement = has_manifest && has_main;
+    if has_movement && movement.is_some() {
+        prompt.say("Your editor already has its movement, so --movement changes nothing.")?;
+    }
+
+    // With both files there, the default stands in: the rest are the same for every movement.
+    let mut files = Movement::default().files();
+    if !has_movement || files.iter().any(|(file, _)| is_missing(file)) {
         if !prompt.confirm(&format!("Create your editor at {shown}?"))? {
             prompt.say("Nothing written.")?;
             return Ok(());
         }
+        let mut with = String::new();
+        if !has_movement {
+            if has_manifest || has_main {
+                let kept = if has_manifest { "Cargo.toml" } else { "src/main.rs" };
+                prompt.say(&format!("Keeping your {kept}. Pick the movement it uses."))?;
+            }
+            let chosen = match movement {
+                Some(movement) => Some(movement),
+                None => prompt.choose_movement()?,
+            };
+            let Some(chosen) = chosen else {
+                prompt.say("Nothing written.")?;
+                return Ok(());
+            };
+            files = chosen.files();
+            with = match chosen {
+                Movement::None => " with no movement".to_string(),
+                _ => format!(" with {} movement", chosen.title()),
+            };
+        }
+        let missing: Vec<_> = files.iter().filter(|(file, _)| is_missing(file)).collect();
         write_files(path, &missing)?;
-        prompt.say(&format!("Created {shown}"))?;
-        for entry @ (file, _) in &STARTER_FILES {
+        prompt.say(&format!("Created {shown}{with}"))?;
+        for entry @ (file, _) in &files {
             let kept = if missing.contains(&entry) { "" } else { " (kept existing)" };
             prompt.say(&format!("  {file}{kept}"))?;
         }
+    } else {
+        prompt.say(&format!("Found your editor at {shown}"))?;
     }
     prompt.say("")?;
 
@@ -166,7 +198,7 @@ fn check_target(path: &Path) -> Result<(), SetupError> {
 }
 
 /// Writes each file, never replacing one that appeared since it was found missing.
-fn write_files(root: &Path, files: &[&(&str, &str)]) -> Result<(), SetupError> {
+fn write_files(root: &Path, files: &[&(&str, Cow<'_, str>)]) -> Result<(), SetupError> {
     for (file, contents) in files {
         let path = root.join(file);
         if let Some(parent) = path.parent() {
@@ -215,6 +247,34 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
                 "" | "y" | "yes" => return Ok(true),
                 "n" | "no" => return Ok(false),
                 _ => {}
+            }
+        }
+    }
+
+    /// Asks how the editor should move; end of input gives `None`.
+    fn choose_movement(&mut self) -> Result<Option<Movement>, SetupError> {
+        self.say("")?;
+        self.say("How do you want to edit?")?;
+        for (index, movement) in Movement::value_variants().iter().enumerate() {
+            let (title, description) = (movement.title(), movement.description());
+            self.say(&format!("  {}. {title:<6}  {description}", index + 1))?;
+        }
+        loop {
+            write!(self.output, "Movement [1]: ").context(PromptSnafu)?;
+            if self.yes {
+                writeln!(self.output, "1").context(PromptSnafu)?;
+                return Ok(Some(Movement::default()));
+            }
+            self.output.flush().context(PromptSnafu)?;
+
+            let mut answer = String::new();
+            if self.input.read_line(&mut answer).context(PromptSnafu)? == 0 {
+                writeln!(self.output).context(PromptSnafu)?;
+                return Ok(None);
+            }
+            if let Some(movement) = Movement::from_answer(answer.trim()) {
+                self.say("")?;
+                return Ok(Some(movement));
             }
         }
     }

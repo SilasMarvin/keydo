@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use clap::Parser;
 use futures::StreamExt;
+use keydo_core::action::alias::AliasError;
 use keydo_core::action::registry::ActionRegistry;
 use keydo_core::action::registry::ActionRegistryError;
 use keydo_core::action::registry::KeymapValidationError;
@@ -153,6 +154,9 @@ pub enum Error {
 
     #[snafu(transparent)]
     KeymapValidation { source: KeymapValidationError },
+
+    #[snafu(transparent)]
+    Alias { source: AliasError },
 
     /// An edit to a keymap layer named a binding that is not there.
     #[snafu(transparent)]

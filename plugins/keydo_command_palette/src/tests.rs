@@ -41,6 +41,17 @@ editor_action!(ToggleBlame, "test_git.toggle_blame", "Toggle Blame", ());
 editor_action!(Keep, "test_palette.keep", "Keep", Switch);
 editor_action!(Wander, "test_palette.wander", "Wander", ());
 
+struct Elsewhere;
+
+impl Action for Elsewhere {
+    const ID: &'static str = "test_palette.elsewhere";
+    const TITLE: &'static str = "Elsewhere";
+    const DESCRIPTION: &'static str = "";
+    const CATEGORY: &'static str = "Test";
+    type Params = ();
+    type Target = WidgetTarget<CommandPaletteWidget>;
+}
+
 /// A palette opened over an editor, and what it sends.
 struct Palette {
     stage: Stage,
@@ -59,12 +70,13 @@ impl Palette {
         Self { stage, sent }
     }
 
-    /// One that also knows `Keep` as `w`.
+    /// One that also knows `Keep` as `w`, and as `e` an action that cannot run here.
     fn with_alias() -> Self {
         let mut palette = Self::open();
         let mut catalogs = Catalogs::new();
-        catalogs.catalog_mut().set(CommandAlias::to::<Keep>("w"));
-        palette.act(|palette, ctx| palette.add_aliases(ctx.actions(), catalogs.catalog()));
+        catalogs.catalog_mut().set(Alias::unchecked::<Keep>("w"));
+        catalogs.catalog_mut().set(Alias::unchecked::<Elsewhere>("e"));
+        palette.act(|palette, _| palette.add_aliases(catalogs.catalog_mut()));
         palette
     }
 
@@ -146,16 +158,22 @@ fn a_binding_lists_its_own_title_and_none_when_it_goes_by_its_actions() {
 }
 
 #[test]
-fn an_alias_lists_its_action_first_and_once() {
+fn an_alias_lists_only_its_action() {
     let mut palette = Palette::with_alias();
     palette.edit_to("w");
 
     assert_eq!(palette.selected(), Keep::ID);
-    let listed = palette.act(|palette, _| {
-        let is_keep = |index: &&usize| palette.all_actions[**index].id == Keep::ID;
-        palette.matches.iter().filter(is_keep).count()
-    });
-    assert_eq!(listed, 1);
+    assert_eq!(palette.act(|palette, _| palette.matches.len()), 1);
+}
+
+#[test]
+fn an_alias_of_an_action_that_cannot_run_here_runs_nothing() {
+    let mut palette = Palette::with_alias();
+    palette.edit_to("e");
+
+    palette.accept();
+
+    assert!(palette.sent.take_actions().is_empty());
 }
 
 #[test]
@@ -186,13 +204,4 @@ fn a_word_that_only_starts_with_an_alias_is_searched_for() {
     palette.edit_to("wander");
 
     assert_eq!(palette.selected(), Wander::ID);
-}
-
-#[test]
-fn an_alias_that_cannot_be_typed_fails_the_build() {
-    for name in ["", "w q", "a.b"] {
-        let mut catalogs = Catalogs::new();
-        catalogs.catalog_mut().set(CommandAlias::to::<Keep>(name));
-        assert!(catalogs.validate().is_err(), "`{name}`");
-    }
 }

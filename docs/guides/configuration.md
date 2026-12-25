@@ -36,6 +36,11 @@ lists its keys.
 | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/README.md) | `SimpleMovementFactory`, `SimpleMovementPlugin` | `Editing` | Arrows, `Shift` to select, `Ctrl+c`, `Ctrl+v`, `Ctrl+z` |
 | [`keydo_vim_movement`](../../plugins/keydo_vim_movement/README.md) | `VimMovementFactory`, `VimMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorVisual`, `EditorVisualLine`, `EditorVisualBlock`, `EditorOperatorPending` | Vim, after Neovim |
 
+`kdc --setup` asks how you want to edit. To skip the menu, pass `--movement` with `helix`, `vim`,
+`simple` or `none`. Pick `none` to build your own in `src/movement.rs`.
+
+To switch later, change the factory and the plugin:
+
 ```rust
 let config = GlobalConfig::new(Arc::new(VimMovementFactory), keydo_multiplexer::detect());
 let builder = Keydo::builder(config, LoggingConfig::from_env())
@@ -52,7 +57,8 @@ takes the place of Vim's `Space`. Simple movement types in its only mode, so use
 `Ctrl+k`.
 
 `keydo_git` binds its default keys in Helix’s modes, so bind your own under other movement. Search
-keys belong to the movement: Helix and Vim bind theirs, and simple movement has none.
+keys belong to the movement: Helix and Vim bind theirs, and simple movement has none. The editors
+`kdc --setup` creates already have keys for both.
 
 To write your own, implement `EditorMovementFactory` and `EditorMovement`.
 [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) is the smaller example.
@@ -204,12 +210,16 @@ There is no timeout. If a sequence is the start of a longer one, Keydo waits for
 
 ## Command aliases
 
-An alias is a short name for an action, to type in the command palette. Vim movement adds `w`, `q`
-and others. Add your own to the builder's catalog:
+An alias is a short name for an action, to type in the command palette. Helix and Vim
+movement add `w`, `q` and others. After adding your plugins, add your own or remove one of theirs:
 
 ```rust
-builder.catalog_mut::<CommandAlias>().set(CommandAlias::to::<FormatBuffer>("fmt"));
+builder.alias::<FormatBuffer, _>("fmt");
+builder.catalog_mut::<Alias>().remove("q")?;
 ```
+
+What you type after an alias is the action's arguments. An alias replaces any other of its name. It
+does not compile if the action's plugin was not added.
 
 ## Settings
 

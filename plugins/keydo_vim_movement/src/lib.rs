@@ -27,7 +27,6 @@ pub mod actions;
 mod tests;
 
 use keydo_buffer_search::BufferSearchPlugin;
-use keydo_command_palette::CommandAlias;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::context::Ctx;
 use keydo_core::context::InWindow;
@@ -174,24 +173,21 @@ impl Plugin for VimMovementPlugin {
             );
         }
         install_default_keymap(registrar.default_keys());
-        let aliases = registrar.catalog_mut::<CommandAlias>();
-        command_aliases().into_iter().for_each(|alias| aliases.set(alias));
+        add_aliases(registrar);
         Ok(())
     }
 }
 
 /// What to type for a command in the palette, which `:` opens.
-fn command_aliases() -> [CommandAlias; 8] {
-    [
-        CommandAlias::to::<SaveBuffer>("w"),
-        CommandAlias::to::<SaveBuffer>("w!"),
-        CommandAlias::to::<SaveAllBuffers>("wa"),
-        CommandAlias::to::<SaveAndCloseWindow>("wq"),
-        CommandAlias::to::<SaveAndCloseWindow>("wq!"),
-        CommandAlias::to::<SaveAndCloseWindow>("x"),
-        CommandAlias::to::<CloseWindow>("q"),
-        CommandAlias::to::<CloseWindow>("q!"),
-    ]
+fn add_aliases(registrar: &mut PluginRegistrar<'_, VimMovementPlugin>) {
+    registrar.alias::<SaveBuffer, _>("w");
+    registrar.alias::<SaveBuffer, _>("w!");
+    registrar.alias::<SaveAllBuffers, _>("wa");
+    registrar.alias::<SaveAndCloseWindow, _>("wq");
+    registrar.alias::<SaveAndCloseWindow, _>("wq!");
+    registrar.alias::<SaveAndCloseWindow, _>("x");
+    registrar.alias::<CloseWindow, _>("q");
+    registrar.alias::<CloseWindow, _>("q!");
 }
 
 /// Binds the default keys in `layer`. [`VimMovementPlugin`] calls it.
