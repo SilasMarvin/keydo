@@ -1,6 +1,6 @@
 # Architecture
 
-Keydo runs a Rust program assembled by the editor author. The [starter](../crates/keydo_cli/starter/src/main.rs)
+Keydo runs a Rust program assembled by the editor author. The [starter](../crates/keydo_cli/starter/src/main/helix.rs)
 and [full example](../example_config/src/main.rs) each choose a movement factory, a
 multiplexer, plugins and keymaps. Cargo links those dependencies into the server binary.
 

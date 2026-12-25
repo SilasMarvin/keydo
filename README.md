@@ -26,8 +26,9 @@ cargo install --locked keydo_cli
 kdc --setup
 ```
 
-Setup creates your editor in `~/.config/keydo`, then offers to build it and to fetch
-syntax highlighting. When it finishes, run `kdc`.
+Setup asks how you want to edit. Pick Helix, Vim or Simple, or None to build your own. It creates
+your editor in `~/.config/keydo`, then offers to build it and to fetch syntax highlighting. When
+it finishes, run `kdc`
 
 ## Make it yours
 

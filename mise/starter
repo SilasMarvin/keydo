@@ -1,21 +1,41 @@
 #!/usr/bin/env bash
-# Exercise the packaged template as a separate project with local Keydo dependencies.
+# Exercise each packaged starter as a separate project with local Keydo dependencies.
 set -euo pipefail
 
 template=crates/keydo_cli/starter
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-cp -R "$template/src" "$scratch/"
-cp Cargo.lock "$scratch/"
-{
-  cat "$template/Cargo.toml.in"
-  printf '\n[patch.crates-io]\n'
-  for dir in crates/* plugins/*; do
-    name=${dir##*/}
-    if grep -q "^$name =" "$template/Cargo.toml.in"; then
-      printf '%s = { path = "%s" }\n' "$name" "$PWD/$dir"
-    fi
-  done
-} > "$scratch/Cargo.toml"
 
-cargo "$@" --offline --manifest-path "$scratch/Cargo.toml" --target-dir "${CARGO_TARGET_DIR:-$PWD/target}"
+for main in "$template"/src/main/*.rs; do
+  movement=$(basename "$main" .rs)
+  project=$scratch/$movement
+  echo "Starter: $movement"
+  mkdir -p "$project/src"
+  cp "$main" "$project/src/main.rs"
+  cp "$template/src/status_line.rs" "$project/src/"
+  if [ "$movement" = none ]; then
+    cp "$template/src/movement.rs" "$project/src/"
+  fi
+  cp Cargo.lock "$project/"
+
+  # As setup does, leave out the dependencies of other movements.
+  while IFS= read -r line; do
+    name=${line%% =*}
+    case $name in
+      keydo_flash | keydo_*_movement) grep -q "^use $name::" "$main" || continue ;;
+    esac
+    printf '%s\n' "$line"
+  done < "$template/Cargo.toml.in" > "$project/Cargo.toml"
+
+  patches=$(
+    for dir in crates/* plugins/*; do
+      name=${dir##*/}
+      if grep -q "^$name =" "$project/Cargo.toml"; then
+        printf '%s = { path = "%s" }\n' "$name" "$PWD/$dir"
+      fi
+    done
+  )
+  printf '\n[patch.crates-io]\n%s\n' "$patches" >> "$project/Cargo.toml"
+
+  cargo "$@" --offline --manifest-path "$project/Cargo.toml" --target-dir "${CARGO_TARGET_DIR:-$PWD/target}"
+done
