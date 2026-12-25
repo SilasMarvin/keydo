@@ -6,6 +6,11 @@ use std::any::type_name;
 use std::marker::PhantomData;
 
 use super::Plugin;
+use crate::action::PluginTarget;
+use crate::action::WidgetTarget;
+use crate::attachment::Attachment;
+use crate::attachment::AttachmentTarget;
+use crate::tui::widget::Focusable;
 
 /// What a plugin requires: a tuple of up to twenty plugin types, `()` for none.
 #[diagnostic::on_unimplemented(
@@ -13,6 +18,10 @@ use super::Plugin;
     label = "write the required plugins as a tuple of at most twenty, such as `(LspPlugin,)` or `()`"
 )]
 pub trait PluginSet: 'static {
+    /// The set as a list, to look a plugin up in.
+    #[doc(hidden)]
+    type List;
+
     #[doc(hidden)]
     fn requirements<By: Plugin>() -> Vec<PluginRequirement>;
 }
@@ -58,6 +67,22 @@ impl<P> HasPlugin<P, ()> for Unchecked {}
 
 impl<Has, Needs, P, I> HasPlugin<P, I> for Typed<Has, Needs> where Has: Contains<P, I> {}
 
+/// An action with this target has what runs it, given the plugins `T` tracks.
+///
+/// A widget's or an attachment's action needs no plugin.
+#[doc(hidden)]
+pub trait RunsWith<T, I> {}
+
+impl<T, P: Plugin, I> RunsWith<T, I> for PluginTarget<P> where T: HasPlugin<P, I> {}
+
+impl<T, W: Focusable> RunsWith<T, ()> for WidgetTarget<W> {}
+
+impl<T, A: Attachment> RunsWith<T, ()> for AttachmentTarget<A> {}
+
+/// The plugins sure to be there with `P`: itself and those it requires.
+#[doc(hidden)]
+pub type Around<P> = Typed<Cons<P, <<P as Plugin>::Requires as PluginSet>::List>, Nil>;
+
 /// Every requirement the builder tracks in its type is met; always true of [`Unchecked`].
 #[doc(hidden)]
 pub trait Complete<Indices> {}
@@ -98,7 +123,7 @@ impl<R, By, H, T, I> Added<R, By, There<I>> for Cons<H, T> where T: Added<R, By,
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{P}` was never added",
-    label = "add `{P}` with `add_plugin` before this"
+    label = "add `{P}` with `add_plugin` before this, or in a plugin, to its `Requires`"
 )]
 pub trait Contains<P, I> {}
 
@@ -123,6 +148,11 @@ where
 {
 }
 
+macro_rules! plugin_list {
+    () => { Nil };
+    ($first:ident $(, $plugin:ident)*) => { Cons<$first, plugin_list!($($plugin),*)> };
+}
+
 // Implements every tuple from the full list down to `()`, peeling the first plugin each time.
 macro_rules! plugin_set {
     () => {
@@ -134,6 +164,8 @@ macro_rules! plugin_set {
     };
     (@impl $(($plugin:ident, $index:ident)),*) => {
         impl<$($plugin: Plugin),*> PluginSet for ($($plugin,)*) {
+            type List = plugin_list!($($plugin),*);
+
             fn requirements<By: Plugin>() -> Vec<PluginRequirement> {
                 vec![$(PluginRequirement {
                     plugin: type_name::<By>(),

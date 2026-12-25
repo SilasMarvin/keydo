@@ -200,11 +200,15 @@ There is no timeout. If a sequence is the start of a longer one, Keydo waits for
 ## Command aliases
 
 An alias is a short name for an action, to type in the command palette. Vim movement adds `w`, `q`
-and others. Add your own to the builder's catalog:
+and others. After adding your plugins, add your own or remove one of theirs:
 
 ```rust
-builder.catalog_mut::<CommandAlias>().set(CommandAlias::to::<FormatBuffer>("fmt"));
+builder.alias::<FormatBuffer, _>("fmt");
+builder.catalog_mut::<Alias>().remove("q")?;
 ```
+
+What you type after an alias is the action's arguments. An alias replaces any other of its name. It
+does not compile if the action's plugin was not added.
 
 ## Settings
 

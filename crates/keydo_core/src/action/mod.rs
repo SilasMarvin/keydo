@@ -78,6 +78,7 @@ impl<W: Focusable> WidgetActionOutcome<W> {
     }
 }
 
+pub mod alias;
 mod claim;
 pub mod invocation;
 mod key_choices;

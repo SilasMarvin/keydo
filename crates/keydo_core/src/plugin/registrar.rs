@@ -12,6 +12,7 @@ use snafu::location;
 
 use crate::action::Action;
 use crate::action::ActionId;
+use crate::action::alias::Alias;
 use crate::action::registry::ActionRegistryBuilder;
 use crate::catalog::Catalog;
 use crate::catalog::Catalogs;
@@ -33,6 +34,8 @@ use crate::plugin::InvalidNameSnafu;
 use crate::plugin::Plugin;
 use crate::plugin::PluginDispatchError;
 use crate::plugin::RequestFn;
+use crate::plugin::requires::Around;
+use crate::plugin::requires::RunsWith;
 use crate::provider::Formatters;
 use crate::provider::Providers;
 use crate::provider::Registry;
@@ -168,6 +171,44 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     /// that owns a kind calls this in `setup` so that the kind is there to read.
     pub fn catalog_mut<E: Entry>(&mut self) -> &mut Catalog<E> {
         self.catalogs.catalog_mut()
+    }
+
+    /// Lets `name` stand for `A` in the command palette, in place of anything it stood for. An
+    /// editor's own aliases win over a plugin's, and a later plugin's over an earlier one's.
+    ///
+    /// `A` has to be an action of a widget, an attachment, this plugin or one it requires:
+    ///
+    /// ```compile_fail,E0277
+    /// # use keydo_core::action::{Action, PluginTarget};
+    /// # use keydo_core::plugin::{Plugin, registrar::PluginRegistrar};
+    /// # struct Git;
+    /// # impl Plugin for Git {
+    /// #     type Requires = ();
+    /// # }
+    /// # struct ToggleBlame;
+    /// # impl Action for ToggleBlame {
+    /// #     const ID: &'static str = "git.toggle_blame";
+    /// #     const TITLE: &'static str = "Toggle Blame";
+    /// #     const DESCRIPTION: &'static str = "";
+    /// #     const CATEGORY: &'static str = "Git";
+    /// #     type Params = ();
+    /// #     type Target = PluginTarget<Git>;
+    /// # }
+    /// struct Vim;
+    /// impl Plugin for Vim {
+    ///     type Requires = (); // with `(Git,)` this compiles
+    ///
+    ///     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+    ///         registrar.alias::<ToggleBlame, _>("blame");
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    pub fn alias<A: Action, I>(&mut self, name: &str)
+    where
+        A::Target: RunsWith<Around<P>, I>,
+    {
+        self.catalogs.catalog_mut().set(Alias::unchecked::<A>(name));
     }
 
     /// Routes formatting requests for `name` to `P`'s [`Formatter`] impl, which may serve several
