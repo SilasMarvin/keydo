@@ -11,7 +11,6 @@ use gen_lsp_types::Label;
 use gen_lsp_types::Position;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::Tendril;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -27,6 +26,7 @@ use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
 use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
+use keydo_types::BufferId;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -305,6 +305,7 @@ mod tests {
     use keydo_core::test::engine;
     use keydo_core::test::engine::providing;
     use keydo_core::tui::widget::document::formatter::TextFormat;
+    use keydo_types::WindowId;
     use ropey::Rope;
     use serde_json::json;
 
@@ -318,6 +319,8 @@ mod tests {
     use crate::tests::track;
     use crate::wire::capabilities::Capabilities;
 
+    const WINDOW: WindowId = WindowId::new(1);
+
     /// The inline text `InlayLayout` puts into `text`, given hints at these offsets.
     fn laid_out(text: &str, hints: &[(usize, &str)]) -> Vec<(usize, String)> {
         let rope = Rope::from_str(text);
@@ -329,7 +332,7 @@ mod tests {
             tree.insert(Range { start: *at, end: *at }, anchored);
         }
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, WINDOW);
         let mut sink = LayoutSink::default();
         providing(EditorConfig::default(), |ctx| {
             InlayLayout.layout(ctx, doc, &TextFormat::default(), &mut sink);
@@ -345,7 +348,7 @@ mod tests {
         marks.get_mut::<Hints>().insert(Range { start: 9, end: 9 }, anchored);
         let extensions = Extensions::default();
         let enabled = |config: &GlobalConfig| {
-            let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
+            let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, WINDOW);
             providing(config.editor.clone(), |ctx| InlayLayout.enabled(ctx, doc))
         };
         let env = engine::env(EditorConfig::default());

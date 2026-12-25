@@ -13,6 +13,7 @@ keydo_core.workspace = true
 keydo_jump_list.workspace = true
 keydo_stdx.workspace = true
 clap.workspace = true
+keydo_types.workspace = true
 serde = { workspace = true, features = ["derive"] }
 url.workspace = true
 

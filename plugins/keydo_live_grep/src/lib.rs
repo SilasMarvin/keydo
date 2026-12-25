@@ -1,3 +1,11 @@
+//! A picker over the lines of the project's files that match a regex, searched again as the query
+//! changes, with a preview of the selected line.
+//!
+//! Add [`LiveGrepPlugin`] with `add_plugin(LiveGrepPlugin::new())`, along with
+//! `keydo_core_actions::CoreActionsPlugin`, and bind [`OpenLiveGrep`]. It opens the picker in a
+//! floating pane of the terminal multiplexer and searches the files under the window's project
+//! root that are not hidden or ignored by `.gitignore` and the other standard ignore files.
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

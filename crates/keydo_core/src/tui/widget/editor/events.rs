@@ -1,8 +1,9 @@
-use crate::buffer::BufferId;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
+
 use crate::context::InWindow;
 use crate::event::Event;
 use crate::selection::Selection;
-use crate::window::WindowId;
 
 /// Where an editor's selection now is, carried by [`SelectionChanged`].
 #[derive(Clone, Debug, PartialEq)]

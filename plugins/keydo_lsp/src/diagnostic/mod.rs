@@ -20,7 +20,6 @@ use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::UnchangedDocumentDiagnosticReport;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -32,6 +31,7 @@ use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
 use keydo_core::theme::StyleKey;
 use keydo_core::theme::ui;
+use keydo_types::BufferId;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -1131,7 +1131,7 @@ mod report_folding_tests {
     use crate::tests::track;
 
     const PATH: &str = "/work/a.rs";
-    const BUFFER: BufferId = 1;
+    const BUFFER: BufferId = BufferId::new(1);
     /// The pull the fixture is waiting on.
     const ASKED: i64 = 7;
 
@@ -1261,7 +1261,7 @@ mod report_folding_tests {
         let mut plugin = plugin();
 
         // Another buffer still holds the path, so the report is not dropped outright.
-        track(&mut plugin, 2, PATH, vec![key("rust-analyzer")]);
+        track(&mut plugin, BufferId::new(2), PATH, vec![key("rust-analyzer")]);
         assert_eq!(
             drawn(plugin.fold_report(&reported(0, full("r2", "orphaned")), None)),
             [] as [&str; 0]

@@ -2186,6 +2186,7 @@ dependencies = [
  "keydo_loader",
  "keydo_server_common",
  "keydo_stdx",
+ "keydo_types",
  "ratatui",
  "snafu",
  "tarpc",
@@ -2207,6 +2208,7 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_picker",
+ "keydo_types",
  "ropey",
  "serde",
 ]
@@ -2219,6 +2221,7 @@ dependencies = [
  "keydo_core",
  "keydo_jump_list",
  "keydo_stdx",
+ "keydo_types",
  "regex",
  "ropey",
 ]
@@ -2236,6 +2239,7 @@ dependencies = [
  "keydo_loader",
  "keydo_server_common",
  "keydo_stdx",
+ "keydo_types",
  "libc",
  "ratatui",
  "shlex",
@@ -2291,6 +2295,7 @@ dependencies = [
  "inventory",
  "keydo_loader",
  "keydo_stdx",
+ "keydo_types",
  "libc",
  "memchr",
  "nonempty",
@@ -2330,6 +2335,7 @@ dependencies = [
  "keydo_core",
  "keydo_jump_list",
  "keydo_stdx",
+ "keydo_types",
  "ropey",
  "serde",
  "tempfile",
@@ -2374,6 +2380,7 @@ dependencies = [
  "keydo_picker",
  "keydo_status_line",
  "keydo_stdx",
+ "keydo_types",
  "parking_lot",
  "ropey",
  "serde",
@@ -2396,6 +2403,7 @@ dependencies = [
  "keydo_lsp",
  "keydo_snippet",
  "keydo_stdx",
+ "keydo_types",
  "ropey",
  "tracing",
 ]
@@ -2409,6 +2417,7 @@ dependencies = [
  "keydo_core",
  "keydo_picker",
  "keydo_stdx",
+ "keydo_types",
  "ropey",
  "serde",
  "smallvec",
@@ -2422,6 +2431,7 @@ dependencies = [
  "keydo_core",
  "keydo_lsp",
  "keydo_stdx",
+ "keydo_types",
  "ropey",
  "serde_json",
  "tempfile",
@@ -2475,6 +2485,7 @@ dependencies = [
  "keydo_picker",
  "keydo_snippet",
  "keydo_stdx",
+ "keydo_types",
  "nucleo",
  "ropey",
  "serde",
@@ -2492,6 +2503,7 @@ version = "0.1.0"
 dependencies = [
  "keydo_core",
  "keydo_stdx",
+ "keydo_types",
  "serde_json",
  "tempfile",
  "tracing",
@@ -2513,6 +2525,7 @@ dependencies = [
  "clap",
  "keydo_core",
  "keydo_stdx",
+ "keydo_types",
  "nucleo",
  "parking_lot",
  "ropey",
@@ -2525,6 +2538,7 @@ name = "keydo_server_common"
 version = "0.1.0"
 dependencies = [
  "crossterm 0.29.0",
+ "keydo_types",
  "libc",
  "ratatui",
  "rmp-serde",
@@ -2546,6 +2560,7 @@ dependencies = [
  "keydo_lsp",
  "keydo_snippet",
  "keydo_stdx",
+ "keydo_types",
  "ropey",
  "tracing",
 ]
@@ -2600,11 +2615,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_types"
+version = "0.1.0"
+dependencies = [
+ "rmp-serde",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "keydo_unicode_input"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "keydo_core",
+ "keydo_types",
  "ropey",
  "serde",
  "serde_json",
@@ -2656,6 +2681,7 @@ dependencies = [
  "keydo_lsp",
  "keydo_snippet",
  "keydo_stdx",
+ "keydo_types",
  "keydo_unicode_input",
  "rand 0.9.5",
  "regex",

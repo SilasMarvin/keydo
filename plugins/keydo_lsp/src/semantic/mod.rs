@@ -16,7 +16,6 @@ use gen_lsp_types::SemanticTokensRangeParams;
 use gen_lsp_types::SemanticTokensRangeRequest;
 use gen_lsp_types::SemanticTokensRequest;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -32,6 +31,7 @@ use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::decoration::Visible;
 use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
+use keydo_types::BufferId;
 
 use crate::LspPlugin;
 use crate::config::tokens::Legend;

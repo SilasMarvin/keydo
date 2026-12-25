@@ -340,7 +340,9 @@ fn a_replacement_measured_before_the_buffer_moved_on_is_refused() {
 fn showing_another_buffer_drops_only_what_that_window_typed_in_the_one_it_left() {
     let mut fixture = fixture("");
     fixture.type_keys("\\al");
-    let other_window: WindowId = fixture.stage.window().id().wrapping_add(1);
+    let shown = fixture.stage.window().id();
+    let other_window =
+        [1, 2].map(WindowId::new).into_iter().find(|&id| id != shown).expect("one differs");
     // A leader typed at the start in another window showing the same buffer.
     let buffer = fixture.stage.env().buffers().get_from_handle(fixture.stage.buffer());
     {

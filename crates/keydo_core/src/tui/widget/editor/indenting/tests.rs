@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use keydo_types::WindowId;
 use ropey::Rope;
 use smallvec::SmallVec;
 
@@ -16,9 +17,8 @@ use crate::tui::widget::editor::NoopEditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
 use crate::tui::widget::editor::recording::step::Over;
-use crate::window::WindowId;
 
-const WINDOW: WindowId = 3;
+const WINDOW: WindowId = WindowId::new(3);
 
 fn runtime() -> &'static GlobalRuntime {
     static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();

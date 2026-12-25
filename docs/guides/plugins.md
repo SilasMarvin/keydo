@@ -34,7 +34,6 @@ This one counts the TODOs in a buffer when you press a key and after every save.
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::SavedFile;
 use keydo_core::buffer::store::BufferReads;
@@ -47,6 +46,7 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
+use keydo_types::BufferId;
 
 pub struct TodoCountPlugin;
 
@@ -95,7 +95,7 @@ fn report(id: BufferId, buffers: &BufferReads, dispatch: &DispatchBus) {
 }
 ```
 
-Run `cargo add anyhow`. In `src/main.rs`, declare the module, add the plugin and bind the action:
+Run `cargo add anyhow keydo_types`. In `src/main.rs`, declare the module, add the plugin and bind the action:
 
 ```rust
 mod todo_count;

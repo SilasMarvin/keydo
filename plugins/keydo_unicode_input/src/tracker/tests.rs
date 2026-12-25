@@ -1,11 +1,12 @@
 use keydo_core::selection::Range as SelectionRange;
+use keydo_types::WindowId;
 
 use super::*;
 
 const INSERT: ModeId = ModeId::new("test.insert");
 
 fn origin() -> Origin {
-    Origin { window: 1, mode: INSERT }
+    Origin { window: WindowId::new(1), mode: INSERT }
 }
 
 /// Types `typed` into `text` at each of `at`, as one edit, following it in `pending`.

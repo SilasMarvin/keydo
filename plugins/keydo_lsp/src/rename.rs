@@ -352,13 +352,16 @@ mod tests {
     use keydo_core::test::engine;
     use keydo_core::test::engine::NoopDispatchSink;
     use keydo_core::test::engine::Stage;
-    use keydo_core::window::WindowId;
     use keydo_core::window::handle::Handle;
+    use keydo_types::BufferId;
+    use keydo_types::WindowId;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
     use crate::sync_tests::Serving;
+
+    const BUFFER: BufferId = BufferId::new(7);
 
     /// Keeps every message a handler put on the bus.
     #[derive(Default)]
@@ -410,7 +413,7 @@ mod tests {
 
     fn prompt(current: &str) -> RenamePrompt {
         RenamePrompt::new(
-            Origin { buffer_id: 7, source_generation: 2, epoch: 3 },
+            Origin { buffer_id: BUFFER, source_generation: 2, epoch: 3 },
             Position { line: 3, character: 5 },
             current.to_string(),
         )
@@ -431,7 +434,11 @@ mod tests {
             "changes": { "file:///w/a.rs": [good.clone(), { "range": 7, "newText": "x" }, good] }
         });
 
-        deliver(&dispatch, Origin { buffer_id: 1, source_generation: 0, epoch: 0 }, result);
+        deliver(
+            &dispatch,
+            Origin { buffer_id: BufferId::new(1), source_generation: 0, epoch: 0 },
+            result,
+        );
 
         let messages = recorder.messages.lock().expect("an unpoisoned recorder");
         let [DispatchMessage::Event(event)] = messages.as_slice() else {
@@ -457,7 +464,7 @@ mod tests {
         assert_eq!(open_prompts(&stage), 0, "the prompt closed");
         let [asked] = renames(&recorder, stage.window().id()).try_into().expect("one rename");
         assert_eq!(asked.new_name, "calculate");
-        assert_eq!(asked.origin, Origin { buffer_id: 7, source_generation: 2, epoch: 3 });
+        assert_eq!(asked.origin, Origin { buffer_id: BUFFER, source_generation: 2, epoch: 3 });
         assert_eq!((asked.line, asked.character), (3, 5), "where the prompt was opened");
     }
 

@@ -18,21 +18,21 @@ use ropey::RopeSlice;
 
 use crate::last_motion::make_motion;
 
-pub mod case;
-pub mod edit;
-pub mod extend;
-pub mod find_char;
-pub mod goto_object;
-pub mod increment;
-pub mod indent;
-pub mod modes;
-pub mod movement;
-pub mod replace_char;
-pub mod selection;
-pub mod surround;
-pub mod syntax;
-pub mod textobject;
-pub mod view;
+mod case;
+mod edit;
+mod extend;
+mod find_char;
+mod goto_object;
+mod increment;
+mod indent;
+mod modes;
+mod movement;
+mod replace_char;
+mod selection;
+mod surround;
+mod syntax;
+mod textobject;
+mod view;
 
 pub use case::*;
 pub use edit::*;

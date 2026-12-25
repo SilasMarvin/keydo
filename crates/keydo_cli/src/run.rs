@@ -18,17 +18,19 @@ use keydo_loader::config::fallback_base_dir;
 use keydo_loader::find_workspace_in;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::Cursor;
-use keydo_server_common::CursorShape;
-use keydo_server_common::EnvVars;
 use keydo_server_common::InitRequest;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
 use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
-use keydo_server_common::get_socket_path;
 use keydo_server_common::remove_socket;
+use keydo_server_common::socket_path;
 use keydo_stdx::error::with_causes;
+use keydo_types::ClientEnv;
+use keydo_types::CursorStyle;
+use keydo_types::ServerId;
+use keydo_types::WindowId;
 use ratatui::Terminal;
 use ratatui::prelude::CrosstermBackend;
 use snafu::Location;
@@ -260,13 +262,13 @@ fn apply_cursor(cursor: &Option<Cursor>) -> Result<(), RunError> {
         return Ok(());
     };
 
-    let style = match (cursor.shape, cursor.blink) {
-        (CursorShape::Block, true) => SetCursorStyle::BlinkingBlock,
-        (CursorShape::Block, false) => SetCursorStyle::SteadyBlock,
-        (CursorShape::Underline, true) => SetCursorStyle::BlinkingUnderScore,
-        (CursorShape::Underline, false) => SetCursorStyle::SteadyUnderScore,
-        (CursorShape::Bar, true) => SetCursorStyle::BlinkingBar,
-        (CursorShape::Bar, false) => SetCursorStyle::SteadyBar,
+    let style = match (cursor.style, cursor.blink) {
+        (CursorStyle::Block, true) => SetCursorStyle::BlinkingBlock,
+        (CursorStyle::Block, false) => SetCursorStyle::SteadyBlock,
+        (CursorStyle::Underline, true) => SetCursorStyle::BlinkingUnderScore,
+        (CursorStyle::Underline, false) => SetCursorStyle::SteadyUnderScore,
+        (CursorStyle::Bar, true) => SetCursorStyle::BlinkingBar,
+        (CursorStyle::Bar, false) => SetCursorStyle::SteadyBar,
     };
 
     execute!(std::io::stdout(), Show, style, MoveTo(cursor.x, cursor.y))
@@ -316,9 +318,9 @@ fn start_callback_server(callback_path: &Path) -> Result<mpsc::Receiver<ClientPu
     Ok(push_rx)
 }
 
-async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClient, RunError> {
+async fn get_client(server_id: ServerId, mode: ConnectMode) -> Result<KeydoServerClient, RunError> {
     let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
-    let socket_path = get_socket_path(server_id);
+    let socket_path = socket_path(server_id);
     let existing = std::fs::symlink_metadata(&socket_path).ok();
 
     match UnixStream::connect(&socket_path).await {
@@ -405,16 +407,17 @@ fn workspace_root_for_files(files: Option<&[FileArg]>) -> Result<PathBuf, RunErr
     Ok(root)
 }
 
-fn server_id_for_workspace(root: &Path) -> u64 {
+/// The server for the workspace at `root`, the same for each client that names that path.
+fn server_id_for_workspace(root: &Path) -> ServerId {
     let hash = blake3::hash(root.to_string_lossy().as_bytes());
     let mut bytes = [0u8; 8];
     bytes.copy_from_slice(&hash.as_bytes()[..8]);
-    u64::from_le_bytes(bytes)
+    ServerId::new(u64::from_le_bytes(bytes))
 }
 
 pub async fn dispatch_action_command_line(
-    server_id: u64,
-    window_id: u64,
+    server_id: ServerId,
+    window_id: WindowId,
     command_line: String,
 ) -> Result<(), RunError> {
     let client = get_client(server_id, ConnectMode::ConnectOnly).await?;
@@ -431,10 +434,10 @@ pub async fn dispatch_action_command_line(
 }
 
 pub async fn run(
-    server_id: Option<u64>,
+    server_id: Option<ServerId>,
     files: Option<Vec<FileArg>>,
     action: Option<String>,
-    origin_window_id: Option<u64>,
+    origin_window_id: Option<WindowId>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
     let callbacks = tempfile::tempdir().context(CallbackSocketSnafu)?;
@@ -467,7 +470,7 @@ pub async fn run(
         width: terminal_width,
         height: terminal_height,
         callback_socket,
-        client_env: EnvVars::from_iter(std::env::vars_os()),
+        client_env: ClientEnv::from_iter(std::env::vars_os()),
         origin_window_id,
         starting_actions,
     };
@@ -579,6 +582,15 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::*;
+
+    #[test]
+    fn a_workspace_keeps_its_server() {
+        let root = Path::new("/home/someone/project");
+        assert_eq!(server_id_for_workspace(root), server_id_for_workspace(root));
+        assert_ne!(server_id_for_workspace(root), server_id_for_workspace(Path::new("/other")));
+        // Sockets are named by this number, so a new kdc must still find a running server.
+        assert_eq!(server_id_for_workspace(root), ServerId::new(11348433358100767857));
+    }
 
     /// A screen `width` by `height` of `symbol`.
     fn screen(width: u16, height: u16, symbol: &str) -> Buffer {

@@ -10,12 +10,12 @@ use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::register_mode;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::cursor::CursorStyle;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_types::CursorStyle;
 
 /// The mode the editor is in. Add more for modal editing.
 pub struct Editing;

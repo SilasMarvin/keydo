@@ -5,11 +5,11 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use std::time::Instant;
 
-use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
 use keydo_stdx::error::with_causes;
+use keydo_types::ClientEnv;
 
 use super::Launch;
 use super::REX_FLOAT_LUA;

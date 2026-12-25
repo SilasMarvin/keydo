@@ -9,7 +9,6 @@
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::Switch;
-use keydo_core::buffer::BufferId;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::CtxScope;
@@ -33,13 +32,14 @@ use keydo_core::tui::widget::RenderOnly;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChange;
-use keydo_core::window::WindowId;
 use keydo_lsp::extension::Answered;
 use keydo_lsp::extension::Ask;
 use keydo_lsp::extension::AskFailed;
 use keydo_lsp::extension::AskServer;
 use keydo_lsp::extension::Started;
 use keydo_lsp::extension::Stopped;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use serde_json::Map;
 use serde_json::Value;
 

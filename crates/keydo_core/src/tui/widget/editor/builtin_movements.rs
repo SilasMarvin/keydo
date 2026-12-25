@@ -861,6 +861,7 @@ impl Editor {
 #[cfg(test)]
 mod test {
 
+    use keydo_types::WindowId;
     use ratatui::layout::Rect;
     use ropey::Rope;
     use smallvec::smallvec;
@@ -891,7 +892,7 @@ mod test {
             Rope::from_str(text),
             None,
         );
-        Editor::new(SharedBuffer::new(buffer), NoopEditorMovementFactory.create(), 1)
+        Editor::new(SharedBuffer::new(buffer), NoopEditorMovementFactory.create(), WindowId::new(1))
     }
 
     /// Runs `run` with a 20 by 10 area and the view of a window configured with `config`.

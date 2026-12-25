@@ -1,13 +1,13 @@
 //! The actions Vim's keys run. Each is one command whatever the mode: a motion moves the cursor,
 //! extends a visual selection or ends an operator.
 
-pub mod change;
-pub mod insert;
-pub mod motion;
-pub mod operator;
-pub mod search;
-pub mod view;
-pub mod visual;
+mod change;
+mod insert;
+mod motion;
+mod operator;
+mod search;
+mod view;
+mod visual;
 
 pub use change::*;
 pub use insert::*;

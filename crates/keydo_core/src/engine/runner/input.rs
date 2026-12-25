@@ -167,7 +167,7 @@ impl Runner {
     pub(super) fn deliver_addressed(&mut self, window_id: WindowId, event: &AnyEvent) -> bool {
         // Sent while the window was open and handled after it closed: nothing is left to tell.
         if !self.windows.contains_key(&window_id) {
-            tracing::debug!(window_id, event = event.name(), "event for a closed window");
+            tracing::debug!(%window_id, event = event.name(), "event for a closed window");
             return false;
         }
         let dispatch = self.bus();

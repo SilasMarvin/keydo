@@ -1,7 +1,3 @@
-use std::collections::BTreeMap;
-use std::collections::btree_map;
-use std::ffi::OsString;
-use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::FileTypeExt;
@@ -9,6 +5,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
 
+use keydo_types::ClientEnv;
+use keydo_types::CursorStyle;
+use keydo_types::ServerId;
+use keydo_types::WindowId;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -20,7 +20,7 @@ fn user_id() -> libc::uid_t {
     unsafe { libc::geteuid() }
 }
 
-pub fn get_socket_path(server_id: u64) -> PathBuf {
+pub fn socket_path(server_id: ServerId) -> PathBuf {
     // Include the user tag in the filename to avoid cross-user socket collisions in shared temp.
     let mut path = std::env::temp_dir();
     path.push(format!("keydo-{}-{server_id}.sock", user_id()));
@@ -72,15 +72,8 @@ pub struct RenderResult {
 pub struct Cursor {
     pub x: u16,
     pub y: u16,
-    pub shape: CursorShape,
+    pub style: CursorStyle,
     pub blink: bool,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum CursorShape {
-    Block,
-    Underline,
-    Bar,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -97,49 +90,22 @@ pub struct BufferCellUpdate {
     pub cell: ratatui::buffer::Cell,
 }
 
-/// The environment variables a client was started with.
-///
-/// They can hold secrets, so `Debug` shows only how many there are.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct EnvVars(BTreeMap<OsString, OsString>);
-
-impl FromIterator<(OsString, OsString)> for EnvVars {
-    fn from_iter<I: IntoIterator<Item = (OsString, OsString)>>(vars: I) -> Self {
-        Self(vars.into_iter().collect())
-    }
-}
-
-impl IntoIterator for EnvVars {
-    type Item = (OsString, OsString);
-    type IntoIter = btree_map::IntoIter<OsString, OsString>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
-impl fmt::Debug for EnvVars {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EnvVars").field("len", &self.0.len()).finish_non_exhaustive()
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InitRequest {
     pub width: u16,
     pub height: u16,
     pub callback_socket: PathBuf,
-    pub client_env: EnvVars,
-    pub origin_window_id: Option<u64>,
+    pub client_env: ClientEnv,
+    pub origin_window_id: Option<WindowId>,
     /// Action command lines to run in the new window, in order.
     pub starting_actions: Vec<String>,
 }
 
 #[tarpc::service]
 pub trait KeydoServer {
-    async fn init(request: InitRequest) -> ServerResponse<u64>;
+    async fn init(request: InitRequest) -> ServerResponse<WindowId>;
     async fn handle_event(event: ClientEvent) -> ServerResponse<()>;
-    async fn dispatch_action(window_id: u64, command_line: String) -> ServerResponse<()>;
+    async fn dispatch_action(window_id: WindowId, command_line: String) -> ServerResponse<()>;
 }
 
 #[tarpc::service]
@@ -154,12 +120,6 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
-
-    #[test]
-    fn a_debugged_environment_shows_no_values() {
-        let env = EnvVars::from_iter([("TOKEN".into(), "secret".into())]);
-        assert_eq!(format!("{env:?}"), "EnvVars { len: 1, .. }");
-    }
 
     #[test]
     fn cleanup_leaves_regular_files_and_replacement_listeners_alone() {

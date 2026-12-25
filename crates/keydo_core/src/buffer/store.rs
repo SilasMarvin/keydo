@@ -5,11 +5,11 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use ahash::AHashMap;
+use keydo_types::BufferId;
 use parking_lot::RwLock;
 use snafu::OptionExt;
 use snafu::Snafu;
 
-use super::BufferId;
 use super::BufferMap;
 use super::core::Buffer;
 use super::core::BufferLifetime;
@@ -548,12 +548,12 @@ mod tests {
         let _scratch = store.insert(buffer());
 
         let mut under = store.under(Path::new("/work/src"));
-        under.sort_unstable();
-        let mut expected =
-            vec![(inside.id(), PathBuf::from("foo.rs")), (deeper.id(), "nested/bar.rs".into())];
-        expected.sort_unstable();
+        under.sort_unstable_by(|(_, a), (_, b)| a.cmp(b));
 
-        assert_eq!(under, expected);
+        assert_eq!(
+            under,
+            [(inside.id(), PathBuf::from("foo.rs")), (deeper.id(), "nested/bar.rs".into())]
+        );
         assert_eq!(store.under(Path::new("/work/src/foo.rs")), [(inside.id(), PathBuf::new())]);
     }
 

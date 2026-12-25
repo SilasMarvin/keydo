@@ -1,3 +1,12 @@
+//! The editing actions most editors bind: undo and redo, saving, opening files, moving between
+//! buffers, closing windows, comments, formatting and reloading buffers from disk, with the
+//! indentation actions in [`indent`] and the live settings in [`settings`].
+//!
+//! Add [`CoreActionsPlugin`] with `add_plugin(CoreActionsPlugin::new())`. The bundled movement
+//! plugins require it and give many of its actions keys or aliases. It binds only `Enter` and
+//! `Esc` in the prompt [`SaveAs`] opens. Bind an action your movement leaves unbound, such as
+//! [`FormatBuffer`], in your own layer.
+
 mod buffers;
 mod comment;
 mod format;

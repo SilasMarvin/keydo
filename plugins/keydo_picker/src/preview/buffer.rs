@@ -1,6 +1,5 @@
 //! Preview of a buffer already open in the store.
 
-use keydo_core::buffer::BufferId;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::CtxScope;
@@ -12,6 +11,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
+use keydo_types::BufferId;
 
 use crate::PickerItem;
 use crate::PreviewWidget;

@@ -12,10 +12,10 @@ use std::sync::mpsc::channel;
 use std::thread;
 
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
 use parking_lot::RwLock;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::buffer::BufferId;
 use crate::buffer::core::BufferSource;
 use crate::buffer::core::FileLoad;
 use crate::buffer::disk::Basis;

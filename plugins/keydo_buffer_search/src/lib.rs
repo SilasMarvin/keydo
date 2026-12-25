@@ -58,6 +58,7 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::handle::Handle;
 use keydo_jump_list::Location;
+use keydo_types::BufferId;
 
 mod engine;
 mod last_search;
@@ -154,7 +155,7 @@ enum PromptStatus {
 pub struct SearchPrompt {
     input: InputLine,
     editor: Handle<Editor>,
-    buffer_id: keydo_core::buffer::BufferId,
+    buffer_id: BufferId,
     origin_selection: Selection,
     origin_view: ViewPosition,
     mode: PromptMode,
@@ -166,7 +167,7 @@ pub struct SearchPrompt {
 impl SearchPrompt {
     fn new(
         editor: Handle<Editor>,
-        buffer_id: keydo_core::buffer::BufferId,
+        buffer_id: BufferId,
         origin_selection: Selection,
         origin_view: ViewPosition,
         mode: PromptMode,

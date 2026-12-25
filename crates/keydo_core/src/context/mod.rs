@@ -43,6 +43,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use keydo_types::BufferId;
+use keydo_types::ClientEnv;
+use keydo_types::WindowId;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 
@@ -52,7 +55,6 @@ use crate::action::request::ActionRequest;
 use crate::action::request::ActionRequestError;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentHandle;
-use crate::buffer::BufferId;
 use crate::buffer::core::Buffer;
 use crate::buffer::events::BufferOpened;
 use crate::buffer::events::Retarget;
@@ -74,7 +76,6 @@ use crate::keymap::continuation::KeyContinuations;
 use crate::live_config::ConfigSnapshot;
 use crate::live_config::LiveConfig;
 use crate::mode::ModeId;
-use crate::multiplexer::ClientEnv;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
 #[cfg(any(test, feature = "test-support"))]
@@ -98,7 +99,6 @@ use crate::window::FocusId;
 use crate::window::OriginContext;
 use crate::window::PendingKeysSnapshot;
 use crate::window::Window;
-use crate::window::WindowId;
 use crate::window::WindowLayout;
 use crate::window::WindowOp;
 use crate::window::handle::ActiveWidget;

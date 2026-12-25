@@ -3,12 +3,12 @@
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::register_action;
 use keydo_lsp::extension::Reopen;
 use keydo_lsp::extension::ReopenDocuments;
+use keydo_types::BufferId;
 
 use crate::LeanPlugin;
 

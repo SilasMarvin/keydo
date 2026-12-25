@@ -4,12 +4,14 @@ use keydo_core::mark::store::MarkStore;
 use keydo_core::mode::ModeId;
 use keydo_core::test::engine;
 use keydo_core::transaction::Transaction;
-use keydo_core::window::WindowId;
+use keydo_types::WindowId;
 use ropey::Rope;
 
 use super::*;
 use crate::table::Table;
 use crate::tracker::Origin;
+
+const WINDOW: WindowId = WindowId::new(1);
 
 const INSERT: ModeId = ModeId::new("test.insert");
 
@@ -22,7 +24,7 @@ fn underlined_in(window: WindowId) -> Vec<(usize, usize)> {
         let end = text.len_chars();
         let transaction = Transaction::change(&text, [(end, end, Some(key.into()))].into_iter());
         transaction.apply(&mut text);
-        let origin = Origin { window: 1, mode: INSERT };
+        let origin = Origin { window: WINDOW, mode: INSERT };
         pending.follow(transaction.changes(), pending.version + 1, Some((origin, '\\')), &table);
     }
     let version = pending.version;
@@ -41,6 +43,6 @@ fn underlined_in(window: WindowId) -> Vec<(usize, usize)> {
 
 #[test]
 fn an_abbreviation_is_underlined_only_in_the_window_it_was_typed_in() {
-    assert_eq!(underlined_in(1), [(0, 3)]);
-    assert!(underlined_in(2).is_empty());
+    assert_eq!(underlined_in(WINDOW), [(0, 3)]);
+    assert!(underlined_in(WindowId::new(2)).is_empty());
 }

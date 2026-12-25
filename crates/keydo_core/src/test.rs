@@ -203,6 +203,10 @@ pub mod engine {
     use std::sync::OnceLock;
 
     use crossterm::event::Event as CrosstermEvent;
+    use keydo_types::BufferId;
+    use keydo_types::ClientEnv;
+    use keydo_types::ServerId;
+    use keydo_types::WindowId;
     use parking_lot::Mutex;
     use ratatui::buffer::Buffer as Cells;
     use ropey::Rope;
@@ -217,7 +221,6 @@ pub mod engine {
     use crate::action::registry::ActionRegistryBuilder;
     use crate::attachment::Attachment;
     use crate::attachment::AttachmentFlow;
-    use crate::buffer::BufferId;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::buffer::events::BufferClosed;
@@ -261,7 +264,6 @@ pub mod engine {
     use crate::live_config::LiveConfig;
     use crate::live_config::LiveConfigWriter;
     use crate::logging::LoggingConfig;
-    use crate::multiplexer::ClientEnv;
     use crate::multiplexer::LaunchMode;
     use crate::multiplexer::Multiplexer;
     use crate::multiplexer::MultiplexerError;
@@ -289,7 +291,6 @@ pub mod engine {
     use crate::window::KeyOutcome;
     use crate::window::SETTLE_PASSES;
     use crate::window::Window;
-    use crate::window::WindowId;
     use crate::window::WindowOp;
     use crate::window::handle::Handle;
 
@@ -539,7 +540,7 @@ pub mod engine {
             render: Arc::default(),
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(
-                0,
+                ServerId::new(0),
                 LoggingConfig::new(PathBuf::new(), String::new()),
             ),
             watcher: FileWatcher::new().expect("file watcher"),
@@ -1175,10 +1176,10 @@ pub mod engine {
 
     #[cfg(test)]
     mod tests {
+        use keydo_types::BufferId;
         use ropey::Rope;
 
         use super::*;
-        use crate::buffer::BufferId;
         use crate::buffer::core::BufferSource;
         use crate::buffer::events::BufferFocused;
         use crate::buffer::events::BufferUnfocused;
@@ -1278,11 +1279,13 @@ pub mod engine {
         fn taking_one_kind_of_event_leaves_the_others() {
             let recorder = Arc::new(Recorder::default());
             let bus = DispatchBus::new(recorder.clone());
-            bus.dispatch_event::<WindowClosed>(1);
-            bus.dispatch_event::<BufferModifiedChanged>(ModifiedChange::new(3, true));
-            bus.dispatch_event::<WindowClosed>(2);
+            let (first, second) = (WindowId::new(1), WindowId::new(2));
+            bus.dispatch_event::<WindowClosed>(first);
+            let change = ModifiedChange::new(BufferId::new(3), true);
+            bus.dispatch_event::<BufferModifiedChanged>(change);
+            bus.dispatch_event::<WindowClosed>(second);
 
-            assert_eq!(recorder.take_events::<WindowClosed>(), [1, 2]);
+            assert_eq!(recorder.take_events::<WindowClosed>(), [first, second]);
             let left = recorder.take();
             assert_eq!(left.len(), 1);
             assert!(left[0].is::<BufferModifiedChanged>());

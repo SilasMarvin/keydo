@@ -1,4 +1,4 @@
-use crate::tui::widget::cursor::CursorStyle;
+use keydo_types::CursorStyle;
 
 /// Metadata for rendering cursors on the client.
 ///

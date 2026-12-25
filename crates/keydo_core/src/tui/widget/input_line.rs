@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use keydo_types::CursorStyle;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -20,7 +21,6 @@ use crate::selection::Selection;
 use crate::term::KeyCode;
 use crate::term::TerminalInput;
 use crate::tui::widget::cursor::Cursor;
-use crate::tui::widget::cursor::CursorStyle;
 
 /// A single line of text input, built on the shared TextState/intent pipeline. A part of the
 /// widget that holds it, which passes it the area it is drawn in.

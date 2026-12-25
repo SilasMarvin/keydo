@@ -12,7 +12,6 @@ use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::EditRejected;
 use keydo_core::buffer::store::BufferReads;
@@ -37,6 +36,7 @@ use keydo_snippet::Snippet;
 use keydo_snippet::session;
 use keydo_snippet::session::Indenting;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
 use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
@@ -641,10 +641,10 @@ impl LspPlugin {
         for buffer_id in holding {
             // A removed buffer is closed with the servers when its `BufferClosed` arrives.
             if let Err(err) = ctx.remove_buffer(buffer_id) {
-                tracing::debug!(buffer_id, "deleted file's buffer kept: {}", with_causes(&err));
+                tracing::debug!(%buffer_id, "deleted file's buffer kept: {}", with_causes(&err));
                 if let Err(err) = self.on_buffer_closed(&buffer_id) {
                     tracing::error!(
-                        buffer_id,
+                        %buffer_id,
                         "closing a deleted file's buffer: {}",
                         with_causes(&*err)
                     );
@@ -1017,7 +1017,7 @@ mod tests {
 
     // ── Planning a buffer's edits ───────────────────────────────────────────
 
-    const BUFFER: BufferId = 7;
+    const BUFFER: BufferId = BufferId::new(7);
 
     fn args(edits: &[TextEdit]) -> ApplyEditsArgs {
         ApplyEditsArgs {
@@ -1160,7 +1160,7 @@ mod tests {
     fn another_buffers_edits_are_left_alone() {
         let rope = Rope::from_str("let count = 1;\n");
         let mut elsewhere = target(&rope, LineEnding::LF);
-        elsewhere.origin.buffer_id = BUFFER + 1;
+        elsewhere.origin.buffer_id = BufferId::new(8);
 
         let planned = plan(elsewhere, &args(&[edit(0, 4, 9, "total")]));
 

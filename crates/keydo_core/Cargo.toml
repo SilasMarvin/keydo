@@ -49,6 +49,7 @@ unicode-general-category = "1.1.0"
 clap.workspace = true
 shlex.workspace = true
 imara-diff = "0.2.0"
+keydo_types.workspace = true
 tree-house.workspace = true
 
 [features]

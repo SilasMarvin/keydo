@@ -14,23 +14,14 @@
 //!
 //! All traits and types in this module are `Send + Sync`. The item type `T` must
 //! implement `PickerItem`, which requires `Send + Sync + 'static`.
-//!
-//! # Note on Module Coupling
-//!
-//! `matcher/mod.rs` re-exports `PickerItem` from its parent crate (`lib.rs`) so that
-//! matcher implementations can reference it in their trait bounds. This is an
-//! intentional intra-crate dependency.
 
-pub mod noop_matcher;
-pub mod nucleo_matcher;
+mod noop;
+mod nucleo;
 
 use std::sync::Arc;
 
-pub use noop_matcher::NoOpMatcher;
-pub use nucleo_matcher::NucleoMatcher;
-
-// Re-export PickerItem so matchers can use it in their impls.
-pub use crate::PickerItem;
+pub use noop::NoOpMatcher;
+pub use nucleo::NucleoMatcher;
 
 // ── MatcherInjector ────────────────────────────────────────────────────────
 

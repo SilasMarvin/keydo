@@ -31,6 +31,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 libc.workspace = true
 blake3.workspace = true
+keydo_types.workspace = true
 shlex.workspace = true
 
 [dev-dependencies]

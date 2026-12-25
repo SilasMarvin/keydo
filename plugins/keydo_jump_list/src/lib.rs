@@ -7,7 +7,6 @@ pub mod actions;
 pub mod list;
 pub mod picker;
 
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferReads;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -19,8 +18,9 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowClosed;
-use keydo_core::window::WindowId;
 use keydo_stdx::range::Range as MarkRange;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 
 use crate::list::Jump;
 use crate::list::JumpId;

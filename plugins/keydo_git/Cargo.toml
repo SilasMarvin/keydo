@@ -21,6 +21,7 @@ keydo_status_line.workspace = true
 # without an explicit zlib backend, so we stay off the C zlib-ng toolchain.
 gix = { version = "0.77", default-features = false, features = ["blob-diff", "revision", "status", "blame"] }
 clap.workspace = true
+keydo_types.workspace = true
 parking_lot.workspace = true
 ropey.workspace = true
 serde = { workspace = true, features = ["derive"] }

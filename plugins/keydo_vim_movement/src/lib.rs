@@ -43,7 +43,6 @@ use keydo_core::register_mode;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::cursor::CursorStyle;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
@@ -58,6 +57,7 @@ use keydo_core_actions::SaveAndCloseWindow;
 use keydo_core_actions::SaveBuffer;
 use keydo_jump_list::JumpListPlugin;
 use keydo_lsp::LspPlugin;
+use keydo_types::CursorStyle;
 use ropey::RopeSlice;
 
 use crate::actions::FinishInsert;

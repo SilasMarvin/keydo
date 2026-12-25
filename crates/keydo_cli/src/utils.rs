@@ -8,6 +8,8 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 
+use keydo_types::ServerId;
+
 use crate::editor::EDITOR;
 
 /// Shells can leave the leading `~` in `--config=~/...` unexpanded.
@@ -19,7 +21,7 @@ pub fn expand_home(path: &Path, home: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 /// Starts the workspace server in a new session without the client's terminal.
-pub fn spawn_detached_keydo_server(server_id: u64) -> io::Result<Child> {
+pub fn spawn_detached_keydo_server(server_id: ServerId) -> io::Result<Child> {
     let mut cmd = Command::new(EDITOR);
     cmd.arg("--server").arg(server_id.to_string());
 

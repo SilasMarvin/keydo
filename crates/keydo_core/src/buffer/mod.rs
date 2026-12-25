@@ -8,9 +8,8 @@ pub mod store;
 pub mod tags;
 
 use ahash::AHashMap;
+use keydo_types::BufferId;
 use shared::SharedBuffer;
-
-pub type BufferId = u64;
 
 /// A map of open buffers, keyed by their unique ID.
 pub(crate) type BufferMap = AHashMap<BufferId, SharedBuffer>;

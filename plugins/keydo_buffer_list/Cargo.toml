@@ -13,6 +13,7 @@ keydo_core.workspace = true
 keydo_core_actions.workspace = true
 keydo_picker.workspace = true
 clap.workspace = true
+keydo_types.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]

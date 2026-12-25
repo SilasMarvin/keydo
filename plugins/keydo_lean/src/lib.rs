@@ -10,7 +10,6 @@ pub mod restart;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdited;
 use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::context::Ctx;
@@ -21,7 +20,6 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
 use keydo_core::window::WindowClosed;
-use keydo_core::window::WindowId;
 use keydo_core::window::handle::Handle;
 use keydo_lsp::LspPlugin;
 use keydo_lsp::extension::ServerAnswered;
@@ -29,6 +27,8 @@ use keydo_lsp::extension::ServerNotified;
 use keydo_lsp::extension::ServerStarted;
 use keydo_lsp::extension::ServerStopped;
 use keydo_lsp::extension::Stopped;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 
 use crate::goal::At;
 use crate::goal::GoalPanel;
@@ -208,6 +208,18 @@ mod tests {
             self.stage.buffer().id()
         }
 
+        /// A window this fixture does not show.
+        fn other_window_id(&self) -> WindowId {
+            let shown = self.window_id();
+            [1, 2].map(WindowId::new).into_iter().find(|&id| id != shown).expect("one differs")
+        }
+
+        /// A buffer this fixture does not hold.
+        fn other_buffer_id(&self) -> BufferId {
+            let held = self.buffer_id();
+            [1, 2].map(BufferId::new).into_iter().find(|&id| id != held).expect("one differs")
+        }
+
         fn move_to(&mut self, at: usize) {
             let change =
                 SelectionChange::new(self.window_id(), self.buffer_id(), Selection::point(at), 0);
@@ -376,7 +388,7 @@ mod tests {
         };
         assert_eq!(checking(&fixture), 1);
 
-        let elsewhere = Stopped::new("lean", vec![fixture.buffer_id() + 1]);
+        let elsewhere = Stopped::new("lean", vec![fixture.other_buffer_id()]);
         fixture.stage.deliver::<ServerStopped, _>(&mut fixture.plugged, elsewhere);
         assert_eq!(checking(&fixture), 1, "a session on other files stopped");
 
@@ -428,7 +440,7 @@ mod tests {
         assert!(drawn.contains("lean stopped") && !drawn.contains("⊢ True"), "{drawn}");
         assert!(!drawn.contains("went away"), "a question the stop withdrew");
 
-        let elsewhere = Started::new("lean", vec![fixture.buffer_id() + 1]);
+        let elsewhere = Started::new("lean", vec![fixture.other_buffer_id()]);
         fixture.stage.deliver::<ServerStarted, _>(&mut fixture.plugged, elsewhere);
         assert!(fixture.asked().is_empty(), "started for other files");
 
@@ -446,7 +458,7 @@ mod tests {
         let mut fixture = fixture("theorem t : True := by\n  trivial\n");
         fixture.move_to(25);
         let _first = fixture.asked();
-        let (elsewhere, other) = (fixture.window_id() + 1, (fixture.buffer_id() + 1, 0, 4));
+        let (elsewhere, other) = (fixture.other_window_id(), (fixture.other_buffer_id(), 0, 4));
         fixture.plugged.plugin().asked.insert(elsewhere, other);
 
         fixture.restart();

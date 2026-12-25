@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use keydo_core::multiplexer::ClientEnv;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::multiplexer::Multiplexer;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::multiplexer::PaneRequest;
 use keydo_stdx::error::with_causes;
+use keydo_types::ClientEnv;
 
 /// Opens each pane in the multiplexer of the client it is for, looking for zellij, then tmux, then
 /// Rex.

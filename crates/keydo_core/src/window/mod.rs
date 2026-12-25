@@ -22,6 +22,9 @@ use detach::DetachedWidget;
 use handle::ActiveWidget;
 use indexmap::IndexMap;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
+use keydo_types::ClientEnv;
+use keydo_types::WindowId;
 use listener::EventListenerError;
 use listener::RunnableEventListener;
 use nonempty::NonEmpty;
@@ -54,7 +57,6 @@ use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::attachment::Body;
 use crate::attachment::Lifetime;
-use crate::buffer::BufferId;
 use crate::buffer::events::BufferEdit;
 use crate::buffer::events::BufferFocused;
 use crate::buffer::events::BufferUnfocused;
@@ -83,7 +85,6 @@ use crate::keymap::KeymapTrie;
 use crate::keymap::continuation::KeyContinuations;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
-use crate::multiplexer::ClientEnv;
 use crate::selection::Selection;
 use crate::term::MouseEventKind;
 use crate::term::TerminalEvent;
@@ -104,8 +105,6 @@ use crate::tui::widget::editor::Editor;
 
 /// How many settle passes run in a row before a settle that never stops writing is given up on.
 pub(crate) const SETTLE_PASSES: usize = 4;
-
-pub type WindowId = u64;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -158,7 +157,7 @@ pub enum WindowError {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum WindowCommandError {
-    #[snafu(display("Could not set the active buffer {buffer_id:?}"))]
+    #[snafu(display("Could not set the active buffer {buffer_id}"))]
     #[non_exhaustive]
     SetActiveBuffer {
         #[snafu(implicit)]
@@ -354,7 +353,7 @@ impl Window {
     ) -> Self {
         let widget_id = WidgetId::fresh();
         let focus_id = FocusId::new(widget_id);
-        let id = rand::random();
+        let id = WindowId::new(rand::random());
         Self {
             id,
             origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
@@ -393,7 +392,7 @@ impl Window {
         client_env: ClientEnv,
         env: &EngineEnv,
     ) -> Self {
-        let id = rand::random();
+        let id = WindowId::new(rand::random());
 
         let snapshot = env.live_config.load();
         let movement = snapshot.config.editor_movement.create();
@@ -1280,7 +1279,7 @@ impl Window {
     pub fn read_extensions(&self) -> Option<ExtensionsRef<'_>> {
         let guard = self.extensions.try_read().map(ExtensionsRef);
         if guard.is_none() {
-            tracing::error!(window = self.id, "window extensions are already locked for writing");
+            tracing::error!(window = %self.id, "window extensions are already locked for writing");
         }
         guard
     }
@@ -1289,7 +1288,7 @@ impl Window {
     pub fn write_extensions(&self) -> Option<ExtensionsMut<'_>> {
         let guard = self.extensions.try_write().map(ExtensionsMut);
         if guard.is_none() {
-            tracing::error!(window = self.id, "window extensions are already locked");
+            tracing::error!(window = %self.id, "window extensions are already locked");
         }
         guard
     }
@@ -2114,7 +2113,7 @@ mod tests {
             crate::tui::widget::editor::movement::EditorMovementFactory::create(
                 &NoopEditorMovementFactory,
             ),
-            1,
+            WindowId::new(1),
         );
         Window::new(
             100,

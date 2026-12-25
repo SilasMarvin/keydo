@@ -12,6 +12,7 @@ tarpc = { workspace = true, features = ["tokio1"] }
 serde = { workspace = true, features = ["derive"] }
 ratatui = { workspace = true, features = ["serde"] }
 crossterm = { workspace = true, features = ["serde"] }
+keydo_types.workspace = true
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }

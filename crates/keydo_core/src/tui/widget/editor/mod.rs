@@ -14,6 +14,8 @@ use auto_indent::AutoIndent;
 use auto_indent::BlankLines;
 use events::SelectionChange;
 use events::SelectionChanged;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use movement::EditorMovement;
 use movement::EditorMovementFactory;
 use movement::EditorView;
@@ -24,7 +26,6 @@ use recording::Recorder;
 use recording::step::Over;
 use recording::step::Step;
 
-use crate::buffer::BufferId;
 use crate::buffer::core::Buffer;
 use crate::buffer::core::HistoryStep;
 use crate::buffer::shared::SharedBuffer;
@@ -48,7 +49,6 @@ use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
-use crate::window::WindowId;
 
 pub struct NoopEditorMovementFactory;
 
@@ -490,6 +490,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::OnceLock;
 
+    use keydo_types::WindowId;
     use ropey::Rope;
     use smallvec::SmallVec;
 
@@ -519,7 +520,6 @@ mod tests {
     use crate::tui::widget::editor::movement::EditorView;
     use crate::tui::widget::editor::movement::PreparedEdit;
     use crate::tui::widget::editor::recording::step::Over;
-    use crate::window::WindowId;
 
     /// The selection changes among `events`, as each selection and the version it is against.
     fn moves(events: Vec<AnyEvent>) -> Vec<(Selection, u64)> {
@@ -684,8 +684,8 @@ mod tests {
     }
 
     /// The window every test editor is in.
-    const WINDOW: WindowId = 7;
-    const OTHER_WINDOW: WindowId = 8;
+    const WINDOW: WindowId = WindowId::new(7);
+    const OTHER_WINDOW: WindowId = WindowId::new(8);
 
     struct BlockCursorMovement;
 

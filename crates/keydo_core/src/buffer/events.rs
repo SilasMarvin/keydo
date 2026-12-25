@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
-use super::BufferId;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
+
 use super::core::Buffer;
 use crate::context::Global;
 use crate::context::InWindow;
 use crate::event::Event;
 use crate::mode::ModeId;
 use crate::transaction::ChangeSet;
-use crate::window::WindowId;
 
 pub struct BufferOpened;
 

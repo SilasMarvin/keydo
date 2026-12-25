@@ -7,6 +7,9 @@ use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
 use crossterm::event::KeyEventKind;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
+use keydo_types::ClientEnv;
+use keydo_types::WindowId;
 use snafu::Location;
 use snafu::OptionExt;
 use snafu::ResultExt;
@@ -23,7 +26,6 @@ use crate::action::registry::ActionKind;
 use crate::action::registry::WidgetDispatch;
 use crate::action::request::ActionRequest;
 use crate::action::request::ActionRequestError;
-use crate::buffer::BufferId;
 use crate::buffer::core::BufferBuilder;
 use crate::buffer::core::BufferBuilderError;
 use crate::buffer::disk::DiskCheck;
@@ -61,7 +63,6 @@ use crate::keymap::BindingInvocation;
 use crate::keymap::KeyChord;
 use crate::live_config::LiveConfigWriter;
 use crate::mode::ModeId;
-use crate::multiplexer::ClientEnv;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
 use crate::plugin::PluginDispatchError;
@@ -79,7 +80,6 @@ use crate::window::Window;
 use crate::window::WindowClosed;
 use crate::window::WindowCommandError;
 use crate::window::WindowEventDispatchError;
-use crate::window::WindowId;
 use crate::window::WindowOp;
 use crate::window::WindowOpened;
 use crate::window::handle::ActiveWidget;
@@ -495,7 +495,7 @@ impl Runner {
                 self.close_window(window_id);
             }
             EngineMsg::Input { window_id, event } => {
-                let span = tracing::info_span!("client_event", window_id = window_id);
+                let span = tracing::info_span!("client_event", %window_id);
                 let _guard = span.enter();
                 if let Err(err) = self.handle_term(window_id, event) {
                     tracing::error!("Could not handle the client's event: {}", with_causes(&err));
@@ -506,13 +506,13 @@ impl Runner {
                 }
             }
             EngineMsg::DispatchAction { window_id, request } => {
-                let span = tracing::info_span!("action_request", window_id = window_id);
+                let span = tracing::info_span!("action_request", %window_id);
                 let _guard = span.enter();
                 let response = self.handle_action_request(window_id, request).await;
                 self.flush_buffer_events();
                 let should_render = response.is_ok();
                 if let Err(err) = response {
-                    tracing::warn!(window_id, "{}", with_causes(&err));
+                    tracing::warn!(%window_id, "{}", with_causes(&err));
                 }
                 if should_render && self.windows.contains_key(&window_id) {
                     render_windows.insert(window_id);
@@ -553,7 +553,7 @@ impl Runner {
                 }
             }
             EngineMsg::Dispatch { message: DispatchMessage::Action { window_id, invocation } } => {
-                let span = tracing::info_span!("window_action", window_id = window_id);
+                let span = tracing::info_span!("window_action", %window_id);
                 let _guard = span.enter();
                 let dispatch = self.bus();
                 if let Err(err) = self.run_sent_action(window_id, &invocation, &dispatch) {
@@ -566,10 +566,10 @@ impl Runner {
             EngineMsg::Dispatch {
                 message: DispatchMessage::ClientAction { window_id, action },
             } => {
-                let span = tracing::info_span!("window_client_action", window_id = window_id);
+                let span = tracing::info_span!("window_client_action", %window_id);
                 let _guard = span.enter();
                 if let Err(err) = self.handle_client_action(window_id, action).await {
-                    tracing::error!(window_id, "{}", with_causes(&err));
+                    tracing::error!(%window_id, "{}", with_causes(&err));
                 } else if self.windows.contains_key(&window_id) {
                     render_windows.insert(window_id);
                 }
@@ -591,13 +591,13 @@ impl Runner {
             }
             return;
         }
-        tracing::error!(window_id, "{}", with_causes(err));
+        tracing::error!(%window_id, "{}", with_causes(err));
     }
 
     fn handle_event(&mut self, event: &AnyEvent, render_windows: &mut HashSet<WindowId>) {
         match event.window() {
             Some(window_id) => {
-                let span = tracing::info_span!("window_event", window_id = window_id);
+                let span = tracing::info_span!("window_event", %window_id);
                 let _guard = span.enter();
                 if self.deliver_addressed(window_id, event) {
                     render_windows.insert(window_id);
@@ -715,7 +715,7 @@ impl Runner {
     fn settle_widgets(&mut self, window_id: WindowId) {
         let quiet = (0..SETTLE_PASSES).any(|_| self.settle_once(window_id));
         if !quiet {
-            tracing::warn!(window_id, "settles still writing after {SETTLE_PASSES} passes");
+            tracing::warn!(%window_id, "settles still writing after {SETTLE_PASSES} passes");
         }
         // What was written into it is settled now, so it is not settled again for that.
         if self.written_to.remove(&window_id) {
@@ -813,7 +813,7 @@ impl Runner {
     ) -> Result<(), RunnerError> {
         if !self.windows.contains_key(&window_id) {
             tracing::debug!(
-                window_id,
+                %window_id,
                 action = invocation.action().as_str(),
                 "action dropped: window gone"
             );
@@ -898,7 +898,7 @@ impl Runner {
         let mut failure = None;
         for (window_id, ops) in group_by_window(ops) {
             let Some(window_state) = self.windows.get_mut(&window_id) else {
-                tracing::debug!(window_id, "queued writes dropped: window gone");
+                tracing::debug!(%window_id, "queued writes dropped: window gone");
                 continue;
             };
             match window_state.window.apply_window_ops(ops, &self.env) {
@@ -1065,7 +1065,7 @@ impl Runner {
             ClientAction::CloseWindow { id: window_id } => {
                 // A second close for a window already gone is a benign race.
                 let Some(mut client) = self.close_window(window_id) else {
-                    tracing::debug!(window_id, "close dropped: window gone");
+                    tracing::debug!(%window_id, "close dropped: window gone");
                     return Ok(());
                 };
                 client.exit().await.context(ExitSnafu { window_id })?;
@@ -1086,7 +1086,7 @@ impl Runner {
     async fn write_terminal(&mut self, origin_window_id: WindowId, bytes: Vec<u8>) {
         let Some(window_state) = self.windows.get_mut(&origin_window_id) else {
             tracing::warn!(
-                window_id = origin_window_id,
+                window_id = %origin_window_id,
                 "Terminal write addressed to a window that no longer exists"
             );
             return;
@@ -1094,7 +1094,7 @@ impl Runner {
 
         if let Err(err) = window_state.client.write_terminal(bytes).await {
             tracing::error!(
-                window_id = origin_window_id,
+                window_id = %origin_window_id,
                 "Could not send a terminal write to the client: {}",
                 with_causes(&*err)
             );
