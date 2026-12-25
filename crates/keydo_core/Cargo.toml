@@ -23,7 +23,7 @@ strsim.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 url.workspace = true
 rand.workspace = true
-ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+ratatui = { workspace = true, features = ["default", "unstable-rendered-line-info"] }
 ratatui-widgets.workspace = true
 pulldown-cmark.workspace = true
 tracing.workspace = true
