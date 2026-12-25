@@ -75,7 +75,7 @@ impl<K: Into<OsString>, V: Into<OsString>> FromIterator<(K, V)> for ClientEnv {
 
 impl fmt::Debug for ClientEnv {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ClientEnv({} vars)", self.0.len())
+        f.debug_struct("ClientEnv").field("len", &self.0.len()).finish_non_exhaustive()
     }
 }
 

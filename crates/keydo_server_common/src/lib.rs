@@ -120,7 +120,7 @@ impl IntoIterator for EnvVars {
 
 impl fmt::Debug for EnvVars {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "EnvVars({} vars)", self.0.len())
+        f.debug_struct("EnvVars").field("len", &self.0.len()).finish_non_exhaustive()
     }
 }
 
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn a_debugged_environment_shows_no_values() {
         let env = EnvVars::from_iter([("TOKEN".into(), "secret".into())]);
-        assert_eq!(format!("{env:?}"), "EnvVars(1 vars)");
+        assert_eq!(format!("{env:?}"), "EnvVars { len: 1, .. }");
     }
 
     #[test]
