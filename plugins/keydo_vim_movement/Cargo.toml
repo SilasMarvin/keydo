@@ -1,0 +1,33 @@
+[package]
+name = "keydo_vim_movement"
+description = "Vim-style modes, operators and keybindings for Keydo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Only the tests read it, and it is large.
+exclude = ["src/tests/recorded.json"]
+
+[dependencies]
+anyhow.workspace = true
+keydo_buffer_search.workspace = true
+keydo_clipboard.workspace = true
+keydo_command_palette.workspace = true
+keydo_core.workspace = true
+keydo_core_actions.workspace = true
+keydo_jump_list.workspace = true
+keydo_lsp.workspace = true
+keydo_snippet.workspace = true
+keydo_stdx.workspace = true
+
+regex.workspace = true
+ropey.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+keydo.workspace = true
+keydo_core = { workspace = true, features = ["test-support"] }
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

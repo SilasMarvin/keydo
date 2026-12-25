@@ -11,6 +11,7 @@
 //! `Arc::new(HelixMovementFactory)` and adding [`HelixMovementPlugin`] to the
 //! builder.
 
+use keydo_buffer_search::BufferSearchPlugin;
 use keydo_core::context::Ctx;
 use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
@@ -132,7 +133,7 @@ impl EditorMovement for HelixMovement {
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
-    type Requires = (JumpListPlugin, LspPlugin);
+    type Requires = (JumpListPlugin, LspPlugin, BufferSearchPlugin);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         // The movement factory lives in GlobalConfig, which is frozen before
@@ -154,6 +155,18 @@ impl Plugin for HelixMovementPlugin {
 /// Binds the default keys in `layer`. [`HelixMovementPlugin`] calls it.
 pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use actions::*;
+    use keydo_buffer_search::AddCursorAtNextMatch;
+    use keydo_buffer_search::AddCursorAtPrevMatch;
+    use keydo_buffer_search::GotoNextMatch;
+    use keydo_buffer_search::GotoPrevMatch;
+    use keydo_buffer_search::KeepMatchingSelections;
+    use keydo_buffer_search::OpenSearch;
+    use keydo_buffer_search::OpenSearchBackward;
+    use keydo_buffer_search::RemoveMatchingSelections;
+    use keydo_buffer_search::SelectRegexMatchesInSelection;
+    use keydo_buffer_search::SplitSelectionOnRegex;
+    use keydo_buffer_search::UseSelectionForSearch;
+    use keydo_buffer_search::UseSelectionForSearchWithoutWordBoundaries;
     use keydo_clipboard::PasteAfter;
     use keydo_clipboard::PasteBefore;
     use keydo_clipboard::PasteSystemClipboardAfter;
@@ -204,6 +217,40 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_snippet::session::GotoNextTabstop;
     use keydo_snippet::session::GotoPrevTabstop;
     use keydo_snippet::session::SnippetSession;
+
+    // Search.
+    layer.bind::<EditorNormal>().action::<OpenSearch>().keys("/");
+    layer.bind::<EditorNormal>().action::<OpenSearchBackward>().keys("?");
+    layer.bind::<EditorNormal>().action::<GotoNextMatch>().keys("n");
+    layer.bind::<EditorNormal>().action::<GotoPrevMatch>().keys("N");
+
+    layer.bind::<EditorSelect>().action::<OpenSearch>().keys("/");
+    layer.bind::<EditorSelect>().action::<OpenSearchBackward>().keys("?");
+    layer.bind::<EditorSelect>().action::<AddCursorAtNextMatch>().keys("n");
+    layer.bind::<EditorSelect>().action::<AddCursorAtPrevMatch>().keys("N");
+
+    // Multi-cursor regex transforms (normal and select mode).
+    layer.bind::<EditorNormal>().action::<SelectRegexMatchesInSelection>().keys("s");
+    layer.bind::<EditorNormal>().action::<SplitSelectionOnRegex>().keys("S");
+    layer.bind::<EditorNormal>().action::<KeepMatchingSelections>().keys("K");
+    layer.bind::<EditorNormal>().action::<RemoveMatchingSelections>().keys("Alt+K");
+
+    layer.bind::<EditorSelect>().action::<SelectRegexMatchesInSelection>().keys("s");
+    layer.bind::<EditorSelect>().action::<SplitSelectionOnRegex>().keys("S");
+    layer.bind::<EditorSelect>().action::<KeepMatchingSelections>().keys("K");
+    layer.bind::<EditorSelect>().action::<RemoveMatchingSelections>().keys("Alt+K");
+
+    // Search the current selection.
+    layer.bind::<EditorNormal>().action::<UseSelectionForSearch>().keys("*");
+    layer
+        .bind::<EditorNormal>()
+        .action::<UseSelectionForSearchWithoutWordBoundaries>()
+        .keys("Alt+*");
+    layer.bind::<EditorSelect>().action::<UseSelectionForSearch>().keys("*");
+    layer
+        .bind::<EditorSelect>()
+        .action::<UseSelectionForSearchWithoutWordBoundaries>()
+        .keys("Alt+*");
 
     // Movement: chars and lines.
     layer.bind::<EditorNormal>().action::<MoveCharLeft>().keys("h");

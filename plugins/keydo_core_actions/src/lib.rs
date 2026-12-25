@@ -32,6 +32,7 @@ pub use redo::Redo;
 pub use refresh::RefreshAllBuffers;
 pub use refresh::RefreshBuffer;
 pub use save::SaveAllBuffers;
+pub use save::SaveAndCloseWindow;
 pub use save::SaveAs;
 pub use save::SaveAsArgs;
 pub use save::SaveBuffer;

@@ -28,7 +28,7 @@ pub fn tab_width_at(visual_x: usize, tab_width: usize) -> usize {
 }
 
 /// The column after `grapheme`, which is drawn at `column`.
-pub(crate) fn next_column(grapheme: RopeSlice, column: usize, tab_width: usize) -> usize {
+pub fn next_column(grapheme: RopeSlice, column: usize, tab_width: usize) -> usize {
     column
         + if grapheme == "\t" {
             tab_width_at(column, tab_width)
@@ -38,8 +38,35 @@ pub(crate) fn next_column(grapheme: RopeSlice, column: usize, tab_width: usize) 
 }
 
 /// The columns `text`, one row without line breaks, takes.
-pub(crate) fn visual_width(text: RopeSlice, tab_width: usize) -> usize {
+pub fn visual_width(text: RopeSlice, tab_width: usize) -> usize {
     text.graphemes().fold(0, |column, grapheme| next_column(grapheme, column, tab_width))
+}
+
+/// A character of a row, by the column it is drawn at. What [`char_at_column`] finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CharAtColumn {
+    /// Its char index in the row, or the row's length for the end of the row.
+    pub char_idx: usize,
+    /// The column it starts at, or the row's width for the end of the row.
+    pub column: usize,
+}
+
+/// The first character of `text`, one row without line breaks, that starts at `column` or after.
+///
+/// It starts after `column` when that is inside a tab or a wide character, and is the end of the
+/// row, at a column before the one asked for, when the row is shorter. The inverse of
+/// [`visual_width`] of the text before a character.
+pub fn char_at_column(text: RopeSlice, column: usize, tab_width: usize) -> CharAtColumn {
+    let mut at = CharAtColumn { char_idx: 0, column: 0 };
+    for grapheme in text.graphemes() {
+        if at.column >= column {
+            break;
+        }
+        at.column = next_column(grapheme, at.column, tab_width);
+        at.char_idx += grapheme.len_chars();
+    }
+    at
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,5 +354,61 @@ impl Display for GraphemeStr<'_> {
 impl Clone for GraphemeStr<'_> {
     fn clone(&self) -> Self {
         self.deref().to_owned().into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ropey::Rope;
+
+    use super::*;
+
+    fn find(row: &str, column: usize) -> (usize, usize) {
+        let row = Rope::from(row);
+        let found = char_at_column(row.slice(..), column, 4);
+        (found.char_idx, found.column)
+    }
+
+    #[test]
+    fn a_column_finds_the_character_that_starts_there() {
+        assert_eq!(find("abc", 0), (0, 0));
+        assert_eq!(find("abc", 2), (2, 2));
+    }
+
+    #[test]
+    fn a_column_inside_a_wide_character_or_tab_finds_the_next() {
+        // Drawn over columns 0 to 3, 4 and 5, and 6.
+        let row = "\t\u{6f22}b";
+        assert_eq!(find(row, 1), (1, 4));
+        assert_eq!(find(row, 4), (1, 4));
+        assert_eq!(find(row, 5), (2, 6));
+    }
+
+    #[test]
+    fn a_column_past_a_row_finds_its_end() {
+        assert_eq!(find("ab", 2), (2, 2));
+        assert_eq!(find("ab", 9), (2, 2));
+        assert_eq!(find("", 3), (0, 0));
+    }
+
+    #[test]
+    fn a_tab_is_as_wide_as_what_is_left_to_the_next_stop() {
+        let width = |row: &str| visual_width(Rope::from(row).slice(..), 4);
+        assert_eq!(width("\t"), 4);
+        assert_eq!(width("a\t"), 4);
+        assert_eq!(width("abcd\t"), 8);
+    }
+
+    #[test]
+    fn every_character_is_found_at_the_width_of_the_text_before_it() {
+        // Accents that are characters of their own, wide characters, and a tab after each.
+        let row = Rope::from("a\u{310}e\u{301}\t\u{4eca}\u{65e5}\tx\u{6f22}\t\ty");
+        let row = row.slice(..);
+        let mut start = 0;
+        while start < row.len_chars() {
+            let column = visual_width(row.slice(..start), 4);
+            assert_eq!(char_at_column(row, column, 4), CharAtColumn { char_idx: start, column });
+            start = next_grapheme_boundary(row, start);
+        }
     }
 }

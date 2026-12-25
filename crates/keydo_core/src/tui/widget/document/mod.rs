@@ -13,7 +13,7 @@ use crate::context::InWindow;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::mode::ModeId;
-use crate::movement::bracket::matching_bracket;
+use crate::movement::bracket::nearby_matching_bracket;
 use crate::movement::last_nonblank_line;
 use crate::position::Position;
 use crate::position::char_idx_at_visual_offset;
@@ -286,7 +286,8 @@ impl Laid<'_> {
             sink.line_highlight(line, style, i32::MIN);
         }
         if self.mode.is_some()
-            && let Some(at) = matching_bracket(self.text(), self.buffer.syntax(), self.cursor)
+            && let Some(at) =
+                nearby_matching_bracket(self.text(), self.buffer.syntax(), self.cursor)
         {
             sink.range_highlight(at..at + 1, theme.get(ui::CURSOR_MATCH), i32::MAX);
         }

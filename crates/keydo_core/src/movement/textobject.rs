@@ -12,6 +12,7 @@ use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending::rope_is_line_ending;
 use crate::movement::Direction;
+use crate::movement::pair::FoundPair;
 use crate::movement::pair::Pair;
 use crate::movement::pair::PairSearch;
 use crate::selection::Range;
@@ -73,7 +74,7 @@ pub(crate) fn select_textobject(
         TextObject::Pair(pair) => {
             let mut search = PairSearch::new(slice, syntax, pair, count);
             selection.transform(|range| {
-                let Some((open, close)) = search.around(range) else { return range };
+                let Some(FoundPair { open, close }) = search.around(range) else { return range };
                 let (from, to) = match extent {
                     Extent::Inside => (next_grapheme_boundary(slice, open), close),
                     Extent::Around => (open, next_grapheme_boundary(slice, close)),

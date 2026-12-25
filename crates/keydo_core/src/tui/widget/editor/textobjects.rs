@@ -8,6 +8,7 @@ use crate::Tendril;
 use crate::buffer::core::Buffer;
 use crate::movement::Direction;
 use crate::movement::Movement;
+use crate::movement::pair::FoundPair;
 use crate::movement::pair::Pair;
 use crate::movement::pair::PairSearch;
 use crate::movement::textobject::Extent;
@@ -153,7 +154,8 @@ impl Editor {
             // In order, as the changes must be. Ranges in one pair share it, and a pair that uses a
             // delimiter of another is left out, as `"` does twice in `"a"b"`.
             let mut changes = BTreeMap::new();
-            for (open, close) in surrounding_pairs(&buffer, self.document.selection(), pair, count)
+            for FoundPair { open, close } in
+                surrounding_pairs(&buffer, self.document.selection(), pair, count)
             {
                 if !changes.contains_key(&open) && !changes.contains_key(&close) {
                     changes.insert(open, with.map(|(open, _)| Tendril::from(open)));
@@ -170,13 +172,13 @@ impl Editor {
     }
 }
 
-/// The char indices of the delimiters around each range that has them.
+/// The pair around each range that has one.
 fn surrounding_pairs<'a>(
     buffer: &'a Buffer,
     selection: &'a Selection,
     pair: Pair,
     count: u16,
-) -> impl Iterator<Item = (usize, usize)> + 'a {
+) -> impl Iterator<Item = FoundPair> + 'a {
     let text = buffer.rope.slice(..);
     let mut search = PairSearch::new(text, buffer.syntax(), pair, count as usize);
     selection.iter().filter_map(move |&range| search.around_or_selected(range))

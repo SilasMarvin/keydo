@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use ropey::RopeSlice;
 use tree_house::tree_sitter::Node;
 
+use crate::movement::bracket::BRACKET_LIMIT;
 use crate::movement::bracket::BRACKETS;
 use crate::movement::bracket::bracket_pair;
 use crate::movement::bracket::matching_bracket_within;
@@ -17,9 +18,6 @@ const QUOTES: [char; 4] = ['"', '\'', '`', '|'];
 
 /// Cap on how far to look for a character the syntax tree does not pair.
 const TEXT_SEARCH_LIMIT: usize = 16384;
-
-/// Cap on how far apart two brackets the syntax tree does not pair can be.
-const BRACKET_LIMIT: usize = 1 << 18;
 
 /// Cap on brackets with no match to pass over, each of which can cost a search that long.
 const UNMATCHED_LIMIT: usize = 256;
@@ -42,6 +40,16 @@ pub enum Pair {
 /// What opens and closes the pair `ch` belongs to: both sides for a bracket, else `ch` twice.
 pub fn delimiters(ch: char) -> (char, char) {
     bracket_pair(ch).unwrap_or((ch, ch))
+}
+
+/// Where the delimiters of a pair are. What [`PairSearch`] finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FoundPair {
+    /// The char index of the opening delimiter.
+    pub open: usize,
+    /// The char index of the closing delimiter.
+    pub close: usize,
 }
 
 /// A half-open span of chars.
@@ -76,9 +84,11 @@ impl Found {
     }
 }
 
-/// A search for the same pair around each range of a selection, in order. Ranges share what they
-/// look at, so many of them cost little more than one.
-pub(crate) struct PairSearch<'a> {
+/// A search for the same pair around each range of a selection.
+///
+/// Ranges share what they look at, so many of them cost little more than one when they are searched
+/// in the order they come in the text. In any other order the result is the same.
+pub struct PairSearch<'a> {
     text: RopeSlice<'a>,
     syntax: Option<&'a Syntax>,
     pair: Pair,
@@ -97,29 +107,25 @@ struct Passed {
 }
 
 impl<'a> PairSearch<'a> {
-    /// A search for the `count`th `pair` out.
-    pub(crate) fn new(
-        text: RopeSlice<'a>,
-        syntax: Option<&'a Syntax>,
-        pair: Pair,
-        count: usize,
-    ) -> Self {
+    /// A search of `text` for the `count`th `pair` out, counting from 1. `syntax` is the text's
+    /// tree, which tells delimiters in code from those in strings and comments.
+    pub fn new(text: RopeSlice<'a>, syntax: Option<&'a Syntax>, pair: Pair, count: usize) -> Self {
         let passed = Default::default();
         Self { text, syntax, pair, count: count.max(1), passed, matches: HashMap::new() }
     }
 
-    /// The char indices of the delimiters around `range`, passing over a [`Pair::Closest`] that is
+    /// The pair around `range`, passing over a [`Pair::Closest`] that is
     /// all of what is selected, so selecting around the closest pair again grows the selection.
-    pub(crate) fn around(&mut self, range: Range) -> Option<(usize, usize)> {
+    pub fn around(&mut self, range: Range) -> Option<FoundPair> {
         self.search(range, false)
     }
 
     /// [`Self::around`], or the pair that `range` itself is.
-    pub(crate) fn around_or_selected(&mut self, range: Range) -> Option<(usize, usize)> {
+    pub fn around_or_selected(&mut self, range: Range) -> Option<FoundPair> {
         self.search(range, true)
     }
 
-    fn search(&mut self, range: Range, or_selected: bool) -> Option<(usize, usize)> {
+    fn search(&mut self, range: Range, or_selected: bool) -> Option<FoundPair> {
         let cursor = range.cursor(self.text);
         let span = match self.pair {
             Pair::Closest => Span { start: range.from(), end: range.to().max(range.from() + 1) },
@@ -134,7 +140,7 @@ impl<'a> PairSearch<'a> {
         for _ in 1..self.count {
             found = self.next(found.extent, false)?;
         }
-        Some((found.open, found.close))
+        Some(FoundPair { open: found.open, close: found.close })
     }
 
     /// The innermost pair around `span`, or that is `span` if `or_same`.
@@ -253,7 +259,7 @@ impl<'a> PairSearch<'a> {
     /// The `count`th `ch` on each side of `cursor`. `None` with the cursor on a `ch`, which may
     /// open a pair or close one, and when one on the way delimits something in the grammar: the
     /// quotes that end one string and begin the next are no pair.
-    fn nearest_in_text(&self, ch: char, cursor: usize) -> Option<(usize, usize)> {
+    fn nearest_in_text(&self, ch: char, cursor: usize) -> Option<FoundPair> {
         if self.text.get_char(cursor)? == ch {
             return None;
         }
@@ -272,7 +278,7 @@ impl<'a> PairSearch<'a> {
         let after = self.text.chars_at(cursor).take(TEXT_SEARCH_LIMIT);
         let mut opens = before.enumerate().filter(is_ch).map(|(i, _)| cursor - i - 1);
         let mut closes = after.enumerate().filter(is_ch).map(|(i, _)| cursor + i);
-        Some((nth(&mut opens)?, nth(&mut closes)?))
+        Some(FoundPair { open: nth(&mut opens)?, close: nth(&mut closes)? })
     }
 }
 

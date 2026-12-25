@@ -35,7 +35,7 @@ use crate::movement::bracket::matching_bracket;
 use crate::selection::Range;
 use crate::syntax::Syntax;
 
-pub(crate) mod bracket;
+pub mod bracket;
 pub mod caret;
 pub mod case;
 pub mod increment;
@@ -49,6 +49,17 @@ pub mod vertical;
 pub enum Direction {
     Forward,
     Backward,
+}
+
+impl Direction {
+    /// The other direction.
+    #[must_use]
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::Forward => Self::Backward,
+            Self::Backward => Self::Forward,
+        }
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

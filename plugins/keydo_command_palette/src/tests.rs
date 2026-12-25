@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use keydo_core::action::Switch;
+use keydo_core::catalog::Catalogs;
 use keydo_core::config::EditorConfig;
 use keydo_core::keymap::LayerId;
 use keydo_core::test::runtime;
@@ -37,6 +38,8 @@ macro_rules! editor_action {
 
 editor_action!(ToggleInlayHints, "test_lsp.toggle_inlay_hints", "Toggle Inlay Hints", Switch);
 editor_action!(ToggleBlame, "test_git.toggle_blame", "Toggle Blame", ());
+editor_action!(Keep, "test_palette.keep", "Keep", Switch);
+editor_action!(Wander, "test_palette.wander", "Wander", ());
 
 /// A palette opened over an editor, and what it sends.
 struct Palette {
@@ -54,6 +57,15 @@ impl Palette {
         let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, sent.clone());
         stage.handle(|ctx| CommandPalettePlugin::new().show(&(), ctx)).expect("shown");
         Self { stage, sent }
+    }
+
+    /// One that also knows `Keep` as `w`.
+    fn with_alias() -> Self {
+        let mut palette = Self::open();
+        let mut catalogs = Catalogs::new();
+        catalogs.catalog_mut().set(CommandAlias::to::<Keep>("w"));
+        palette.act(|palette, ctx| palette.add_aliases(ctx.actions(), catalogs.catalog()));
+        palette
     }
 
     fn act<R>(
@@ -131,4 +143,56 @@ fn a_binding_lists_its_own_title_and_none_when_it_goes_by_its_actions() {
     let titles: Vec<_> =
         bindings.iter().map(|it| (it.sequence.as_str(), it.title.as_str())).collect();
     assert_eq!(titles, [("a", ""), ("b", "Commands")]);
+}
+
+#[test]
+fn an_alias_lists_its_action_first_and_once() {
+    let mut palette = Palette::with_alias();
+    palette.edit_to("w");
+
+    assert_eq!(palette.selected(), Keep::ID);
+    let listed = palette.act(|palette, _| {
+        let is_keep = |index: &&usize| palette.all_actions[**index].id == Keep::ID;
+        palette.matches.iter().filter(is_keep).count()
+    });
+    assert_eq!(listed, 1);
+}
+
+#[test]
+fn what_follows_an_alias_is_its_actions_arguments() {
+    let mut palette = Palette::with_alias();
+    palette.edit_to("w off");
+
+    palette.accept();
+
+    let params = palette.sent.take_actions_of::<Keep>();
+    assert_eq!(params.iter().map(|it| **it).collect::<Vec<_>>(), [Switch::Off]);
+}
+
+#[test]
+fn completing_an_alias_fills_in_its_actions_id() {
+    let mut palette = Palette::with_alias();
+    palette.edit_to("w off");
+
+    palette.act(|palette, ctx| palette.complete(&(), ctx)).expect("completed");
+
+    assert_eq!(palette.text(), format!("{} off", Keep::ID));
+    assert_eq!(palette.selected(), Keep::ID);
+}
+
+#[test]
+fn a_word_that_only_starts_with_an_alias_is_searched_for() {
+    let mut palette = Palette::with_alias();
+    palette.edit_to("wander");
+
+    assert_eq!(palette.selected(), Wander::ID);
+}
+
+#[test]
+fn an_alias_that_cannot_be_typed_fails_the_build() {
+    for name in ["", "w q", "a.b"] {
+        let mut catalogs = Catalogs::new();
+        catalogs.catalog_mut().set(CommandAlias::to::<Keep>(name));
+        assert!(catalogs.validate().is_err(), "`{name}`");
+    }
 }

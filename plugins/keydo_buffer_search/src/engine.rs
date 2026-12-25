@@ -6,24 +6,10 @@
 
 use std::ops::Range;
 
+use keydo_core::movement::Direction;
 use keydo_stdx::rope::RegexOptions;
 use keydo_stdx::rope::RopeRegex;
 use ropey::RopeSlice;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Direction {
-    Forward,
-    Backward,
-}
-
-impl Direction {
-    pub fn reverse(self) -> Self {
-        match self {
-            Direction::Forward => Direction::Backward,
-            Direction::Backward => Direction::Forward,
-        }
-    }
-}
 
 /// Compile a pattern with Helix's smart-case rule: case-insensitive unless the
 /// pattern contains an uppercase character. Returns `None` for an empty or

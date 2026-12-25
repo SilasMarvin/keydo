@@ -10,6 +10,8 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::action::registry::ActionKind;
 use keydo_core::action::registry::ActionRegistry;
 use keydo_core::action::request::ActionRequest;
+use keydo_core::catalog::Catalog;
+use keydo_core::catalog::Entry;
 use keydo_core::command::CommandExt;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -54,6 +56,12 @@ use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::handle::ActiveWidget;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+mod alias;
+#[cfg(test)]
+mod tests;
+
+pub use alias::CommandAlias;
 
 const COMMAND_PALETTE_MODE: &str = "keydo_command_palette.palette";
 
@@ -168,6 +176,7 @@ register_action!(PrevCommandItem, in CommandPaletteMode, CommandPaletteWidget::s
 struct CommandPaletteWidget {
     input: InputLine,
     all_actions: Vec<ActionEntry>,
+    /// Where each action is in `all_actions`, by its ID and its aliases.
     action_index: HashMap<String, usize>,
     matches: Vec<usize>,
     selected: usize,
@@ -177,6 +186,7 @@ struct CommandPaletteWidget {
 struct ActionEntry {
     id: String,
     title: Tendril,
+    aliases: Vec<String>,
     category: Tendril,
     args_help: Option<Tendril>,
     bindings: Vec<BindingInfo>,
@@ -222,6 +232,19 @@ impl CommandPaletteWidget {
         };
         widget.update_matches(action_registry);
         widget
+    }
+
+    fn add_aliases(&mut self, actions: &ActionRegistry, aliases: Option<&Catalog<CommandAlias>>) {
+        for alias in aliases.into_iter().flat_map(Catalog::iter) {
+            let name = alias.name().to_owned();
+            if actions.get(&alias.action).is_none() {
+                tracing::warn!(%name, action = alias.action.as_str(), "Alias of an unknown action");
+            }
+            if let Some(&index) = self.action_index.get(alias.action.as_str()) {
+                self.all_actions[index].aliases.push(name.clone());
+                self.action_index.insert(name, index);
+            }
+        }
     }
 }
 
@@ -321,8 +344,8 @@ impl CommandPaletteWidget {
 
     /// What to search for, and the arguments after it.
     ///
-    /// Only an id, or part of one, has arguments after it. Any other words are all searched for,
-    /// since a title has spaces too.
+    /// Only an id, part of one or an alias has arguments after it. Any other words are all searched
+    /// for, since a title has spaces too.
     fn split_input(&self) -> (String, String) {
         let text = self.input.text();
         let input = text.trim();
@@ -350,6 +373,11 @@ impl CommandPaletteWidget {
                 .into_iter()
                 .filter_map(|result| self.action_index.get(result.action.id.as_str()).copied())
                 .collect();
+            // What is named exactly comes first, however the search ranks it.
+            if let Some(&named) = self.action_index.get(&query) {
+                self.matches.retain(|index| *index != named);
+                self.matches.insert(0, named);
+            }
         }
 
         if self.selected >= self.matches.len() {
@@ -416,6 +444,7 @@ impl ActionEntry {
         ActionEntry {
             id: action.id.as_str().to_string(),
             title: action.metadata.title.clone(),
+            aliases: Vec::new(),
             category: action.metadata.category.clone(),
             args_help: action.args_help.full.clone(),
             bindings,
@@ -495,7 +524,7 @@ impl Renderable for CommandPaletteWidget {
                 let category = info.category.as_str();
                 let action_type = if info.is_plugin { "Plugin" } else { "Widget" };
 
-                let lines = vec![
+                let mut lines = vec![
                     Line::from(vec![
                         Span::styled("Title: ", muted),
                         Span::styled(title.to_string(), text_style),
@@ -512,8 +541,14 @@ impl Renderable for CommandPaletteWidget {
                         Span::styled("Action: ", muted),
                         Span::styled(info.id.clone(), text_style),
                     ]),
-                    Line::from(Span::raw("")),
                 ];
+                if !info.aliases.is_empty() {
+                    lines.push(Line::from(vec![
+                        Span::styled("Also typed as: ", muted),
+                        Span::styled(info.aliases.join(", "), text_style),
+                    ]));
+                }
+                lines.push(Line::from(Span::raw("")));
 
                 let help = info.args_help.as_deref().unwrap_or("").to_string();
                 let full_help = if help.is_empty() { format!("Usage: {}", info.id) } else { help };
@@ -667,8 +702,9 @@ impl CommandPalettePlugin {
             (Some(host), Some(window)) => window.live_attachment_types(host.id()).collect(),
             _ => Vec::new(),
         };
-        let widget =
+        let mut widget =
             CommandPaletteWidget::new(ctx.actions(), ctx.keymaps(), origin_active, &attached);
+        widget.add_aliases(ctx.actions(), ctx.runtime().catalog());
         let widget_handle = ctx.set_main::<CommandPaletteMode>(widget);
         ctx.set_focus(widget_handle);
         Ok(())
@@ -679,6 +715,8 @@ impl Plugin for CommandPalettePlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
+        // Starts the catalog, so an editor can add to it whatever its plugins do.
+        registrar.catalog_mut::<CommandAlias>();
         let layer = registrar.default_keys();
         layer.bind::<CommandPaletteMode>().action::<RunSelectedCommand>().keys("Enter");
         layer.bind::<CommandPaletteMode>().action::<CancelCommandPalette>().keys("Esc");
@@ -690,6 +728,3 @@ impl Plugin for CommandPalettePlugin {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

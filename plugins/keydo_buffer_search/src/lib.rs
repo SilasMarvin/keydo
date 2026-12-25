@@ -1,5 +1,5 @@
-//! Helix-style in-buffer search and multi-cursor regex commands, as a
-//! replaceable plugin.
+//! In-buffer search and Helix-style multi-cursor regex commands, as a
+//! replaceable plugin. The keys named here are the ones Helix movement binds.
 //!
 //! Navigation: `/` and `?` open a docked prompt above the status line; typing
 //! previews the match incrementally by moving the editor's selection (matches
@@ -20,16 +20,20 @@
 //! widget (it has read access to the shared buffer), so reach is used purely as
 //! a selection setter and never needs to read anything back.
 
+use std::ops;
+
 use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
+use keydo_core::action::invocation::ActionInvocation;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
-use keydo_core::extensions::Extensible;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
+use keydo_core::keymap::KeymapLayer;
 use keydo_core::mode::Mode;
+use keydo_core::movement::Direction;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -53,38 +57,48 @@ use keydo_core::tui::widget::document::ViewPosition;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::handle::Handle;
-use keydo_helix_movement::EditorNormal;
-use keydo_helix_movement::EditorSelect;
 use keydo_jump_list::Location;
 
 mod engine;
+mod last_search;
 
-use engine::Direction;
 use engine::advancing_match;
 use engine::build_regex;
 use engine::count_and_index;
 use engine::next_match;
 use engine::prev_match;
+pub use last_search::LastSearch;
 
 /// Docked priority for the prompt. Higher than the status line (100) so it
 /// stacks *above* it at the bottom of the window.
 const SEARCH_DOCK_PRIORITY: u8 = 101;
 
-/// Last committed search pattern, parked on the buffer (per-buffer scope).
-/// `n`/`N` read it; the prompt writes it on `Enter` (search modes only — the
-/// regex transforms do not touch the search register).
-#[derive(Clone)]
-struct LastSearch {
-    pattern: String,
-    direction: Direction,
+/// A search that is part of another plugin's command, such as the motion of an operator.
+///
+/// The prompt shows matches as they are typed and on `Enter` makes the search the buffer's
+/// [`LastSearch`]. It then puts the editor's selection back and leaves the rest to `then`.
+#[derive(Debug, Clone)]
+pub struct SearchCommand {
+    pub direction: Direction,
+    /// Which match to show, counting from the cursor.
+    pub count: usize,
+    /// The selection to show for a match, given the one the editor had.
+    pub preview: fn(&Selection, ops::Range<usize>) -> Selection,
+    /// Runs in the window after `Enter`.
+    pub then: ActionInvocation,
+    /// Runs in the window after `Esc`, or after `Enter` when nothing matches, or at once when the
+    /// prompt cannot open.
+    pub cancelled: ActionInvocation,
 }
 
 /// What the prompt does with the pattern. Search modes navigate; the rest are
 /// multi-cursor regex transforms over the original selection.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PromptMode {
     /// `/` and `?`: jump the primary selection to a match.
     Search(Direction),
+    /// A search for another plugin's command, which moves the cursor itself.
+    Command(SearchCommand),
     /// `s`: one cursor per match inside each selection.
     Select,
     /// `S`: split each selection on matches (matches excluded).
@@ -94,10 +108,13 @@ enum PromptMode {
 }
 
 impl PromptMode {
-    fn prefix(self) -> &'static str {
+    fn prefix(&self) -> &'static str {
         match self {
-            PromptMode::Search(Direction::Forward) => "/ ",
-            PromptMode::Search(Direction::Backward) => "? ",
+            PromptMode::Search(direction)
+            | PromptMode::Command(SearchCommand { direction, .. }) => match direction {
+                Direction::Forward => "/ ",
+                Direction::Backward => "? ",
+            },
             PromptMode::Select => "select:",
             PromptMode::Split => "split:",
             PromptMode::Keep { remove: false } => "keep:",
@@ -193,23 +210,24 @@ impl SearchPrompt {
         let (selection, status) = {
             let guard = buffer.read();
             let slice = guard.rope().slice(..);
-            match self.mode {
+            let from = self.origin_selection.primary().cursor(slice);
+            let matched = |hit: Option<ops::Range<usize>>, show: &dyn Fn(_) -> Selection| {
+                let Some(range) = hit else { return (None, PromptStatus::NoMatch) };
+                let (total, index) = count_and_index(&re, slice, range.start);
+                (Some(show(range)), PromptStatus::Match { index, total })
+            };
+            match &self.mode {
                 PromptMode::Search(direction) => {
-                    let from = self.origin_selection.primary().cursor(slice);
                     let hit = match direction {
                         Direction::Forward => next_match(&re, slice, from),
                         Direction::Backward => prev_match(&re, slice, from),
                     };
-                    match hit {
-                        Some(range) => {
-                            let (total, index) = count_and_index(&re, slice, range.start);
-                            (
-                                Some(Selection::single(range.start, range.end)),
-                                PromptStatus::Match { index, total },
-                            )
-                        }
-                        None => (None, PromptStatus::NoMatch),
-                    }
+                    matched(hit, &|range| Selection::single(range.start, range.end))
+                }
+                PromptMode::Command(command) => {
+                    let search = LastSearch { regex: re.clone(), direction: command.direction };
+                    let hit = search.nth(slice, from, command.direction, command.count);
+                    matched(hit, &|range| (command.preview)(&self.origin_selection, range))
                 }
                 PromptMode::Select => match select_on_matches(slice, &self.origin_selection, &re) {
                     Some(sel) => {
@@ -224,7 +242,7 @@ impl SearchPrompt {
                     (Some(sel), PromptStatus::Selections(n))
                 }
                 PromptMode::Keep { remove } => {
-                    match keep_or_remove_matches(slice, &self.origin_selection, &re, remove) {
+                    match keep_or_remove_matches(slice, &self.origin_selection, &re, *remove) {
                         Some(sel) => {
                             let n = sel.ranges().len();
                             (Some(sel), PromptStatus::Selections(n))
@@ -271,6 +289,10 @@ impl SearchPrompt {
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
+        if let PromptMode::Command(command) = self.mode.clone() {
+            self.commit_for(command, ctx);
+            return Ok(WidgetActionOutcome::done());
+        }
         // Only navigation writes the search register and jumps; transforms don't.
         if let PromptMode::Search(direction) = self.mode {
             let origin =
@@ -281,15 +303,38 @@ impl SearchPrompt {
                     keydo_jump_list::push(&mut ctx.in_window_mut(), origin);
                 }
             }
-            let pattern = self.input.text();
-            if !pattern.is_empty()
+            if let Some(search) = LastSearch::new(&self.input.text(), direction)
                 && let Some(buffer) = ctx.buffers().get(self.buffer_id)
             {
-                buffer.write().extensions_mut().insert(LastSearch { pattern, direction });
+                search.remember(&mut buffer.write());
             }
         }
         ctx.remove();
         Ok(WidgetActionOutcome::done())
+    }
+
+    /// Leaves the search to `command`, or drops it when nothing matches. An empty pattern repeats
+    /// the last one.
+    fn commit_for(&self, command: SearchCommand, ctx: &mut CtxMut<'_, Of<Self>>) {
+        let pattern = self.input.text();
+        let mut found = false;
+        if let Some(buffer) = ctx.buffers().get(self.buffer_id) {
+            let mut buffer = buffer.write();
+            let search = if pattern.is_empty() {
+                let last = LastSearch::of(&buffer).cloned();
+                last.map(|last| LastSearch { direction: command.direction, ..last })
+            } else {
+                LastSearch::new(&pattern, command.direction)
+            };
+            if let Some(search) = search {
+                found = pattern.is_empty() || self.preview.is_some();
+                search.remember(&mut buffer);
+            }
+        }
+        self.restore_origin(ctx);
+        ctx.remove();
+        let next = if found { command.then } else { command.cancelled };
+        ctx.dispatch().dispatch_invocation_in(ctx.window_id(), next);
     }
 
     fn cancel(
@@ -297,6 +342,9 @@ impl SearchPrompt {
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
+        if let PromptMode::Command(command) = self.mode.clone() {
+            ctx.dispatch().dispatch_invocation_in(ctx.window_id(), command.cancelled);
+        }
         let selection = self.origin_selection.clone();
         let view = self.origin_view;
         ctx.reach(self.editor, move |e| {
@@ -341,14 +389,26 @@ impl Focusable for SearchPrompt {
 // Editor-side actions: open the prompt, jump between matches
 // ---------------------------------------------------------------------------
 
+/// Opens the search prompt for `command`.
+pub fn open_for(editor: &Editor, ctx: &mut CtxMut<'_, Of<Editor>>, command: SearchCommand) {
+    let cancelled = command.cancelled.clone();
+    if !open_prompt(editor, ctx, PromptMode::Command(command)) {
+        ctx.dispatch().dispatch_invocation_in(ctx.window_id(), cancelled);
+    }
+}
+
 fn open(
     editor: &mut Editor,
     ctx: &mut CtxMut<'_, Of<Editor>>,
     mode: PromptMode,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-    let Some(area) = ctx.area() else {
-        return Ok(WidgetActionOutcome::done());
-    };
+    open_prompt(editor, ctx, mode);
+    Ok(WidgetActionOutcome::done())
+}
+
+/// Gives whether the prompt opened, which it cannot over an editor that is not laid out.
+fn open_prompt(editor: &Editor, ctx: &mut CtxMut<'_, Of<Editor>>, mode: PromptMode) -> bool {
+    let Some(area) = ctx.area() else { return false };
     let origin_selection = editor.document().selection().clone();
     let origin_view = editor.document().laid(area, Some(ctx.mode()), ctx.in_window()).view();
     let buffer_id = editor.document().buffer().read().id();
@@ -357,7 +417,7 @@ fn open(
     let handle =
         ctx.add_docked_focus::<SearchMode>(widget, DockPosition::Bottom, 1, SEARCH_DOCK_PRIORITY);
     ctx.set_focus(handle);
-    Ok(WidgetActionOutcome::done())
+    true
 }
 
 /// Move (or extend) to the next/previous match of the buffer's last search.
@@ -367,20 +427,17 @@ fn open(
 fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     let buffer = editor.document().buffer().clone();
     let guard = buffer.read();
-    let Some(last) = guard.extensions().get::<LastSearch>().cloned() else {
-        return;
-    };
-    let Some(re) = build_regex(&last.pattern) else {
+    let Some(last) = LastSearch::of(&guard).cloned() else {
         return;
     };
     let slice = guard.rope().slice(..);
-    let search_dir = if key_forward { last.direction } else { last.direction.reverse() };
+    let search_dir = if key_forward { last.direction } else { last.direction.reversed() };
     let primary = editor.document().selection().primary();
     let from = match search_dir {
         Direction::Forward => primary.to(),
         Direction::Backward => primary.from(),
     };
-    let hit = advancing_match(&re, slice, from, search_dir);
+    let hit = advancing_match(&last.regex, slice, from, search_dir);
     drop(guard);
 
     let Some(range) = hit else {
@@ -435,7 +492,9 @@ fn search_selection(editor: &mut Editor, word_boundary: bool) {
         }
         pieces.join("|")
     };
-    buffer.write().extensions_mut().insert(LastSearch { pattern, direction: Direction::Forward });
+    if let Some(search) = LastSearch::new(&pattern, Direction::Forward) {
+        search.remember(&mut buffer.write());
+    }
 }
 
 /// Define an editor-targeted search action (registered for all editor modes)
@@ -603,52 +662,20 @@ register_action!(CancelSearch, in SearchMode, SearchPrompt::cancel);
 // Plugin
 // ---------------------------------------------------------------------------
 
+/// Binds the default keys, which are the prompt's own, in `layer`. [`BufferSearchPlugin`] calls it.
+pub fn install_default_keymap(layer: &mut KeymapLayer) {
+    layer.bind::<SearchMode>().action::<ConfirmSearch>().keys("Enter");
+    layer.bind::<SearchMode>().action::<CancelSearch>().keys("Esc");
+}
+
+/// The search prompt. The keys that open it and go to matches are the movement plugin's to bind.
 pub struct BufferSearchPlugin;
 
 impl Plugin for BufferSearchPlugin {
     type Requires = ();
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
-        let layer = registrar.default_keys();
-
-        // Navigation.
-        layer.bind::<EditorNormal>().action::<OpenSearch>().keys("/");
-        layer.bind::<EditorNormal>().action::<OpenSearchBackward>().keys("?");
-        layer.bind::<EditorNormal>().action::<GotoNextMatch>().keys("n");
-        layer.bind::<EditorNormal>().action::<GotoPrevMatch>().keys("N");
-
-        layer.bind::<EditorSelect>().action::<OpenSearch>().keys("/");
-        layer.bind::<EditorSelect>().action::<OpenSearchBackward>().keys("?");
-        layer.bind::<EditorSelect>().action::<AddCursorAtNextMatch>().keys("n");
-        layer.bind::<EditorSelect>().action::<AddCursorAtPrevMatch>().keys("N");
-
-        // Multi-cursor regex transforms (normal and select mode).
-        layer.bind::<EditorNormal>().action::<SelectRegexMatchesInSelection>().keys("s");
-        layer.bind::<EditorNormal>().action::<SplitSelectionOnRegex>().keys("S");
-        layer.bind::<EditorNormal>().action::<KeepMatchingSelections>().keys("K");
-        layer.bind::<EditorNormal>().action::<RemoveMatchingSelections>().keys("Alt+K");
-
-        layer.bind::<EditorSelect>().action::<SelectRegexMatchesInSelection>().keys("s");
-        layer.bind::<EditorSelect>().action::<SplitSelectionOnRegex>().keys("S");
-        layer.bind::<EditorSelect>().action::<KeepMatchingSelections>().keys("K");
-        layer.bind::<EditorSelect>().action::<RemoveMatchingSelections>().keys("Alt+K");
-
-        // Search the current selection.
-        layer.bind::<EditorNormal>().action::<UseSelectionForSearch>().keys("*");
-        layer
-            .bind::<EditorNormal>()
-            .action::<UseSelectionForSearchWithoutWordBoundaries>()
-            .keys("Alt+*");
-        layer.bind::<EditorSelect>().action::<UseSelectionForSearch>().keys("*");
-        layer
-            .bind::<EditorSelect>()
-            .action::<UseSelectionForSearchWithoutWordBoundaries>()
-            .keys("Alt+*");
-
-        // Prompt.
-        layer.bind::<SearchMode>().action::<ConfirmSearch>().keys("Enter");
-        layer.bind::<SearchMode>().action::<CancelSearch>().keys("Esc");
-
+        install_default_keymap(registrar.default_keys());
         Ok(())
     }
 }
@@ -657,11 +684,13 @@ impl Plugin for BufferSearchPlugin {
 mod tests {
     use std::sync::Arc;
 
+    use keydo_core::action::ActionId;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::config::EditorConfig;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_jump_list::list::JumpList;
     use ropey::Rope;
@@ -686,6 +715,48 @@ mod tests {
         });
         let extensions = stage.window().read_extensions().expect("unlocked");
         extensions.get::<JumpList>().map_or(0, JumpList::len)
+    }
+
+    /// Searches "one two one" for `pattern` as part of a command that `then` finishes and
+    /// `cancelled` drops, ending with `Enter` or else `Esc`. Gives which of them ran.
+    fn command_after(pattern: &str, enter: bool) -> Vec<ActionId> {
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "searched".into() },
+            Rope::from_str("one two one\n"),
+            None,
+        );
+        let sent = Arc::new(Recorder::default());
+        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, sent.clone());
+        stage.act(|editor: &mut Editor, ctx| {
+            let command = SearchCommand {
+                direction: Direction::Forward,
+                count: 1,
+                preview: |_, found| Selection::single(found.start, found.end),
+                then: ActionInvocation::of::<GotoNextMatch>(()),
+                cancelled: ActionInvocation::of::<GotoPrevMatch>(()),
+            };
+            open_for(editor, ctx, command);
+        });
+        stage.act(|prompt: &mut SearchPrompt, ctx| {
+            prompt.input.set_text(pattern);
+            prompt.run(ctx);
+            if enter { prompt.commit(&(), ctx) } else { prompt.cancel(&(), ctx) }
+                .expect("the prompt closes")
+        });
+        let unmoved = Selection::point(0);
+        stage.act(|editor: &mut Editor, _| {
+            assert_eq!(editor.document().selection().primary().from(), unmoved.primary().from());
+        });
+        sent.take_actions().iter().map(ActionInvocation::action).collect()
+    }
+
+    #[test]
+    fn a_commands_search_runs_what_finishes_or_drops_it() {
+        let (then, cancelled) = (ActionId::of::<GotoNextMatch>(), ActionId::of::<GotoPrevMatch>());
+        assert_eq!(command_after("two", true), [then]);
+        assert_eq!(command_after("three", true), [cancelled]);
+        assert_eq!(command_after("", true), [cancelled], "there is no last search to repeat");
+        assert_eq!(command_after("two", false), [cancelled]);
     }
 
     const SEARCH: PromptMode = PromptMode::Search(Direction::Forward);
