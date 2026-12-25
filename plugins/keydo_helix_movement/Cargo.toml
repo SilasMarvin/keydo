@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+keydo_buffer_search.workspace = true
 keydo_clipboard.workspace = true
 keydo_core.workspace = true
 keydo_core_actions.workspace = true

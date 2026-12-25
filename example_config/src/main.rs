@@ -83,9 +83,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .add_plugin(JumpListPlugin)?
         // Draws the labels `g w` jumps by.
         .add_plugin(FlashPlugin)?
-        // Helix-style buffer search. Installs its own default layer binding `/`, `?`
-        // (open the search prompt) and `n`/`N` (next/prev match; extend in select
-        // mode), so nothing is needed in the user keymap section below.
+        // Searching a buffer. Helix movement binds its keys.
         .add_plugin(BufferSearchPlugin)?
         .add_plugin(GitPlugin::new())?
         .add_plugin(LspPlugin::new())?

@@ -6,22 +6,15 @@
 
 use std::ops::Range;
 
+use keydo_core::movement::Direction;
 use keydo_stdx::rope::RegexOptions;
 use keydo_stdx::rope::RopeRegex;
 use ropey::RopeSlice;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Direction {
-    Forward,
-    Backward,
-}
-
-impl Direction {
-    pub fn reverse(self) -> Self {
-        match self {
-            Direction::Forward => Direction::Backward,
-            Direction::Backward => Direction::Forward,
-        }
+pub fn reversed(direction: Direction) -> Direction {
+    match direction {
+        Direction::Forward => Direction::Backward,
+        Direction::Backward => Direction::Forward,
     }
 }
 

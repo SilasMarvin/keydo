@@ -16,13 +16,11 @@ The tables follow the layout of [Helix's keymap](https://docs.helix-editor.com/k
 - **(LSP)** needs a language server for the file, and **(TS)** a Tree-sitter grammar.
 - In normal and select mode, a number typed first is a count: `3 x` selects three lines.
 
-Helix's search keys, such as `/`, `n` and `s`, come from
-[`keydo_buffer_search`](../keydo_buffer_search/src/lib.rs).
-
 - [Normal mode](#normal-mode)
   - [Movement](#movement)
   - [Changes](#changes)
   - [Selection manipulation](#selection-manipulation)
+  - [Search](#search)
   - [Goto](#goto)
   - [Match](#match)
   - [View](#view)
@@ -116,7 +114,11 @@ The editor starts in normal mode. `Esc` returns to it from insert and select mod
 | `;` | Collapse the selection to a cursor | `CollapseSelection` |
 | `Alt+;` | Swap the cursor and anchor of the selection | `FlipSelections` |
 | `Alt+:` | Make every selection face forward | `EnsureSelectionsForward` |
+| `s` | Select every regex match inside the selection | `SelectRegex` |
+| `S` | Split the selection on regex matches | `SplitSelection` |
 | `Alt+s` | Split the selection into one per line | `SplitSelectionOnNewline` |
+| `K` | Keep the selections a regex matches | `KeepSelections` |
+| `Alt+K` | Remove the selections a regex matches | `RemoveSelections` |
 | `C` | Copy the selection onto the next line | `CopySelectionOnNextLine` |
 | `Alt+C` | Copy the selection onto the previous line | `CopySelectionOnPrevLine` |
 | `,` | Keep only the primary selection | `KeepPrimarySelection` |
@@ -131,6 +133,17 @@ The editor starts in normal mode. `Esc` returns to it from insert and select mod
 | `Alt+n`, `Alt+Right` | Select the next sibling syntax node (**TS**) | `SelectNextSibling` |
 | `Alt+b` | Move to the start of the parent syntax node (**TS**) | `MoveParentNodeStart` |
 | `Alt+e` | Move past the end of the parent syntax node (**TS**) | `MoveParentNodeEnd` |
+
+### Search
+
+| Key | Description | Action |
+| --- | --- | --- |
+| `/` | Search for a regex | `OpenSearch` |
+| `?` | Search backward for a regex | `OpenSearchBackward` |
+| `n` | Select the next match | `SearchNext` |
+| `N` | Select the previous match | `SearchPrev` |
+| `*` | Search for the selection, as a whole word | `SearchSelection` |
+| `Alt+*` | Search for the selection | `SearchSelectionPlain` |
 
 ### Goto
 
@@ -318,6 +331,8 @@ except `Leader j`, `Leader k`, `Leader r`, `Leader s` and `Leader S`, which sele
 | `g b` | Extend to the bottom of the window | `ExtendWindowBottom` |
 | `g j` | Extend down a textual line, ignoring soft wrap | `ExtendLineDown` |
 | `g k` | Extend up a textual line, ignoring soft wrap | `ExtendLineUp` |
+| `n` | Add the next match to the selection | `ExtendSearchNext` |
+| `N` | Add the previous match to the selection | `ExtendSearchPrev` |
 | `g w` | Label the words on screen and extend to the one whose label is typed | `ExtendToWord` |
 | `g .` | Extend to the last edit in this buffer | `ExtendLastEdit` |
 | `m m` | Extend to the matching bracket | `ExtendMatchingBracket` |
