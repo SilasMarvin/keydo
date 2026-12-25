@@ -4,19 +4,18 @@ direction: right
 
 multiplexer: "Your multiplexer" {
   style.font-size: 22
-  pane*.width: 150
+  pane*.width: 170
   pane*.height: 80
 
-  pane1: "Pane\nkdc"
-  pane2: "Pane\nkdc"
-  pane3: "Pane\nkdc"
+  pane1: "Pane\nrunning kdc"
+  pane2: "Pane\nrunning kdc"
 }
 
 server: "Server (your editor)" {
   grid-columns: 1
   grid-gap: 16
   *.width: 210
-  *.height: 80
+  *.height: 50
   style.font-size: 22
 
   buffers: "Open files"
@@ -28,5 +27,3 @@ multiplexer.pane1 -> server: "key presses"
 multiplexer.pane1 <- server: "what to draw"
 multiplexer.pane2 -> server: "key presses"
 multiplexer.pane2 <- server: "what to draw"
-multiplexer.pane3 -> server: "key presses"
-multiplexer.pane3 <- server: "what to draw"

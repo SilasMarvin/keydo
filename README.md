@@ -68,7 +68,7 @@ Keydo runs as two binaries.
 - **The server** is your editor. You build it from your `main.rs`, and it runs once per project.
 - **The client** is `kdc`. It connects a terminal pane to the server.
 
-![Your multiplexer holds several panes, each running kdc. Each pane sends key presses to one server, your editor, which sends back what to draw. The server holds the open files, undo history and your plugins.](/docs/assets/architecture.svg)
+![Your multiplexer holds two panes, each running kdc. Each pane sends key presses to one server, your editor, which sends back what to draw. The server holds the open files, undo history and your plugins.](/docs/assets/architecture.svg)
 
 Panes share everything in the server, including unsaved edits. Each has its own cursor and
 view.
