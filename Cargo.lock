@@ -2841,6 +2841,7 @@ dependencies = [
  "keydo_lsp",
  "keydo_snippet",
  "keydo_stdx",
+ "keydo_unicode_input",
  "rand 0.9.5",
  "regex",
  "ropey",

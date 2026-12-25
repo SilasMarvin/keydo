@@ -73,6 +73,72 @@ a block on a character. To move a caret between characters by row, use `visual_t
 For Helix's motions and text objects, depend on `keydo_helix_movement` and use its `motion` and
 `textobject` modules.
 
+### Repeating
+
+A movement can record what is typed, completions and snippets included, and type it again at every
+cursor, as `.` does in Vim and Helix. Without modes, have your `EditorMovement` always record:
+
+```rust
+fn records_for(&self) -> Option<TypeId> {
+    Some(TypeId::of::<MyMovement>())
+}
+```
+
+Then a key repeats what was last typed or changed in one place, and one undo takes it back:
+
+```rust
+if let Some(typed) = editor.recording::<MyMovement>() {
+    editor.repeat(&typed, 1, config, runtime);
+}
+```
+
+With an insert mode, record from entering it to leaving it, and keep what was typed with the key that
+started it:
+
+```rust
+editor.start_recording::<MyMovement>(); // on entering
+let typed = editor.stop_recording::<MyMovement>(); // on leaving
+```
+
+To repeat both as one undo step:
+
+```rust
+editor.as_one_undo(|editor| {
+    enter_as_before(editor); // unless `typed.moved_away()`
+    editor.repeat(&typed, 1, config, runtime);
+    editor.drop_unused_indentation(runtime);
+});
+```
+
+Stop the recording in an action sent once the mode has changed, so that what other plugins put in as
+it changes is recorded too.
+[`last_insert.rs`](../../plugins/keydo_helix_movement/src/last_insert.rs) is an example.
+
+An edit is repeated as the text it put in at the cursor unless it says how to make it again:
+
+- **What `EditorView::edit` types** is worked out again, so Enter indents for where it is repeated.
+- **Typing of your own**, such as closing a bracket as it opens, goes in `EditorView::edit_by`.
+- **An action** goes in `Editor::perform`, whether it edits, moves the cursor or both. Its closure is
+  run again where it is repeated. The `Editor`'s own methods that edit do this themselves, such as
+  `Editor::indent`, and `Editor::delete_to` for keys such as `Ctrl+w`.
+
+```rust
+editor.perform(|editor, _, runtime| my_edit(editor, runtime), config, runtime);
+```
+
+What was typed over a selection goes over what is selected where it is repeated. Deleting what was
+just typed, with Backspace or `Editor::delete_to`, deletes as many characters again. Text another
+plugin puts in at the cursor counts as typed, as a completion does.
+
+A key that changes nothing, such as Backspace at the start of the buffer, is not recorded, nor is a
+deletion or a move that is not performed. Typing elsewhere after such a move, or in another buffer,
+starts the recording over. For a macro, `Recording::moved_away` then says that its start is missing.
+
+Several recordings can go on at once, each named by a type. To name macros as the editor runs, keep
+each `Recording` under its name once it is stopped.
+[These tests](../../plugins/keydo_simple_movement/tests/repeating.rs) have movements that overtype,
+pair brackets, record macros and more.
+
 ## Modes
 
 A mode is a Rust type that belongs to one kind of widget. The focused widget is always in one mode,

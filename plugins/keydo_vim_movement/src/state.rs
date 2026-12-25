@@ -1,6 +1,6 @@
 //! What Vim remembers between keys: per window, the command being typed and the visual or insert
-//! session; per buffer, the undo groups; and for the whole editor, the registers and the last
-//! find.
+//! session; per buffer, the undo groups; and for the whole editor, the registers, the last
+//! find and the last change.
 
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
@@ -10,6 +10,7 @@ use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::carets::Shape;
+use crate::edit::repeat::LastChange;
 use crate::motion::Find;
 use crate::operator::Operator;
 use crate::register::Registers;
@@ -96,7 +97,7 @@ pub(crate) enum Entered {
 }
 
 /// Insert mode, from the key that entered it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct InsertSession {
     pub(crate) buffer: BufferId,
     /// The revision before the command that entered it, where one undo goes back to.
@@ -104,6 +105,10 @@ pub(crate) struct InsertSession {
     /// The revision typing began at.
     pub(crate) began: RevisionId,
     pub(crate) entered: Entered,
+    /// The command that entered it, and what was typed so far, for `.`.
+    pub(crate) change: LastChange,
+    /// What `.` repeats if nothing is typed, after an arrow key started this.
+    pub(crate) before: Option<LastChange>,
 }
 
 #[derive(Default)]
@@ -118,6 +123,7 @@ pub(crate) struct WindowState {
 pub(crate) struct SharedState {
     pub(crate) registers: Registers,
     pub(crate) last_find: Option<Find>,
+    pub(crate) last_change: Option<LastChange>,
 }
 
 /// The most changes a buffer remembers; older ones undo a revision at a time.

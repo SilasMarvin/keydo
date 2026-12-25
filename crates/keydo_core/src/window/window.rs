@@ -1448,8 +1448,10 @@ impl Window {
             .1
             .as_mut()
             .and_then(|entry| entry.as_any_mut().downcast_mut::<Editor>());
-        if let Some(replaced) = replaced.filter(|_| same_buffer) {
-            editor.take_over(replaced);
+        match replaced {
+            Some(replaced) if same_buffer => editor.take_over(replaced),
+            Some(replaced) => editor.keep_recordings(replaced),
+            None => {}
         }
         let entry = FocusEntry::in_mode(editor, editor_mode);
         let focus_id = FocusId::new(widget_id);

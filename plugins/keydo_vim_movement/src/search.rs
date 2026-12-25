@@ -26,6 +26,7 @@ use crate::engine::set_mode;
 use crate::engine::take_pending;
 use crate::engine::travel;
 use crate::motion::Motion;
+use crate::motion::Pattern;
 use crate::object::Span;
 use crate::state::Caret;
 use crate::state::window;
@@ -58,11 +59,41 @@ pub(crate) fn prompt(editor: &Editor, ctx: &mut EditorCtx<'_>, direction: Direct
 
 /// Finishes the command the prompt was opened for, once it has the pattern.
 pub(crate) fn go_to_match(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
-    motion(editor, ctx, Motion::Search { reversed: false, from_word: false });
+    motion(editor, ctx, Motion::Search { reversed: false, pattern: Pattern::Typed });
 }
 
-/// Searches for the word under the cursor, or for a visual selection's text. Only `whole` words
-/// match a word's.
+/// Makes the word at the primary cursor the last search, unless there is none. Only `whole` words
+/// match it.
+pub(crate) fn search_for_word(
+    editor: &Editor,
+    ctx: &mut EditorCtx<'_>,
+    direction: Direction,
+    whole: bool,
+) -> bool {
+    let carets = carets(editor, ctx);
+    let cursor = carets.all[carets.primary].cursor;
+    let pattern = with_text(editor, |text| {
+        let (start, end) = text.word_at(cursor)?;
+        let word = regex::escape(&text.string(start, end));
+        let bounded = whole && text.class(start, false) == Class::Word;
+        Some(if bounded { format!(r"\b{word}\b") } else { word })
+    });
+    pattern.is_some_and(|pattern| search_for(editor, &pattern, direction))
+}
+
+/// Makes `pattern` the last search. Unlike what is typed at the prompt, it matches in its own case
+/// only.
+fn search_for(editor: &Editor, pattern: &str, direction: Direction) -> bool {
+    let search = (!pattern.is_empty())
+        .then(|| LastSearch::new(&format!("(?-i:{pattern})"), direction))
+        .flatten();
+    let Some(search) = search else { return false };
+    search.remember(&mut editor.document().buffer().write());
+    true
+}
+
+/// Searches for the word at the cursor, matching only `whole` ones, or for a visual selection's
+/// text.
 pub(crate) fn search_here(
     editor: &mut Editor,
     ctx: &mut EditorCtx<'_>,
@@ -70,32 +101,23 @@ pub(crate) fn search_here(
     whole: bool,
 ) {
     let shape = Shape::of(ctx.mode());
-    let carets = carets(editor, ctx);
-    let caret = carets.all[carets.primary];
-    let selected = (shape != Shape::Cursor).then(|| selected_text(editor, ctx, &carets, shape));
-    let pattern = with_text(editor, |text| {
-        if let Some(selected) = selected {
-            return Some(regex::escape(&selected));
-        }
-        let (start, end) = text.word_at(caret.cursor)?;
-        let word = regex::escape(&text.string(start, end));
-        let bounded = whole && text.class(start, false) == Class::Word;
-        Some(if bounded { format!(r"\b{word}\b") } else { word })
-    });
-    // Unlike what is typed at the prompt, it matches in its own case only.
-    let search = pattern
-        .filter(|pattern| !pattern.is_empty())
-        .and_then(|pattern| LastSearch::new(&format!("(?-i:{pattern})"), direction));
-    let Some(search) = search else {
-        cancel(ctx);
-        return;
-    };
-    search.remember(&mut editor.document().buffer().write());
     if shape == Shape::Cursor {
-        motion(editor, ctx, Motion::Search { reversed: false, from_word: true });
+        if search_for_word(editor, ctx, direction, whole) {
+            let pattern = Pattern::Word { direction, whole };
+            motion(editor, ctx, Motion::Search { reversed: false, pattern });
+        } else {
+            cancel(ctx);
+        }
         return;
     }
 
+    let carets = carets(editor, ctx);
+    let caret = carets.all[carets.primary];
+    let selected = selected_text(editor, ctx, &carets, shape);
+    if !search_for(editor, &regex::escape(&selected), direction) {
+        cancel(ctx);
+        return;
+    }
     let pending = take_pending(ctx);
     remember_visual(editor, ctx);
     let from = match direction {
@@ -103,7 +125,7 @@ pub(crate) fn search_here(
         Direction::Backward => caret.from(),
     };
     let from = Carets { all: vec![Caret::at(from)], primary: 0 };
-    let next = Motion::Search { reversed: false, from_word: false };
+    let next = Motion::Search { reversed: false, pattern: Pattern::Last };
     travel(editor, ctx, from, next, pending.count, Shape::Cursor);
     set_mode::<crate::EditorNormal>(ctx);
 }

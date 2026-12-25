@@ -5,24 +5,26 @@ use crate::tests::neovim::Outcome;
 
 /// How many recorded cases each known difference explains.
 pub(super) const KNOWN: &[(&str, usize)] = &[
-    ("a counted join on the last line does nothing", 9),
+    ("a counted join on the last line does nothing", 13),
     ("a counted object that runs out leaves the selection alone", 3),
-    ("a line broken in insert mode keeps the whitespace after the cursor", 2),
+    ("a line broken in insert mode keeps the whitespace after the cursor", 5),
     ("a pasted block is as wide as its widest line, not as what it was taken from", 2),
-    ("a search typed without uppercase ignores case", 3),
-    ("an empty last line is the same text as a final newline", 4),
-    ("an operator whose counted target runs out leaves the cursor alone", 3),
-    ("changing the case of nothing changes nothing", 5),
+    ("a search typed without uppercase ignores case", 1),
+    ("an empty last line is the same text as a final newline", 7),
+    ("an operator whose counted target runs out leaves the cursor alone", 1),
+    ("changing the case of nothing changes nothing", 7),
     ("growing a selected string takes both its quotes, escaped ones inside or not", 1),
-    ("indenting goes to a whole number of steps", 1),
     ("indenting leaves lines of only whitespace alone", 37),
+    ("repeating a paste over a selection pastes again", 1),
     ("searching back for text at a line's end goes to the nearest match", 1),
     ("the last selection is remembered in characters, without a line's end", 2),
-    ("undoing a change that changed nothing", 3),
+    ("undoing a change that changed nothing", 1),
 ];
 
-/// Which known difference explains `ours` not being `neovims` after `keys`.
+/// Which known difference explains `ours` not being `neovims` after `keys`, which came after
+/// `before`.
 pub(super) fn known_difference(
+    before: &[String],
     keys: &str,
     ours: &Outcome,
     neovims: &Outcome,
@@ -31,6 +33,13 @@ pub(super) fn known_difference(
     let without_whitespace =
         |text: &str| text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
     let has = |key: &str| keys.contains(&key);
+    let pasted_over = |keys: &String| {
+        let mut keys = keys.split(' ');
+        keys.any(|key| ["v", "V", "Ctrl+v"].contains(&key)) && keys.any(|key| key == "p")
+    };
+    if has(".") && before.iter().any(pasted_over) {
+        return Some("repeating a paste over a selection pastes again");
+    }
     let only_cursor = ours.text == neovims.text && ours.register == neovims.register;
 
     let without_blank_lines = |text: &str| -> Vec<String> {

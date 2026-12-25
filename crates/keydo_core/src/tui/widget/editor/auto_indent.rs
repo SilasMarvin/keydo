@@ -26,6 +26,17 @@ pub(crate) struct AutoIndent {
     session_mode: Option<ModeId>,
 }
 
+/// What an edit does with the indentation of lines holding nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlankLines {
+    /// Leaves it alone.
+    Keep,
+    /// Empties the auto-indented lines it leaves behind, as typing does.
+    Trim,
+    /// Trims, and auto-indents the lines it leaves cursors on, as Enter does.
+    Indent,
+}
+
 impl AutoIndent {
     /// Carries the record through this editor's edit of `changes`, measured at `base_epoch`,
     /// which left `text` at `epoch` and `selection` on it. A record measured at another epoch is
@@ -82,7 +93,14 @@ impl AutoIndent {
         if self.spans.is_empty() || *self.session_mode.get_or_insert(mode) == mode {
             return None;
         }
-        deletion(rope, std::mem::take(&mut self.spans))
+        self.take_all(rope, epoch)
+    }
+
+    /// Takes every span, ending the insert session. Returns their deletion from `rope`, which is
+    /// at `epoch`.
+    pub(crate) fn take_all(&mut self, rope: &Rope, epoch: u64) -> Option<Transaction> {
+        let spans = std::mem::take(&mut self.spans);
+        if self.epoch == epoch { deletion(rope, spans) } else { None }
     }
 
     /// `txn`, measured at `base_epoch` against `rope`, with the deletion of each span it leaves

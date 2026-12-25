@@ -5,9 +5,7 @@ use keydo_core::tui::widget::editor::Editor;
 
 use super::editor_action;
 use crate::carets::Shape;
-use crate::edit::block::insert_at_selection;
-use crate::edit::join::join_selection;
-use crate::edit::paste::paste_over;
+use crate::change::VisualCommand;
 use crate::engine::EditorCtx;
 use crate::engine::OfBlock;
 use crate::engine::hold;
@@ -15,6 +13,7 @@ use crate::engine::operator;
 use crate::engine::operator_on_lines;
 use crate::engine::resume;
 use crate::operator::Operator;
+use crate::visual::change_selection;
 use crate::visual::exit_visual;
 use crate::visual::reselect;
 use crate::visual::swap_ends;
@@ -99,7 +98,7 @@ editor_action!(
     "Insert Before Block",
     "Insert before the block, on all of its lines.",
     "Editing",
-    |editor, ctx| insert_at_selection(editor, ctx, false)
+    |editor, ctx| change_selection(editor, ctx, VisualCommand::Insert { append: false })
 );
 
 editor_action!(
@@ -108,7 +107,7 @@ editor_action!(
     "Insert After Block",
     "Insert after the block, on all of its lines.",
     "Editing",
-    |editor, ctx| insert_at_selection(editor, ctx, true)
+    |editor, ctx| change_selection(editor, ctx, VisualCommand::Insert { append: true })
 );
 
 editor_action!(
@@ -127,7 +126,7 @@ editor_action!(
     "Paste Over Selection",
     "Replace the selection with a register, yanking what was selected.",
     "Clipboard",
-    |editor, ctx| paste_over(editor, ctx, false)
+    |editor, ctx| change_selection(editor, ctx, VisualCommand::Paste { keeps: false })
 );
 
 editor_action!(
@@ -136,7 +135,7 @@ editor_action!(
     "Paste Over Selection Without Yanking",
     "Replace the selection with a register, yanking nothing.",
     "Clipboard",
-    |editor, ctx| paste_over(editor, ctx, true)
+    |editor, ctx| change_selection(editor, ctx, VisualCommand::Paste { keeps: true })
 );
 
 editor_action!(
@@ -145,7 +144,7 @@ editor_action!(
     "Join Selection",
     "Join the selected lines, with a space between.",
     "Editing",
-    |editor, ctx| join_selection(editor, ctx, true)
+    |editor, ctx| change_selection(editor, ctx, VisualCommand::Join { with_space: true })
 );
 
 editor_action!(
@@ -154,7 +153,7 @@ editor_action!(
     "Join Selection as Is",
     "Join the selected lines, changing no whitespace.",
     "Editing",
-    |editor, ctx| join_selection(editor, ctx, false)
+    |editor, ctx| change_selection(editor, ctx, VisualCommand::Join { with_space: false })
 );
 
 editor_action!(

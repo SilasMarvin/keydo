@@ -2,6 +2,7 @@ mod cases;
 mod differences;
 mod editing;
 mod neovim;
+mod repeating;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -18,17 +19,21 @@ use keydo_core::context::RuntimeEnv;
 use keydo_core::context::RuntimeParts;
 use keydo_core::extensions::GlobalExtensions;
 use keydo_core::keymap::KeymapRegistry;
+use keydo_core::mode::ModeId;
 use keydo_core::selection::Selection;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Recorder;
 use keydo_core::test::runtime::Stage;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_core::window::ModeChanged;
 use ropey::Rope;
 
+use crate::EditorInsert;
 use crate::VimMovementFactory;
 use crate::VimMovementPlugin;
 use crate::actions::DropSearch;
 use crate::actions::GotoSearchedMatch;
+use crate::edit::session::finish_insert;
 use crate::install_default_keymap;
 use crate::register::Yanked;
 use crate::state::SharedState;
@@ -84,10 +89,15 @@ fn stage_of(shared: &RuntimeEnv, buffer: Buffer, cursor: usize) -> Recorded {
     Recorded { stage, sent }
 }
 
-/// Presses `keys`, running what the search prompt sends the editor as the server would.
+/// Presses `keys`, running what the search prompt sends the editor, and what follows leaving
+/// insert mode, as the server would.
 fn press(stage: &mut Recorded, keys: &str) {
     for key in keys.split(' ') {
         stage.stage.press(key);
+        let insert = ModeId::of::<EditorInsert>();
+        if stage.sent.take_events::<ModeChanged>().iter().any(|change| change.from == insert) {
+            stage.stage.act(finish_insert);
+        }
         for action in stage.sent.take_actions() {
             let action = action.action();
             stage.stage.act(|editor: &mut Editor, ctx| {
@@ -158,7 +168,7 @@ fn difference(shared: &RuntimeEnv, case: &Case, expected: &[Outcome]) -> Option<
     if undoes_nothing {
         return Some(Difference::Known("undoing a change that changed nothing"));
     }
-    if let Some(reason) = known_difference(keys, ours, neovims) {
+    if let Some(reason) = known_difference(&case.keys[..step], keys, ours, neovims) {
         return Some(Difference::Known(reason));
     }
     Some(Difference::Unexplained(format!(
