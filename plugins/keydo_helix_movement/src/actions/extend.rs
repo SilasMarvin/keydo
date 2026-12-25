@@ -7,6 +7,11 @@ use keydo_core::tui::widget::document::ViewAlign;
 
 use super::count;
 use super::editor_action;
+use super::go_to;
+use super::move_by;
+use crate::motion;
+use crate::motion::paragraph;
+use crate::motion::word;
 
 editor_action!(
     ExtendCharLeft,
@@ -14,7 +19,7 @@ editor_action!(
     "Extend Character Left",
     "Extend the selection left by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_left(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), motion::move_char_left, Movement::Extend)
 );
 
 editor_action!(
@@ -23,7 +28,7 @@ editor_action!(
     "Extend Character Right",
     "Extend the selection right by one character.",
     "Movement",
-    |editor, ctx| editor.move_char_right(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), motion::move_char_right, Movement::Extend)
 );
 
 editor_action!(
@@ -92,7 +97,7 @@ editor_action!(
     "Extend to Next Word Start",
     "Extend the selection to the start of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_start(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), word::move_next_word_start, Movement::Extend)
 );
 
 editor_action!(
@@ -101,7 +106,7 @@ editor_action!(
     "Extend to Previous Word Start",
     "Extend the selection back to the start of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_start(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), word::move_prev_word_start, Movement::Extend)
 );
 
 editor_action!(
@@ -110,7 +115,7 @@ editor_action!(
     "Extend to Next Word End",
     "Extend the selection to the end of the next word.",
     "Movement",
-    |editor, ctx| editor.move_next_word_end(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), word::move_next_word_end, Movement::Extend)
 );
 
 editor_action!(
@@ -119,7 +124,7 @@ editor_action!(
     "Extend to Previous Word End",
     "Extend the selection back to the end of the previous word.",
     "Movement",
-    |editor, ctx| editor.move_prev_word_end(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), word::move_prev_word_end, Movement::Extend)
 );
 
 editor_action!(
@@ -128,7 +133,12 @@ editor_action!(
     "Extend to Next Long Word Start",
     "Extend the selection to the start of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_start(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(
+        editor,
+        ctx.read_only(),
+        word::move_next_long_word_start,
+        Movement::Extend
+    )
 );
 
 editor_action!(
@@ -137,7 +147,12 @@ editor_action!(
     "Extend to Previous Long Word Start",
     "Extend the selection back to the start of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_start(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(
+        editor,
+        ctx.read_only(),
+        word::move_prev_long_word_start,
+        Movement::Extend
+    )
 );
 
 editor_action!(
@@ -146,7 +161,7 @@ editor_action!(
     "Extend to Next Long Word End",
     "Extend the selection to the end of the next whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_next_long_word_end(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), word::move_next_long_word_end, Movement::Extend)
 );
 
 editor_action!(
@@ -155,7 +170,7 @@ editor_action!(
     "Extend to Previous Long Word End",
     "Extend the selection back to the end of the previous whitespace-delimited word.",
     "Movement",
-    |editor, ctx| editor.move_prev_long_word_end(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), word::move_prev_long_word_end, Movement::Extend)
 );
 
 editor_action!(
@@ -164,7 +179,12 @@ editor_action!(
     "Extend to Next Paragraph",
     "Extend the selection to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| editor.move_next_paragraph(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(
+        editor,
+        ctx.read_only(),
+        paragraph::move_next_paragraph,
+        Movement::Extend
+    )
 );
 
 editor_action!(
@@ -173,7 +193,12 @@ editor_action!(
     "Extend to Previous Paragraph",
     "Extend the selection back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| editor.move_prev_paragraph(count(ctx.read_only()), Movement::Extend)
+    |editor, ctx| move_by(
+        editor,
+        ctx.read_only(),
+        paragraph::move_prev_paragraph,
+        Movement::Extend
+    )
 );
 
 editor_action!(
@@ -182,7 +207,7 @@ editor_action!(
     "Extend to Line Start",
     "Extend the selection to the first column of the line.",
     "Movement",
-    |editor, _ctx| editor.goto_line_start(Movement::Extend)
+    |editor, _ctx| go_to(editor, motion::goto_line_start, Movement::Extend)
 );
 
 editor_action!(
@@ -191,7 +216,7 @@ editor_action!(
     "Extend to Line End",
     "Extend the selection to the last character of the line.",
     "Movement",
-    |editor, _ctx| editor.goto_line_end(Movement::Extend)
+    |editor, _ctx| go_to(editor, motion::goto_line_end, Movement::Extend)
 );
 
 editor_action!(
@@ -200,7 +225,7 @@ editor_action!(
     "Extend to First Non-Whitespace",
     "Extend the selection to the first non-whitespace character of the line.",
     "Movement",
-    |editor, _ctx| editor.goto_first_nonwhitespace(Movement::Extend)
+    |editor, _ctx| go_to(editor, motion::goto_first_nonwhitespace, Movement::Extend)
 );
 
 editor_action!(
@@ -213,7 +238,7 @@ editor_action!(
         let count = ctx.pending_keys().count;
         keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| match count {
             Some(line) => editor.goto_line(line.get(), Movement::Extend),
-            None => editor.goto_file_start(Movement::Extend),
+            None => go_to(editor, motion::goto_file_start, Movement::Extend),
         })
     }
 );
@@ -226,7 +251,7 @@ editor_action!(
     "Movement",
     |editor, ctx| {
         keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| {
-            editor.goto_last_line(Movement::Extend)
+            go_to(editor, motion::goto_last_line, Movement::Extend)
         })
     }
 );
@@ -250,7 +275,7 @@ editor_action!(
         let count = ctx.pending_keys().count;
         keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| match count {
             Some(line) => editor.goto_line(line.get(), Movement::Extend),
-            None => editor.goto_last_line(Movement::Extend),
+            None => go_to(editor, motion::goto_last_line, Movement::Extend),
         })
     }
 );
@@ -261,7 +286,7 @@ editor_action!(
     "Extend to Column",
     "Extend the selection to column <count> on its line.",
     "Movement",
-    |editor, ctx| editor.goto_column(count(ctx.read_only()) as usize, Movement::Extend)
+    |editor, ctx| move_by(editor, ctx.read_only(), motion::goto_column, Movement::Extend)
 );
 
 editor_action!(
@@ -361,7 +386,10 @@ editor_action!(
     "Extend to Matching Bracket",
     "Extend the selection to the bracket matching the one under the cursor.",
     "Movement",
-    |editor, _ctx| editor.goto_matching_bracket(Movement::Extend)
+    |editor, _ctx| editor.transform_selection(|buffer, range| {
+        let text = buffer.rope().slice(..);
+        motion::goto_matching_bracket(text, buffer.syntax(), range, Movement::Extend)
+    })
 );
 
 editor_action!(

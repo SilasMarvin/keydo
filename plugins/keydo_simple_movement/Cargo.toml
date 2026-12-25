@@ -14,6 +14,7 @@ keydo_core.workspace = true
 keydo_core_actions.workspace = true
 keydo_lsp.workspace = true
 keydo_snippet.workspace = true
+keydo_stdx.workspace = true
 
 ropey.workspace = true
 tracing.workspace = true

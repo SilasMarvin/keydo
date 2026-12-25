@@ -39,20 +39,32 @@ pub fn move_vertically(
         return range;
     }
 
-    let from = (range.cursor(slice), range.old_visual_position);
-    let (new_pos, sticky) = textual_target(slice, from, dir, count, text_fmt, annotations);
-    finish(slice, range, behaviour, new_pos, sticky)
+    let (pos, kept) = (range.cursor(slice), range.old_visual_position);
+    let target = textual_target(slice, pos, kept, dir, count, text_fmt, annotations);
+    finish(slice, range, behaviour, target)
 }
 
-/// Where `count` logical lines from a position and the column it keeps is, and the column kept.
-pub(super) fn textual_target(
+/// Where moving by row ends up. What [`visual_target`] finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VerticalTarget {
+    /// The char index there.
+    pub char_idx: usize,
+    /// The place in its line the motion keeps to across shorter ones, for the range's
+    /// [`old_visual_position`](Range::old_visual_position).
+    pub kept: Position,
+}
+
+/// Where `count` logical lines from `pos` is.
+fn textual_target(
     slice: RopeSlice,
-    (pos, kept): (usize, Option<Position>),
+    pos: usize,
+    kept: Option<Position>,
     dir: Direction,
     count: usize,
     text_fmt: &TextFormat,
     annotations: &mut TextAnnotations,
-) -> (usize, Position) {
+) -> VerticalTarget {
     let line_idx = slice.char_to_line(pos);
     let line_start = slice.line_to_char(line_idx);
     let mut visual_pos = visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0;
@@ -64,7 +76,7 @@ pub(super) fn textual_target(
     sticky.row = sticky.row.max(visual_pos.row);
 
     let new_pos = jump_textual(slice, line_idx, dir, count, sticky, text_fmt, annotations);
-    (new_pos, sticky)
+    VerticalTarget { char_idx: new_pos, kept: sticky }
 }
 
 /// Move by visual rows, preserving the sticky visual column.
@@ -85,29 +97,32 @@ pub fn move_vertically_visual(
         return range;
     }
 
-    let from = (range.cursor(slice), range.old_visual_position);
-    let (new_pos, sticky) = visual_target(slice, from, dir, count, text_fmt, annotations);
-    finish(slice, range, behaviour, new_pos, sticky)
+    let (pos, kept) = (range.cursor(slice), range.old_visual_position);
+    let target = visual_target(slice, pos, kept, dir, count, text_fmt, annotations);
+    finish(slice, range, behaviour, target)
 }
 
-/// [`textual_target`], counting the rows soft wrap draws.
-pub(super) fn visual_target(
+/// Where `count` rows as drawn from `pos` is, for a cursor of any kind: on a character or between
+/// two. `kept` is the place kept to by the motion before, when this one carries on from it.
+#[allow(clippy::too_many_arguments)]
+pub fn visual_target(
     slice: RopeSlice,
-    (pos, kept): (usize, Option<Position>),
+    pos: usize,
+    kept: Option<Position>,
     dir: Direction,
     count: usize,
     text_fmt: &TextFormat,
     annotations: &mut TextAnnotations,
-) -> (usize, Position) {
+) -> VerticalTarget {
     if !text_fmt.soft_wrap {
-        return textual_target(slice, (pos, kept), dir, count, text_fmt, annotations);
+        return textual_target(slice, pos, kept, dir, count, text_fmt, annotations);
     }
     let line_start = slice.line_to_char(slice.char_to_line(pos));
     let visual_pos = visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0;
 
     let sticky_col = kept.map_or(visual_pos.col, |p| p.col);
     let new_pos = jump_visual(slice, pos, dir, count, sticky_col, text_fmt, annotations);
-    (new_pos, Position::new(0, sticky_col))
+    VerticalTarget { char_idx: new_pos, kept: Position::new(0, sticky_col) }
 }
 
 /// Jump `count` visual rows from the row `pos` is drawn on.
@@ -167,18 +182,13 @@ fn first_text_row(
 }
 
 /// Move the cursor and persist the sticky column.
-fn finish(
-    slice: RopeSlice,
-    range: Range,
-    behaviour: Movement,
-    new_pos: usize,
-    sticky_out: Position,
-) -> Range {
+fn finish(slice: RopeSlice, range: Range, behaviour: Movement, target: VerticalTarget) -> Range {
+    let new_pos = target.char_idx;
     if behaviour == Movement::Extend && slice.line(slice.char_to_line(new_pos)).len_chars() == 0 {
         return range;
     }
     let mut result = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
-    result.old_visual_position = Some(sticky_out);
+    result.old_visual_position = Some(target.kept);
     result
 }
 
@@ -256,13 +266,7 @@ mod tests {
         range = textual(slice, range, Direction::Forward, 1, Movement::Move);
         assert_eq!(range.old_visual_position, Some(Position::new(0, 4)));
 
-        range = crate::movement::move_horizontally(
-            slice,
-            range,
-            Direction::Backward,
-            1,
-            Movement::Move,
-        );
+        range = range.put_cursor(slice, range.cursor(slice) - 1, false);
         assert_eq!(range.old_visual_position, None);
 
         range = textual(slice, range, Direction::Forward, 1, Movement::Move);
@@ -387,5 +391,27 @@ mod tests {
             &mut annot,
         );
         assert_eq!(range.cursor(slice), 16);
+    }
+
+    #[test]
+    fn a_target_carries_on_at_the_place_kept() {
+        let rope = Rope::from("abcdefghijklmnopqrstuvwxyz\nbc\nabcdef\n");
+        let slice = rope.slice(..);
+        let target = |text_fmt: &TextFormat, pos, kept, dir, count| {
+            let mut annotations = TextAnnotations::default();
+            visual_target(slice, pos, kept, dir, count, text_fmt, &mut annotations)
+        };
+
+        let plain = TextFormat::default();
+        let first = target(&plain, 4, None, Direction::Forward, 1);
+        assert_eq!((first.char_idx, first.kept), (29, Position::new(0, 4)));
+        let second = target(&plain, first.char_idx, Some(first.kept), Direction::Forward, 1);
+        assert_eq!((second.char_idx, second.kept), (34, Position::new(0, 4)));
+        let anew = target(&plain, first.char_idx, None, Direction::Forward, 1);
+        assert_eq!((anew.char_idx, anew.kept), (32, Position::new(0, 2)));
+
+        // The first row holds twelve characters, and the indicator opens the next.
+        let wrapped = target(&soft_wrap_fmt(12), 4, None, Direction::Forward, 1);
+        assert_eq!((wrapped.char_idx, wrapped.kept), (13, Position::new(0, 4)));
     }
 }

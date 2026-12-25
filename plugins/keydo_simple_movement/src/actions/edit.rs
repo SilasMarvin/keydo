@@ -3,14 +3,14 @@
 use keydo_core::config::EditorConfig;
 use keydo_core::input::TextInsertConfig;
 use keydo_core::input::TextIntent;
-use keydo_core::movement::caret::delete_word_left;
-use keydo_core::movement::caret::delete_word_right;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use ropey::RopeSlice;
 
 use super::editor_action;
+use crate::caret::delete_word_left;
+use crate::caret::delete_word_right;
 
 editor_action!(
     DeleteWordLeft,

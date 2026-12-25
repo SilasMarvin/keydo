@@ -17,8 +17,10 @@ keydo_flash.workspace = true
 keydo_jump_list.workspace = true
 keydo_lsp.workspace = true
 keydo_snippet.workspace = true
+keydo_stdx.workspace = true
 
 ropey.workspace = true
+smallvec.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

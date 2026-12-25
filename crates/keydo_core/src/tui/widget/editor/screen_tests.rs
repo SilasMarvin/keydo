@@ -29,6 +29,7 @@ use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::movement::Direction;
 use crate::movement::Movement;
+use crate::movement::bracket::matching_bracket;
 use crate::plugin::Plugin;
 use crate::plugin::registrar::PluginRegistrar;
 use crate::provider::Registry;
@@ -1295,7 +1296,7 @@ fn a_view_with_no_rows_stays_where_it_is() {
 #[test]
 fn an_overlay_is_drawn_in_place_of_a_grapheme_and_moves_nothing() {
     let mut screen = Screen::new("let value = 1;\n", EditorConfig::default(), (20, 3));
-    screen.act(|editor, _, _, _| editor.goto_line_end(Movement::Move));
+    screen.act(|editor, _, _, _| editor.set_selection(Selection::point(13)));
     let plain = screen.draw();
     screen.provide(|render| render.decorations.push(Box::new(Overlaid(vec![(4, "a"), (5, "b")]))));
 
@@ -1807,7 +1808,9 @@ fn a_bracket_in_a_string_is_neither_marked_nor_jumped_to() {
     let (cells, _) = stage.draw_cells();
     let marked: Vec<u16> = (0..24).filter(|&x| cells[(x, 0)].bg == BRACKET).collect();
     assert_eq!(marked, [14]);
-    stage.act(|editor: &mut Editor, _| editor.goto_matching_bracket(Movement::Move));
-    let cursor = stage.act(|editor: &mut Editor, _| editor.document.selection().primary().head);
-    assert_eq!(cursor, 14);
+    let matched = stage.act(|editor: &mut Editor, _| {
+        let buffer = editor.document.buffer.read();
+        matching_bracket(buffer.rope.slice(..), buffer.syntax(), 10)
+    });
+    assert_eq!(matched, Some(14), "a motion goes to the bracket that is highlighted");
 }

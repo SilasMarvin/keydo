@@ -9,9 +9,12 @@ use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::context::Windowed;
+use keydo_core::movement::Movement;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
+use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
+use ropey::RopeSlice;
 
 pub mod case;
 pub mod edit;
@@ -96,6 +99,28 @@ pub(crate) use editor_action;
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
 pub(crate) fn count<S: Windowed>(ctx: Ctx<'_, S>) -> u16 {
     ctx.pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
+}
+
+/// Moves every range by `motion` as many times as the count prefix, or to the place it counts to.
+pub(crate) fn move_by(
+    editor: &mut Editor,
+    ctx: Ctx<'_, Of<Editor>>,
+    motion: fn(RopeSlice<'_>, Range, usize, Movement) -> Range,
+    behaviour: Movement,
+) {
+    let count = count(ctx).into();
+    editor.transform_selection(|buffer, range| {
+        motion(buffer.rope().slice(..), range, count, behaviour)
+    });
+}
+
+/// Moves every range to the place `motion` finds.
+pub(crate) fn go_to(
+    editor: &mut Editor,
+    motion: fn(RopeSlice<'_>, Range, Movement) -> Range,
+    behaviour: Movement,
+) {
+    editor.transform_selection(|buffer, range| motion(buffer.rope().slice(..), range, behaviour));
 }
 
 /// Puts the cursor where the buffer was last edited, on the jump list; the selection reaches it

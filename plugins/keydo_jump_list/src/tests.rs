@@ -299,7 +299,7 @@ fn a_move_that_lands_elsewhere_records_where_it_left() {
 
     stage.act(|editor: &mut Editor, ctx| {
         crate::jump(&mut ctx.in_window_mut(), editor, |editor| {
-            editor.goto_last_line(Movement::Move)
+            editor.goto_line(usize::MAX, Movement::Move)
         });
     });
 
@@ -312,9 +312,7 @@ fn a_move_that_stays_put_records_nothing() {
     let mut stage = stage("one\ntwo\nthree\n");
 
     stage.act(|editor: &mut Editor, ctx| {
-        crate::jump(&mut ctx.in_window_mut(), editor, |editor| {
-            editor.goto_file_start(Movement::Move)
-        });
+        crate::jump(&mut ctx.in_window_mut(), editor, |editor| editor.goto_line(1, Movement::Move));
     });
 
     assert!(stage.window().read_extensions().expect("unlocked").get::<JumpList>().is_none());
@@ -338,9 +336,7 @@ fn a_goto_onto_the_character_under_the_cursor_records_nothing() {
 
     stage.act(|editor: &mut Editor, ctx| {
         editor.set_selection(Selection::single(0, 1));
-        crate::jump(&mut ctx.in_window_mut(), editor, |editor| {
-            editor.goto_file_start(Movement::Move)
-        });
+        crate::jump(&mut ctx.in_window_mut(), editor, |editor| editor.goto_line(1, Movement::Move));
     });
 
     assert!(stage.window().read_extensions().expect("unlocked").get::<JumpList>().is_none());

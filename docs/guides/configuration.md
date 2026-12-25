@@ -56,6 +56,10 @@ keys belong to the movement: Helix and Vim bind theirs, and simple movement has 
 
 To write your own, implement `EditorMovementFactory` and `EditorMovement`.
 [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) is the smaller example.
+`keydo_core::movement` finds brackets and pairs, and the `Editor` moves by row and scrolls. Apply a
+motion of your own to every selection with `Editor::transform_selection`. For Helix's motions, text
+objects and surrounds, depend on `keydo_helix_movement` and use its `motion`, `selection`,
+`textobject` and `surround` modules.
 
 ## Modes
 

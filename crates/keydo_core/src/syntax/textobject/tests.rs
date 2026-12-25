@@ -1,15 +1,12 @@
 use std::sync::LazyLock;
 
+use super::ObjectPart::Around;
+use super::ObjectPart::Inside;
 use super::SyntaxObject::*;
 use super::*;
 use crate::buffer::core::Buffer;
 use crate::catalog::Entry;
-use crate::movement::textobject::Extent;
-use crate::movement::textobject::Extent::Around;
-use crate::movement::textobject::Extent::Inside;
-use crate::movement::textobject::TextObject;
-use crate::movement::textobject::goto_object;
-use crate::movement::textobject::select_textobject;
+use crate::selection;
 use crate::selection::Selection;
 use crate::syntax::config::LanguageConfig;
 use crate::test::plain;
@@ -32,15 +29,28 @@ fn buffer(language: &str, text: &str) -> Option<Buffer> {
     Some(buffer)
 }
 
+/// `selection` with each range over the `part` of the `object` it is in, or `None` when no language
+/// marks that.
+fn select(
+    buffer: &Buffer,
+    selection: Selection,
+    object: SyntaxObject,
+    part: ObjectPart,
+) -> Option<Selection> {
+    let text = buffer.rope().slice(..);
+    let mut search = ObjectSearch::new(text, buffer.syntax()?, &LANGUAGES, object, part);
+    let selected = selection.transform(|range| match search.around(range.cursor(text)) {
+        Some(at) => selection::Range::new(at.start, at.end).with_direction(range.direction()),
+        None => range,
+    });
+    search.is_marked().then_some(selected)
+}
+
 #[track_caller]
-fn selects(language: &str, object: SyntaxObject, extent: Extent, before: &str, after: &str) {
+fn selects(language: &str, object: SyntaxObject, part: ObjectPart, before: &str, after: &str) {
     let (text, selection) = print(before);
     let Some(buffer) = buffer(language, &text) else { return };
-    let object = TextObject::Syntax(object);
-    let text = buffer.rope().slice(..);
-    let selected =
-        select_textobject(text, buffer.syntax(), &LANGUAGES, selection, object, extent, 1)
-            .expect("the language marks it");
+    let selected = select(&buffer, selection, object, part).expect("the language marks it");
     assert_eq!(plain(buffer.rope().clone(), &selected), after, "{before}");
 }
 
@@ -58,7 +68,12 @@ fn goes(
     let text = buffer.rope().slice(..);
     let syntax = buffer.syntax().expect("a tree");
     let mut search = ObjectSearch::new(text, syntax, &LANGUAGES, object, ObjectPart::Movement);
-    let went = selection.transform(|range| goto_object(text, &mut search, range, direction, count));
+    let went = selection.transform(|range| {
+        (0..count).fold(range, |range, _| match search.beside(range.cursor(text), direction) {
+            Some(at) => selection::Range::new(at.start, at.end).with_direction(direction),
+            None => range,
+        })
+    });
     assert_eq!(plain(buffer.rope().clone(), &went), after, "{before}");
 }
 
@@ -344,11 +359,9 @@ fn an_unknown_predicate_is_an_error() {
 
 #[test]
 fn a_part_the_language_does_not_mark_is_told_from_one_that_is_not_there() {
-    let selected = |object, extent| {
+    let selected = |object, part| {
         let buffer = buffer("fish", "function a; b; end\n")?;
-        let (text, object) = (buffer.rope().slice(..), TextObject::Syntax(object));
-        let cursor = Selection::point(0);
-        Some(select_textobject(text, buffer.syntax(), &LANGUAGES, cursor, object, extent, 1))
+        Some(select(&buffer, Selection::point(0), object, part))
     };
     let Some(function) = selected(Function, Around) else { return };
     assert_eq!(function.expect("marked").primary().to(), 18);
@@ -392,4 +405,18 @@ fn every_bundled_text_object_capture_is_one_keydo_reads() {
             assert!(known || OTHERS.contains(&name), "{}: {name}", language.name);
         }
     }
+}
+
+#[test]
+fn places_are_chars_however_many_bytes_they_take() {
+    let code = "fn 漢() { \"é\" }\nfn b() {}";
+    let Some(buffer) = buffer("rust", code) else { return };
+    let text = buffer.rope().slice(..);
+    let syntax = buffer.syntax().expect("a tree");
+    let mut search = ObjectSearch::new(text, syntax, &LANGUAGES, Function, Around);
+    assert_eq!(search.around(10), Some(0..14));
+    assert_eq!(search.beside(10, Direction::Forward), Some(15..24));
+    assert_eq!(search.beside(24, Direction::Backward), Some(15..24));
+    assert_eq!(search.beside(15, Direction::Backward), Some(0..14));
+    assert_eq!(search.around(24), None, "the end of the text is in none");
 }
