@@ -16,4 +16,3 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 keydo_core = { workspace = true, features = ["test-support"] }
-keydo_core_actions.workspace = true

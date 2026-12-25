@@ -2457,7 +2457,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "keydo_core",
- "keydo_core_actions",
  "tracing",
  "unicode-segmentation",
  "unicode-width",
@@ -2610,7 +2609,6 @@ dependencies = [
  "keydo_lsp",
  "keydo_stdx",
  "ropey",
- "serde",
  "serde_json",
  "tempfile",
  "tracing",

@@ -39,6 +39,7 @@ macro_rules! editor_action {
 editor_action!(ToggleInlayHints, "test_lsp.toggle_inlay_hints", "Toggle Inlay Hints", Switch);
 editor_action!(ToggleBlame, "test_git.toggle_blame", "Toggle Blame", ());
 editor_action!(SetWrap, "test.set_wrap", "Set Wrap", Switch);
+editor_action!(SaveAs, "test.save_as", "Save As", String);
 editor_action!(SetWrapWidth, "test.set_wrap_width", "Set Wrap Width", u16);
 
 /// A palette opened over an editor, and what it sends.
@@ -126,40 +127,45 @@ fn words_that_name_no_id_are_all_searched_for() {
     assert_eq!(palette.sent.take_actions_of::<ToggleBlame>().len(), 1);
 }
 
-#[test]
-fn arguments_after_a_title_go_to_the_action() {
-    for (typed, switch) in [
-        ("toggle inlay hints off", Switch::Off),
-        ("inlay hints on", Switch::On),
-        ("inlay hint off", Switch::Off),
-        ("toggle inlay hints", Switch::Toggle),
-    ] {
-        let mut palette = Palette::open();
-        palette.edit_to(typed);
-
-        palette.accept();
-
-        let params = palette.sent.take_actions_of::<ToggleInlayHints>();
-        assert_eq!(params.iter().map(|it| **it).collect::<Vec<_>>(), [switch], "{typed}");
-    }
-
+/// What Enter leaves in the input for `typed`, or `None` if it ran something.
+fn completed(typed: &str) -> Option<String> {
     let mut palette = Palette::open();
-    palette.edit_to("wrap width 80");
+    palette.edit_to(typed);
     palette.accept();
-    let params = palette.sent.take_actions_of::<SetWrapWidth>();
-    assert_eq!(params.iter().map(|it| **it).collect::<Vec<_>>(), [80]);
+    palette.sent.take_actions().is_empty().then(|| palette.text())
 }
 
 #[test]
-fn words_that_are_not_its_arguments_do_not_run_an_action() {
+fn arguments_after_a_title_are_shown_before_the_action_runs() {
+    for (typed, command) in [
+        ("toggle inlay hints off", "test_lsp.toggle_inlay_hints off"),
+        ("inlay hint on", "test_lsp.toggle_inlay_hints on"),
+        ("wrap width 80", "test.set_wrap_width 80"),
+        ("save file", "test.save_as file"),
+        ("save as a", "test.save_as a"),
+    ] {
+        assert_eq!(completed(typed).as_deref(), Some(command), "{typed}");
+    }
+
     let mut palette = Palette::open();
-    palette.edit_to("toggle inlay hints sideways");
-
+    palette.edit_to("toggle inlay hints off");
     palette.accept();
+    palette.accept();
+    let params = palette.sent.take_actions_of::<ToggleInlayHints>();
+    assert_eq!(params.iter().map(|it| **it).collect::<Vec<_>>(), [Switch::Off]);
+}
 
-    assert!(palette.sent.take_actions().is_empty());
-    assert_eq!(palette.text(), format!("{} sideways", ToggleInlayHints::ID));
-    assert_eq!(palette.sent.take_events::<UserNotification>().len(), 1, "says what is wrong");
+#[test]
+fn words_an_action_does_not_take_are_left_out_of_its_command() {
+    for typed in ["toggle inlay hints sideways", "inlay hnts"] {
+        assert_eq!(completed(typed).as_deref(), Some("test_lsp.toggle_inlay_hints "), "{typed}");
+    }
+}
+
+#[test]
+fn words_that_all_name_an_action_run_it() {
+    assert_eq!(completed("toggle inlay hints"), None);
+    assert_eq!(completed("hint inlay"), None);
 }
 
 #[test]
@@ -184,7 +190,7 @@ fn arguments_an_action_refuses_are_reported() {
     palette.accept();
 
     assert_eq!(palette.sent.take_events::<UserNotification>().len(), 1);
-    assert_eq!(palette.text(), format!("{} sideways", ToggleInlayHints::ID));
+    assert_eq!(palette.text(), "toggle_inlay_ sideways");
 }
 
 #[test]
