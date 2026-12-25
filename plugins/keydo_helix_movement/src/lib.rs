@@ -42,6 +42,7 @@ use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
 pub mod actions;
+mod last_motion;
 pub mod motion;
 pub mod textobject;
 
@@ -315,6 +316,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<FindPrevChar>().keys("F");
     layer.bind::<EditorNormal>().action::<FindTillNextChar>().keys("t");
     layer.bind::<EditorNormal>().action::<FindTillPrevChar>().keys("T");
+    layer.bind::<EditorNormal>().action::<RepeatLastMotion>().keys("Alt+.");
 
     // Replace char
     layer.bind::<EditorNormal>().action::<ReplaceChar>().keys("r");
@@ -518,6 +520,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ExtendToPrevChar>().keys("F");
     layer.bind::<EditorSelect>().action::<ExtendTillNextChar>().keys("t");
     layer.bind::<EditorSelect>().action::<ExtendTillPrevChar>().keys("T");
+    layer.bind::<EditorSelect>().action::<RepeatLastMotion>().keys("Alt+.");
 
     // Replace char
     layer.bind::<EditorSelect>().action::<ReplaceChar>().keys("r");
@@ -1050,6 +1053,53 @@ mod test {
             return None;
         }
         Some(Stage::new(env, buffer, sent))
+    }
+
+    #[test]
+    fn the_last_motion_is_repeated_with_its_count() {
+        for (text, keys, expected) in [
+            ("a.b.c.d.e", "Alt+.", "a"),
+            ("a.b.c.d.e", "f . Alt+.", ".b."),
+            ("a.b.c.d.e", "f . 2 Alt+.", ".c."),
+            ("a.b.c.d.e", "2 f . Alt+.", ".c.d."),
+            ("a.b.c.d.e", "f . w Alt+.", "b."),
+            ("a.b.c.d.e", "f . 9 Alt+.", ".d."),
+            ("a.b.c.d.e", "g l F . Alt+.", ".d."),
+            ("a.b.c.d.e", "f . v Alt+.", "a.b."),
+            ("a.b.c.d.e", "v f . Esc Alt+.", ".b."),
+            ("a\n\nb\n\nc\n\nd", "] p Alt+.", "b\n\n"),
+            ("a\n\nb\n\nc\n\nd", "] p v Alt+.", "a\n\nb\n\n"),
+            ("(a) (b)", "l m i ( g l h Alt+.", "b"),
+        ] {
+            assert_eq!(selected_after(text, keys), expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn the_last_syntax_motion_is_repeated() {
+        for (keys, expected) in [
+            ("] f Alt+.", "fn d() {}"),
+            ("] f v Alt+.", "fn a(b: u8) { c(1, 2) }\n\nfn d() {}"),
+            ("] a 2 Alt+.", "2"),
+            ("2 ] a Alt+o Alt+.", "c(1, 2)"),
+            ("2 ] a Alt+o Alt+. Alt+i Alt+.", "1,"),
+        ] {
+            let Some(mut stage) = rust_stage(Arc::default()) else { return };
+            stage.press(keys);
+            assert_eq!(shown(&mut stage).1, expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_motion_that_goes_nowhere_is_repeated_once() {
+        let sent = Arc::new(Recorder::default());
+        let Some(mut stage) = rust_stage(sent.clone()) else { return };
+        stage.press("] x");
+        sent.take_events::<UserNotification>();
+
+        stage.press("9 Alt+.");
+
+        assert_eq!(sent.take_events::<UserNotification>().len(), 1);
     }
 
     #[test]

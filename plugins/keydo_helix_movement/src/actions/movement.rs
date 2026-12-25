@@ -7,7 +7,9 @@ use keydo_core::tui::widget::document::ViewAlign;
 use super::count;
 use super::editor_action;
 use super::go_to;
+use super::move_by_paragraph;
 use super::move_counted;
+use crate::last_motion::repeat_motion;
 use crate::motion;
 use crate::motion::paragraph;
 use crate::motion::word;
@@ -188,12 +190,7 @@ editor_action!(
     "Move to Next Paragraph",
     "Select up to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| move_counted(
-        editor,
-        ctx.read_only(),
-        paragraph::move_next_paragraph,
-        Movement::Move
-    )
+    |editor, ctx| move_by_paragraph(editor, ctx, paragraph::move_next_paragraph, Movement::Move)
 );
 
 editor_action!(
@@ -202,12 +199,19 @@ editor_action!(
     "Move to Previous Paragraph",
     "Select back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| move_counted(
-        editor,
-        ctx.read_only(),
-        paragraph::move_prev_paragraph,
-        Movement::Move
-    )
+    |editor, ctx| move_by_paragraph(editor, ctx, paragraph::move_prev_paragraph, Movement::Move)
+);
+
+editor_action!(
+    RepeatLastMotion,
+    "keydo_helix_movement.repeat_last_motion",
+    "Repeat Last Motion",
+    "Make the last find, paragraph, syntax or text object motion again, the count prefix times.",
+    "Movement",
+    |editor, ctx| {
+        let times = count(ctx.read_only());
+        repeat_motion(editor, ctx, times)
+    }
 );
 
 editor_action!(

@@ -19,6 +19,7 @@ use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::editor_action;
+use crate::last_motion::make_motion;
 
 editor_action!(
     MoveToParentNodeEnd,
@@ -26,7 +27,9 @@ editor_action!(
     "Move to Parent Node End",
     "Move each cursor past the end of the syntax node it is in.",
     "Movement",
-    |editor, _ctx| move_to_node_boundary(editor, Direction::Forward, Movement::Move)
+    |editor, ctx| make_motion(editor, ctx, Movement::Move, |editor, behaviour, _ctx| {
+        move_to_node_boundary(editor, Direction::Forward, behaviour)
+    })
 );
 
 editor_action!(
@@ -35,7 +38,9 @@ editor_action!(
     "Move to Parent Node Start",
     "Move each cursor to the start of the syntax node it is in.",
     "Movement",
-    |editor, _ctx| move_to_node_boundary(editor, Direction::Backward, Movement::Move)
+    |editor, ctx| make_motion(editor, ctx, Movement::Move, |editor, behaviour, _ctx| {
+        move_to_node_boundary(editor, Direction::Backward, behaviour)
+    })
 );
 
 editor_action!(
@@ -44,7 +49,9 @@ editor_action!(
     "Extend to Parent Node End",
     "Extend each selection past the end of the syntax node it is in.",
     "Selection",
-    |editor, _ctx| move_to_node_boundary(editor, Direction::Forward, Movement::Extend)
+    |editor, ctx| make_motion(editor, ctx, Movement::Extend, |editor, behaviour, _ctx| {
+        move_to_node_boundary(editor, Direction::Forward, behaviour)
+    })
 );
 
 editor_action!(
@@ -53,7 +60,9 @@ editor_action!(
     "Extend to Parent Node Start",
     "Extend each selection to the start of the syntax node it is in.",
     "Selection",
-    |editor, _ctx| move_to_node_boundary(editor, Direction::Backward, Movement::Extend)
+    |editor, ctx| make_motion(editor, ctx, Movement::Extend, |editor, behaviour, _ctx| {
+        move_to_node_boundary(editor, Direction::Backward, behaviour)
+    })
 );
 
 /// Moves every range past the end of the syntax node it is in, or to its start; extends instead
@@ -90,7 +99,9 @@ editor_action!(
     "Expand Selection",
     "Grow the selection to the surrounding syntax node.",
     "Selection",
-    |editor, _ctx| expand_selection(editor)
+    |editor, ctx| make_motion(editor, ctx, Movement::Move, |editor, _behaviour, _ctx| {
+        expand_selection(editor)
+    })
 );
 
 editor_action!(
@@ -99,7 +110,9 @@ editor_action!(
     "Shrink Selection",
     "Shrink the selection back toward the cursor along the expansion path.",
     "Selection",
-    |editor, _ctx| shrink_selection(editor)
+    |editor, ctx| make_motion(editor, ctx, Movement::Move, |editor, _behaviour, _ctx| {
+        shrink_selection(editor)
+    })
 );
 
 editor_action!(
@@ -108,7 +121,9 @@ editor_action!(
     "Select Next Sibling",
     "Move the selection to the next sibling syntax node.",
     "Selection",
-    |editor, _ctx| select_sibling(editor, true)
+    |editor, ctx| make_motion(editor, ctx, Movement::Move, |editor, _behaviour, _ctx| {
+        select_sibling(editor, true)
+    })
 );
 
 editor_action!(
@@ -117,7 +132,9 @@ editor_action!(
     "Select Previous Sibling",
     "Move the selection to the previous sibling syntax node.",
     "Selection",
-    |editor, _ctx| select_sibling(editor, false)
+    |editor, ctx| make_motion(editor, ctx, Movement::Move, |editor, _behaviour, _ctx| {
+        select_sibling(editor, false)
+    })
 );
 
 /// Grow the selection to the surrounding node, remembering the prior selection

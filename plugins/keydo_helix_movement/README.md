@@ -56,6 +56,7 @@ The editor starts in normal mode. `Esc` returns to it from insert and select mod
 | `F` `<char>` | Move to the previous `<char>` | `FindPrevChar` |
 | `t` `<char>` | Move to just before the next `<char>` | `FindTillNextChar` |
 | `T` `<char>` | Move to just after the previous `<char>` | `FindTillPrevChar` |
+| `Alt+.` | Make the last motion again, `<count>` times | `RepeatLastMotion` |
 | `Home` | Go to the start of the line | `GotoLineStart` |
 | `End` | Go to the end of the line | `GotoLineEnd` |
 | `G` | Go to line `<count>`, or to the last line without a count | `GotoLine` |
@@ -66,6 +67,12 @@ The editor starts in normal mode. `Esc` returns to it from insert and select mod
 | `Ctrl+o` | Go back in the jump list | `JumpBackward` |
 | `Ctrl+i`, `Tab` | Go forward in the jump list | `JumpForward` |
 | `Ctrl+s` | Add the selection to the jump list | `AddJump` |
+
+`Alt+.` repeats `f`, `F`, `t`, `T`, `m i`, `m a`, the paragraph and syntax tree motions under `]` and
+`[`, and `Alt+` with `o`, `i`, `p`, `n`, `b` or `e`, each with the count it was given. As in Helix, it
+does not repeat others such as `w`. Diagnostics (`] d`) are another plugin's and are not repeated
+either. It extends the selection in select mode and moves it in normal mode; Helix repeats finds,
+`Alt+b` and `Alt+e` as they were first made.
 
 ### Changes
 

@@ -8,6 +8,7 @@ use keydo_core::tui::widget::document::ViewAlign;
 use super::count;
 use super::editor_action;
 use super::go_to;
+use super::move_by_paragraph;
 use super::move_counted;
 use crate::motion;
 use crate::motion::paragraph;
@@ -199,12 +200,7 @@ editor_action!(
     "Extend to Next Paragraph",
     "Extend the selection to the start of the next paragraph.",
     "Movement",
-    |editor, ctx| move_counted(
-        editor,
-        ctx.read_only(),
-        paragraph::move_next_paragraph,
-        Movement::Extend
-    )
+    |editor, ctx| move_by_paragraph(editor, ctx, paragraph::move_next_paragraph, Movement::Extend)
 );
 
 editor_action!(
@@ -213,12 +209,7 @@ editor_action!(
     "Extend to Previous Paragraph",
     "Extend the selection back to the start of the previous paragraph.",
     "Movement",
-    |editor, ctx| move_counted(
-        editor,
-        ctx.read_only(),
-        paragraph::move_prev_paragraph,
-        Movement::Extend
-    )
+    |editor, ctx| move_by_paragraph(editor, ctx, paragraph::move_prev_paragraph, Movement::Extend)
 );
 
 editor_action!(
