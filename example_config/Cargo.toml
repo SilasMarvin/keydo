@@ -35,6 +35,3 @@ keydo_unicode_input.workspace = true
 keydo_which_key.workspace = true
 
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
-
-[dev-dependencies]
-keydo_simple_movement.workspace = true

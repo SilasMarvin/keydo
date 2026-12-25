@@ -38,7 +38,7 @@ pub enum ActionSearchError {
 }
 
 const ID_LEN_FIELD_NAME: &str = "id_len";
-/// Above what any other clause gives an action that shares only some of the words.
+/// Above what the n-gram clause gives a title with only some of the words.
 const BOOST_TITLE: f32 = 100.0;
 const BOOST_ID_RAW_PREFIX: f32 = 25.0;
 const BOOST_ID_RAW_FUZZY: f32 = 8.0;
@@ -73,10 +73,10 @@ impl ActionSearch {
     /// - `id_len` (fast + stored): length of the id for a small length bonus.
     ///
     /// Scoring priority (handled by dis-max + boosts + tweak_score):
-    /// 1) Title token-set (all query tokens must appear in title or usage; order-independent), so
-    ///    "soft wrap off" finds "Toggle Soft Wrap", which takes `off`. Highest boost.
+    /// 1) Title token-set (all query tokens must appear in title; order-independent) — highest
+    ///    boost.
     /// 2) Title token-set fuzzy (typo tolerance; lower boost).
-    /// 3) raw-id prefix (exact prefix).
+    /// 3) raw-id prefix (exact prefix) — high boost.
     /// 4) raw-id fuzzy — typo tolerance.
     /// 5) short-id prefix (last segment, exact prefix) — snake_case friendly.
     /// 6) short-id fuzzy — typo tolerance for short ids.
@@ -210,10 +210,8 @@ impl ActionSearch {
         query_parser.set_field_fuzzy(desc_field, false, 2, true);
         query_parser.set_field_fuzzy(category_field, false, 1, true);
 
-        let mut title_parser =
-            tantivy::query::QueryParser::for_index(&index, vec![title_field, usage_field]);
+        let mut title_parser = tantivy::query::QueryParser::for_index(&index, vec![title_field]);
         title_parser.set_conjunction_by_default();
-        title_parser.set_field_boost(title_field, 2.0);
 
         let mut title_fuzzy_parser =
             tantivy::query::QueryParser::for_index(&index, vec![title_field]);
@@ -236,11 +234,8 @@ impl ActionSearch {
     }
 
     fn build_query(&self, query_l: &str) -> DisjunctionMaxQuery {
-        // Punctuation such as the `:` in `rev:main` is query syntax to the parsers.
-        let words =
-            query_l.replace(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '.'), " ");
         // Priority encoded in scoring:
-        // 1) Title and usage token-set (all tokens present, any order), boosted.
+        // 1) Title token-set (all tokens present, any order), boosted.
         // 2) Title token-set fuzzy, lower boost.
         // 3) Prefix on id_raw (any length), high boost.
         // 4) Fuzzy on id_raw to allow small typos.
@@ -251,10 +246,10 @@ impl ActionSearch {
         // 9) General parsed content query across title/desc/etc.
         let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(9);
 
-        if let Ok(title_query) = self.title_parser.parse_query(&words) {
+        if let Ok(title_query) = self.title_parser.parse_query(query_l) {
             clauses.push(Box::new(BoostQuery::new(title_query, BOOST_TITLE)));
         }
-        if let Ok(title_fuzzy_query) = self.title_fuzzy_parser.parse_query(&words) {
+        if let Ok(title_fuzzy_query) = self.title_fuzzy_parser.parse_query(query_l) {
             clauses.push(Box::new(BoostQuery::new(title_fuzzy_query, 6.0)));
         }
 
@@ -276,7 +271,7 @@ impl ActionSearch {
             Box::new(FuzzyTermQuery::new(id_short_term, 2, true)),
             BOOST_ID_SHORT_RAW_FUZZY,
         )));
-        if let Ok(id_short_ngram_query) = self.id_short_ngram_parser.parse_query(&words) {
+        if let Ok(id_short_ngram_query) = self.id_short_ngram_parser.parse_query(query_l) {
             clauses.push(Box::new(BoostQuery::new(id_short_ngram_query, 4.0)));
         }
         clauses.push(Box::new(BoostQuery::new(
@@ -288,7 +283,7 @@ impl ActionSearch {
             BOOST_ID_TOKEN_PREFIX,
         )));
 
-        if let Ok(parsed_content) = self.query_parser.parse_query(&words) {
+        if let Ok(parsed_content) = self.query_parser.parse_query(query_l) {
             clauses.push(Box::new(BoostQuery::new(parsed_content, BOOST_CONTENT)));
         }
 
@@ -364,7 +359,7 @@ mod tests {
 
     struct ActFileSearch;
     impl Action for ActFileSearch {
-        const ID: &'static str = "keydo_file_search.open_file_search";
+        const ID: &'static str = "keydo_file_search.open";
         const TITLE: &'static str = "Open File Search";
         const DESCRIPTION: &'static str = "Open the file search panel";
         const CATEGORY: &'static str = "navigation";
@@ -373,7 +368,7 @@ mod tests {
     }
     struct ActCommand;
     impl Action for ActCommand {
-        const ID: &'static str = "keydo_command_palette.open_command_palette";
+        const ID: &'static str = "keydo_command_palette.open";
         const TITLE: &'static str = "Open Command Palette";
         const DESCRIPTION: &'static str = "Open the command palette";
         const CATEGORY: &'static str = "navigation";
@@ -382,8 +377,8 @@ mod tests {
     }
     struct ActMove;
     impl Action for ActMove {
-        const ID: &'static str = "keydo_simple_movement.move_down_line";
-        const TITLE: &'static str = "Move Down Line";
+        const ID: &'static str = "keydo_simple_movement.move_line_down";
+        const TITLE: &'static str = "Move Line Down";
         const DESCRIPTION: &'static str = "Move the cursor down one line";
         const CATEGORY: &'static str = "navigation";
         type Params = ();
@@ -426,24 +421,21 @@ mod tests {
             "keydo_fi results: {:?}",
             res_fi.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
         );
-        assert_eq!(
-            res_fi.first().map(|r| r.action.id.0),
-            Some("keydo_file_search.open_file_search")
-        );
-        assert_eq!(top_id(&reg, "keydo_"), Some("keydo_file_search.open_file_search"));
-        assert_eq!(top_id(&reg, "k"), Some("keydo_file_search.open_file_search"));
+        assert_eq!(res_fi.first().map(|r| r.action.id.0), Some("keydo_file_search.open"));
+        assert_eq!(top_id(&reg, "keydo_"), Some("keydo_file_search.open"));
+        assert_eq!(top_id(&reg, "k"), Some("keydo_file_search.open"));
     }
 
     #[test]
     fn fuzzy_matches_raw_id() {
         let reg = registry();
-        assert_eq!(top_id(&reg, "keydo_file"), Some("keydo_file_search.open_file_search"));
+        assert_eq!(top_id(&reg, "keydo_file"), Some("keydo_file_search.open"));
     }
 
     #[test]
     fn content_matches_still_work() {
         let reg = registry();
-        assert_eq!(top_id(&reg, "file"), Some("keydo_file_search.open_file_search"));
+        assert_eq!(top_id(&reg, "file"), Some("keydo_file_search.open"));
     }
 
     #[test]
@@ -454,20 +446,7 @@ mod tests {
             "fi results: {:?}",
             results.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
         );
-        assert_eq!(
-            results.first().map(|r| r.action.id.0),
-            Some("keydo_file_search.open_file_search")
-        );
-    }
-
-    #[test]
-    fn punctuation_does_not_stop_a_search() {
-        let reg = registry();
-        for query in
-            ["open file search rev:main", "open file search \"a b", "open file search HEAD~1"]
-        {
-            assert_eq!(top_id(&reg, query), Some("keydo_file_search.open_file_search"), "{query}");
-        }
+        assert_eq!(results.first().map(|r| r.action.id.0), Some("keydo_file_search.open"));
     }
 
     #[test]

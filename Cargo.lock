@@ -2817,7 +2817,6 @@ dependencies = [
  "keydo_lsp",
  "keydo_multiplexer",
  "keydo_notification_toast",
- "keydo_simple_movement",
  "keydo_splash",
  "keydo_status_line",
  "keydo_theme_picker",

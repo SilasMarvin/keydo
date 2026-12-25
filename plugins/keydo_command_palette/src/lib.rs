@@ -167,14 +167,10 @@ register_action!(PrevCommandItem, in CommandPaletteMode, CommandPaletteWidget::s
 
 struct CommandPaletteWidget {
     input: InputLine,
-    /// What `matches` are the matches of.
-    query: String,
     all_actions: Vec<ActionEntry>,
     action_index: HashMap<String, usize>,
     matches: Vec<usize>,
     selected: usize,
-    /// Whether the selection was moved since the last search.
-    is_picked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -185,16 +181,6 @@ struct ActionEntry {
     args_help: Option<Tendril>,
     bindings: Vec<BindingInfo>,
     is_plugin: bool,
-    takes_args: bool,
-}
-
-/// How far words typed name an action.
-struct Named<'a> {
-    /// What follows the last word that names it.
-    rest: &'a str,
-    is_by_every_word: bool,
-    /// Whether every word of its title or short id was typed, each of them whole.
-    is_in_full: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -224,18 +210,18 @@ impl CommandPaletteWidget {
             all_actions.push(entry);
         }
 
-        Self {
+        let mut widget = Self {
             // Enter stays bound to RunSelectedCommand.
             input: InputLine::new()
                 .with_prefix("› ")
                 .with_mapper(TextInputMapper::new(TextInputConfig::single_line())),
-            matches: (0..all_actions.len()).collect(),
             all_actions,
             action_index,
-            query: String::new(),
+            matches: Vec::new(),
             selected: 0,
-            is_picked: false,
-        }
+        };
+        widget.update_matches(action_registry);
+        widget
     }
 }
 
@@ -265,16 +251,10 @@ impl CommandPaletteWidget {
             return Ok(WidgetActionOutcome::done());
         };
 
-        let (query, args) = self.split_input();
-        if !self.is_surely_selected(&query) {
-            self.complete_action(ctx.actions());
-            return Ok(WidgetActionOutcome::done());
-        }
-        let request = ActionRequest::command_line(command_line(&action_id, &args));
+        let (_, args) = self.split_input();
+        let request = ActionRequest::command_line(format!("{action_id} {args}"));
         match ctx.dispatch_request_in(ctx.origin().window_id, request) {
             Ok(()) => ctx.remove(),
-            // It needs arguments, and there was nowhere to give them yet.
-            Err(_) if args.is_empty() && query != action_id => self.complete_action(ctx.actions()),
             Err(err) => {
                 ctx.dispatch()
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
@@ -302,7 +282,6 @@ impl CommandPaletteWidget {
             return Ok(WidgetActionOutcome::done());
         }
         self.selected = (self.selected + 1).min(max.saturating_sub(1));
-        self.is_picked = true;
         Ok(WidgetActionOutcome::done())
     }
 
@@ -313,7 +292,6 @@ impl CommandPaletteWidget {
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
         if self.selected > 0 {
             self.selected -= 1;
-            self.is_picked = true;
         }
         Ok(WidgetActionOutcome::done())
     }
@@ -323,7 +301,12 @@ impl CommandPaletteWidget {
         _payload: &(),
         ctx: &mut CtxMut<'_, Of<Self>>,
     ) -> anyhow::Result<WidgetActionOutcome<Self>> {
-        self.complete_action(ctx.actions());
+        if let Some(action_id) = self.selected_action_id() {
+            let (_, args) = self.split_input();
+            self.input.set_text(format!("{action_id} {args}"));
+            self.update_matches(ctx.actions());
+            self.selected = 0;
+        }
         Ok(WidgetActionOutcome::done())
     }
 
@@ -336,118 +319,42 @@ impl CommandPaletteWidget {
         self.selected_action().map(|entry| entry.id.clone())
     }
 
-    /// Whether `query` is enough to run the selected action without showing its command first.
-    ///
-    /// It is if it gives the action's id or title in full, or could mean no other action. An action
-    /// picked by hand is the one meant, unless some of the words may be arguments it would lose.
-    fn is_surely_selected(&self, query: &str) -> bool {
-        let Some(action) = self.selected_action() else { return false };
-        let is_only = |is_match: &dyn Fn(&ActionEntry) -> bool| {
-            is_match(action) && self.all_actions.iter().filter(|entry| is_match(entry)).count() == 1
-        };
-        if self.is_id(query) {
-            return self.is_picked
-                || action.id == query
-                || is_only(&|entry| entry.short_id() == query)
-                || is_only(&|entry| entry.id.contains(query));
-        }
-        let named = action.named_by(query);
-        if self.is_picked {
-            let is_one_word = !query.contains(char::is_whitespace);
-            return named.is_by_every_word || is_one_word || !action.takes_args;
-        }
-        if named.is_in_full {
-            return named.is_by_every_word;
-        }
-        // `open file s` may be a file to open as well as "Open File Search".
-        let is_argument =
-            self.all_actions.iter().any(|entry| entry.takes_args && entry.titled_len(query) > 0);
-        !is_argument && is_only(&|entry| entry.named_by(query).is_by_every_word)
-    }
-
-    /// The action whose whole title or short id `query` starts with, unless all of `query` names
-    /// some action.
-    fn titled_in_full(&self, query: &str) -> Option<usize> {
-        if self.all_actions.iter().any(|action| action.named_by(query).is_by_every_word) {
-            return None;
-        }
-        let titled = self.all_actions.iter().enumerate();
-        titled
-            .map(|(index, action)| (action.titled_len(query), index))
-            .filter(|(len, _)| *len > 0)
-            .max()
-            .map(|(_, index)| index)
-    }
-
-    /// Whether `word` is an action's id, or looks like part of one.
-    fn is_id(&self, word: &str) -> bool {
-        word.contains(['.', '_']) && !word.contains(char::is_whitespace)
-            || self.action_index.contains_key(word)
-    }
-
     /// What to search for, and the arguments after it.
     ///
-    /// A first word that is an action's id, or part of one, is the whole search. Other words are
-    /// all searched for, since a title has spaces too.
+    /// Only an id, or part of one, has arguments after it. Any other words are all searched for,
+    /// since a title has spaces too.
     fn split_input(&self) -> (String, String) {
         let text = self.input.text();
         let input = text.trim();
-        match input.split_once(char::is_whitespace) {
-            Some((first, args)) if self.is_id(first) => {
-                (first.to_string(), args.trim_start().to_string())
-            }
-            _ => (input.to_string(), String::new()),
-        }
-    }
-
-    /// Puts the selected action's id in the input with the arguments typed for it.
-    fn complete_action(&mut self, actions: &ActionRegistry) {
-        let Some(action) = self.selected_action() else { return };
-        let (query, mut args) = self.split_input();
-        if !self.is_id(&query) {
-            args = action.args_after(&action.named_by(&query), actions).to_string();
-        }
-        self.input.set_text(format!("{} {args}", action.id));
-        self.update_matches(actions);
-    }
-
-    /// Searches again if what is searched for changed. Typing arguments leaves the selection alone.
-    fn update_matches(&mut self, actions: &ActionRegistry) {
-        let query = self.split_input().0;
-        if query == self.query {
-            return;
-        }
-        self.matches = if query.is_empty() {
-            (0..self.all_actions.len()).collect()
+        let (first, rest) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+        if first.contains(['.', '_']) || self.action_index.contains_key(first) {
+            (first.to_string(), rest.trim_start().to_string())
         } else {
-            // Actions that are not available here are found too, and dropped below.
-            let limit = actions.searchable_actions().count();
-            let results = match actions.search_actions(&query, limit) {
+            (input.to_string(), String::new())
+        }
+    }
+
+    fn update_matches(&mut self, actions: &ActionRegistry) {
+        let (query, _) = self.split_input();
+        if query.is_empty() {
+            self.matches = (0..self.all_actions.len()).collect();
+        } else {
+            let results = match actions.search_actions(&query, self.all_actions.len().max(1)) {
                 Ok(r) => r,
                 Err(err) => {
                     tracing::error!("action search failed: {err:#}");
                     Vec::new()
                 }
             };
-            // An id or title typed in full comes first, whatever else scores as well.
-            let exact =
-                self.action_index.get(&query).copied().or_else(|| self.titled_in_full(&query));
-            let mut found: Vec<usize> = results
+            self.matches = results
                 .into_iter()
                 .filter_map(|result| self.action_index.get(result.action.id.as_str()).copied())
-                .filter(|index| Some(*index) != exact)
                 .collect();
-            if !self.is_id(&query) {
-                // The search takes a short word for a typo of almost any other.
-                found.sort_by_cached_key(|index| {
-                    !self.all_actions[*index].named_by(&query).is_by_every_word
-                });
-            }
-            exact.into_iter().chain(found).collect()
-        };
-        self.query = query;
-        self.selected = 0;
-        self.is_picked = false;
+        }
+
+        if self.selected >= self.matches.len() {
+            self.selected = 0;
+        }
     }
 
     fn layout(area: Rect) -> [Rect; 3] {
@@ -458,10 +365,6 @@ impl CommandPaletteWidget {
             Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(left);
         [input, list, details]
     }
-}
-
-fn command_line(id: &str, args: &str) -> String {
-    if args.is_empty() { id.to_string() } else { format!("{id} {args}") }
 }
 
 fn truncate_to_width(text: &str, max_width: usize) -> String {
@@ -504,62 +407,6 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
 }
 
 impl ActionEntry {
-    /// The id without its crate.
-    fn short_id(&self) -> &str {
-        self.id.split_once('.').map_or(&self.id, |(_, name)| name)
-    }
-
-    /// How many of `words` are its whole title or short id, if they start with it.
-    fn titled_len(&self, words: &str) -> usize {
-        let (words, title) = (words.to_lowercase(), self.title.to_lowercase());
-        let words: Vec<&str> = words.split_whitespace().collect();
-        let title: Vec<&str> = title.split(' ').collect();
-        let id: Vec<&str> = self.short_id().split('_').collect();
-        let names = [title, id];
-        names.iter().filter(|name| words.starts_with(name)).map(Vec::len).max().unwrap_or(0)
-    }
-
-    /// The arguments in words searched for, which are those after the title. Unless the title is
-    /// there in full, they may only be a typo or from its description, so they have to parse.
-    fn args_after<'a>(&self, named: &Named<'a>, actions: &ActionRegistry) -> &'a str {
-        let parses = || actions.parse_command_line(&command_line(&self.id, named.rest)).is_ok();
-        if named.is_in_full || parses() { named.rest } else { "" }
-    }
-
-    /// How far `words` name this action. A word does by starting a word of its title or id that no
-    /// earlier one did.
-    fn named_by<'a>(&self, words: &'a str) -> Named<'a> {
-        let title = self.title.to_lowercase();
-        let mut title: Vec<&str> = title.split(' ').collect();
-        let typed = words.to_lowercase();
-        let is_typed = |name: &str| typed.split_whitespace().any(|word| word == name);
-        let is_in_full =
-            title.iter().all(|name| is_typed(name)) || self.short_id().split('_').all(is_typed);
-        // Words the title spells another way, such as `goto` and `prev`.
-        let mut id: Vec<&str> =
-            self.short_id().split('_').filter(|word| !title.contains(word)).collect();
-
-        let mut is_by_every_word = true;
-        let mut left = words.trim();
-        // The first word was meant to find it, even by its description.
-        let mut rest = left.split_once(char::is_whitespace).map_or("", |(_, rest)| rest);
-        while let Some(word) = left.split_whitespace().next() {
-            left = left[word.len()..].trim_start();
-            let word = word.to_lowercase();
-            let starts = |named: &&str| named.starts_with(&word);
-            if let Some(at) = title.iter().position(starts) {
-                title.remove(at);
-            } else if let Some(at) = id.iter().position(starts) {
-                id.remove(at);
-            } else {
-                is_by_every_word = false;
-                continue;
-            }
-            rest = left;
-        }
-        Named { rest: rest.trim_start(), is_by_every_word, is_in_full }
-    }
-
     fn from_action(
         action: &keydo_core::action::registry::RegisteredAction,
         keymaps: &KeymapRegistry,
@@ -573,7 +420,6 @@ impl ActionEntry {
             args_help: action.args_help.full.clone(),
             bindings,
             is_plugin,
-            takes_args: action.params_type() != TypeId::of::<()>(),
         }
     }
 }
@@ -786,6 +632,7 @@ impl Focusable for CommandPaletteWidget {
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
         if self.input.edit(input, &ctx.config().editor) {
             self.update_matches(ctx.actions());
+            self.selected = 0;
         }
     }
 }
