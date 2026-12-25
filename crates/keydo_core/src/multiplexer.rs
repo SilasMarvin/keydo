@@ -9,8 +9,6 @@ use std::io;
 use std::process::Command;
 use std::process::ExitStatus;
 
-use serde::Deserialize;
-use serde::Serialize;
 use snafu::Snafu;
 
 /// Opens keydo panes in a terminal multiplexer.
@@ -60,7 +58,7 @@ impl<'a> PaneRequest<'a> {
 /// The environment variables a client was started with.
 ///
 /// They can hold secrets, so `Debug` shows only how many there are.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClientEnv(BTreeMap<OsString, OsString>);
 
 impl ClientEnv {

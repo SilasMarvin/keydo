@@ -1,7 +1,5 @@
-use std::convert::Infallible;
 use std::path::Path;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use anyhow::Context as _;
 use clap::Args;
@@ -42,34 +40,6 @@ pub struct OpenFileArgs {
     pub path: PathBuf,
     #[command(flatten)]
     pub position: Option<FilePosition>,
-}
-
-impl FromStr for OpenFileArgs {
-    type Err = Infallible;
-
-    /// Parses `path[:LINE[:COLUMN]]`. LINE and COLUMN are 1-based; `0` is clamped to `1`
-    /// (the start of the line / column), matching Helix, so `foo:42:0` opens line 42, column 1
-    /// of `foo`. A non-numeric trailing segment is treated as literal path text, so `foo:bar:42`
-    /// opens line 42 of `foo:bar`. Always succeeds — the entire input is at worst a path with no
-    /// position.
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let mut remaining = input;
-        let mut nums: Vec<usize> = Vec::new();
-        while nums.len() < 2 {
-            let Some(idx) = remaining.rfind(':') else { break };
-            let suffix = &remaining[idx + 1..];
-            let Ok(n) = suffix.parse::<usize>() else { break };
-            nums.push(n.max(1));
-            remaining = &remaining[..idx];
-        }
-        let (path_text, position) = match nums.as_slice() {
-            [] => (input, None),
-            [line] => (remaining, Some(FilePosition { line: *line, column: None })),
-            [col, line] => (remaining, Some(FilePosition { line: *line, column: Some(*col) })),
-            _ => unreachable!(),
-        };
-        Ok(Self { path: PathBuf::from(path_text), position })
-    }
 }
 
 impl Action for OpenFile {

@@ -14,14 +14,12 @@ use crossterm::event::read;
 use crossterm::execute;
 use crossterm::style::Print;
 use futures::StreamExt;
-use keydo_core::action::request::ActionRequest;
-use keydo_core::multiplexer::ClientEnv;
-use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
-use keydo_core_actions::OpenFile;
-use keydo_core_actions::OpenFileArgs;
 use keydo_loader::config::fallback_base_dir;
 use keydo_loader::find_workspace_in;
 use keydo_server_common::ClientEvent;
+use keydo_server_common::Cursor;
+use keydo_server_common::CursorShape;
+use keydo_server_common::EnvVars;
 use keydo_server_common::InitRequest;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
@@ -45,6 +43,7 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_serde::formats::MessagePack;
 
+use crate::file_arg::FileArg;
 use crate::utils::spawn_detached_keydo_server;
 
 #[derive(Debug, Snafu)]
@@ -252,27 +251,22 @@ fn end_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
     Ok(())
 }
 
-fn apply_cursor(cursor: &Option<keydo_core::window::CursorRenderInfo>) -> Result<(), RunError> {
+fn apply_cursor(cursor: &Option<Cursor>) -> Result<(), RunError> {
     let Some(cursor) = cursor else {
         return Ok(());
     };
 
-    let style = match (cursor.primary.style, cursor.primary.blink) {
-        (CoreCursorStyle::Block, true) => SetCursorStyle::BlinkingBlock,
-        (CoreCursorStyle::Block, false) => SetCursorStyle::SteadyBlock,
-        (CoreCursorStyle::Underline, true) => SetCursorStyle::BlinkingUnderScore,
-        (CoreCursorStyle::Underline, false) => SetCursorStyle::SteadyUnderScore,
-        (CoreCursorStyle::Bar, true) => SetCursorStyle::BlinkingBar,
-        (CoreCursorStyle::Bar, false) => SetCursorStyle::SteadyBar,
+    let style = match (cursor.shape, cursor.blink) {
+        (CursorShape::Block, true) => SetCursorStyle::BlinkingBlock,
+        (CursorShape::Block, false) => SetCursorStyle::SteadyBlock,
+        (CursorShape::Underline, true) => SetCursorStyle::BlinkingUnderScore,
+        (CursorShape::Underline, false) => SetCursorStyle::SteadyUnderScore,
+        (CursorShape::Bar, true) => SetCursorStyle::BlinkingBar,
+        (CursorShape::Bar, false) => SetCursorStyle::SteadyBar,
     };
 
-    execute!(
-        std::io::stdout(),
-        Show,
-        style,
-        MoveTo(cursor.primary.position.0, cursor.primary.position.1),
-    )
-    .context(DrawTerminalSnafu)?;
+    execute!(std::io::stdout(), Show, style, MoveTo(cursor.x, cursor.y))
+        .context(DrawTerminalSnafu)?;
 
     Ok(())
 }
@@ -366,7 +360,7 @@ async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClie
     }
 }
 
-fn workspace_root_for_files(files: Option<&[OpenFileArgs]>) -> Result<PathBuf, RunError> {
+fn workspace_root_for_files(files: Option<&[FileArg]>) -> Result<PathBuf, RunError> {
     let root = match files {
         Some(files) if !files.is_empty() => {
             let mut resolved_root: Option<PathBuf> = None;
@@ -417,9 +411,10 @@ pub async fn dispatch_action_command_line(
 ) -> Result<(), RunError> {
     let client = get_client(server_id, ConnectMode::ConnectOnly).await?;
 
-    let request = ActionRequest::command_line(command_line);
-    if let ServerResponse::Err(e) =
-        client.dispatch_action(context::current(), window_id, request).await.context(RpcSnafu)?
+    if let ServerResponse::Err(e) = client
+        .dispatch_action(context::current(), window_id, command_line)
+        .await
+        .context(RpcSnafu)?
     {
         return Err(RunError::Generic { message: e, source: None });
     }
@@ -429,7 +424,7 @@ pub async fn dispatch_action_command_line(
 
 pub async fn run(
     server_id: Option<u64>,
-    files: Option<Vec<OpenFileArgs>>,
+    files: Option<Vec<FileArg>>,
     action: Option<String>,
     origin_window_id: Option<u64>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -452,23 +447,21 @@ pub async fn run(
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Could not read the terminal size")?;
 
-    let mut starting_action_requests = Vec::new();
-    for file_args in files.into_iter().flatten() {
-        starting_action_requests.push(
-            ActionRequest::typed::<OpenFile>(file_args)
-                .whatever_context("Could not build the request to open the file")?,
+    let mut starting_actions = Vec::new();
+    for file in files.iter().flatten() {
+        starting_actions.push(
+            file.open_command()
+                .with_whatever_context(|_| format!("Could not open {}", file.path.display()))?,
         );
     }
-    if let Some(action) = action {
-        starting_action_requests.push(ActionRequest::command_line(action));
-    }
+    starting_actions.extend(action);
     let init_request = InitRequest {
         width: terminal_width,
         height: terminal_height,
         callback_socket,
-        client_env: ClientEnv::from_iter(std::env::vars_os()),
+        client_env: EnvVars::from_iter(std::env::vars_os()),
         origin_window_id,
-        starting_action_requests,
+        starting_actions,
     };
     match client.init(context::current(), init_request).await.context(InitRpcSnafu)? {
         ServerResponse::Ok(_window_id) => {}
@@ -567,7 +560,7 @@ pub async fn run(
 }
 struct ClientRenderState {
     buffer: Option<ratatui::buffer::Buffer>,
-    cursor: Option<keydo_core::window::CursorRenderInfo>,
+    cursor: Option<Cursor>,
     sync_open: bool,
 }
 

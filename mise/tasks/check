@@ -11,4 +11,13 @@ for manifest in plugins/*/Cargo.toml; do
   cargo check --locked --quiet --lib --manifest-path "$manifest"
 done
 
+# `kdc` is installed on its own, so it must declare every feature it uses, and must not build the
+# engine or tree-sitter.
+cargo check --locked --quiet --package keydo_cli
+packages=$(cargo tree --locked --package keydo_cli --edges normal,build --prefix none --format '{p}')
+if grep -E '^(keydo_core|tree-house) ' <<< "$packages"; then
+  echo "keydo_cli must not depend on the packages above" >&2
+  exit 1
+fi
+
 bash mise/starter check --all-targets

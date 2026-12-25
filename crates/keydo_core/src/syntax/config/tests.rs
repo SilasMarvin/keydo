@@ -5,6 +5,7 @@ use crate::indent::IndentWidth;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
 use crate::syntax::LanguageData;
+use crate::syntax::grammar::get_language;
 use crate::test::skip_without_grammar;
 
 fn bundled(name: &str) -> LanguageConfig {
@@ -196,7 +197,7 @@ fn every_bundled_indent_and_text_object_query_compiles_against_its_grammar() {
         if [indents, textobjects].iter().all(|query| query.as_str().trim().is_empty()) {
             continue;
         }
-        match keydo_loader::grammar::get_language(&grammar.name) {
+        match get_language(&grammar.name) {
             Ok(Some(grammar)) => {
                 let indents = LanguageData::compile_indent_query(grammar, &language).err();
                 let objects = LanguageData::compile_textobject_query(grammar, &language).err();
