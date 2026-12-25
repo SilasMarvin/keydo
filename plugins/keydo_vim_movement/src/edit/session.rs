@@ -9,6 +9,7 @@ use keydo_core::tui::widget::editor::Editor;
 use ropey::RopeSlice;
 
 use crate::EditorInsert;
+use crate::VimMovementPlugin;
 use crate::carets::with_text;
 use crate::change::InsertAt;
 use crate::edit::Edit;
@@ -82,7 +83,7 @@ pub(crate) fn start_insert(
     let buffer = editor.document().buffer().read().id();
     let began = revision(editor);
     let session = InsertSession { buffer, undo_to, began, entered, change, before };
-    editor.record_insertion();
+    editor.start_recording::<VimMovementPlugin>();
     window(ctx, |state| state.insert = Some(session));
     set_mode::<EditorInsert>(ctx);
 }
@@ -123,8 +124,8 @@ fn finished(editor: &mut Editor, session: InsertSession) -> LastChange {
 }
 
 fn take_typed(editor: &mut Editor, change: &mut LastChange) {
-    if let Some(insertion) = editor.end_insertion() {
-        change.inserted(insertion);
+    if let Some(typed) = editor.stop_recording::<VimMovementPlugin>() {
+        change.inserted(typed);
     }
 }
 

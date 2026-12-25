@@ -26,6 +26,17 @@ pub(crate) struct AutoIndent {
     session_mode: Option<ModeId>,
 }
 
+/// What an edit does with the indentation of lines holding nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlankLines {
+    /// Leaves it alone.
+    Keep,
+    /// Empties the auto-indented lines it leaves behind, as typing does.
+    Trim,
+    /// Trims, and auto-indents the lines it leaves cursors on, as Enter does.
+    Indent,
+}
+
 impl AutoIndent {
     /// Carries the record through this editor's edit of `changes`, measured at `base_epoch`,
     /// which left `text` at `epoch` and `selection` on it. A record measured at another epoch is

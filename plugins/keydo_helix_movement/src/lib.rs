@@ -859,6 +859,7 @@ mod test {
         for (text, steps, expected) in [
             ("ab ab", &["i x y Esc", "w w ."][..], "xyab xyab"),
             ("ab ab", &["i x y Esc", "."], "xyxyab ab"),
+            ("\n\n", &["i a b Left c Esc", "j 2 ."], "acb\nacacbb\n"),
             ("one two", &["e a x Esc", "e ."], "onex twox"),
             ("ab\ncd\n", &["A x Esc", "j ."], "abx\ncdx\n"),
             ("ab\ncd\n", &["l I x Esc", "j ."], "xab\nxcd\n"),

@@ -15,6 +15,7 @@ use crate::test::skip_without_grammar;
 use crate::tui::widget::editor::NoopEditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
+use crate::tui::widget::editor::recording::step::Over;
 use crate::window::WindowId;
 
 const WINDOW: WindowId = 3;
@@ -74,15 +75,14 @@ fn input(editor: &mut Editor, intent: TextIntent) {
     let edit = {
         let buffer = editor.document.buffer.read();
         let config = EditorConfig::default();
-        let view = EditorView {
-            buffer: &buffer,
-            selection: editor.document.selection(),
-            editor: &config,
-            languages: runtime().languages(),
-            epoch: buffer.history.mutation_epoch(),
-            mode: ModeId::new("test.insert"),
-            replaces_selection: editor.replaces_selection(),
-        };
+        let view = EditorView::new(
+            &buffer,
+            editor.document.selection(),
+            &config,
+            runtime().languages(),
+            Some(ModeId::new("test.insert")),
+            Over::of(editor.replaces_selection()),
+        );
         view.edit(&intent)
     };
     if let Some(edit) = edit {

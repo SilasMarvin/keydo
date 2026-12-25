@@ -277,6 +277,7 @@ pub mod runtime {
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorView;
+    use crate::tui::widget::editor::recording::step::Over;
     use crate::watch::FileWatcher;
     use crate::window::CursorRenderInfo;
     use crate::window::KeyOutcome;
@@ -949,15 +950,14 @@ pub mod runtime {
             let edit = {
                 let buffer = editor.document.buffer.read();
                 let selection = editor.document.selection();
-                let view = EditorView {
-                    buffer: &buffer,
+                let view = EditorView::new(
+                    &buffer,
                     selection,
-                    editor: &configured.config.editor,
-                    languages: configured.runtime.languages(),
-                    epoch: buffer.history.mutation_epoch(),
-                    mode,
-                    replaces_selection: editor.replaces_selection(),
-                };
+                    &configured.config.editor,
+                    configured.runtime.languages(),
+                    Some(mode),
+                    Over::of(editor.replaces_selection()),
+                );
                 let Some(edit) = view.edit(&intent) else {
                     return;
                 };

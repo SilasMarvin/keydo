@@ -3,7 +3,7 @@
 use keydo_buffer_search::LastSearch;
 use keydo_core::history::RevisionId;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::editor::insertion::Insertion;
+use keydo_core::tui::widget::editor::recording::Recording;
 
 use crate::block::Block;
 use crate::block::char_at_column;
@@ -44,7 +44,7 @@ pub(crate) struct LastChange {
     command: Command,
     /// What a `/` that is part of the command looked for, whatever was searched for since.
     search: Option<LastSearch>,
-    typed: Option<Insertion>,
+    typed: Option<Recording>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -152,11 +152,11 @@ impl LastChange {
     }
 
     /// Keeps what was typed.
-    pub(crate) fn inserted(&mut self, insertion: Insertion) {
-        if insertion.moved_away() {
+    pub(crate) fn inserted(&mut self, typed: Recording) {
+        if typed.moved_away() {
             *self = Self::typing();
         }
-        self.typed = Some(insertion);
+        self.typed = Some(typed);
     }
 
     /// How many times what was typed goes in, as `3i` says.
@@ -188,16 +188,23 @@ impl LastChange {
                 ..
             })
         );
-        for copy in done..self.copies() {
-            if copy > 0 && opens_line {
-                editor.open_line_below(1, &config.editor, ctx.runtime());
-            }
+        let type_out = |editor: &mut Editor, times| {
             if let Some(typed) = &self.typed {
-                editor.insert_again(typed, &config.editor, ctx.runtime());
+                editor.repeat(typed, times, &config.editor, ctx.runtime());
             }
+        };
+        if opens_line {
+            for copy in done..self.copies() {
+                if copy > 0 {
+                    editor.open_line_below(1, &config.editor, ctx.runtime());
+                }
+                type_out(editor, 1);
+            }
+        } else {
+            type_out(editor, self.copies().saturating_sub(done));
         }
         editor.drop_unused_indentation(ctx.runtime());
-        editor.undo_as_one(undo_to);
+        editor.fold_undo_since(undo_to);
     }
 
     /// Finds again what its motion looks for, as its key would now. Gives whether there is

@@ -6,6 +6,7 @@ use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::buffer::core::Buffer;
+use crate::config::EditorConfig;
 use crate::movement::pair::FoundPair;
 use crate::movement::pair::Pair;
 use crate::movement::pair::PairSearch;
@@ -19,24 +20,30 @@ use crate::tui::widget::editor::movement::PreparedEdit;
 impl Editor {
     /// Put `open` before every range and `close` after it, and select them with it.
     pub fn surround_add(&mut self, open: &str, close: &str, runtime: &GlobalRuntime) -> bool {
-        let added = open.chars().count() + close.chars().count();
-        let edit = {
-            let buffer = self.document.buffer.read();
-            let selection = self.document.selection();
-            let mut changes = Vec::with_capacity(selection.len() * 2);
-            let mut ranges = SmallVec::with_capacity(selection.len());
-            for (i, range) in selection.iter().enumerate() {
-                changes.push((range.from(), range.from(), Some(Tendril::from(open))));
-                changes.push((range.to(), range.to(), Some(Tendril::from(close))));
-                let from = range.from() + i * added;
-                let to = range.to() + (i + 1) * added;
-                ranges.push(Range::new(from, to).with_direction(range.direction()));
-            }
-            let txn = Transaction::change(&buffer.rope, changes.into_iter())
-                .with_selection(Selection::new(ranges, selection.primary_index()));
-            PreparedEdit::new(txn, buffer.history.mutation_epoch())
+        let (with_open, with_close) = (open.to_owned(), close.to_owned());
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.surround_add(&with_open, &with_close, runtime);
         };
-        self.apply_prepared_edit(&edit, runtime)
+        self.as_step(again, |editor| {
+            let added = open.chars().count() + close.chars().count();
+            let edit = {
+                let buffer = editor.document.buffer.read();
+                let selection = editor.document.selection();
+                let mut changes = Vec::with_capacity(selection.len() * 2);
+                let mut ranges = SmallVec::with_capacity(selection.len());
+                for (i, range) in selection.iter().enumerate() {
+                    changes.push((range.from(), range.from(), Some(Tendril::from(open))));
+                    changes.push((range.to(), range.to(), Some(Tendril::from(close))));
+                    let from = range.from() + i * added;
+                    let to = range.to() + (i + 1) * added;
+                    ranges.push(Range::new(from, to).with_direction(range.direction()));
+                }
+                let txn = Transaction::change(&buffer.rope, changes.into_iter())
+                    .with_selection(Selection::new(ranges, selection.primary_index()));
+                PreparedEdit::new(txn, buffer.history.mutation_epoch())
+            };
+            editor.apply_prepared_edit(&edit, runtime)
+        })
     }
 
     /// How many ranges have a `count`th `pair` out, for [`Self::surround_delete`] and
@@ -50,7 +57,10 @@ impl Editor {
     /// Delete the delimiters of the `count`th `pair` out from every range that has one. `false`
     /// when none does. A range that is itself the closest pair loses its own delimiters.
     pub fn surround_delete(&mut self, pair: Pair, count: u16, runtime: &GlobalRuntime) -> bool {
-        self.change_delimiters(pair, count, None, runtime)
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.surround_delete(pair, count, runtime);
+        };
+        self.as_step(again, |editor| editor.change_delimiters(pair, count, None, runtime))
     }
 
     /// Replace the delimiters [`Self::surround_delete`] would delete with `open` and `close`.
@@ -62,7 +72,13 @@ impl Editor {
         close: &str,
         runtime: &GlobalRuntime,
     ) -> bool {
-        self.change_delimiters(pair, count, Some((open, close)), runtime)
+        let (with_open, with_close) = (open.to_owned(), close.to_owned());
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.surround_replace(pair, count, &with_open, &with_close, runtime);
+        };
+        self.as_step(again, |editor| {
+            editor.change_delimiters(pair, count, Some((open, close)), runtime)
+        })
     }
 
     fn change_delimiters(

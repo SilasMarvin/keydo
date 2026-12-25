@@ -4,9 +4,7 @@ use keydo_core::config::EditorConfig;
 use keydo_core::input::TextInsertConfig;
 use keydo_core::input::TextIntent;
 use keydo_core::runtime::GlobalRuntime;
-use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
-use ropey::RopeSlice;
 
 use super::editor_action;
 use crate::caret::delete_word_left;
@@ -18,7 +16,7 @@ editor_action!(
     "Delete Word Left",
     "Delete the selection, or back to the start of the word before the cursor.",
     "Editing",
-    |editor, ctx| delete_to(editor, ctx.runtime(), delete_word_left)
+    |editor, ctx| editor.delete_to(delete_word_left, &ctx.config().editor, ctx.runtime())
 );
 
 editor_action!(
@@ -27,7 +25,7 @@ editor_action!(
     "Delete Word Right",
     "Delete the selection, or up to the end of the word after the cursor.",
     "Editing",
-    |editor, ctx| delete_to(editor, ctx.runtime(), delete_word_right)
+    |editor, ctx| editor.delete_to(delete_word_right, &ctx.config().editor, ctx.runtime())
 );
 
 editor_action!(
@@ -47,27 +45,6 @@ editor_action!(
     "Editing",
     |editor, ctx| editor.unindent(1, &ctx.config().editor, ctx.runtime())
 );
-
-/// Deletes each range, or from a bare cursor to where `target` says.
-fn delete_to(
-    editor: &mut Editor,
-    runtime: &GlobalRuntime,
-    target: fn(RopeSlice<'_>, usize) -> usize,
-) {
-    let transaction = {
-        let buffer = editor.document().buffer().read();
-        let text = buffer.rope().slice(..);
-        let deletions = editor.document().selection().iter().map(|range| {
-            if !range.is_empty() {
-                return (range.from(), range.to());
-            }
-            let to = target(text, range.head);
-            (range.head.min(to), range.head.max(to))
-        });
-        Transaction::delete(buffer.rope(), deletions)
-    };
-    editor.apply_change(transaction, runtime);
-}
 
 fn indent(editor: &mut Editor, config: &EditorConfig, runtime: &GlobalRuntime) {
     let (any_selected, spans_lines) = {

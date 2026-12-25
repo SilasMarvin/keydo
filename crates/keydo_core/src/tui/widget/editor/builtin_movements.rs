@@ -575,18 +575,23 @@ impl Editor {
     /// An empty range deletes nothing. In a block-cursor mode a bare cursor is not
     /// empty -- it covers its grapheme (see [`crate::selection::Range::min_width_1`]).
     pub fn delete_selection(&mut self, runtime: &GlobalRuntime) {
-        let edit = {
-            let buffer_guard = self.document.buffer.read();
-            PreparedEdit::new(
-                Transaction::delete_by_selection(
-                    &buffer_guard.rope,
-                    self.document.selection(),
-                    |range| (range.from(), range.to()),
-                ),
-                buffer_guard.history.mutation_epoch(),
-            )
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.delete_selection(runtime);
         };
-        let _ = self.apply_prepared_edit(&edit, runtime);
+        self.as_step(again, |editor| {
+            let edit = {
+                let buffer_guard = editor.document.buffer.read();
+                PreparedEdit::new(
+                    Transaction::delete_by_selection(
+                        &buffer_guard.rope,
+                        editor.document.selection(),
+                        |range| (range.from(), range.to()),
+                    ),
+                    buffer_guard.history.mutation_epoch(),
+                )
+            };
+            let _ = editor.apply_prepared_edit(&edit, runtime);
+        })
     }
 
     /// Replace characters starting at the cursor with copies of `ch`.
@@ -595,32 +600,38 @@ impl Editor {
     /// range starts. Without one the range is replaced as it stands -- in a block-cursor mode, the
     /// grapheme under the cursor.
     pub fn replace_with_char(&mut self, ch: char, count: u16, runtime: &GlobalRuntime) {
-        let spans = count.max(1) as usize;
-        let edit = {
-            let buffer_guard = self.document.buffer.read();
-            let slice = buffer_guard.rope.slice(..);
-            let selection = self.document.selection();
-            let copies = |count: usize| Some(Tendril::from(ch.to_string().repeat(count)));
-
-            let mut next_ranges = selection.iter().skip(1);
-            let txn = Transaction::change_by_selection(&buffer_guard.rope, selection, |range| {
-                let next_start = next_ranges.next().map(Range::from);
-                if spans == 1 {
-                    return (range.from(), range.to(), copies(range.len()));
-                }
-                let end = nth_next_grapheme_boundary(slice, range.from(), spans);
-                match next_start {
-                    Some(next) if next < end => {
-                        let replaced = slice.slice(range.from()..next).graphemes().count();
-                        (range.from(), next, copies(replaced))
-                    }
-                    _ => (range.from(), end, copies(spans)),
-                }
-            });
-
-            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.replace_with_char(ch, count, runtime);
         };
-        let _ = self.apply_prepared_edit(&edit, runtime);
+        self.as_step(again, |editor| {
+            let spans = count.max(1) as usize;
+            let edit = {
+                let buffer_guard = editor.document.buffer.read();
+                let slice = buffer_guard.rope.slice(..);
+                let selection = editor.document.selection();
+                let copies = |count: usize| Some(Tendril::from(ch.to_string().repeat(count)));
+
+                let mut next_ranges = selection.iter().skip(1);
+                let txn =
+                    Transaction::change_by_selection(&buffer_guard.rope, selection, |range| {
+                        let next_start = next_ranges.next().map(Range::from);
+                        if spans == 1 {
+                            return (range.from(), range.to(), copies(range.len()));
+                        }
+                        let end = nth_next_grapheme_boundary(slice, range.from(), spans);
+                        match next_start {
+                            Some(next) if next < end => {
+                                let replaced = slice.slice(range.from()..next).graphemes().count();
+                                (range.from(), next, copies(replaced))
+                            }
+                            _ => (range.from(), end, copies(spans)),
+                        }
+                    });
+
+                PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
+            };
+            let _ = editor.apply_prepared_edit(&edit, runtime);
+        })
     }
 
     /// Apply a case transform (toggle/upper/lower) to the selected text in
@@ -630,20 +641,25 @@ impl Editor {
         kind: crate::movement::case::CaseTransform,
         runtime: &GlobalRuntime,
     ) {
-        let edit = {
-            let buffer_guard = self.document.buffer.read();
-            let txn = Transaction::change_by_selection(
-                &buffer_guard.rope,
-                self.document.selection(),
-                |range| {
-                    let slice = range.slice(buffer_guard.rope.slice(..));
-                    let text = crate::movement::case::transform(slice, kind);
-                    (range.from(), range.to(), Some(text))
-                },
-            );
-            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.change_case(kind, runtime);
         };
-        let _ = self.apply_prepared_edit(&edit, runtime);
+        self.as_step(again, |editor| {
+            let edit = {
+                let buffer_guard = editor.document.buffer.read();
+                let txn = Transaction::change_by_selection(
+                    &buffer_guard.rope,
+                    editor.document.selection(),
+                    |range| {
+                        let slice = range.slice(buffer_guard.rope.slice(..));
+                        let text = crate::movement::case::transform(slice, kind);
+                        (range.from(), range.to(), Some(text))
+                    },
+                );
+                PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
+            };
+            let _ = editor.apply_prepared_edit(&edit, runtime);
+        })
     }
 
     /// Add `amount` to the integer in every selected range. Negative
@@ -654,74 +670,96 @@ impl Editor {
     /// The selection is updated to cover the rewritten text in each range
     /// that was changed, matching the change in length.
     pub fn increment_number(&mut self, amount: i64, runtime: &GlobalRuntime) -> bool {
-        let (changes, new_selection) = {
-            let buffer_guard = self.document.buffer.read();
-            let slice = buffer_guard.rope.slice(..);
-            let selection = self.document.selection();
-            let mut changes: Vec<Change> = Vec::with_capacity(selection.len());
-            let mut new_ranges: SmallVec<[Range; 1]> = SmallVec::with_capacity(selection.len());
-            let mut cumulative_length_diff: i128 = 0;
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.increment_number(amount, runtime);
+        };
+        self.as_step(again, |editor| {
+            let (changes, new_selection) = {
+                let buffer_guard = editor.document.buffer.read();
+                let slice = buffer_guard.rope.slice(..);
+                let selection = editor.document.selection();
+                let mut changes: Vec<Change> = Vec::with_capacity(selection.len());
+                let mut new_ranges: SmallVec<[Range; 1]> = SmallVec::with_capacity(selection.len());
+                let mut cumulative_length_diff: i128 = 0;
 
-            for range in selection.iter() {
-                let new_from = ((range.from() as i128) + cumulative_length_diff) as usize;
-                let new_text = crate::movement::increment::integer(&range.fragment(slice), amount);
-                match new_text {
-                    None => {
-                        new_ranges.push(Range::new(
-                            new_from,
-                            ((range.to() as i128) + cumulative_length_diff) as usize,
-                        ));
-                    }
-                    Some(new_text) => {
-                        let new_char_len = new_text.as_str().chars().count();
-                        let original_len = range.to() - range.from();
-                        cumulative_length_diff += new_char_len as i128 - original_len as i128;
-                        new_ranges.push(Range::new(new_from, new_from + new_char_len));
-                        changes.push((range.from(), range.to(), Some(new_text)));
+                for range in selection.iter() {
+                    let new_from = ((range.from() as i128) + cumulative_length_diff) as usize;
+                    let new_text =
+                        crate::movement::increment::integer(&range.fragment(slice), amount);
+                    match new_text {
+                        None => {
+                            new_ranges.push(Range::new(
+                                new_from,
+                                ((range.to() as i128) + cumulative_length_diff) as usize,
+                            ));
+                        }
+                        Some(new_text) => {
+                            let new_char_len = new_text.as_str().chars().count();
+                            let original_len = range.to() - range.from();
+                            cumulative_length_diff += new_char_len as i128 - original_len as i128;
+                            new_ranges.push(Range::new(new_from, new_from + new_char_len));
+                            changes.push((range.from(), range.to(), Some(new_text)));
+                        }
                     }
                 }
+
+                (changes, Selection::new(new_ranges, selection.primary_index()))
+            };
+
+            if changes.iter().all(|(_, _, t)| t.is_none()) {
+                return false;
             }
 
-            (changes, Selection::new(new_ranges, selection.primary_index()))
-        };
-
-        if changes.iter().all(|(_, _, t)| t.is_none()) {
-            return false;
-        }
-
-        let edit = {
-            let buffer_guard = self.document.buffer.read();
-            let txn = Transaction::change(&buffer_guard.rope, changes.into_iter())
-                .with_selection(new_selection);
-            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
-        };
-        self.apply_prepared_edit(&edit, runtime)
+            let edit = {
+                let buffer_guard = editor.document.buffer.read();
+                let txn = Transaction::change(&buffer_guard.rope, changes.into_iter())
+                    .with_selection(new_selection);
+                PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
+            };
+            editor.apply_prepared_edit(&edit, runtime)
+        })
     }
 
     /// Insert a blank line below each cursor's line without moving the
     /// cursor.
     pub fn insert_newline_below(&mut self, runtime: &GlobalRuntime) {
-        self.add_blank_lines(runtime, Open::Below);
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.insert_newline_below(runtime);
+        };
+        self.as_step(again, |editor| {
+            editor.add_blank_lines(runtime, Open::Below);
+        })
     }
 
     /// Insert a blank line above each cursor's line without moving the
     /// cursor.
     pub fn insert_newline_above(&mut self, runtime: &GlobalRuntime) {
-        self.add_blank_lines(runtime, Open::Above);
+        let again = move |editor: &mut Self, _: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.insert_newline_above(runtime);
+        };
+        self.as_step(again, |editor| {
+            editor.add_blank_lines(runtime, Open::Above);
+        })
     }
 
     /// Indent every line touched by the selection by `count` of the buffer's levels. Blank
     /// lines are skipped. The selection's column positions shift by the
     /// inserted width on each affected line.
     pub fn indent(&mut self, count: u16, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
-        self.indent_inner(count, config, runtime, false)
+        let again = move |editor: &mut Self, config: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.indent(count, config, runtime);
+        };
+        self.as_step(again, |editor| editor.indent_inner(count, config, runtime, false))
     }
 
     /// Remove up to `count` of the buffer's indent levels of leading whitespace from every
     /// line touched by the selection. Blank lines and lines with no
     /// leading whitespace are skipped.
     pub fn unindent(&mut self, count: u16, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
-        self.indent_inner(count, config, runtime, true)
+        let again = move |editor: &mut Self, config: &EditorConfig, runtime: &GlobalRuntime| {
+            editor.unindent(count, config, runtime);
+        };
+        self.as_step(again, |editor| editor.indent_inner(count, config, runtime, true))
     }
 
     fn indent_inner(

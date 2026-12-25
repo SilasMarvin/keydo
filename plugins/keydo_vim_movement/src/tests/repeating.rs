@@ -199,3 +199,27 @@ fn enter_indents_again_after_deleting_what_was_typed() {
         assert!(lines.ends_with(&format!("\nbar{}\n", typed.join("\n"))), "{keys}: {lines:?}");
     }
 }
+
+#[test]
+fn copies_go_where_typing_left_the_cursor() {
+    let mut stage = stage_at("{}\n{}\n", &[1]);
+
+    press(&mut stage, "2 i Enter x Esc");
+    let typed = text(&mut stage.stage);
+    let block = typed.strip_suffix("{}\n").expect("the second is as it was").to_owned();
+    select(&mut stage, &[typed.len() - 2]);
+    press(&mut stage, ".");
+
+    assert_eq!(text(&mut stage.stage), format!("{block}{block}"));
+}
+
+#[test]
+fn deleting_nothing_at_the_first_cursor_of_a_block_is_not_repeated() {
+    let mut stage = stage_at("aa\nbb\ncc\ndd\n", &[0]);
+
+    press(&mut stage, "Ctrl+v j I Ctrl+u x Esc G");
+    let before = text(&mut stage.stage);
+    press(&mut stage, ".");
+
+    assert_eq!(text(&mut stage.stage), before.replace("dd", "xdd"));
+}

@@ -145,7 +145,7 @@ editor_action!(
     "Delete Word Back",
     "Delete the word before the cursor while inserting.",
     "Editing",
-    |editor, ctx| editor.delete_back(word_back, ctx.runtime())
+    |editor, ctx| editor.delete_to(word_back, &ctx.config().editor, ctx.runtime())
 );
 
 editor_action!(
@@ -154,7 +154,7 @@ editor_action!(
     "Delete Line Back",
     "Delete to the start of the line while inserting.",
     "Editing",
-    |editor, ctx| editor.delete_back(line_back, ctx.runtime())
+    |editor, ctx| editor.delete_to(line_back, &ctx.config().editor, ctx.runtime())
 );
 
 editor_action!(

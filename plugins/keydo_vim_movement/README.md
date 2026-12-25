@@ -344,6 +344,8 @@ Different:
 - `3 i` repeats the text as typed, so a Unicode abbreviation finished by `Esc` is only replaced in
   the first copy, and `.` repeats it unreplaced.
 - `.` repeats the text that `Ctrl+r` put in, even if the register has changed since.
+- `.` deletes as many characters as Backspace, `Ctrl+w` or `Ctrl+u` took of what was just typed.
+  Neovim presses the key again.
 
 ## Testing against Neovim
 

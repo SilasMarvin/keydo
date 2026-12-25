@@ -8,9 +8,10 @@ use keydo_core::indent::LineEdge;
 use keydo_core::mode::ModeId;
 use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::editor::insertion::Insertion;
+use keydo_core::tui::widget::editor::recording::Recording;
 
 use crate::EditorInsert;
+use crate::HelixMovementPlugin;
 use crate::actions::count;
 
 /// How a key goes to where typing starts.
@@ -52,7 +53,7 @@ impl InsertEntry {
 #[derive(Debug, Clone)]
 struct LastInsert {
     entry: InsertEntry,
-    typed: Insertion,
+    typed: Recording,
 }
 
 /// The last insert of any window.
@@ -71,7 +72,7 @@ pub(crate) fn enter_insert(
 ) {
     let lines = count(ctx.read_only());
     entry.go(editor, ctx, lines);
-    editor.record_insertion();
+    editor.start_recording::<HelixMovementPlugin>();
     if let Some(mut extensions) = ctx.write_extensions() {
         extensions.get_or_default::<Entered>().0 = Some(entry);
     }
@@ -88,7 +89,8 @@ pub(crate) fn finish_insert(editor: &mut Editor, ctx: &mut CtxMut<'_, Of<Editor>
     let entered = ctx
         .write_extensions()
         .and_then(|mut extensions| extensions.get_or_default::<Entered>().0.take());
-    let (Some(entry), Some(typed)) = (entered, editor.end_insertion()) else { return };
+    let typed = editor.stop_recording::<HelixMovementPlugin>();
+    let (Some(entry), Some(typed)) = (entered, typed) else { return };
     // The cursor having gone elsewhere, what entered insert mode is no part of what went in there.
     let entry = if typed.moved_away() { InsertEntry::BeforeSelection } else { entry };
     if let Some(mut extensions) = ctx.write_global_extensions() {
@@ -103,14 +105,14 @@ pub(crate) fn repeat_insert(editor: &mut Editor, ctx: &mut CtxMut<'_, Of<Editor>
         .read_global_extensions()
         .and_then(|extensions| extensions.get::<Last>()?.0.clone());
     let Some(LastInsert { entry, typed }) = last else { return };
-    let since = editor.document().buffer().read().history().current_revision();
-    for _ in 0..count {
-        entry.go(editor, ctx, 1);
-        editor.insert_again(&typed, &ctx.config().editor, ctx.runtime());
-        editor.drop_unused_indentation(ctx.runtime());
-        settle_cursor(editor, Some(entry));
-    }
-    editor.undo_as_one(since);
+    editor.as_one_undo(|editor| {
+        for _ in 0..count {
+            entry.go(editor, ctx, 1);
+            editor.repeat(&typed, 1, &ctx.config().editor, ctx.runtime());
+            editor.drop_unused_indentation(ctx.runtime());
+            settle_cursor(editor, Some(entry));
+        }
+    });
 }
 
 /// Leaves insert mode's cursor where Helix does: after `a`, back on what was typed, and otherwise

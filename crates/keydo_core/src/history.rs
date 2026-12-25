@@ -254,7 +254,7 @@ impl History {
             let into = &self.revisions[parent.0];
             let is_own = into.selections.as_ref().is_some_and(|own| own.window == window);
             if parent.0 <= since.0 || !is_own || into.sealed || self.sibling().is_some() {
-                return;
+                break;
             }
             let before = into.parent;
             self.revisions.swap(parent.0, self.current);

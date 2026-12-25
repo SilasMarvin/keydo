@@ -4,8 +4,8 @@ pub mod builtin_movements;
 mod editor;
 pub mod events;
 mod indenting;
-pub mod insertion;
 pub mod movement;
+pub mod recording;
 #[cfg(test)]
 mod screen_tests;
 mod surround;
