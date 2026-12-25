@@ -32,7 +32,7 @@ Setup:
 - Creates your editor in `~/.config/keydo`
 - Offers to build it and fetch syntax highlighting
 
-When it finishes, run `kdc`.
+When it finishes, run `kdc`
 
 ## Make it yours
 
