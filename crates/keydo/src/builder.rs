@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use keydo_core::action::Action;
+use keydo_core::action::alias::Alias;
 use keydo_core::action::registry::ActionRegistryBuilder;
 use keydo_core::catalog::Catalog;
 use keydo_core::catalog::Catalogs;
@@ -20,6 +22,7 @@ use keydo_core::plugin::requires::HasPlugin;
 use keydo_core::plugin::requires::Nil;
 use keydo_core::plugin::requires::PluginRequirement;
 use keydo_core::plugin::requires::PluginSet;
+use keydo_core::plugin::requires::RunsWith;
 use keydo_core::plugin::requires::Tracking;
 use keydo_core::plugin::requires::Typed;
 use keydo_core::plugin::requires::Unchecked;
@@ -132,6 +135,8 @@ impl<T: Tracking> KeydoBuilder<T> {
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
+    /// - [`Error::Alias`] if an alias names an action that was never registered or that the command
+    ///   palette does not list, or is itself an action's id.
     /// - [`Error::Runtime`] if a catalog is invalid, or has neither the configured theme nor its
     ///   fallback.
     /// - [`Error::UnknownFormatter`] if a language names a formatter no plugin serves.
@@ -159,6 +164,7 @@ impl<T: Tracking> KeydoBuilder<T> {
         let actions = parts.actions.finish()?;
 
         actions.validate_keymaps(&parts.keymaps)?;
+        actions.validate_aliases(parts.catalogs.catalog_mut())?;
 
         let plugins = PluginRegistry::new(parts.plugins, &actions, &parts.registry).map_err(
             |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
@@ -195,6 +201,41 @@ impl<T: Tracking> KeydoBuilder<T> {
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         &mut self.parts.keymaps
+    }
+
+    /// Lets `name` stand for `A` in the command palette, in place of anything it stood for. Make it
+    /// after adding the plugins, whose aliases it then replaces. To drop one of theirs, remove it
+    /// from the catalog of [`Alias`].
+    ///
+    /// It does not compile unless the plugin that runs `A` was added:
+    ///
+    /// ```compile_fail,E0277
+    /// # use keydo::Keydo;
+    /// # use keydo_core::action::{Action, PluginTarget};
+    /// # use keydo_core::plugin::Plugin;
+    /// # struct Git;
+    /// # impl Plugin for Git {
+    /// #     type Requires = ();
+    /// # }
+    /// # struct ToggleBlame;
+    /// # impl Action for ToggleBlame {
+    /// #     const ID: &'static str = "git.toggle_blame";
+    /// #     const TITLE: &'static str = "Toggle Blame";
+    /// #     const DESCRIPTION: &'static str = "";
+    /// #     const CATEGORY: &'static str = "Git";
+    /// #     type Params = ();
+    /// #     type Target = PluginTarget<Git>;
+    /// # }
+    /// # fn config() -> (keydo_core::config::GlobalConfig, keydo::LoggingConfig) { unimplemented!() }
+    /// # let (config, logging) = config();
+    /// let mut builder = Keydo::builder(config, logging);
+    /// builder.alias::<ToggleBlame, _>("blame"); // `Git` was never added
+    /// ```
+    pub fn alias<A: Action, I>(&mut self, name: &str)
+    where
+        A::Target: RunsWith<T, I>,
+    {
+        self.catalog_mut().set(Alias::unchecked::<A>(name));
     }
 
     /// The themes, languages or other definitions of type `T`, to add to or edit.
@@ -269,18 +310,25 @@ mod tests {
 
     use keydo_core::action::Action;
     use keydo_core::action::PluginTarget;
+    use keydo_core::action::WidgetActionOutcome;
+    use keydo_core::action::WidgetTarget;
     use keydo_core::config::GlobalConfig;
     use keydo_core::config::ThemeConfig;
+    use keydo_core::context::CtxMut;
+    use keydo_core::context::Of;
     use keydo_core::plugin::Plugin;
+    use keydo_core::register_action;
     use keydo_core::syntax::config::LanguageConfig;
     use keydo_core::test::runtime::RecordingMultiplexer;
     use keydo_core::theme::NOCTIS_BORDO;
     use keydo_core::theme::Theme;
+    use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
 
     use crate::Error;
     use crate::Keydo;
     use crate::LoggingConfig;
+    use crate::builder::KeydoBuilder;
 
     struct NoopPlugin;
 
@@ -542,5 +590,74 @@ mod tests {
     fn build_succeeds_when_all_plugin_actions_have_loaded_owners() {
         let builder = Keydo::builder(test_config(), LoggingConfig::from_env());
         let _ = builder.build().expect("builder with no plugin actions builds cleanly");
+    }
+
+    fn do_nothing(
+        _: &mut Editor,
+        _: &(),
+        _: &mut CtxMut<'_, Of<Editor>>,
+    ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+        Ok(WidgetActionOutcome::done())
+    }
+
+    macro_rules! widget_action {
+        ($action:ident, $id:literal, $searchable:literal) => {
+            struct $action;
+
+            impl Action for $action {
+                const ID: &'static str = $id;
+                const TITLE: &'static str = "Test";
+                const DESCRIPTION: &'static str = "Does nothing.";
+                const CATEGORY: &'static str = "test";
+                const SEARCHABLE: bool = $searchable;
+                type Params = ();
+                type Target = WidgetTarget<Editor>;
+            }
+
+            register_action!($action, in *, do_nothing);
+        };
+    }
+
+    widget_action!(Listed, "test.builder.listed", true);
+    widget_action!(Hidden, "test.builder.hidden", false);
+
+    /// Why a builder with `alias` in it did not build.
+    fn refused(alias: impl FnOnce(&mut KeydoBuilder)) -> String {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
+        alias(&mut builder);
+        builder.build().err().expect("does not build").to_string()
+    }
+
+    #[test]
+    fn an_alias_of_an_action_the_palette_lists_builds() {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
+        builder.alias::<Listed, _>("l!");
+        assert!(builder.build().is_ok());
+    }
+
+    #[test]
+    fn an_alias_that_could_not_run_its_action_does_not_build() {
+        assert_eq!(
+            refused(|builder| builder.alias::<Hidden, _>("h")),
+            "The alias 'h' runs test.builder.hidden, which the command palette does not list"
+        );
+        assert_eq!(
+            refused(|builder| builder.alias::<Listed, _>("test.builder.hidden")),
+            "The alias 'test.builder.hidden' for test.builder.listed is already an action's id"
+        );
+        for name in ["", "two words"] {
+            let error = refused(|builder| builder.alias::<Listed, _>(name));
+            assert!(error.contains("is not one word"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_unchecked_builder_missing_an_aliased_actions_plugin_does_not_build() {
+        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env()).unchecked();
+        builder.alias::<GhostAction, _>("g");
+        assert_eq!(
+            builder.build().err().expect("does not build").to_string(),
+            "The alias 'g' runs test.builder.ghost_action, which no added plugin provides"
+        );
     }
 }

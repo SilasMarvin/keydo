@@ -8,6 +8,7 @@ use snafu::Location;
 use snafu::OptionExt;
 use snafu::ResultExt;
 use snafu::Snafu;
+use snafu::ensure;
 use tracing::warn;
 
 use crate::action::Action;
@@ -20,6 +21,11 @@ use crate::action::KeyClaim;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetActionOutcome;
 use crate::action::WidgetTargetOf;
+use crate::action::alias::Alias;
+use crate::action::alias::AliasError;
+use crate::action::alias::HiddenActionSnafu;
+use crate::action::alias::IsActionIdSnafu;
+use crate::action::alias::UnknownAliasedSnafu;
 use crate::action::invocation::ActionInvocation;
 use crate::action::metadata::ActionMetadata;
 use crate::action::metadata::ActionParamsError;
@@ -35,6 +41,8 @@ use crate::attachment::AttachmentActionHandler;
 use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::attachment::AttachmentTargetOf;
+use crate::catalog::Catalog;
+use crate::catalog::Entry;
 use crate::context::CtxMut;
 use crate::context::Of;
 use crate::context::Target;
@@ -503,6 +511,19 @@ impl ActionRegistry {
 
     pub fn args_help(&self, id: &ActionId) -> Option<&ActionParamsHelp> {
         self.get(id).map(|a| &a.args_help)
+    }
+
+    /// Checks that each alias runs an action the command palette lists.
+    pub fn validate_aliases(&self, aliases: &Catalog<Alias>) -> Result<(), AliasError> {
+        for alias in aliases.iter() {
+            let (name, action) = (alias.name(), alias.action());
+            let Some(registered) = self.get(&action) else {
+                return UnknownAliasedSnafu { name, action }.fail();
+            };
+            ensure!(registered.searchable, HiddenActionSnafu { name, action });
+            ensure!(self.find_id(name).is_none(), IsActionIdSnafu { name, action });
+        }
+        Ok(())
     }
 
     pub fn validate_keymaps(&self, keymaps: &KeymapRegistry) -> Result<(), KeymapValidationError> {

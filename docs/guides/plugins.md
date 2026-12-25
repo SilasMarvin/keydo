@@ -179,6 +179,18 @@ bind_keys::<EditorNormal>(registrar.default_keys());
 bind_keys::<EditorSelect>(registrar.default_keys());
 ```
 
+## Aliases
+
+An alias is a short name to type for an action in the command palette. Add one in `setup`:
+
+```rust
+registrar.alias::<SaveBuffer, _>("w");
+```
+
+The action has to be a widget's, an attachment's, your plugin's own or that of a plugin in your
+`Requires`. A later plugin's alias replaces an earlier one of the same name, and users can replace or
+[remove](configuration.md#command-aliases) any of them.
+
 ## Slow work
 
 Handlers run on the editor's only loop, so a slow one freezes every window. Clone `ctx.dispatch()`,
