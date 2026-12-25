@@ -14,7 +14,7 @@ keydo_loader.workspace = true
 keydo_server_common.workspace = true
 keydo_stdx.workspace = true
 
-snafu = { workspace = true, features = ["backtrace"] }
+snafu.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
