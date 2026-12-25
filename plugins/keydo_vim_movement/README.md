@@ -34,7 +34,7 @@ Contents:
 ## Several cursors
 
 `Ctrl+v` with `I`, `A` or `c` types on every line of a block, and then leaves one cursor. Actions of
-other plugins can leave several, such as `SelectRegex` of `keydo_buffer_search`, which has no key
+other plugins can leave several, such as `SelectRegexMatchesInSelection` of `keydo_buffer_search`, which has no key
 here. Commands then work at each. `Esc` in normal mode, with no command typed, keeps only the primary.
 
 ## Motions
@@ -44,47 +44,47 @@ an [operator](#operators) it says what to operate on.
 
 | Key | Description | Action |
 | --- | --- | --- |
-| `h`, `Left`, `Backspace` | Left | `Left` |
-| `l`, `Right`, `Space` | Right | `Right` |
-| `j`, `Down`, `Ctrl+n` | Down a line, keeping the column | `LineDown` |
-| `k`, `Up`, `Ctrl+p` | Up a line, keeping the column | `LineUp` |
-| `g j` | Down a row as soft wrap draws them | `RowDown` |
-| `g k` | Up a row as soft wrap draws them | `RowUp` |
-| `w` | To the start of the next word | `NextWordStart` |
-| `b` | Back to the start of a word | `PrevWordStart` |
-| `e` | To the end of a word | `NextWordEnd` |
-| `g e` | Back to the end of the previous word | `PrevWordEnd` |
-| `W` | To the start of the next whitespace-delimited word | `NextLongWordStart` |
-| `B` | Back to the start of a whitespace-delimited word | `PrevLongWordStart` |
-| `E` | To the end of a whitespace-delimited word | `NextLongWordEnd` |
-| `g E` | Back to the end of the previous whitespace-delimited word | `PrevLongWordEnd` |
-| `0`, `Home` | To the first column of the line | `LineStart` |
-| `^` | To the first character of the line that is not whitespace | `FirstNonBlank` |
-| `$`, `End` | To the end of the line | `LineEnd` |
-| `g _` | To the last character of the line that is not whitespace | `LastNonBlank` |
-| `\|` | To column `<count>` | `Column` |
-| `+`, `Enter` | To the first word of the next line | `NextLineFirstNonBlank` |
-| `-` | To the first word of the previous line | `PrevLineFirstNonBlank` |
-| `_` | To the first word of the line `<count>` - 1 below | `CurrentLine` |
-| `g g` | To the first line, or to line `<count>` | `FirstLine` |
-| `G` | To the last line, or to line `<count>` | `LastLine` |
-| `%` | To the matching bracket, or `<count>` percent through the file | `MatchingBracket` |
-| `}` | To the blank line after the paragraph | `NextParagraph` |
-| `{` | To the blank line before the paragraph | `PrevParagraph` |
-| `f` `<char>` | To the next `<char>` on the line | `FindChar` |
-| `F` `<char>` | To the previous `<char>` on the line | `FindCharBack` |
-| `t` `<char>` | To just before the next `<char>` on the line | `TillChar` |
-| `T` `<char>` | To just after the previous `<char>` on the line | `TillCharBack` |
+| `h`, `Left`, `Backspace` | Left | `MoveCharLeft` |
+| `l`, `Right`, `Space` | Right | `MoveCharRight` |
+| `j`, `Down`, `Ctrl+n` | Down a line, keeping the column | `MoveDownLine` |
+| `k`, `Up`, `Ctrl+p` | Up a line, keeping the column | `MoveUpLine` |
+| `g j` | Down a row as soft wrap draws them | `MoveDownRow` |
+| `g k` | Up a row as soft wrap draws them | `MoveUpRow` |
+| `w` | To the start of the next word | `MoveToNextWordStart` |
+| `b` | Back to the start of a word | `MoveToPrevWordStart` |
+| `e` | To the end of a word | `MoveToNextWordEnd` |
+| `g e` | Back to the end of the previous word | `MoveToPrevWordEnd` |
+| `W` | To the start of the next whitespace-delimited word | `MoveToNextLongWordStart` |
+| `B` | Back to the start of a whitespace-delimited word | `MoveToPrevLongWordStart` |
+| `E` | To the end of a whitespace-delimited word | `MoveToNextLongWordEnd` |
+| `g E` | Back to the end of the previous whitespace-delimited word | `MoveToPrevLongWordEnd` |
+| `0`, `Home` | To the first column of the line | `GotoLineStart` |
+| `^` | To the first character of the line that is not whitespace | `GotoFirstNonBlank` |
+| `$`, `End` | To the end of the line | `GotoLineEnd` |
+| `g _` | To the last character of the line that is not whitespace | `GotoLastNonBlank` |
+| `\|` | To column `<count>` | `GotoColumn` |
+| `+`, `Enter` | To the first word of the next line | `GotoNextLineFirstNonBlank` |
+| `-` | To the first word of the previous line | `GotoPrevLineFirstNonBlank` |
+| `_` | To the first word of the line `<count>` - 1 below | `GotoCurrentLineFirstNonBlank` |
+| `g g` | To the first line, or to line `<count>` | `GotoFirstLine` |
+| `G` | To the last line, or to line `<count>` | `GotoLastLine` |
+| `%` | To the matching bracket, or `<count>` percent through the file | `GotoMatchingBracket` |
+| `}` | To the blank line after the paragraph | `MoveToNextParagraph` |
+| `{` | To the blank line before the paragraph | `MoveToPrevParagraph` |
+| `f` `<char>` | To the next `<char>` on the line | `FindNextChar` |
+| `F` `<char>` | To the previous `<char>` on the line | `FindPrevChar` |
+| `t` `<char>` | To just before the next `<char>` on the line | `FindTillNextChar` |
+| `T` `<char>` | To just after the previous `<char>` on the line | `FindTillPrevChar` |
 | `;` | Repeat the last `f`, `F`, `t` or `T` | `RepeatFind` |
 | `,` | Repeat it the other way | `RepeatFindReversed` |
 | `/` | To the next match of a pattern | `Search` |
-| `?` | To the previous match of a pattern | `SearchBack` |
-| `n` | To the next match, the way the last search went | `NextMatch` |
-| `N` | To the next match, against the way the last search went | `PrevMatch` |
+| `?` | To the previous match of a pattern | `SearchBackward` |
+| `n` | To the next match, the way the last search went | `GotoNextMatch` |
+| `N` | To the next match, against the way the last search went | `GotoPrevMatch` |
 | `*` | To the next place the word under the cursor is | `SearchWord` |
-| `#` | To the previous place the word under the cursor is | `SearchWordBack` |
+| `#` | To the previous place the word under the cursor is | `SearchWordBackward` |
 | `g *` | As `*`, inside other words too | `SearchPartialWord` |
-| `g #` | As `#`, inside other words too | `SearchPartialWordBack` |
+| `g #` | As `#`, inside other words too | `SearchPartialWordBackward` |
 
 Searches go around the ends of the file. A pattern is a Rust regular expression, which ignores case
 unless it has an uppercase letter. In the visual modes `*` and `#` search for the selected text and
@@ -104,15 +104,15 @@ waiting (`CancelCommand`).
 | `>` | Indent lines | `Indent` |
 | `<` | Unindent lines | `Unindent` |
 | `=` | Reindent lines by the language's rules (**TS**) | `Reindent` |
-| `g u` | Make lowercase; `g u u` for lines | `Lowercase` |
-| `g U` | Make uppercase; `g U U` for lines | `Uppercase` |
-| `g ~` | Switch case; `g ~ ~` for lines | `ToggleCase` |
-| `g c` | Comment or uncomment lines; `g c c` for the current one | `Comment` |
+| `g u` | Make lowercase; `g u u` for lines | `SwitchToLowercase` |
+| `g U` | Make uppercase; `g U U` for lines | `SwitchToUppercase` |
+| `g ~` | Switch case; `g ~ ~` for lines | `SwitchCase` |
+| `g c` | Comment or uncomment lines; `g c c` for the current one | `ToggleComments` |
 
 ## Text objects
 
-After an operator or in the visual modes, `i` takes the inside of an object (`InsideObject`) and
-`a` the object with what surrounds it (`AroundObject`).
+After an operator or in the visual modes, `i` takes the inside of an object (`SelectInsideTextObject`) and
+`a` the object with what surrounds it (`SelectAroundTextObject`).
 
 | Key | Object |
 | --- | --- |
@@ -138,9 +138,9 @@ every cursor but the primary when there is none (`CancelCommand`).
 | `A` | Insert at the end of the line | `InsertAtLineEnd` |
 | `o` | Insert on a new line below | `OpenLineBelow` |
 | `O` | Insert on a new line above | `OpenLineAbove` |
-| `v` | Select characters | `EnterVisual` |
-| `V` | Select lines | `EnterVisualLine` |
-| `Ctrl+v` | Select a block | `EnterVisualBlock` |
+| `v` | Select characters | `EnterVisualMode` |
+| `V` | Select lines | `EnterVisualLineMode` |
+| `Ctrl+v` | Select a block | `EnterVisualBlockMode` |
 | `g v` | Select what was last selected | `Reselect` |
 | `x`, `Delete` | Delete the character under the cursor | `DeleteChar` |
 | `X` | Delete the character before the cursor | `DeleteCharBack` |
@@ -153,7 +153,7 @@ every cursor but the primary when there is none (`CancelCommand`).
 | `P` | Paste before the cursor, or above its line | `PasteBefore` |
 | `"` `<char>` | Use register `<char>` for the next yank, delete or paste | `NameRegister` |
 | `r` `<char>` | Replace the character under the cursor with `<char>` | `ReplaceChar` |
-| `~` | Switch the case of the character under the cursor and go right | `ToggleCharCase` |
+| `~` | Switch the case of the character under the cursor and go right | `SwitchCharCase` |
 | `J` | Join lines with a space between | `JoinLines` |
 | `g J` | Join lines, changing no whitespace | `JoinLinesAsIs` |
 | `Ctrl+a` | Add `<count>` to the number at or after the cursor | `AddToNumber` |
@@ -161,23 +161,23 @@ every cursor but the primary when there is none (`CancelCommand`).
 | `u` | Undo a command, with all it typed | `UndoChange` |
 | `Ctrl+r` | Redo | `RedoChange` |
 | `:` | Open the [command palette](#commands) | `OpenCommandPalette` |
-| `Z Z` | Save, then close the window | `SaveAndClose` |
+| `Z Z` | Save, then close the window | `SaveAndCloseWindow` |
 | `Ctrl+o` | Go back in the jump list | `JumpBackward` |
 | `Ctrl+i`, `Tab` | Go forward in the jump list | `JumpForward` |
 | `K` | Show documentation (**LSP**) | `Hover` |
 | `g d` | Go to the definition (**LSP**) | `GotoDefinition` |
 | `g D` | Go to the declaration (**LSP**) | `GotoDeclaration` |
 | `g f` | Go to the file under the cursor | `GotoFile` |
-| `g O` | List the symbols in the file (**LSP**) | `DocumentSymbols` |
-| `g r n` | Rename the symbol (**LSP**) | `Rename` |
-| `g r a` | Choose a code action (**LSP**) | `CodeActions` |
+| `g O` | List the symbols in the file (**LSP**) | `OpenDocumentSymbols` |
+| `g r n` | Rename the symbol (**LSP**) | `RenameSymbol` |
+| `g r a` | Choose a code action (**LSP**) | `OpenCodeActions` |
 | `g r r` | List references (**LSP**) | `FindReferences` |
 | `g r i` | Go to the implementation (**LSP**) | `GotoImplementation` |
 | `g r t` | Go to the type definition (**LSP**) | `GotoTypeDefinition` |
-| `] d` | Go to the next diagnostic (**LSP**) | `NextDiagnostic` |
-| `] D` | Go to the last diagnostic (**LSP**) | `LastDiagnostic` |
-| `[ d` | Go to the previous diagnostic (**LSP**) | `PrevDiagnostic` |
-| `[ D` | Go to the first diagnostic (**LSP**) | `FirstDiagnostic` |
+| `] d` | Go to the next diagnostic (**LSP**) | `GotoNextDiagnostic` |
+| `] D` | Go to the last diagnostic (**LSP**) | `GotoLastDiagnostic` |
+| `[ d` | Go to the previous diagnostic (**LSP**) | `GotoPrevDiagnostic` |
+| `[ D` | Go to the first diagnostic (**LSP**) | `GotoFirstDiagnostic` |
 
 ## Visual modes
 
@@ -186,10 +186,10 @@ every cursor but the primary when there is none (`CancelCommand`).
 
 | Key | Description | Action |
 | --- | --- | --- |
-| `Esc`, `Ctrl+c` | Go back to normal mode | `ExitVisual` |
-| `v` | Select characters, or go back to normal mode if already doing so | `EnterVisual` |
-| `V` | Select lines, or go back to normal mode if already doing so | `EnterVisualLine` |
-| `Ctrl+v` | Select a block, or go back to normal mode if already doing so | `EnterVisualBlock` |
+| `Esc`, `Ctrl+c` | Go back to normal mode | `ExitVisualMode` |
+| `v` | Select characters, or go back to normal mode if already doing so | `EnterVisualMode` |
+| `V` | Select lines, or go back to normal mode if already doing so | `EnterVisualLineMode` |
+| `Ctrl+v` | Select a block, or go back to normal mode if already doing so | `EnterVisualBlockMode` |
 | `:` | Open the [command palette](#commands) | `OpenCommandPalette` |
 | `o` | Move the other end of the selection | `SwapEnds` |
 | `O` | Move the other side of a block; as `o` for other selections | `SwapSides` |
@@ -201,12 +201,12 @@ every cursor but the primary when there is none (`CancelCommand`).
 | `S`, `R` | Delete the text of the selected lines and insert | `SubstituteLines` |
 | `Y` | Yank the selected lines, or the block | `YankLines` |
 | `s` | Delete the selection and insert | `Change` |
-| `u` | Make the selection lowercase | `Lowercase` |
-| `U` | Make the selection uppercase | `Uppercase` |
-| `~` | Switch the case of the selection | `ToggleCase` |
+| `u` | Make the selection lowercase | `SwitchToLowercase` |
+| `U` | Make the selection uppercase | `SwitchToUppercase` |
+| `~` | Switch the case of the selection | `SwitchCase` |
 | `r` `<char>` | Replace every selected character with `<char>` | `ReplaceSelection` |
-| `p` | Replace the selection with a register, yanking what was selected | `PasteOver` |
-| `P` | Replace the selection with a register, yanking nothing | `PasteOverKeeping` |
+| `p` | Replace the selection with a register, yanking what was selected | `PasteOverSelection` |
+| `P` | Replace the selection with a register, yanking nothing | `PasteOverSelectionWithoutYanking` |
 | `J` | Join the selected lines with a space between | `JoinSelection` |
 | `g J` | Join the selected lines, changing no whitespace | `JoinSelectionAsIs` |
 
@@ -227,30 +227,30 @@ move it.
 
 | Key | Description | Action |
 | --- | --- | --- |
-| `Ctrl+d` | Go down half a page, or `<count>` lines | `HalfPageDown` |
-| `Ctrl+u` | Go up half a page, or `<count>` lines | `HalfPageUp` |
-| `Ctrl+f`, `PageDown` | Go down `<count>` pages | `PageDown` |
-| `Ctrl+b`, `PageUp` | Go up `<count>` pages | `PageUp` |
+| `Ctrl+d` | Go down half a page, or `<count>` lines | `MoveHalfPageDown` |
+| `Ctrl+u` | Go up half a page, or `<count>` lines | `MoveHalfPageUp` |
+| `Ctrl+f`, `PageDown` | Go down `<count>` pages | `MovePageDown` |
+| `Ctrl+b`, `PageUp` | Go up `<count>` pages | `MovePageUp` |
 | `Ctrl+e` | Scroll down `<count>` lines | `ScrollDown` |
 | `Ctrl+y` | Scroll up `<count>` lines | `ScrollUp` |
-| `H` | Go to the top line of the view, or to line `<count>` from it | `WindowTop` |
-| `M` | Go to the middle line of the view | `WindowMiddle` |
-| `L` | Go to the bottom line of the view, or to line `<count>` from it | `WindowBottom` |
-| `z z` | Scroll the cursor's line, or line `<count>`, to the middle | `AlignCenter` |
-| `z t` | Scroll the cursor's line, or line `<count>`, to the top | `AlignTop` |
-| `z b` | Scroll the cursor's line, or line `<count>`, to the bottom | `AlignBottom` |
+| `H` | Go to the top line of the view, or to line `<count>` from it | `GotoWindowTop` |
+| `M` | Go to the middle line of the view | `GotoWindowCenter` |
+| `L` | Go to the bottom line of the view, or to line `<count>` from it | `GotoWindowBottom` |
+| `z z` | Scroll the cursor's line, or line `<count>`, to the middle | `AlignViewCenter` |
+| `z t` | Scroll the cursor's line, or line `<count>`, to the top | `AlignViewTop` |
+| `z b` | Scroll the cursor's line, or line `<count>`, to the bottom | `AlignViewBottom` |
 
 ## Insert mode
 
 | Key | Description | Action |
 | --- | --- | --- |
-| `Esc`, `Ctrl+c` | Return to normal mode | `ExitInsert` |
-| `Left` | Go left | `InsertLeft` |
-| `Right` | Go right | `InsertRight` |
-| `Up` | Go up a line | `InsertUp` |
-| `Down` | Go down a line | `InsertDown` |
-| `Home` | Go to the start of the line | `InsertLineStart` |
-| `End` | Go to the end of the line | `InsertLineEnd` |
+| `Esc`, `Ctrl+c` | Return to normal mode | `ExitInsertMode` |
+| `Left` | Go left | `MoveLeftInInsertMode` |
+| `Right` | Go right | `MoveRightInInsertMode` |
+| `Up` | Go up a line | `MoveUpInInsertMode` |
+| `Down` | Go down a line | `MoveDownInInsertMode` |
+| `Home` | Go to the start of the line | `GotoLineStartInInsertMode` |
+| `End` | Go to the end of the line | `GotoLineEndInInsertMode` |
 | `Ctrl+w` | Delete the word before the cursor | `DeleteWordBack` |
 | `Ctrl+u` | Delete to the start of the line | `DeleteLineBack` |
 | `Ctrl+r` `<char>` | Insert register `<char>` | `InsertRegister` |
@@ -266,8 +266,8 @@ move it.
 | Completion | `Ctrl+e` | Close the list | `CancelCompletion` |
 | Hover | `Ctrl+d` | Scroll down | `ScrollHoverDown` |
 | Hover | `Ctrl+u` | Scroll up | `ScrollHoverUp` |
-| Snippet | `Tab` | Go to the next tabstop | `NextTabstop` |
-| Snippet | `Shift+Tab` | Go to the previous tabstop | `PrevTabstop` |
+| Snippet | `Tab` | Go to the next tabstop | `GotoNextTabstop` |
+| Snippet | `Shift+Tab` | Go to the previous tabstop | `GotoPrevTabstop` |
 
 ## Commands
 
@@ -276,8 +276,8 @@ move it.
 | Name | Description | Action |
 | --- | --- | --- |
 | `w`, `w!` | Save | `SaveBuffer` |
-| `wa` | Save every file with unsaved changes | `SaveAll` |
-| `wq`, `wq!`, `x` | Save, then close the window | `SaveAndClose` |
+| `wa` | Save every file with unsaved changes | `SaveAllBuffers` |
+| `wq`, `wq!`, `x` | Save, then close the window | `SaveAndCloseWindow` |
 | `q`, `q!` | Close the window, without saving | `CloseWindow` |
 
 Anything else, such as `:e`, `:qa` or `:wqa`, is an ordinary search of the palette, so look at what

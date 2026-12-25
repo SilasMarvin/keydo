@@ -547,86 +547,86 @@ editor_handler!(fn extend_search_prev(editor, _ctx) { search_move(editor, false,
 
 editor_search_action!(
     OpenSearch,
-    "keydo_buffer_search.open",
-    "Search",
-    "Open the incremental search prompt (forward).",
+    "keydo_buffer_search.open_search",
+    "Open Search",
+    "Search forward for a regex, showing matches as it is typed.",
     open_forward
 );
 editor_search_action!(
     OpenSearchBackward,
-    "keydo_buffer_search.open_backward",
-    "Search Backward",
-    "Open the incremental search prompt (backward).",
+    "keydo_buffer_search.open_search_backward",
+    "Open Search Backward",
+    "Search backward for a regex, showing matches as it is typed.",
     open_backward
 );
 editor_search_action!(
-    SearchNext,
-    "keydo_buffer_search.next",
-    "Next Match",
+    GotoNextMatch,
+    "keydo_buffer_search.goto_next_match",
+    "Go to Next Match",
     "Move the primary selection to the next match.",
     search_next
 );
 editor_search_action!(
-    SearchPrev,
-    "keydo_buffer_search.prev",
-    "Previous Match",
+    GotoPrevMatch,
+    "keydo_buffer_search.goto_prev_match",
+    "Go to Previous Match",
     "Move the primary selection to the previous match.",
     search_prev
 );
 editor_search_action!(
-    ExtendSearchNext,
-    "keydo_buffer_search.extend_next",
-    "Extend to Next Match",
+    AddCursorAtNextMatch,
+    "keydo_buffer_search.add_cursor_at_next_match",
+    "Add Cursor at Next Match",
     "Add the next match to the selection as a new cursor.",
     extend_search_next
 );
 editor_search_action!(
-    ExtendSearchPrev,
-    "keydo_buffer_search.extend_prev",
-    "Extend to Previous Match",
+    AddCursorAtPrevMatch,
+    "keydo_buffer_search.add_cursor_at_prev_match",
+    "Add Cursor at Previous Match",
     "Add the previous match to the selection as a new cursor.",
     extend_search_prev
 );
 editor_search_action!(
-    SelectRegex,
-    "keydo_buffer_search.select_regex",
-    "Select All Regex Matches",
-    "Select one cursor per regex match inside the current selection(s).",
+    SelectRegexMatchesInSelection,
+    "keydo_buffer_search.select_regex_matches_in_selection",
+    "Select Regex Matches in Selection",
+    "Select every match of a regex inside the selections.",
     select_regex
 );
 editor_search_action!(
-    SplitSelection,
-    "keydo_buffer_search.split_selection",
+    SplitSelectionOnRegex,
+    "keydo_buffer_search.split_selection_on_regex",
     "Split Selection on Regex",
-    "Split each selection at regex matches (the matches are excluded).",
+    "Split each selection at the matches of a regex, leaving the matches out.",
     split_selection
 );
 editor_search_action!(
-    KeepSelections,
-    "keydo_buffer_search.keep_selections",
+    KeepMatchingSelections,
+    "keydo_buffer_search.keep_matching_selections",
     "Keep Matching Selections",
-    "Keep only selections whose text matches the regex.",
+    "Keep only the selections whose text matches a regex.",
     keep_selections
 );
 editor_search_action!(
-    RemoveSelections,
-    "keydo_buffer_search.remove_selections",
+    RemoveMatchingSelections,
+    "keydo_buffer_search.remove_matching_selections",
     "Remove Matching Selections",
-    "Drop selections whose text matches the regex.",
+    "Remove the selections whose text matches a regex.",
     remove_selections
 );
 editor_search_action!(
-    SearchSelection,
-    "keydo_buffer_search.search_selection",
-    "Search Current Selection",
-    "Set the search to the current selection, wrapped at word boundaries.",
+    UseSelectionForSearch,
+    "keydo_buffer_search.use_selection_for_search",
+    "Use Selection for Search",
+    "Make the selected text the search pattern, matching it only as whole words.",
     search_selection_bounded
 );
 editor_search_action!(
-    SearchSelectionPlain,
-    "keydo_buffer_search.search_selection_plain",
-    "Search Current Selection (Literal)",
-    "Set the search to the current selection, without word boundaries.",
+    UseSelectionForSearchWithoutWordBoundaries,
+    "keydo_buffer_search.use_selection_for_search_without_word_boundaries",
+    "Use Selection for Search Without Word Boundaries",
+    "Make the selected text the search pattern, matching it inside words too.",
     search_selection_plain
 );
 
@@ -634,23 +634,23 @@ editor_search_action!(
 // Prompt-side actions: commit / cancel
 // ---------------------------------------------------------------------------
 
-struct CommitSearch;
-impl Action for CommitSearch {
-    const ID: &'static str = "keydo_buffer_search.commit";
-    const TITLE: &'static str = "Commit Search";
-    const DESCRIPTION: &'static str = "Confirm the search and close the prompt.";
+struct ConfirmSearch;
+impl Action for ConfirmSearch {
+    const ID: &'static str = "keydo_buffer_search.confirm_search";
+    const TITLE: &'static str = "Confirm Search";
+    const DESCRIPTION: &'static str = "Close the search prompt and keep what it found.";
     const CATEGORY: &'static str = "Search";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<SearchPrompt>;
 }
-register_action!(CommitSearch, in SearchMode, SearchPrompt::commit);
+register_action!(ConfirmSearch, in SearchMode, SearchPrompt::commit);
 
 struct CancelSearch;
 impl Action for CancelSearch {
-    const ID: &'static str = "keydo_buffer_search.cancel";
+    const ID: &'static str = "keydo_buffer_search.cancel_search";
     const TITLE: &'static str = "Cancel Search";
-    const DESCRIPTION: &'static str = "Abort the search, restoring the original selection.";
+    const DESCRIPTION: &'static str = "Close the search prompt and restore the selection.";
     const CATEGORY: &'static str = "Search";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -664,7 +664,7 @@ register_action!(CancelSearch, in SearchMode, SearchPrompt::cancel);
 
 /// Binds the default keys, which are the prompt's own, in `layer`. [`BufferSearchPlugin`] calls it.
 pub fn install_default_keymap(layer: &mut KeymapLayer) {
-    layer.bind::<SearchMode>().action::<CommitSearch>().keys("Enter");
+    layer.bind::<SearchMode>().action::<ConfirmSearch>().keys("Enter");
     layer.bind::<SearchMode>().action::<CancelSearch>().keys("Esc");
 }
 
@@ -732,8 +732,8 @@ mod tests {
                 direction: Direction::Forward,
                 count: 1,
                 preview: |_, found| Selection::single(found.start, found.end),
-                then: ActionInvocation::of::<SearchNext>(()),
-                cancelled: ActionInvocation::of::<SearchPrev>(()),
+                then: ActionInvocation::of::<GotoNextMatch>(()),
+                cancelled: ActionInvocation::of::<GotoPrevMatch>(()),
             };
             open_for(editor, ctx, command);
         });
@@ -752,7 +752,7 @@ mod tests {
 
     #[test]
     fn a_commands_search_runs_what_finishes_or_drops_it() {
-        let (then, cancelled) = (ActionId::of::<SearchNext>(), ActionId::of::<SearchPrev>());
+        let (then, cancelled) = (ActionId::of::<GotoNextMatch>(), ActionId::of::<GotoPrevMatch>());
         assert_eq!(command_after("two", true), [then]);
         assert_eq!(command_after("three", true), [cancelled]);
         assert_eq!(command_after("", true), [cancelled], "there is no last search to repeat");

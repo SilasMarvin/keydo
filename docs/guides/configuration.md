@@ -45,8 +45,7 @@ let builder = Keydo::builder(config, LoggingConfig::from_env())
 Add the plugins that its `Requires` lists too.
 
 Bind your own keys in the modes of the movement you use. Modes of the same name in two crates are
-different types, and so are the actions that go between them: `j k` leaves insert mode with
-`ExitInsertMode` in Helix movement and with `ExitInsert` in Vim movement.
+different types, and so are the actions that go between them, such as `ExitInsertMode`.
 
 Choose a leader that the mode you bind it in does not need. `Space` works in a normal mode, where it
 takes the place of Vim's `Space`. Simple movement types in its only mode, so use a chord such as
@@ -82,7 +81,7 @@ let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader o");
 
 // Run an action with parameters.
-layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle).keys("Leader z");
+layer.bind::<EditorNormal>().action_with::<ToggleSoftWrap>(Switch::On).keys("Leader z");
 
 // Run code. This leaves insert mode and saves.
 layer
@@ -107,8 +106,8 @@ of its own when it runs code, or when its parameters set it apart from the actio
 ```rust
 layer
     .bind::<EditorNormal>()
-    .action_with::<SetSoftWrap>(Switch::Toggle)
-    .title("Toggle Soft Wrap")
+    .action_with::<ToggleSoftWrap>(Switch::On)
+    .title("Turn On Soft Wrap")
     .keys("Leader z");
 ```
 
@@ -224,5 +223,5 @@ The starter sets `config.theme = ThemeConfig::from_env()` instead, which reads t
 `KEYDO_THEME`. See [Themes](languages-and-themes.md#themes).
 
 [`GlobalConfig` and `EditorConfig`](../../crates/keydo_core/src/config.rs) list every setting.
-Actions in `keydo_core_actions::settings`, such as `SetSoftWrap`, change some of them until the
+Actions in `keydo_core_actions::settings`, such as `ToggleSoftWrap`, change some of them until the
 server stops.

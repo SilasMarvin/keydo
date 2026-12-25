@@ -38,7 +38,7 @@ impl Action for GotoLastAccessedBuffer {
     const ID: &'static str = "keydo_core_actions.goto_last_accessed_buffer";
     const TITLE: &'static str = "Go to Last Accessed Buffer";
     const DESCRIPTION: &'static str = "Show the other buffer most recently in use, in any window.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }
@@ -51,7 +51,7 @@ impl Action for GotoLastEditedBuffer {
     const ID: &'static str = "keydo_core_actions.goto_last_edited_buffer";
     const TITLE: &'static str = "Go to Last Edited Buffer";
     const DESCRIPTION: &'static str = "Show the other buffer most recently edited, in any window.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }
@@ -65,7 +65,7 @@ impl Action for GotoNextBuffer {
     const TITLE: &'static str = "Go to Next Buffer";
     const DESCRIPTION: &'static str =
         "Show the buffer <count> after this one, in the order of the buffer list.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }
@@ -79,7 +79,7 @@ impl Action for GotoPrevBuffer {
     const TITLE: &'static str = "Go to Previous Buffer";
     const DESCRIPTION: &'static str =
         "Show the buffer <count> before this one, in the order of the buffer list.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }
@@ -93,7 +93,7 @@ impl Action for GotoFile {
     const TITLE: &'static str = "Go to File";
     const DESCRIPTION: &'static str =
         "Open the file the path under the cursor names, or the path each selection holds.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }

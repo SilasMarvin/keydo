@@ -222,7 +222,7 @@ pub(crate) struct ApplyEditsArgs {
 
 impl Action for ApplyEdits {
     const ID: &'static str = "keydo_lsp.apply_edits";
-    const TITLE: &'static str = "Apply Workspace Edits";
+    const TITLE: &'static str = "Apply Edits";
     const DESCRIPTION: &'static str =
         "Apply a language server's edits to the editor showing a file.";
     const CATEGORY: &'static str = "LSP";

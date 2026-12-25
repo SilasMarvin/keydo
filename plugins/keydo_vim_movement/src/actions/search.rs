@@ -30,27 +30,27 @@ editor_action!(
 );
 
 editor_action!(
-    SearchBack,
-    "search_back",
-    "Search Back",
+    SearchBackward,
+    "search_backward",
+    "Search Backward",
     "Go to the previous match of a pattern.",
     "Search",
     |editor, ctx| prompt(editor, ctx, Direction::Backward)
 );
 
 editor_action!(
-    NextMatch,
-    "next_match",
-    "Next Match",
+    GotoNextMatch,
+    "goto_next_match",
+    "Go to Next Match",
     "Go to the next match, the way the last search went.",
     "Search",
     |editor, ctx| next(editor, ctx, false)
 );
 
 editor_action!(
-    PrevMatch,
-    "prev_match",
-    "Previous Match",
+    GotoPrevMatch,
+    "goto_prev_match",
+    "Go to Previous Match",
     "Go to the next match, against the way the last search went.",
     "Search",
     |editor, ctx| next(editor, ctx, true)
@@ -66,9 +66,9 @@ editor_action!(
 );
 
 editor_action!(
-    SearchWordBack,
-    "search_word_back",
-    "Search Word Back",
+    SearchWordBackward,
+    "search_word_backward",
+    "Search Word Backward",
     "Go to the previous place the word under the cursor, or the selected text, is.",
     "Search",
     |editor, ctx| search_here(editor, ctx, Direction::Backward, true)
@@ -84,9 +84,9 @@ editor_action!(
 );
 
 editor_action!(
-    SearchPartialWordBack,
-    "search_partial_word_back",
-    "Search Partial Word Back",
+    SearchPartialWordBackward,
+    "search_partial_word_backward",
+    "Search Partial Word Backward",
     "Go to the previous place the word under the cursor is, inside other words too.",
     "Search",
     |editor, ctx| search_here(editor, ctx, Direction::Backward, false)
@@ -123,17 +123,17 @@ macro_rules! prompt_action {
 }
 
 prompt_action!(
-    SearchMatch,
-    "search_match",
+    GotoSearchedMatch,
+    "goto_searched_match",
     "Go to Searched Match",
     "Finish the command the search prompt was opened for.",
     |editor, ctx| go_to_match(editor, ctx)
 );
 
 prompt_action!(
-    SearchCancelled,
-    "search_cancelled",
-    "Drop the Search",
+    DropSearch,
+    "drop_search",
+    "Drop Search",
     "Drop the command the search prompt was opened for.",
     |_editor, ctx| cancel(ctx)
 );

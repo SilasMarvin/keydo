@@ -9,8 +9,8 @@ use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 
-use crate::actions::SearchCancelled;
-use crate::actions::SearchMatch;
+use crate::actions::DropSearch;
+use crate::actions::GotoSearchedMatch;
 use crate::carets::Carets;
 use crate::carets::Shape;
 use crate::carets::carets;
@@ -50,8 +50,8 @@ pub(crate) fn prompt(editor: &Editor, ctx: &mut EditorCtx<'_>, direction: Direct
         direction,
         count: pending.count.unwrap_or(1),
         preview,
-        then: ActionInvocation::of::<SearchMatch>(()),
-        cancelled: ActionInvocation::of::<SearchCancelled>(()),
+        then: ActionInvocation::of::<GotoSearchedMatch>(()),
+        cancelled: ActionInvocation::of::<DropSearch>(()),
     };
     open_for(editor, ctx, command);
 }

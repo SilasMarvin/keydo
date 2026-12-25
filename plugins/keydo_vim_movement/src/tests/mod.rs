@@ -27,8 +27,8 @@ use ropey::Rope;
 
 use crate::VimMovementFactory;
 use crate::VimMovementPlugin;
-use crate::actions::SearchCancelled;
-use crate::actions::SearchMatch;
+use crate::actions::DropSearch;
+use crate::actions::GotoSearchedMatch;
 use crate::install_default_keymap;
 use crate::register::Yanked;
 use crate::state::SharedState;
@@ -87,9 +87,9 @@ fn press(stage: &mut Recorded, keys: &str) {
         for action in stage.sent.take_actions() {
             let action = action.action();
             stage.stage.act(|editor: &mut Editor, ctx| {
-                if action == ActionId::of::<SearchMatch>() {
+                if action == ActionId::of::<GotoSearchedMatch>() {
                     crate::search::go_to_match(editor, ctx);
-                } else if action == ActionId::of::<SearchCancelled>() {
+                } else if action == ActionId::of::<DropSearch>() {
                     crate::engine::cancel(ctx);
                 }
             });

@@ -76,9 +76,9 @@ fn align(editor: &mut Editor, ctx: &mut EditorCtx<'_>, to: ViewAlign) {
 }
 
 editor_action!(
-    HalfPageDown,
-    "half_page_down",
-    "Half Page Down",
+    MoveHalfPageDown,
+    "move_half_page_down",
+    "Move Half Page Down",
     "Go down half the height of the view, or a count of lines.",
     "View",
     |editor, ctx| page(editor, ctx, Direction::Forward, |height, count| count
@@ -86,9 +86,9 @@ editor_action!(
 );
 
 editor_action!(
-    HalfPageUp,
-    "half_page_up",
-    "Half Page Up",
+    MoveHalfPageUp,
+    "move_half_page_up",
+    "Move Half Page Up",
     "Go up half the height of the view, or a count of lines.",
     "View",
     |editor, ctx| page(editor, ctx, Direction::Backward, |height, count| count
@@ -96,9 +96,9 @@ editor_action!(
 );
 
 editor_action!(
-    PageDown,
-    "page_down",
-    "Page Down",
+    MovePageDown,
+    "move_page_down",
+    "Move Page Down",
     "Go down the height of the view, a count of times.",
     "View",
     |editor, ctx| page(editor, ctx, Direction::Forward, |height, count| height
@@ -106,9 +106,9 @@ editor_action!(
 );
 
 editor_action!(
-    PageUp,
-    "page_up",
-    "Page Up",
+    MovePageUp,
+    "move_page_up",
+    "Move Page Up",
     "Go up the height of the view, a count of times.",
     "View",
     |editor, ctx| page(editor, ctx, Direction::Backward, |height, count| height
@@ -134,54 +134,54 @@ editor_action!(
 );
 
 editor_action!(
-    AlignTop,
-    "align_top",
-    "Align Top",
+    AlignViewTop,
+    "align_view_top",
+    "Align View Top",
     "Scroll the cursor's line to the top of the view.",
     "View",
     |editor, ctx| align(editor, ctx, ViewAlign::Top)
 );
 
 editor_action!(
-    AlignCenter,
-    "align_center",
-    "Align Center",
+    AlignViewCenter,
+    "align_view_center",
+    "Align View Center",
     "Scroll the cursor's line to the middle of the view.",
     "View",
     |editor, ctx| align(editor, ctx, ViewAlign::Center)
 );
 
 editor_action!(
-    AlignBottom,
-    "align_bottom",
-    "Align Bottom",
+    AlignViewBottom,
+    "align_view_bottom",
+    "Align View Bottom",
     "Scroll the cursor's line to the bottom of the view.",
     "View",
     |editor, ctx| align(editor, ctx, ViewAlign::Bottom)
 );
 
 editor_action!(
-    WindowTop,
-    "window_top",
-    "Window Top",
+    GotoWindowTop,
+    "goto_window_top",
+    "Go to Window Top",
     "Go to the top line of the view, or a count of lines from it.",
     "Movement",
     |editor, ctx| window_line(editor, ctx, ViewAlign::Top)
 );
 
 editor_action!(
-    WindowMiddle,
-    "window_middle",
-    "Window Middle",
+    GotoWindowCenter,
+    "goto_window_center",
+    "Go to Window Center",
     "Go to the middle line of the view.",
     "Movement",
     |editor, ctx| window_line(editor, ctx, ViewAlign::Center)
 );
 
 editor_action!(
-    WindowBottom,
-    "window_bottom",
-    "Window Bottom",
+    GotoWindowBottom,
+    "goto_window_bottom",
+    "Go to Window Bottom",
     "Go to the bottom line of the view, or a count of lines from it.",
     "Movement",
     |editor, ctx| window_line(editor, ctx, ViewAlign::Bottom)

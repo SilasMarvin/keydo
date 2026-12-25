@@ -113,7 +113,7 @@ pub(crate) fn items(
 }
 
 #[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct GoToJumpArgs {
+pub struct GotoJumpArgs {
     #[arg(long)]
     pub jump: JumpId,
 }
@@ -166,9 +166,9 @@ impl JumpListPlugin {
         Ok(())
     }
 
-    pub fn go_to_jump(
+    pub fn goto_jump(
         &mut self,
-        payload: &ClapParams<GoToJumpArgs>,
+        payload: &ClapParams<GotoJumpArgs>,
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let Some(here) = Location::main(ctx.read_only()) else {
@@ -208,7 +208,7 @@ fn pick(
 ) -> anyhow::Result<WidgetActionOutcome<JumpListPicker>> {
     let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
-        ctx.dispatch_action_in::<GoToJump>(origin, GoToJumpArgs { jump: item.id });
+        ctx.dispatch_action_in::<GotoJump>(origin, GotoJumpArgs { jump: item.id });
     }
     picker.close();
     ctx.remove();
@@ -218,9 +218,9 @@ fn pick(
 pub struct OpenJumpList;
 
 impl Action for OpenJumpList {
-    const ID: &'static str = "keydo_jump_list.open";
+    const ID: &'static str = "keydo_jump_list.open_jump_list";
     const TITLE: &'static str = "Open Jump List";
-    const DESCRIPTION: &'static str = "Open the window's jump list in a floating client.";
+    const DESCRIPTION: &'static str = "List the window's jumps.";
     const CATEGORY: &'static str = "Jump List";
     type Params = ();
     type Target = PluginTarget<JumpListPlugin>;
@@ -231,7 +231,7 @@ register_action!(OpenJumpList, JumpListPlugin::open);
 pub struct ShowJumpList;
 
 impl Action for ShowJumpList {
-    const ID: &'static str = "keydo_jump_list.show";
+    const ID: &'static str = "keydo_jump_list.show_jump_list";
     const TITLE: &'static str = "Show Jump List";
     const DESCRIPTION: &'static str = "Show the jump list of the window this one was opened from.";
     const CATEGORY: &'static str = "Jump List";
@@ -242,63 +242,66 @@ impl Action for ShowJumpList {
 
 register_action!(ShowJumpList, JumpListPlugin::show);
 
-pub struct GoToJump;
+pub struct GotoJump;
 
-impl Action for GoToJump {
-    const ID: &'static str = "keydo_jump_list.go_to";
+impl Action for GotoJump {
+    const ID: &'static str = "keydo_jump_list.goto_jump";
     const TITLE: &'static str = "Go to Jump";
     const DESCRIPTION: &'static str = "Go to a jump in the window's jump list.";
     const CATEGORY: &'static str = "Jump List";
     const SEARCHABLE: bool = false;
-    type Params = ClapParams<GoToJumpArgs>;
+    type Params = ClapParams<GotoJumpArgs>;
     type Target = PluginTarget<JumpListPlugin>;
 }
 
-register_action!(GoToJump, JumpListPlugin::go_to_jump);
+register_action!(GotoJump, JumpListPlugin::goto_jump);
 
-pub struct PickJump;
+pub struct GotoSelectedJump;
 
-impl Action for PickJump {
-    const ID: &'static str = "keydo_jump_list.pick";
-    const TITLE: &'static str = "Pick Jump";
+impl Action for GotoSelectedJump {
+    const ID: &'static str = "keydo_jump_list.goto_selected_jump";
+    const TITLE: &'static str = "Go to Selected Jump";
     const DESCRIPTION: &'static str = "Go to the selected jump.";
     const CATEGORY: &'static str = "Jump List";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<JumpListPicker>;
 }
 
-register_action!(PickJump, in JumpListMode, pick);
+register_action!(GotoSelectedJump, in JumpListMode, pick);
 
-pub struct NextJumpListMatch;
+pub struct NextJumpItem;
 
-impl Action for NextJumpListMatch {
-    const ID: &'static str = "keydo_jump_list.next_match";
-    const TITLE: &'static str = "Next Jump List Match";
-    const DESCRIPTION: &'static str = "Move selection to the next jump.";
+impl Action for NextJumpItem {
+    const ID: &'static str = "keydo_jump_list.next_jump_item";
+    const TITLE: &'static str = "Next Jump Item";
+    const DESCRIPTION: &'static str = "Move to the next jump in the list.";
     const CATEGORY: &'static str = "Jump List";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<JumpListPicker>;
 }
 
-register_action!(NextJumpListMatch, in JumpListMode, JumpListPicker::select_next);
+register_action!(NextJumpItem, in JumpListMode, JumpListPicker::select_next);
 
-pub struct PrevJumpListMatch;
+pub struct PrevJumpItem;
 
-impl Action for PrevJumpListMatch {
-    const ID: &'static str = "keydo_jump_list.prev_match";
-    const TITLE: &'static str = "Previous Jump List Match";
-    const DESCRIPTION: &'static str = "Move selection to the previous jump.";
+impl Action for PrevJumpItem {
+    const ID: &'static str = "keydo_jump_list.prev_jump_item";
+    const TITLE: &'static str = "Previous Jump Item";
+    const DESCRIPTION: &'static str = "Move to the previous jump in the list.";
     const CATEGORY: &'static str = "Jump List";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<JumpListPicker>;
 }
 
-register_action!(PrevJumpListMatch, in JumpListMode, JumpListPicker::select_prev);
+register_action!(PrevJumpItem, in JumpListMode, JumpListPicker::select_prev);
 
 pub struct CancelJumpList;
 
 impl Action for CancelJumpList {
-    const ID: &'static str = "keydo_jump_list.cancel";
+    const ID: &'static str = "keydo_jump_list.cancel_jump_list";
     const TITLE: &'static str = "Cancel Jump List";
     const DESCRIPTION: &'static str = "Close the jump list.";
     const CATEGORY: &'static str = "Jump List";

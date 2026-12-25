@@ -118,36 +118,36 @@ editor_action!(
 );
 
 editor_action!(
-    Lowercase,
-    "lowercase",
-    "Lowercase",
+    SwitchToLowercase,
+    "switch_to_lowercase",
+    "Switch to Lowercase",
     "Make what the next motion covers, or the selection, lowercase.",
     "Editing",
     |editor, ctx| operator(editor, ctx, Operator::Case(Case::Lower))
 );
 
 editor_action!(
-    Uppercase,
-    "uppercase",
-    "Uppercase",
+    SwitchToUppercase,
+    "switch_to_uppercase",
+    "Switch to Uppercase",
     "Make what the next motion covers, or the selection, uppercase.",
     "Editing",
     |editor, ctx| operator(editor, ctx, Operator::Case(Case::Upper))
 );
 
 editor_action!(
-    ToggleCase,
-    "toggle_case",
-    "Toggle Case",
+    SwitchCase,
+    "switch_case",
+    "Switch Case",
     "Switch the case of what the next motion covers, or of the selection.",
     "Editing",
     |editor, ctx| operator(editor, ctx, Operator::Case(Case::Toggle))
 );
 
 editor_action!(
-    Comment,
-    "comment",
-    "Comment",
+    ToggleComments,
+    "toggle_comments",
+    "Toggle Comments",
     "Comment or uncomment the lines the next motion covers, or the selected ones.",
     "Editing",
     |editor, ctx| operator(editor, ctx, Operator::Comment(CommentStyle::Either))
@@ -217,9 +217,9 @@ editor_action!(
 );
 
 editor_action!(
-    InsideObject,
-    "inside_object",
-    "Inside Object",
+    SelectInsideTextObject,
+    "select_inside_text_object",
+    "Select Inside Text Object",
     "Take the inside of the object the next key names.",
     "Selection",
     outcome | _editor,
@@ -227,9 +227,9 @@ editor_action!(
 );
 
 editor_action!(
-    AroundObject,
-    "around_object",
-    "Around Object",
+    SelectAroundTextObject,
+    "select_around_text_object",
+    "Select Around Text Object",
     "Take the object the next key names, with what surrounds it.",
     "Selection",
     outcome | _editor,

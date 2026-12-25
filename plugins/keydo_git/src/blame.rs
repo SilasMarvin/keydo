@@ -1,7 +1,7 @@
 //! GitHub-style blame gutter: a wide leftmost column showing, for each line, the commit
 //! that last touched it — `date · author · summary`. Info renders only on the first line of
 //! each commit run (continuation lines are blank), so consecutive lines from one commit
-//! read as a single block. Toggled globally, off by default; blame data is cached per
+//! read as a single block. Set globally, off by default; blame data is cached per
 //! buffer in [`GitState`] and computed on a worker (see `request_blame`).
 
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
+use keydo_core::action::Switch;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
@@ -27,6 +28,7 @@ use crate::GitPlugin;
 use crate::repo::BlameLineInfo;
 use crate::state::GitShared;
 use crate::state::GitState;
+use crate::state::switch_flag;
 
 /// Column field widths: relative date (right-aligned), author, and commit summary.
 const DATE_W: usize = 4;
@@ -122,29 +124,27 @@ impl GutterRenderer for BlameGutter {
     }
 }
 
-/// Toggle the blame gutter for every buffer. Turning it on kicks off blame computation for
+/// Shows or hides the blame gutter in every buffer. Turning it on kicks off blame computation for
 /// all open buffers (blame never runs while hidden).
 pub struct ToggleBlame;
 
 impl Action for ToggleBlame {
     const ID: &'static str = "keydo_git.toggle_blame";
     const TITLE: &'static str = "Toggle Blame";
-    const DESCRIPTION: &'static str = "Show or hide the GitHub-style blame gutter.";
+    const DESCRIPTION: &'static str = "Show who last changed each line, and when, beside it.";
     const CATEGORY: &'static str = "Git";
-    type Params = ();
+    type Params = Switch;
     type Target = PluginTarget<GitPlugin>;
 }
 
 register_action!(ToggleBlame, toggle_blame);
 
-fn toggle_blame(
+pub(crate) fn toggle_blame(
     git: &mut GitPlugin,
-    _payload: &(),
+    switch: &Switch,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    let now = !git.shared.blame_visible.load(Ordering::Relaxed);
-    git.shared.blame_visible.store(now, Ordering::Relaxed);
-    if now {
+    if switch_flag(&git.shared.blame_visible, *switch) == Some(true) {
         git.recompute_all_blame(&ctx.global_mut());
     }
     Ok(())

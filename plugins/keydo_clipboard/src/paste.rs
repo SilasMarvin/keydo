@@ -92,9 +92,9 @@ paste_action!(
 );
 
 paste_action!(
-    ReplaceWithYanked,
-    "keydo_clipboard.replace_with_yanked",
-    "Replace With Yanked",
+    ReplaceWithYankedText,
+    "keydo_clipboard.replace_with_yanked_text",
+    "Replace with Yanked Text",
     "Replace the selection with the yank register.",
     PasteSource::Register,
     PastePlacement::Replace
@@ -121,35 +121,35 @@ paste_action!(
 paste_action!(
     ReplaceWithSystemClipboard,
     "keydo_clipboard.replace_with_system_clipboard",
-    "Replace With System Clipboard",
+    "Replace with System Clipboard",
     "Replace the selection with the system clipboard's contents.",
     PasteSource::System(ClipboardTarget::System),
     PastePlacement::Replace
 );
 
 paste_action!(
-    PasteSystemPrimaryAfter,
-    "keydo_clipboard.paste_system_primary_after",
-    "Paste System Primary Selection After",
-    "Insert the primary selection's contents after the selection.",
+    PastePrimaryClipboardAfter,
+    "keydo_clipboard.paste_primary_clipboard_after",
+    "Paste Primary Clipboard After",
+    "Insert the primary clipboard's contents after the selection.",
     PasteSource::System(ClipboardTarget::Primary),
     PastePlacement::After
 );
 
 paste_action!(
-    PasteSystemPrimaryBefore,
-    "keydo_clipboard.paste_system_primary_before",
-    "Paste System Primary Selection Before",
-    "Insert the primary selection's contents before the selection.",
+    PastePrimaryClipboardBefore,
+    "keydo_clipboard.paste_primary_clipboard_before",
+    "Paste Primary Clipboard Before",
+    "Insert the primary clipboard's contents before the selection.",
     PasteSource::System(ClipboardTarget::Primary),
     PastePlacement::Before
 );
 
 paste_action!(
-    ReplaceWithSystemPrimary,
-    "keydo_clipboard.replace_with_system_primary",
-    "Replace With System Primary Selection",
-    "Replace the selection with the primary selection's contents.",
+    ReplaceWithPrimaryClipboard,
+    "keydo_clipboard.replace_with_primary_clipboard",
+    "Replace with Primary Clipboard",
+    "Replace the selection with the primary clipboard's contents.",
     PasteSource::System(ClipboardTarget::Primary),
     PastePlacement::Replace
 );

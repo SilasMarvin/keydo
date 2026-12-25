@@ -2,61 +2,18 @@
 //! the runner, which applies it between handlers for the rest of the session.
 
 use keydo_core::action::Action;
-use keydo_core::action::ActionParams;
-use keydo_core::action::ActionParamsHelp;
 use keydo_core::action::PluginTarget;
+use keydo_core::action::Switch;
 use keydo_core::config::GlobalConfig;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::register_action;
 use keydo_core::settings::SettingAction;
 use keydo_core::settings::SettingChange;
-use serde::Deserialize;
-use serde::Serialize;
 
 use crate::CoreActionsPlugin;
 
 const CATEGORY: &str = "Settings";
-
-/// What a setting that is on or off is set to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Switch {
-    On,
-    Off,
-    Toggle,
-}
-
-impl Switch {
-    /// Sets or flips `flag`, returning whether that changed it.
-    pub fn apply(self, flag: &mut bool) -> bool {
-        let next = match self {
-            Self::On => true,
-            Self::Off => false,
-            Self::Toggle => !*flag,
-        };
-        replace(flag, next)
-    }
-}
-
-impl ActionParams for Switch {
-    fn parse(argv: &[String]) -> anyhow::Result<Self> {
-        match argv {
-            [word] => match word.as_str() {
-                "on" | "true" => Ok(Self::On),
-                "off" | "false" => Ok(Self::Off),
-                "toggle" => Ok(Self::Toggle),
-                _ => anyhow::bail!("Expected on, off or toggle, not `{word}`"),
-            },
-            _ => anyhow::bail!("Expected one of on, off or toggle"),
-        }
-    }
-
-    fn help() -> ActionParamsHelp {
-        let full = "Usage: <on|off|toggle>\n\n  on, true     Turn it on.\n  off, false   Turn it off.\n  toggle       Flip it.";
-        ActionParamsHelp { usage: "<on|off|toggle>".into(), full: Some(full.into()) }
-    }
-}
 
 /// Sets `field` to `value`, returning whether that changed it.
 fn replace<T: PartialEq>(field: &mut T, value: T) -> bool {
@@ -97,43 +54,43 @@ impl SettingAction for SetTheme {
 
 register_action!(SetTheme, set::<SetTheme>);
 
-pub struct SetSoftWrap;
+pub struct ToggleSoftWrap;
 
-impl Action for SetSoftWrap {
-    const ID: &'static str = "keydo_core_actions.set_soft_wrap";
-    const TITLE: &'static str = "Set Soft Wrap";
+impl Action for ToggleSoftWrap {
+    const ID: &'static str = "keydo_core_actions.toggle_soft_wrap";
+    const TITLE: &'static str = "Toggle Soft Wrap";
     const DESCRIPTION: &'static str = "Wrap lines too long for the view onto the next row.";
     const CATEGORY: &'static str = CATEGORY;
     type Params = Switch;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-impl SettingAction for SetSoftWrap {
+impl SettingAction for ToggleSoftWrap {
     fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
         switch.apply(&mut config.editor.soft_wrap.enable)
     }
 }
 
-register_action!(SetSoftWrap, set::<SetSoftWrap>);
+register_action!(ToggleSoftWrap, set::<ToggleSoftWrap>);
 
-pub struct SetSoftWrapAtTextWidth;
+pub struct ToggleSoftWrapAtTextWidth;
 
-impl Action for SetSoftWrapAtTextWidth {
-    const ID: &'static str = "keydo_core_actions.set_soft_wrap_at_text_width";
-    const TITLE: &'static str = "Set Soft Wrap At Text Width";
+impl Action for ToggleSoftWrapAtTextWidth {
+    const ID: &'static str = "keydo_core_actions.toggle_soft_wrap_at_text_width";
+    const TITLE: &'static str = "Toggle Soft Wrap at Text Width";
     const DESCRIPTION: &'static str = "Wrap at the text width when the view is wider than it.";
     const CATEGORY: &'static str = CATEGORY;
     type Params = Switch;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-impl SettingAction for SetSoftWrapAtTextWidth {
+impl SettingAction for ToggleSoftWrapAtTextWidth {
     fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
         switch.apply(&mut config.editor.soft_wrap.wrap_at_text_width)
     }
 }
 
-register_action!(SetSoftWrapAtTextWidth, set::<SetSoftWrapAtTextWidth>);
+register_action!(ToggleSoftWrapAtTextWidth, set::<ToggleSoftWrapAtTextWidth>);
 
 pub struct SetSoftWrapMaxWrap;
 
@@ -232,30 +189,30 @@ impl SettingAction for SetScrolloff {
 
 register_action!(SetScrolloff, set::<SetScrolloff>);
 
-pub struct SetIndentGuides;
+pub struct ToggleIndentGuides;
 
-impl Action for SetIndentGuides {
-    const ID: &'static str = "keydo_core_actions.set_indent_guides";
-    const TITLE: &'static str = "Set Indent Guides";
+impl Action for ToggleIndentGuides {
+    const ID: &'static str = "keydo_core_actions.toggle_indent_guides";
+    const TITLE: &'static str = "Toggle Indent Guides";
     const DESCRIPTION: &'static str = "Draw a guide at each level of indentation.";
     const CATEGORY: &'static str = CATEGORY;
     type Params = Switch;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-impl SettingAction for SetIndentGuides {
+impl SettingAction for ToggleIndentGuides {
     fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
         switch.apply(&mut config.editor.indent_guides.render)
     }
 }
 
-register_action!(SetIndentGuides, set::<SetIndentGuides>);
+register_action!(ToggleIndentGuides, set::<ToggleIndentGuides>);
 
-pub struct SetContinueComments;
+pub struct ToggleContinueComments;
 
-impl Action for SetContinueComments {
-    const ID: &'static str = "keydo_core_actions.set_continue_comments";
-    const TITLE: &'static str = "Set Continue Comments";
+impl Action for ToggleContinueComments {
+    const ID: &'static str = "keydo_core_actions.toggle_continue_comments";
+    const TITLE: &'static str = "Toggle Continue Comments";
     const DESCRIPTION: &'static str =
         "Start a line opened from a line comment with the comment's token.";
     const CATEGORY: &'static str = CATEGORY;
@@ -263,13 +220,13 @@ impl Action for SetContinueComments {
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-impl SettingAction for SetContinueComments {
+impl SettingAction for ToggleContinueComments {
     fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
         switch.apply(&mut config.editor.continue_comments)
     }
 }
 
-register_action!(SetContinueComments, set::<SetContinueComments>);
+register_action!(ToggleContinueComments, set::<ToggleContinueComments>);
 
 #[cfg(test)]
 mod tests;

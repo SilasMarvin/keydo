@@ -27,10 +27,10 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendLineUp,
-    "keydo_helix_movement.extend_line_up",
-    "Extend Line Up",
-    "Extend the selection up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
+    ExtendUpLine,
+    "keydo_helix_movement.extend_up_line",
+    "Extend Up Line",
+    "Extend the selection up by one line, counting a wrapped line once.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_up(
         count(ctx.read_only()),
@@ -42,10 +42,10 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendLineDown,
-    "keydo_helix_movement.extend_line_down",
-    "Extend Line Down",
-    "Extend the selection down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
+    ExtendDownLine,
+    "keydo_helix_movement.extend_down_line",
+    "Extend Down Line",
+    "Extend the selection down by one line, counting a wrapped line once.",
     "Movement",
     |editor, ctx, area, mode| editor.move_line_down(
         count(ctx.read_only()),
@@ -57,10 +57,10 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendVisualLineUp,
-    "keydo_helix_movement.extend_visual_line_up",
-    "Extend Visual Line Up",
-    "Extend the selection up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    ExtendUpVisualLine,
+    "keydo_helix_movement.extend_up_visual_line",
+    "Extend Up Visual Line",
+    "Extend the selection up by one row, counting each row of a wrapped line.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_up(
         count(ctx.read_only()),
@@ -72,10 +72,10 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendVisualLineDown,
-    "keydo_helix_movement.extend_visual_line_down",
-    "Extend Visual Line Down",
-    "Extend the selection down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    ExtendDownVisualLine,
+    "keydo_helix_movement.extend_down_visual_line",
+    "Extend Down Visual Line",
+    "Extend the selection down by one row, counting each row of a wrapped line.",
     "Movement",
     |editor, ctx, area, mode| editor.move_visual_line_down(
         count(ctx.read_only()),
@@ -87,98 +87,98 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendNextWordStart,
-    "keydo_helix_movement.extend_next_word_start",
-    "Extend Next Word Start",
+    ExtendToNextWordStart,
+    "keydo_helix_movement.extend_to_next_word_start",
+    "Extend to Next Word Start",
     "Extend the selection to the start of the next word.",
     "Movement",
     |editor, ctx| editor.move_next_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendPrevWordStart,
-    "keydo_helix_movement.extend_prev_word_start",
-    "Extend Previous Word Start",
+    ExtendToPrevWordStart,
+    "keydo_helix_movement.extend_to_prev_word_start",
+    "Extend to Previous Word Start",
     "Extend the selection back to the start of the previous word.",
     "Movement",
     |editor, ctx| editor.move_prev_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendNextWordEnd,
-    "keydo_helix_movement.extend_next_word_end",
-    "Extend Next Word End",
+    ExtendToNextWordEnd,
+    "keydo_helix_movement.extend_to_next_word_end",
+    "Extend to Next Word End",
     "Extend the selection to the end of the next word.",
     "Movement",
     |editor, ctx| editor.move_next_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendPrevWordEnd,
-    "keydo_helix_movement.extend_prev_word_end",
-    "Extend Previous Word End",
+    ExtendToPrevWordEnd,
+    "keydo_helix_movement.extend_to_prev_word_end",
+    "Extend to Previous Word End",
     "Extend the selection back to the end of the previous word.",
     "Movement",
     |editor, ctx| editor.move_prev_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendNextLongWordStart,
-    "keydo_helix_movement.extend_next_long_word_start",
-    "Extend Next Long Word Start",
+    ExtendToNextLongWordStart,
+    "keydo_helix_movement.extend_to_next_long_word_start",
+    "Extend to Next Long Word Start",
     "Extend the selection to the start of the next whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_next_long_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendPrevLongWordStart,
-    "keydo_helix_movement.extend_prev_long_word_start",
-    "Extend Previous Long Word Start",
+    ExtendToPrevLongWordStart,
+    "keydo_helix_movement.extend_to_prev_long_word_start",
+    "Extend to Previous Long Word Start",
     "Extend the selection back to the start of the previous whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_prev_long_word_start(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendNextLongWordEnd,
-    "keydo_helix_movement.extend_next_long_word_end",
-    "Extend Next Long Word End",
+    ExtendToNextLongWordEnd,
+    "keydo_helix_movement.extend_to_next_long_word_end",
+    "Extend to Next Long Word End",
     "Extend the selection to the end of the next whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_next_long_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendPrevLongWordEnd,
-    "keydo_helix_movement.extend_prev_long_word_end",
-    "Extend Previous Long Word End",
+    ExtendToPrevLongWordEnd,
+    "keydo_helix_movement.extend_to_prev_long_word_end",
+    "Extend to Previous Long Word End",
     "Extend the selection back to the end of the previous whitespace-delimited word.",
     "Movement",
     |editor, ctx| editor.move_prev_long_word_end(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendNextParagraph,
-    "keydo_helix_movement.extend_next_paragraph",
-    "Extend Next Paragraph",
+    ExtendToNextParagraph,
+    "keydo_helix_movement.extend_to_next_paragraph",
+    "Extend to Next Paragraph",
     "Extend the selection to the start of the next paragraph.",
     "Movement",
     |editor, ctx| editor.move_next_paragraph(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendPrevParagraph,
-    "keydo_helix_movement.extend_prev_paragraph",
-    "Extend Previous Paragraph",
+    ExtendToPrevParagraph,
+    "keydo_helix_movement.extend_to_prev_paragraph",
+    "Extend to Previous Paragraph",
     "Extend the selection back to the start of the previous paragraph.",
     "Movement",
     |editor, ctx| editor.move_prev_paragraph(count(ctx.read_only()), Movement::Extend)
 );
 
 editor_action!(
-    ExtendLineStart,
-    "keydo_helix_movement.extend_line_start",
+    ExtendToLineStart,
+    "keydo_helix_movement.extend_to_line_start",
     "Extend to Line Start",
     "Extend the selection to the first column of the line.",
     "Movement",
@@ -186,8 +186,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendLineEnd,
-    "keydo_helix_movement.extend_line_end",
+    ExtendToLineEnd,
+    "keydo_helix_movement.extend_to_line_end",
     "Extend to Line End",
     "Extend the selection to the last character of the line.",
     "Movement",
@@ -195,8 +195,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendFirstNonWhitespace,
-    "keydo_helix_movement.extend_first_nonwhitespace",
+    ExtendToFirstNonWhitespace,
+    "keydo_helix_movement.extend_to_first_non_whitespace",
     "Extend to First Non-Whitespace",
     "Extend the selection to the first non-whitespace character of the line.",
     "Movement",
@@ -204,8 +204,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendFileStart,
-    "keydo_helix_movement.extend_file_start",
+    ExtendToFileStart,
+    "keydo_helix_movement.extend_to_file_start",
     "Extend to File Start",
     "Extend the selection to the beginning of the file, or to line <count>.",
     "Movement",
@@ -219,8 +219,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendLastLine,
-    "keydo_helix_movement.extend_last_line",
+    ExtendToLastLine,
+    "keydo_helix_movement.extend_to_last_line",
     "Extend to Last Line",
     "Extend the selection to the last line of the file.",
     "Movement",
@@ -232,8 +232,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendLastEdit,
-    "keydo_helix_movement.extend_last_edit",
+    ExtendToLastEdit,
+    "keydo_helix_movement.extend_to_last_edit",
     "Extend to Last Edit",
     "Extend the selection to where this buffer was last edited.",
     "Movement",
@@ -241,8 +241,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendLine,
-    "keydo_helix_movement.extend_line",
+    ExtendToLine,
+    "keydo_helix_movement.extend_to_line",
     "Extend to Line",
     "Extend the selection to line <count>, or to the last line without a count.",
     "Movement",
@@ -256,8 +256,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendColumn,
-    "keydo_helix_movement.extend_column",
+    ExtendToColumn,
+    "keydo_helix_movement.extend_to_column",
     "Extend to Column",
     "Extend the selection to column <count> on its line.",
     "Movement",
@@ -311,8 +311,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendWindowTop,
-    "keydo_helix_movement.extend_window_top",
+    ExtendToWindowTop,
+    "keydo_helix_movement.extend_to_window_top",
     "Extend to Window Top",
     "Extend the selection to the top of the viewport.",
     "Movement",
@@ -326,8 +326,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendWindowCenter,
-    "keydo_helix_movement.extend_window_center",
+    ExtendToWindowCenter,
+    "keydo_helix_movement.extend_to_window_center",
     "Extend to Window Center",
     "Extend the selection to the middle of the viewport.",
     "Movement",
@@ -341,8 +341,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendWindowBottom,
-    "keydo_helix_movement.extend_window_bottom",
+    ExtendToWindowBottom,
+    "keydo_helix_movement.extend_to_window_bottom",
     "Extend to Window Bottom",
     "Extend the selection to the bottom of the viewport.",
     "Movement",
@@ -356,8 +356,8 @@ editor_action!(
 );
 
 editor_action!(
-    ExtendMatchingBracket,
-    "keydo_helix_movement.extend_matching_bracket",
+    ExtendToMatchingBracket,
+    "keydo_helix_movement.extend_to_matching_bracket",
     "Extend to Matching Bracket",
     "Extend the selection to the bracket matching the one under the cursor.",
     "Movement",

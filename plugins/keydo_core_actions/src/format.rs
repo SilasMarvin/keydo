@@ -14,7 +14,7 @@ impl Action for FormatBuffer {
     const TITLE: &'static str = "Format Buffer";
     const DESCRIPTION: &'static str =
         "Format the focused buffer with its language's formatter, without saving.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Editing";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }

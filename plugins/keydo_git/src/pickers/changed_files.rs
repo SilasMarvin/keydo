@@ -127,10 +127,10 @@ fn open_selected(
 pub struct OpenChangedFiles;
 
 impl Action for OpenChangedFiles {
-    const ID: &'static str = "keydo_git.changed_files";
-    const TITLE: &'static str = "Changed Files";
+    const ID: &'static str = "keydo_git.open_changed_files";
+    const TITLE: &'static str = "Open Changed Files";
     const DESCRIPTION: &'static str =
-        "Open the git changed-files picker in a floating client, comparing against the given base.";
+        "List the files changed since a base, HEAD unless another is given.";
     const CATEGORY: &'static str = "Git";
     type Params = ClapParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
@@ -143,7 +143,7 @@ fn open_changed_files(
     params: &ClapParams<BaseArgs>,
     ctx: &mut CtxMut<'_, InWindow>,
 ) -> anyhow::Result<()> {
-    spawn_float_picker(ctx, "keydo_git.show_changed_files", &params.base)
+    spawn_float_picker(ctx, ShowChangedFiles::ID, &params.base)
 }
 
 pub struct ShowChangedFiles;
@@ -151,7 +151,7 @@ pub struct ShowChangedFiles;
 impl Action for ShowChangedFiles {
     const ID: &'static str = "keydo_git.show_changed_files";
     const TITLE: &'static str = "Show Changed Files";
-    const DESCRIPTION: &'static str = "Mount the changed-files picker in the current window.";
+    const DESCRIPTION: &'static str = "Show the changed files picker in the current window.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<BaseArgs>;
@@ -169,54 +169,55 @@ fn show_changed_files(
     Ok(())
 }
 
-pub struct OpenChangedFileSelection;
+pub struct OpenSelectedChangedFile;
 
-impl Action for OpenChangedFileSelection {
-    const ID: &'static str = "keydo_git.open_changed_file";
-    const TITLE: &'static str = "Open Changed File";
-    const DESCRIPTION: &'static str = "Open the selected changed file in the originating window.";
+impl Action for OpenSelectedChangedFile {
+    const ID: &'static str = "keydo_git.open_selected_changed_file";
+    const TITLE: &'static str = "Open Selected Changed File";
+    const DESCRIPTION: &'static str =
+        "Open the selected changed file in the window the picker was opened from.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_action!(OpenChangedFileSelection, in ChangedFilesMode, open_selected);
+register_action!(OpenSelectedChangedFile, in ChangedFilesMode, open_selected);
 
-pub struct NextChangedFile;
+pub struct NextChangedFileItem;
 
-impl Action for NextChangedFile {
-    const ID: &'static str = "keydo_git.changed_files.next";
-    const TITLE: &'static str = "Next Changed File";
-    const DESCRIPTION: &'static str = "Move selection down.";
+impl Action for NextChangedFileItem {
+    const ID: &'static str = "keydo_git.next_changed_file_item";
+    const TITLE: &'static str = "Next Changed File Item";
+    const DESCRIPTION: &'static str = "Move to the next changed file in the list.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_action!(NextChangedFile, in ChangedFilesMode, ChangedFilesWidget::select_next);
+register_action!(NextChangedFileItem, in ChangedFilesMode, ChangedFilesWidget::select_next);
 
-pub struct PrevChangedFile;
+pub struct PrevChangedFileItem;
 
-impl Action for PrevChangedFile {
-    const ID: &'static str = "keydo_git.changed_files.prev";
-    const TITLE: &'static str = "Previous Changed File";
-    const DESCRIPTION: &'static str = "Move selection up.";
+impl Action for PrevChangedFileItem {
+    const ID: &'static str = "keydo_git.prev_changed_file_item";
+    const TITLE: &'static str = "Previous Changed File Item";
+    const DESCRIPTION: &'static str = "Move to the previous changed file in the list.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ChangedFilesWidget>;
 }
 
-register_action!(PrevChangedFile, in ChangedFilesMode, ChangedFilesWidget::select_prev);
+register_action!(PrevChangedFileItem, in ChangedFilesMode, ChangedFilesWidget::select_prev);
 
 pub struct CancelChangedFiles;
 
 impl Action for CancelChangedFiles {
-    const ID: &'static str = "keydo_git.changed_files.cancel";
+    const ID: &'static str = "keydo_git.cancel_changed_files";
     const TITLE: &'static str = "Cancel Changed Files";
-    const DESCRIPTION: &'static str = "Close the picker.";
+    const DESCRIPTION: &'static str = "Close the changed files picker.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
     type Params = ();

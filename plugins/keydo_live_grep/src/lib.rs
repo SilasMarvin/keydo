@@ -12,6 +12,7 @@ use grep_searcher::sinks::UTF8;
 use ignore::WalkBuilder;
 use ignore::WalkState;
 use keydo_core::action::Action;
+use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
@@ -33,6 +34,8 @@ use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NoOpMatcher;
+use keydo_picker::OpenSelectionArgs;
+use keydo_picker::OpenTarget;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
@@ -45,13 +48,15 @@ use parking_lot::Mutex;
 
 // ── Mode ────────────────────────────────────────────────────────────────────
 
+type GrepPicker = PickerWidget<NoOpMatcher<GrepItem>, GrepItem>;
+
 pub struct GrepPickerMode;
 
 impl Mode for GrepPickerMode {
-    const ID: &'static str = "keydo_picker.grep";
+    const ID: &'static str = "keydo_live_grep.live_grep";
     const TITLE: &'static str = "Live Grep";
     const DESCRIPTION: &'static str = "Live grep picker modal context.";
-    type Widget = PickerWidget<NoOpMatcher<GrepItem>, GrepItem>;
+    type Widget = GrepPicker;
 }
 
 register_mode!(GrepPickerMode);
@@ -60,9 +65,9 @@ register_mode!(GrepPickerMode);
 
 pub struct OpenLiveGrep;
 impl Action for OpenLiveGrep {
-    const ID: &'static str = "keydo_live_grep.open";
+    const ID: &'static str = "keydo_live_grep.open_live_grep";
     const TITLE: &'static str = "Open Live Grep";
-    const DESCRIPTION: &'static str = "Open the live grep picker in a floating pane.";
+    const DESCRIPTION: &'static str = "Search the text of the project's files.";
     const CATEGORY: &'static str = "Live Grep";
     type Params = ();
     type Target = keydo_core::action::PluginTarget<LiveGrepPlugin>;
@@ -71,9 +76,9 @@ register_action!(OpenLiveGrep, LiveGrepPlugin::open);
 
 pub struct ShowLiveGrep;
 impl Action for ShowLiveGrep {
-    const ID: &'static str = "keydo_live_grep.show";
+    const ID: &'static str = "keydo_live_grep.show_live_grep";
     const TITLE: &'static str = "Show Live Grep";
-    const DESCRIPTION: &'static str = "Show the live grep picker in the current pane.";
+    const DESCRIPTION: &'static str = "Show the live grep in the current window.";
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -81,76 +86,65 @@ impl Action for ShowLiveGrep {
 }
 register_action!(ShowLiveGrep, LiveGrepPlugin::show);
 
-pub struct GrepOpenInCurrent;
-impl Action for GrepOpenInCurrent {
-    const ID: &'static str = "keydo_live_grep.open_in_current";
-    const TITLE: &'static str = "Open Match in Current Pane";
-    const DESCRIPTION: &'static str = "Open the selected grep match in the origin pane.";
+pub struct OpenSelectedGrepMatch;
+impl Action for OpenSelectedGrepMatch {
+    const ID: &'static str = "keydo_live_grep.open_selected_grep_match";
+    const TITLE: &'static str = "Open Selected Grep Match";
+    const DESCRIPTION: &'static str =
+        "Open the selected match in the current window or a new pane.";
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
-    type Params = ();
-    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
+    type Params = ClapParams<OpenSelectionArgs>;
+    type Target = WidgetTarget<GrepPicker>;
 }
-register_action!(GrepOpenInCurrent, in GrepPickerMode, open_in_current);
+register_action!(OpenSelectedGrepMatch, in GrepPickerMode, open_selected);
 
-pub struct GrepOpenInNewPane;
-impl Action for GrepOpenInNewPane {
-    const ID: &'static str = "keydo_live_grep.open_in_new_pane";
-    const TITLE: &'static str = "Open Match in New Pane";
-    const DESCRIPTION: &'static str = "Open the selected grep match in a new pane.";
+pub struct CancelLiveGrep;
+impl Action for CancelLiveGrep {
+    const ID: &'static str = "keydo_live_grep.cancel_live_grep";
+    const TITLE: &'static str = "Cancel Live Grep";
+    const DESCRIPTION: &'static str = "Close the live grep.";
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
-}
-register_action!(GrepOpenInNewPane, in GrepPickerMode, open_in_new_pane);
-
-pub struct GrepCancel;
-impl Action for GrepCancel {
-    const ID: &'static str = "keydo_live_grep.cancel";
-    const TITLE: &'static str = "Cancel Grep";
-    const DESCRIPTION: &'static str = "Cancel the picker.";
-    const CATEGORY: &'static str = "Live Grep";
-    const SEARCHABLE: bool = false;
-    type Params = ();
-    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<GrepPicker>;
 }
 register_action!(
-    GrepCancel,
+    CancelLiveGrep,
     in GrepPickerMode,
-    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::cancel
+    GrepPicker::cancel
 );
 
-pub struct GrepNext;
-impl Action for GrepNext {
-    const ID: &'static str = "keydo_live_grep.next";
-    const TITLE: &'static str = "Next Grep Match";
-    const DESCRIPTION: &'static str = "Move to next match.";
+pub struct NextGrepMatchItem;
+impl Action for NextGrepMatchItem {
+    const ID: &'static str = "keydo_live_grep.next_grep_match_item";
+    const TITLE: &'static str = "Next Grep Match Item";
+    const DESCRIPTION: &'static str = "Move to the next match in the list.";
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<GrepPicker>;
 }
 register_action!(
-    GrepNext,
+    NextGrepMatchItem,
     in GrepPickerMode,
-    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_next
+    GrepPicker::select_next
 );
 
-pub struct GrepPrev;
-impl Action for GrepPrev {
-    const ID: &'static str = "keydo_live_grep.prev";
-    const TITLE: &'static str = "Previous Grep Match";
-    const DESCRIPTION: &'static str = "Move to previous match.";
+pub struct PrevGrepMatchItem;
+impl Action for PrevGrepMatchItem {
+    const ID: &'static str = "keydo_live_grep.prev_grep_match_item";
+    const TITLE: &'static str = "Previous Grep Match Item";
+    const DESCRIPTION: &'static str = "Move to the previous match in the list.";
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<GrepPicker>;
 }
 register_action!(
-    GrepPrev,
+    PrevGrepMatchItem,
     in GrepPickerMode,
-    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_prev
+    GrepPicker::select_prev
 );
 
 // ── GrepItem ────────────────────────────────────────────────────────────────
@@ -327,7 +321,7 @@ impl LiveGrepPlugin {
 
     fn open(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
-        command.arg("--action").arg("keydo_live_grep.show");
+        command.arg("--action").arg(ShowLiveGrep::ID);
         command.add_server_arg(ctx.read_only());
         command.add_origin_window_arg(ctx.read_only());
         command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
@@ -386,7 +380,7 @@ impl LiveGrepPlugin {
             }
         });
 
-        let (widget, _injector): (PickerWidget<NoOpMatcher<GrepItem>, GrepItem>, _) =
+        let (widget, _injector): (GrepPicker, _) =
             PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
 
         widget.open::<GrepPickerMode>(ctx);
@@ -399,55 +393,53 @@ impl Plugin for LiveGrepPlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         let layer = registrar.default_keys();
-        layer.bind::<GrepPickerMode>().action::<GrepOpenInCurrent>().keys("Enter");
-        layer.bind::<GrepPickerMode>().action::<GrepOpenInNewPane>().keys("Ctrl+v");
-        layer.bind::<GrepPickerMode>().action::<GrepCancel>().keys("Esc");
-        layer.bind::<GrepPickerMode>().action::<GrepNext>().keys("Down");
-        layer.bind::<GrepPickerMode>().action::<GrepPrev>().keys("Up");
+        let open = |target| OpenSelectionArgs { target };
+        layer
+            .bind::<GrepPickerMode>()
+            .action_with::<OpenSelectedGrepMatch>(open(OpenTarget::Current))
+            .keys("Enter");
+        layer
+            .bind::<GrepPickerMode>()
+            .action_with::<OpenSelectedGrepMatch>(open(OpenTarget::NewPane))
+            .keys("Ctrl+v");
+        layer.bind::<GrepPickerMode>().action::<CancelLiveGrep>().keys("Esc");
+        layer.bind::<GrepPickerMode>().action::<NextGrepMatchItem>().keys("Down");
+        layer.bind::<GrepPickerMode>().action::<PrevGrepMatchItem>().keys("Up");
         Ok(())
     }
 }
 
-pub fn open_in_current(
-    picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
-    _: &(),
-    ctx: &mut CtxMut<'_, Of<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>>,
-) -> anyhow::Result<WidgetActionOutcome<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>> {
-    if let Some(item) = picker_widget.selected_item() {
-        let absolute =
-            std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
-        ctx.dispatch_action_in::<OpenFile>(
-            ctx.origin().window_id,
-            OpenFileArgs {
-                path: absolute,
-                position: Some(FilePosition {
+fn open_selected(
+    picker: &mut GrepPicker,
+    params: &ClapParams<OpenSelectionArgs>,
+    ctx: &mut CtxMut<'_, Of<GrepPicker>>,
+) -> anyhow::Result<WidgetActionOutcome<GrepPicker>> {
+    if let Some(item) = picker.selected_item() {
+        match params.target {
+            OpenTarget::Current => {
+                let path =
+                    std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
+                let position = FilePosition {
                     line: item.line_num as usize,
                     column: Some(item.col_num as usize),
-                }),
-            },
-        );
+                };
+                ctx.dispatch_action_in::<OpenFile>(
+                    ctx.origin().window_id,
+                    OpenFileArgs { path, position: Some(position) },
+                );
+            }
+            OpenTarget::NewPane => {
+                let mut command = std::process::Command::new("kdc");
+                command.add_server_arg(ctx.read_only());
+                let mut file_arg = item.path.as_os_str().to_os_string();
+                file_arg.push(format!(":{}:{}", item.line_num, item.col_num));
+                command.arg(file_arg);
+                command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;
+            }
+        }
     }
 
-    picker_widget.close();
-    ctx.remove();
-    Ok(WidgetActionOutcome::done())
-}
-
-pub fn open_in_new_pane(
-    picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
-    _: &(),
-    ctx: &mut CtxMut<'_, Of<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>>,
-) -> anyhow::Result<WidgetActionOutcome<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>> {
-    if let Some(item) = picker_widget.selected_item() {
-        let mut command = std::process::Command::new("kdc");
-        command.add_server_arg(ctx.read_only());
-        let mut file_arg = item.path.as_os_str().to_os_string();
-        file_arg.push(format!(":{}:{}", item.line_num, item.col_num));
-        command.arg(file_arg);
-        command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;
-    }
-
-    picker_widget.close();
+    picker.close();
     ctx.remove();
     Ok(WidgetActionOutcome::done())
 }

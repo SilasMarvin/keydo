@@ -2,8 +2,6 @@
 //! which it asks for when an import changed under an open file.
 
 use keydo_core::action::Action;
-use keydo_core::action::ActionParams;
-use keydo_core::action::ActionParamsHelp;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
@@ -11,67 +9,61 @@ use keydo_core::context::InWindow;
 use keydo_core::register_action;
 use keydo_lsp::extension::Reopen;
 use keydo_lsp::extension::ReopenDocuments;
-use serde::Deserialize;
-use serde::Serialize;
 
 use crate::LeanPlugin;
 
-/// Which files a restart checks afresh.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Restart {
-    /// The file the current window shows.
-    #[default]
-    Current,
-    /// Every open Lean file.
-    All,
-}
+pub struct RestartLeanFile;
 
-impl ActionParams for Restart {
-    fn parse(argv: &[String]) -> anyhow::Result<Self> {
-        match argv {
-            [] => Ok(Self::Current),
-            [word] => match word.as_str() {
-                "current" => Ok(Self::Current),
-                "all" => Ok(Self::All),
-                _ => anyhow::bail!("Expected current or all, not `{word}`"),
-            },
-            _ => anyhow::bail!("Expected one of current or all"),
-        }
-    }
-
-    fn help() -> ActionParamsHelp {
-        let full = "Usage: [current|all]\n\n  current   The file in this window (the default).\n  all       Every open Lean file.";
-        ActionParamsHelp { usage: "[current|all]".into(), full: Some(full.into()) }
-    }
-}
-
-pub struct RestartFile;
-
-impl Action for RestartFile {
-    const ID: &'static str = "keydo_lean.restart_file";
-    const TITLE: &'static str = "Restart File";
+impl Action for RestartLeanFile {
+    const ID: &'static str = "keydo_lean.restart_lean_file";
+    const TITLE: &'static str = "Restart Lean File";
     const DESCRIPTION: &'static str =
-        "Check Lean files afresh against their imports as they are now.";
+        "Check the file in this window afresh against its imports as they are now.";
     const CATEGORY: &'static str = "Lean";
-    type Params = Restart;
+    type Params = ();
     type Target = PluginTarget<LeanPlugin>;
 }
 
-register_action!(RestartFile, crate::LeanPlugin::restart_file);
+register_action!(RestartLeanFile, crate::LeanPlugin::restart_file);
+
+pub struct RestartAllLeanFiles;
+
+impl Action for RestartAllLeanFiles {
+    const ID: &'static str = "keydo_lean.restart_all_lean_files";
+    const TITLE: &'static str = "Restart All Lean Files";
+    const DESCRIPTION: &'static str =
+        "Check every open Lean file afresh against its imports as they are now.";
+    const CATEGORY: &'static str = "Lean";
+    type Params = ();
+    type Target = PluginTarget<LeanPlugin>;
+}
+
+register_action!(RestartAllLeanFiles, crate::LeanPlugin::restart_all_files);
 
 impl LeanPlugin {
     pub(crate) fn restart_file(
         &mut self,
-        restart: &Restart,
+        _: &(),
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
-        let candidates: Vec<BufferId> = match restart {
-            Restart::Current => ctx.active_buffer_id().into_iter().collect(),
-            Restart::All => {
-                ctx.buffers().values().iter().map(|buffer| buffer.read().id()).collect()
-            }
-        };
+        self.restart(ctx.active_buffer_id().into_iter().collect(), ctx)
+    }
+
+    pub(crate) fn restart_all_files(
+        &mut self,
+        _: &(),
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        let open = ctx.buffers().values().iter().map(|buffer| buffer.read().id()).collect();
+        self.restart(open, ctx)
+    }
+
+    /// Restarts those of `candidates` that are Lean files.
+    fn restart(
+        &mut self,
+        candidates: Vec<BufferId>,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
         let buffer_ids: Vec<BufferId> = candidates
             .into_iter()
             .filter(|buffer_id| self.is_lean(*buffer_id, ctx.read_only()))
@@ -86,22 +78,5 @@ impl LeanPlugin {
             self.ask_again(buffer_id, None, ctx);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse(argv: &[&str]) -> anyhow::Result<Restart> {
-        Restart::parse(&argv.iter().map(|word| word.to_string()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn a_restart_is_of_the_current_file_unless_it_says_all() {
-        assert_eq!(parse(&[]).ok(), Some(Restart::Current));
-        assert_eq!(parse(&["current"]).ok(), Some(Restart::Current));
-        assert_eq!(parse(&["all"]).ok(), Some(Restart::All));
-        assert!(parse(&["some"]).is_err());
     }
 }

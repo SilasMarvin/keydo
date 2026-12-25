@@ -114,16 +114,16 @@ editor_action!(
 editor_action!(
     JoinLinesAsIs,
     "join_lines_as_is",
-    "Join Lines as They Are",
+    "Join Lines as Is",
     "Join a count of lines, changing no whitespace.",
     "Editing",
     |editor, ctx| make_now(editor, ctx, ChangeKind::Join { with_space: false })
 );
 
 editor_action!(
-    ToggleCharCase,
-    "toggle_char_case",
-    "Toggle Character Case",
+    SwitchCharCase,
+    "switch_char_case",
+    "Switch Character Case",
     "Switch the case of the character under the cursor and go right.",
     "Editing",
     |editor, ctx| make_now(editor, ctx, ChangeKind::ToggleChars)

@@ -21,8 +21,7 @@ use keydo_core::multiplexer::LaunchMode;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveBuffer;
 use keydo_core_actions::SaveBufferArgs;
-use keydo_core_actions::settings::SetSoftWrap;
-use keydo_core_actions::settings::Switch;
+use keydo_core_actions::settings::ToggleSoftWrap;
 use keydo_file_search::FileSearchPlugin;
 use keydo_flash::FlashPlugin;
 use keydo_git::BaseArgs;
@@ -36,13 +35,14 @@ use keydo_helix_movement::HelixMovementPlugin;
 use keydo_helix_movement::actions::modes::ExitInsertMode;
 use keydo_jump_list::JumpListPlugin;
 use keydo_lean::LeanPlugin;
+use keydo_lean::goal::ToggleLeanGoals;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_lsp::LspPlugin;
-use keydo_lsp::settings::SetInlayHints;
+use keydo_lsp::settings::ToggleInlayHints;
 use keydo_notification_toast::NotificationToastPlugin;
 use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
@@ -136,11 +136,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_buffer_list::OpenBufferList>().keys("Leader b");
     layer.bind::<EditorNormal>().action::<keydo_theme_picker::OpenThemePicker>().keys("Leader t");
-    layer
-        .bind::<EditorNormal>()
-        .action_with::<SetSoftWrap>(Switch::Toggle)
-        .title("Toggle Soft Wrap")
-        .keys("Leader w");
+    layer.bind::<EditorNormal>().action::<ToggleSoftWrap>().keys("Leader w");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
@@ -170,8 +166,8 @@ fn build_editor() -> Result<Keydo, Error> {
 
     // Keymaps: LSP and Lean
     let mut language = layer.group::<EditorNormal>("Leader l").title("Language");
-    language.action_with::<SetInlayHints>(Switch::Toggle).title("Toggle Inlay Hints").keys("i");
-    language.action::<keydo_lean::goal::ToggleGoals>().keys("g");
+    language.action::<ToggleInlayHints>().keys("i");
+    language.action::<ToggleLeanGoals>().keys("g");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to

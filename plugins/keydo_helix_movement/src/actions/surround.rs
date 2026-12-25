@@ -23,10 +23,10 @@ use super::list_delimiters;
 use super::modes::exit_select_mode_if_active;
 
 /// Surround each selection with the delimiters the next key names, or with line breaks for Enter.
-pub struct SurroundAdd;
+pub struct SurroundSelection;
 
-impl Action for SurroundAdd {
-    const ID: &'static str = "keydo_helix_movement.surround_add";
+impl Action for SurroundSelection {
+    const ID: &'static str = "keydo_helix_movement.surround_selection";
     const TITLE: &'static str = "Surround Selection";
     const DESCRIPTION: &'static str = "Put the delimiters the next key names around each \
         selection: a bracket for its pair, Enter for line breaks, or any other character twice.";
@@ -35,7 +35,7 @@ impl Action for SurroundAdd {
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(SurroundAdd, in *, surround_add);
+register_action!(SurroundSelection, in *, surround_add);
 
 fn surround_add(
     _editor: &mut Editor,
@@ -71,10 +71,10 @@ enum Added {
 }
 
 /// Replace the pair the next key names with the one the key after it names.
-pub struct SurroundReplace;
+pub struct ReplaceSurroundingPair;
 
-impl Action for SurroundReplace {
-    const ID: &'static str = "keydo_helix_movement.surround_replace";
+impl Action for ReplaceSurroundingPair {
+    const ID: &'static str = "keydo_helix_movement.replace_surrounding_pair";
     const TITLE: &'static str = "Replace Surrounding Pair";
     const DESCRIPTION: &'static str = "Replace the delimiters the next key names, or m for the \
         closest, with those the key after it names. A count picks a pair further out.";
@@ -83,7 +83,7 @@ impl Action for SurroundReplace {
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(SurroundReplace, in *, surround_replace);
+register_action!(ReplaceSurroundingPair, in *, surround_replace);
 
 fn surround_replace(
     _editor: &mut Editor,
@@ -109,10 +109,10 @@ fn surround_replace(
 }
 
 /// Delete the pair the next key names.
-pub struct SurroundDelete;
+pub struct DeleteSurroundingPair;
 
-impl Action for SurroundDelete {
-    const ID: &'static str = "keydo_helix_movement.surround_delete";
+impl Action for DeleteSurroundingPair {
+    const ID: &'static str = "keydo_helix_movement.delete_surrounding_pair";
     const TITLE: &'static str = "Delete Surrounding Pair";
     const DESCRIPTION: &'static str = "Delete the delimiters the next key names, or m for the \
         closest, from around each selection. A count picks a pair further out.";
@@ -121,7 +121,7 @@ impl Action for SurroundDelete {
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(SurroundDelete, in *, surround_delete);
+register_action!(DeleteSurroundingPair, in *, surround_delete);
 
 fn surround_delete(
     _editor: &mut Editor,

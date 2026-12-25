@@ -23,12 +23,12 @@ Many macOS terminals send `Alt+Left` and `Alt+Right` as `Alt+b` and `Alt+f`, so 
 | `Down` | Move down a row | `MoveDown` |
 | `Ctrl+Left`, `Alt+Left`, `Alt+b` | Move to the start of the previous word | `MoveWordLeft` |
 | `Ctrl+Right`, `Alt+Right`, `Alt+f` | Move to the end of the next word | `MoveWordRight` |
-| `Home` | Move to the first character of the line, or to its first column from there | `MoveLineStart` |
-| `End` | Move to the end of the line | `MoveLineEnd` |
+| `Home` | Move to the first character of the line, or to its first column from there | `GotoLineStart` |
+| `End` | Move to the end of the line | `GotoLineEnd` |
 | `PageUp` | Move up a page | `MovePageUp` |
 | `PageDown` | Move down a page | `MovePageDown` |
-| `Ctrl+Home` | Move to the start of the buffer | `MoveBufferStart` |
-| `Ctrl+End` | Move to the end of the buffer | `MoveBufferEnd` |
+| `Ctrl+Home` | Move to the start of the buffer | `GotoBufferStart` |
+| `Ctrl+End` | Move to the end of the buffer | `GotoBufferEnd` |
 
 ## Selection
 
@@ -40,12 +40,12 @@ Many macOS terminals send `Alt+Left` and `Alt+Right` as `Alt+b` and `Alt+f`, so 
 | `Shift+Down` | Select down a row | `SelectDown` |
 | `Ctrl+Shift+Left`, `Alt+Shift+Left` | Select to the start of the previous word | `SelectWordLeft` |
 | `Ctrl+Shift+Right`, `Alt+Shift+Right` | Select to the end of the next word | `SelectWordRight` |
-| `Shift+Home` | Select to the first character of the line, or to its first column from there | `SelectLineStart` |
-| `Shift+End` | Select to the end of the line | `SelectLineEnd` |
+| `Shift+Home` | Select to the first character of the line, or to its first column from there | `SelectToLineStart` |
+| `Shift+End` | Select to the end of the line | `SelectToLineEnd` |
 | `Shift+PageUp` | Select up a page | `SelectPageUp` |
 | `Shift+PageDown` | Select down a page | `SelectPageDown` |
-| `Ctrl+Shift+Home` | Select to the start of the buffer | `SelectBufferStart` |
-| `Ctrl+Shift+End` | Select to the end of the buffer | `SelectBufferEnd` |
+| `Ctrl+Shift+Home` | Select to the start of the buffer | `SelectToBufferStart` |
+| `Ctrl+Shift+End` | Select to the end of the buffer | `SelectToBufferEnd` |
 | `Ctrl+a` | Select the whole buffer | `SelectAll` |
 | `Esc` | Clear the selection, leaving one cursor | `ClearSelection` |
 
@@ -90,5 +90,5 @@ These apply while a snippet has tabstops to fill.
 
 | Key | Description | Action |
 | --- | --- | --- |
-| `Tab` | Select the next tabstop | `NextTabstop` |
-| `Shift+Tab` | Select the previous tabstop | `PrevTabstop` |
+| `Tab` | Select the next tabstop | `GotoNextTabstop` |
+| `Shift+Tab` | Select the previous tabstop | `GotoPrevTabstop` |

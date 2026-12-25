@@ -31,35 +31,35 @@ fn read_replacement(ctx: &mut EditorCtx<'_>) -> WidgetActionOutcome<Editor> {
 }
 
 editor_action!(
-    EnterVisual,
-    "enter_visual",
-    "Visual Mode",
+    EnterVisualMode,
+    "enter_visual_mode",
+    "Enter Visual Mode",
     "Select characters, or go back to normal mode when already doing so.",
     "Modes",
     |editor, ctx| visual(editor, ctx, Shape::Chars)
 );
 
 editor_action!(
-    EnterVisualLine,
-    "enter_visual_line",
-    "Visual Line Mode",
+    EnterVisualLineMode,
+    "enter_visual_line_mode",
+    "Enter Visual Line Mode",
     "Select lines, or go back to normal mode when already doing so.",
     "Modes",
     |editor, ctx| visual(editor, ctx, Shape::Lines)
 );
 
 editor_action!(
-    EnterVisualBlock,
-    "enter_visual_block",
-    "Visual Block Mode",
+    EnterVisualBlockMode,
+    "enter_visual_block_mode",
+    "Enter Visual Block Mode",
     "Select a block, or go back to normal mode when already doing so.",
     "Modes",
     |editor, ctx| visual(editor, ctx, Shape::Block)
 );
 
 editor_action!(
-    ExitVisual,
-    "exit_visual",
+    ExitVisualMode,
+    "exit_visual_mode",
     "Exit Visual Mode",
     "Go back to normal mode, leaving the cursor where it is.",
     "Modes",
@@ -122,18 +122,18 @@ editor_action!(
 );
 
 editor_action!(
-    PasteOver,
-    "paste_over",
-    "Paste Over",
+    PasteOverSelection,
+    "paste_over_selection",
+    "Paste Over Selection",
     "Replace the selection with a register, yanking what was selected.",
     "Clipboard",
     |editor, ctx| paste_over(editor, ctx, false)
 );
 
 editor_action!(
-    PasteOverKeeping,
-    "paste_over_keeping",
-    "Paste Over Keeping Register",
+    PasteOverSelectionWithoutYanking,
+    "paste_over_selection_without_yanking",
+    "Paste Over Selection Without Yanking",
     "Replace the selection with a register, yanking nothing.",
     "Clipboard",
     |editor, ctx| paste_over(editor, ctx, true)
@@ -151,7 +151,7 @@ editor_action!(
 editor_action!(
     JoinSelectionAsIs,
     "join_selection_as_is",
-    "Join Selection as It Is",
+    "Join Selection as Is",
     "Join the selected lines, changing no whitespace.",
     "Editing",
     |editor, ctx| join_selection(editor, ctx, false)

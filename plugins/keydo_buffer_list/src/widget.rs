@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use clap::Parser;
-use clap::ValueEnum;
 use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
@@ -19,12 +18,14 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::multiplexer::LaunchMode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
+use keydo_core_actions::GotoBuffer;
+use keydo_core_actions::GotoBufferArgs;
 use keydo_core_actions::SaveAs;
 use keydo_core_actions::SaveAsArgs;
-use keydo_core_actions::ShowBuffer;
-use keydo_core_actions::ShowBufferArgs;
 use keydo_core_actions::listed_buffers;
 use keydo_picker::NucleoMatcher;
+use keydo_picker::OpenSelectionArgs;
+use keydo_picker::OpenTarget;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
@@ -79,20 +80,8 @@ pub(crate) fn relist<P>(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
-pub enum BufferListOpenTarget {
-    Current,
-    NewPane,
-}
-
 #[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct OpenBufferListSelectionArgs {
-    #[arg(long, value_enum)]
-    pub target: BufferListOpenTarget,
-}
-
-#[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct CloseBufferListSelectionArgs {
+pub struct CloseSelectedBufferArgs {
     /// Discard unsaved changes.
     #[arg(long)]
     pub force: bool,
@@ -100,23 +89,23 @@ pub struct CloseBufferListSelectionArgs {
 
 pub fn open_selected(
     picker: &mut BufferListPicker,
-    payload: &ClapParams<OpenBufferListSelectionArgs>,
+    payload: &ClapParams<OpenSelectionArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker.selected_item() {
         match payload.target {
-            BufferListOpenTarget::Current => {
-                ctx.dispatch_action_in::<ShowBuffer>(
+            OpenTarget::Current => {
+                ctx.dispatch_action_in::<GotoBuffer>(
                     origin_window_id,
-                    ShowBufferArgs { buffer_id: item.buffer_id },
+                    GotoBufferArgs { buffer_id: item.buffer_id },
                 );
             }
-            BufferListOpenTarget::NewPane => {
+            OpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
                 command.arg("--action");
-                command.arg(format!("{} {}", ShowBuffer::ID, item.buffer_id));
+                command.arg(format!("{} {}", GotoBuffer::ID, item.buffer_id));
                 command.add_server_arg(ctx.read_only());
                 command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;
             }
@@ -147,7 +136,7 @@ pub fn save_selected(
 
 pub fn close_selected(
     picker: &mut BufferListPicker,
-    payload: &ClapParams<CloseBufferListSelectionArgs>,
+    payload: &ClapParams<CloseSelectedBufferArgs>,
     ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> anyhow::Result<WidgetActionOutcome<BufferListPicker>> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::done()) };

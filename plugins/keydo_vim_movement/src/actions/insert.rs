@@ -61,8 +61,8 @@ fn read_register() -> WidgetActionOutcome<Editor> {
 }
 
 editor_action!(
-    ExitInsert,
-    "exit_insert",
+    ExitInsertMode,
+    "exit_insert_mode",
     "Exit Insert Mode",
     "Return to normal mode.",
     "Modes",
@@ -70,9 +70,9 @@ editor_action!(
 );
 
 editor_action!(
-    InsertLeft,
-    "insert_left",
-    "Insert Left",
+    MoveLeftInInsertMode,
+    "move_left_in_insert_mode",
+    "Move Left in Insert Mode",
     "Go left a character while inserting.",
     "Movement",
     |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| {
@@ -81,9 +81,9 @@ editor_action!(
 );
 
 editor_action!(
-    InsertRight,
-    "insert_right",
-    "Insert Right",
+    MoveRightInInsertMode,
+    "move_right_in_insert_mode",
+    "Move Right in Insert Mode",
     "Go right a character while inserting.",
     "Movement",
     |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| {
@@ -92,9 +92,9 @@ editor_action!(
 );
 
 editor_action!(
-    InsertUp,
-    "insert_up",
-    "Insert Up",
+    MoveUpInInsertMode,
+    "move_up_in_insert_mode",
+    "Move Up in Insert Mode",
     "Go up a line while inserting.",
     "Movement",
     |editor, ctx| move_in_insert(editor, ctx, |editor, ctx| step_line(
@@ -105,9 +105,9 @@ editor_action!(
 );
 
 editor_action!(
-    InsertDown,
-    "insert_down",
-    "Insert Down",
+    MoveDownInInsertMode,
+    "move_down_in_insert_mode",
+    "Move Down in Insert Mode",
     "Go down a line while inserting.",
     "Movement",
     |editor, ctx| move_in_insert(editor, ctx, |editor, ctx| step_line(
@@ -118,9 +118,9 @@ editor_action!(
 );
 
 editor_action!(
-    InsertLineStart,
-    "insert_line_start",
-    "Insert Line Start",
+    GotoLineStartInInsertMode,
+    "goto_line_start_in_insert_mode",
+    "Go to Line Start in Insert Mode",
     "Go to the start of the line while inserting.",
     "Movement",
     |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
@@ -128,9 +128,9 @@ editor_action!(
 );
 
 editor_action!(
-    InsertLineEnd,
-    "insert_line_end",
-    "Insert Line End",
+    GotoLineEndInInsertMode,
+    "goto_line_end_in_insert_mode",
+    "Go to Line End in Insert Mode",
     "Go to the end of the line while inserting.",
     "Movement",
     |editor, ctx| move_in_insert(editor, ctx, |editor, _ctx| step(editor, |text, pos| text
