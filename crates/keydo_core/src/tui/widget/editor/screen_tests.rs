@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use keydo_types::WindowId;
 use parking_lot::Mutex;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
@@ -1626,7 +1627,7 @@ fn an_attached_float_reads_its_host_in_the_mode_it_is_in_now() {
 
 /// Records the window of every document it is asked to lay out or decorate.
 #[derive(Clone, Default)]
-struct SeesWindow(Arc<Mutex<Vec<crate::window::WindowId>>>);
+struct SeesWindow(Arc<Mutex<Vec<WindowId>>>);
 
 impl LayoutProvider for SeesWindow {
     fn layout(

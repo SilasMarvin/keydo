@@ -26,6 +26,7 @@ futures.workspace = true
 ratatui.workspace = true
 anyhow.workspace = true
 cc = "1"
+keydo_types.workspace = true
 threadpool = "1.0"
 tempfile.workspace = true
 

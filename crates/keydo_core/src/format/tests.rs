@@ -28,6 +28,8 @@ use crate::test::engine;
 use crate::test::engine::Recorder;
 use crate::test::engine::Stage;
 
+const WINDOW: WindowId = WindowId::new(1);
+
 struct Owner;
 
 impl Plugin for Owner {
@@ -51,7 +53,7 @@ impl Action for Then {
 }
 
 fn then(n: u32) -> Option<AfterSave> {
-    Some(AfterSave::new(1, ActionInvocation::of::<Then>(Step { n })))
+    Some(AfterSave::new(WINDOW, ActionInvocation::of::<Then>(Step { n })))
 }
 
 /// Languages where `.fmtx` files name the formatter `fmt`, which is registered.
@@ -204,9 +206,9 @@ fn a_formatted_save_is_one_undo_step_with_the_cursor_kept_on_its_text() {
     assert_eq!(fixture.text().chars().nth(cursor), Some('b'), "still on the b of bar");
 
     let mut buffer = fixture.buffer.write();
-    buffer.undo(1, &LanguageRegistry::default()).expect("the format undoes");
+    buffer.undo(WINDOW, &LanguageRegistry::default()).expect("the format undoes");
     assert_eq!(buffer.rope.to_string(), "x = 1  \nfoo  bar");
-    assert!(buffer.undo(1, &LanguageRegistry::default()).is_none(), "in one step");
+    assert!(buffer.undo(WINDOW, &LanguageRegistry::default()).is_none(), "in one step");
 }
 
 #[test]

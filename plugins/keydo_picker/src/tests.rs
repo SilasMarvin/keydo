@@ -25,7 +25,7 @@ use keydo_core::test::engine;
 use keydo_core::test::engine::Stage;
 use keydo_core::test::engine::Timers;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::window::WindowId;
+use keydo_types::WindowId;
 use ropey::Rope;
 
 use crate::MatcherInjector;
@@ -44,7 +44,7 @@ use crate::PreviewWidget;
 use crate::QueryChangeCallback;
 
 /// The window the pickers under test are told they are shown in.
-const WINDOW: WindowId = 7;
+const WINDOW: WindowId = WindowId::new(7);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Item {

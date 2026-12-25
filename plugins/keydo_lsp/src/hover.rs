@@ -7,7 +7,6 @@ use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::attachment::Lifetime;
-use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::event::Event;
@@ -17,6 +16,7 @@ use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::handle::ActiveHandle;
+use keydo_types::BufferId;
 use serde_json::Value;
 
 use crate::Gathered;
@@ -115,7 +115,6 @@ register_action!(ScrollHoverUp, in HoverPopup, panel::HoverPanel::scroll_up);
 /// The panel the answer is shown in.
 pub mod panel {
     use keydo_core::action::WidgetActionOutcome;
-    use keydo_core::buffer::BufferId;
     use keydo_core::context::Ctx;
     use keydo_core::context::CtxMut;
     use keydo_core::context::Of;
@@ -134,6 +133,7 @@ pub mod panel {
     use keydo_core::tui::widget::Focusable;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::editor::Editor;
+    use keydo_types::BufferId;
 
     const WIDTH: u16 = 72;
 
@@ -259,13 +259,15 @@ pub mod panel {
         use super::*;
         use crate::LspPlugin;
 
+        const BUFFER: BufferId = BufferId::new(1);
+
         fn full() -> Rect {
             Rect { x: 0, y: 0, width: 120, height: 40 }
         }
 
         #[test]
         fn a_panel_sits_over_the_cursors_line() {
-            let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (1, 0));
+            let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (BUFFER, 0));
             let area = panel.area(full(), std::iter::empty(), Some(Position::new(8, 20)));
 
             assert_eq!(
@@ -276,7 +278,7 @@ pub mod panel {
 
         #[test]
         fn a_panel_with_no_cursor_to_sit_by_takes_the_bottom_left() {
-            let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (1, 0));
+            let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (BUFFER, 0));
 
             let area = panel.area(full(), std::iter::empty(), None);
 
@@ -287,16 +289,19 @@ pub mod panel {
 
         #[test]
         fn an_answer_still_describes_only_the_buffer_and_offset_it_was_asked_at() {
-            assert!(still_describes((1, 42), Some((1, 42))));
-            assert!(!still_describes((1, 42), Some((1, 43))), "the cursor moved");
-            assert!(!still_describes((1, 42), Some((2, 42))), "the window shows another buffer");
-            assert!(!still_describes((1, 42), None), "this window stopped showing a document");
+            assert!(still_describes((BUFFER, 42), Some((BUFFER, 42))));
+            assert!(!still_describes((BUFFER, 42), Some((BUFFER, 43))), "the cursor moved");
+            assert!(
+                !still_describes((BUFFER, 42), Some((BufferId::new(2), 42))),
+                "the window shows another buffer"
+            );
+            assert!(!still_describes((BUFFER, 42), None), "this window stopped showing a document");
         }
 
         #[test]
         fn a_panel_never_grows_past_the_screen() {
             let lines = (0..200).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-            let panel = HoverPanel::new(lines, (1, 0));
+            let panel = HoverPanel::new(lines, (BUFFER, 0));
 
             let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
             let area = panel.area(cramped, std::iter::empty(), None);

@@ -12,6 +12,8 @@ use crossterm::event::PushKeyboardEnhancementFlags;
 use crossterm::execute;
 use crossterm::style::Print;
 use keydo_stdx::error::with_causes;
+use keydo_types::ServerId;
+use keydo_types::WindowId;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
@@ -124,13 +126,13 @@ struct Args {
     files: Vec<FileArg>,
 
     #[arg(short, long)]
-    server: Option<u64>,
+    server: Option<ServerId>,
 
     #[arg(long, value_name = "ACTION")]
     action: Option<String>,
 
     #[arg(long, value_name = "WINDOW_ID")]
-    origin_window: Option<u64>,
+    origin_window: Option<WindowId>,
 
     #[arg(long, value_name = "CONFIG")]
     config: Option<PathBuf>,
@@ -142,7 +144,7 @@ struct Args {
     build: Option<Vec<String>>,
 
     #[arg(short, long)]
-    window: Option<u64>,
+    window: Option<WindowId>,
 }
 
 impl Args {

@@ -19,7 +19,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::BufferEdited;
 use keydo_core::buffer::events::BufferFocused;
@@ -34,6 +33,7 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_helix_movement::EditorNormal;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
 
 // ── Public surface (used by editor configs and later phases) ────────────────
 use crate::blame::BlameGutter;

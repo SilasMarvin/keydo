@@ -1,8 +1,8 @@
 //! Actions on an editor whose cursor sits between characters.
 
-pub mod clipboard;
-pub mod edit;
-pub mod movement;
+mod clipboard;
+mod edit;
+mod movement;
 
 pub use clipboard::*;
 pub use edit::*;

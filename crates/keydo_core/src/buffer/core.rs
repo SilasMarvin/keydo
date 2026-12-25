@@ -11,6 +11,8 @@ use std::time::Instant;
 
 use encoding_rs as encoding;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use memchr::memchr;
 use memchr::memchr_iter;
 use parking_lot::Mutex;
@@ -22,7 +24,6 @@ use snafu::ensure;
 use snafu::location;
 use url::Url;
 
-use super::BufferId;
 use super::disk::FileReadError;
 use super::disk::FileStamp;
 use super::disk::OnDisk;
@@ -61,7 +62,6 @@ use crate::syntax::config::LanguageConfig;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
-use crate::window::WindowId;
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
@@ -351,7 +351,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
     }
 
     pub fn build(self) -> Result<Buffer, BufferBuilderError> {
-        let id: BufferId = rand::random();
+        let id = BufferId::new(rand::random());
         let path = self.source.path;
 
         if let Ok(metadata) = fs::metadata(&path)
@@ -411,7 +411,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
 
 impl<'a> BufferBuilder<'a, MemorySource> {
     pub fn build(self) -> Result<Buffer, BufferBuilderError> {
-        let id: BufferId = rand::random();
+        let id = BufferId::new(rand::random());
         let name = self.source.name;
         let rope = self.source.rope;
         let language = self.loader.and_then(|loader| match self.source.language {
@@ -662,7 +662,7 @@ impl Buffer {
         });
 
         let mut buffer = Buffer {
-            id: rand::random(),
+            id: BufferId::new(rand::random()),
             source,
             source_generation: 0,
             rope,
@@ -1248,6 +1248,7 @@ mod tests {
     use std::io::ErrorKind;
     use std::io::Write;
 
+    use keydo_types::WindowId;
     use ropey::Rope;
     use tempfile::NamedTempFile;
 
@@ -1272,6 +1273,8 @@ mod tests {
     use crate::syntax::config::LanguageConfig;
     use crate::transaction::ChangeSet;
     use crate::transaction::Transaction;
+
+    const WINDOW: WindowId = WindowId::new(1);
 
     struct TestMarks;
 
@@ -1324,11 +1327,11 @@ mod tests {
     #[test]
     fn leaving_an_empty_scratch_buffer_nothing_was_done_in_is_no_access() {
         let mut scratch = memory("");
-        scratch.record_left(&Selection::point(0), 1, false);
+        scratch.record_left(&Selection::point(0), WINDOW, false);
         assert_eq!(scratch.last_access(), None);
 
         scratch.record_shown();
-        scratch.record_left(&Selection::point(0), 1, false);
+        scratch.record_left(&Selection::point(0), WINDOW, false);
         assert!(scratch.last_access().is_some(), "one that was asked for");
     }
 
@@ -1336,7 +1339,7 @@ mod tests {
     fn a_caret_between_chars_is_left_where_it_is_drawn() {
         let mut buffer = memory("abcdef");
         for (between_chars, position) in [(true, 3), (false, 2)] {
-            buffer.record_left(&Selection::single(0, 3), 1, between_chars);
+            buffer.record_left(&Selection::single(0, 3), WINDOW, between_chars);
             assert_eq!(buffer.last_access().map(|access| access.position), Some(position));
         }
     }
@@ -1344,7 +1347,7 @@ mod tests {
     #[test]
     fn an_edit_no_window_made_moves_the_last_access_and_is_no_last_edit() {
         let mut buffer = memory("one two\n");
-        buffer.record_left(&Selection::point(4), 1, false);
+        buffer.record_left(&Selection::point(4), WINDOW, false);
         let accessed = buffer.last_access().expect("accessed");
 
         let changes = change(buffer.rope(), 0, 0, Some(">> "));
@@ -1623,7 +1626,7 @@ mod tests {
         assert_eq!(buffer.take_modified_change(), Some(true));
         assert_eq!(buffer.take_modified_change(), None, "already taken");
 
-        while buffer.undo(1, &LanguageRegistry::default()).is_some() {}
+        while buffer.undo(WINDOW, &LanguageRegistry::default()).is_some() {}
         assert_eq!(buffer.take_modified_change(), Some(false));
     }
 
@@ -1640,7 +1643,7 @@ mod tests {
         assert_eq!(buffer.rope.to_string(), "one\n2\nthree\n");
         assert!(!buffer.is_modified());
         assert_eq!(buffer.take_pending_edits().len(), 1, "announced like any other edit");
-        buffer.undo(1, &LanguageRegistry::default()).expect("the reload undoes");
+        buffer.undo(WINDOW, &LanguageRegistry::default()).expect("the reload undoes");
         assert_eq!(buffer.rope.to_string(), "one\ntwo\nthree\n");
         assert!(buffer.is_modified(), "back to text that is no longer on disk");
     }

@@ -1,3 +1,4 @@
+use keydo_types::CursorStyle;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -30,7 +31,6 @@ use crate::theme::Theme;
 use crate::theme::ui;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
-use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::decoration::DecorationSink;
 use crate::tui::widget::document::decoration::LoweredDecorations;
 use crate::tui::widget::document::decoration::Visible;

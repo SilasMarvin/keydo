@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::any::TypeId;
 
+use keydo_types::WindowId;
 use ratatui::buffer::Buffer;
 
 use super::Call;
@@ -25,7 +26,6 @@ use crate::tui::widget::Focus;
 use crate::tui::widget::WidgetId;
 use crate::window::ActiveClaim;
 use crate::window::Window;
-use crate::window::WindowId;
 use crate::window::WindowLayout;
 use crate::window::WindowOp;
 

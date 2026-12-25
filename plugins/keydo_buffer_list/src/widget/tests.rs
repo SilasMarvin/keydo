@@ -1,7 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::store::BufferStore;
@@ -11,6 +10,7 @@ use keydo_core::test::engine;
 use keydo_core::test::engine::NoopDispatchSink;
 use keydo_core::test::engine::Stage;
 use keydo_core::transaction::Transaction;
+use keydo_types::BufferId;
 use ropey::Rope;
 
 use super::BufferListItem;

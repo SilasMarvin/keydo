@@ -1,11 +1,5 @@
+use keydo_types::CursorStyle;
 use ratatui::layout::Position;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorStyle {
-    Block,
-    Underline,
-    Bar,
-}
 
 #[derive(Clone)]
 pub struct Cursor {

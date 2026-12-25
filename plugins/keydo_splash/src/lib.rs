@@ -1,3 +1,10 @@
+//! The screen a new window opens on in place of a scratch buffer: an animated logo, a tagline and
+//! the keys bound in the [`Splash`] mode.
+//!
+//! It is not a plugin. Pass [`build_splash_factory`] to `EditorBuilder::with_splash_factory`, and
+//! bind keys in [`Splash`] to give it shortcuts. It lists up to eight of them, and shows the name
+//! in plain text instead of the logo when the window is too small.
+
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;

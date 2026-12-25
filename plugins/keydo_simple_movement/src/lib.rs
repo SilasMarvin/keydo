@@ -15,7 +15,6 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_mode;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::cursor::CursorStyle;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
@@ -23,6 +22,7 @@ use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_lsp::LspPlugin;
+use keydo_types::CursorStyle;
 
 pub mod actions;
 pub mod caret;

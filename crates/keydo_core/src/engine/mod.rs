@@ -11,6 +11,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crossterm::event::Event as CrosstermEvent;
+use keydo_types::BufferId;
+use keydo_types::ClientEnv;
+use keydo_types::ServerId;
+use keydo_types::WindowId;
 use ratatui::buffer::Buffer;
 use snafu::IntoError;
 use snafu::ResultExt;
@@ -19,7 +23,6 @@ use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
 use crate::action::request::ActionRequest;
-use crate::buffer::BufferId;
 use crate::buffer::disk::DiskCheck;
 use crate::buffer::store::BufferStore;
 use crate::context::EngineEnv;
@@ -30,11 +33,9 @@ use crate::editor::Editor;
 use crate::extensions::GlobalExtensions;
 use crate::live_config::LiveConfig;
 use crate::logging::LoggingConfig;
-use crate::multiplexer::ClientEnv;
 use crate::tui::widget::FocusEntry;
 use crate::watch::FileWatcher;
 use crate::window::CursorRenderInfo;
-use crate::window::WindowId;
 
 mod ordering;
 mod runner;
@@ -64,9 +65,6 @@ pub trait WindowClient: Send + 'static {
     /// Writes `bytes` to the client's terminal as they are, such as an OSC 52 copy.
     fn write_terminal(&mut self, bytes: Vec<u8>) -> ClientFuture<'_>;
 }
-
-/// Which workspace server this is; `kdc` derives it from the workspace's path.
-pub type ServerId = u64;
 
 /// The server process an engine runs in, as a context reports it.
 #[derive(Debug, Clone)]

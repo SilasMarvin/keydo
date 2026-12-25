@@ -14,7 +14,6 @@ use gen_lsp_types::Documentation;
 use gen_lsp_types::ParameterInformation;
 use gen_lsp_types::ParameterInformationLabel;
 use gen_lsp_types::SignatureHelp;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -25,7 +24,8 @@ use keydo_core::mode::ModeId;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::transaction::Operation;
 use keydo_core::tui::widget::editor::events::SelectionChange;
-use keydo_core::window::WindowId;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -329,6 +329,8 @@ mod tests {
     use crate::sync_tests::Serving;
     use crate::tests;
 
+    const BUFFER: BufferId = BufferId::new(7);
+
     fn answer(active: u64) -> Value {
         json!({
             "signatures": [{
@@ -481,11 +483,14 @@ mod tests {
     fn an_answer_stops_being_wanted_once_the_window_moves_on() {
         let insert = ModeId::new("test.insert");
         let normal = ModeId::new("test.normal");
-        let asked_in = (7, insert);
+        let asked_in = (BUFFER, insert);
 
-        assert!(still_wanted(asked_in, Some(7), insert), "same buffer, same mode");
-        assert!(!still_wanted(asked_in, Some(7), normal), "left the mode it was typed in");
-        assert!(!still_wanted(asked_in, Some(8), insert), "the window shows another buffer");
+        assert!(still_wanted(asked_in, Some(BUFFER), insert), "same buffer, same mode");
+        assert!(!still_wanted(asked_in, Some(BUFFER), normal), "left the mode it was typed in");
+        assert!(
+            !still_wanted(asked_in, Some(BufferId::new(8)), insert),
+            "the window shows another buffer"
+        );
         assert!(!still_wanted(asked_in, None, insert), "the window shows no buffer at all");
     }
 
@@ -723,7 +728,6 @@ mod tests {
 
 /// The floating panel a signature is shown in.
 pub mod panel {
-    use keydo_core::buffer::BufferId;
     use keydo_core::context::Ctx;
     use keydo_core::context::CtxMut;
     use keydo_core::context::InWindow;
@@ -747,6 +751,7 @@ pub mod panel {
     use keydo_core::tui::widget::RenderOnly;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::editor::Editor;
+    use keydo_types::BufferId;
 
     use super::Signature;
 
@@ -956,6 +961,8 @@ pub mod panel {
 
         use super::*;
 
+        const BUFFER: BufferId = BufferId::new(1);
+
         fn full() -> Rect {
             Rect { x: 0, y: 0, width: 120, height: 40 }
         }
@@ -972,7 +979,7 @@ pub mod panel {
         #[test]
         fn a_panel_sits_over_the_line_being_typed() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
 
             let area = placed(&panel, at(8, 20), None);
 
@@ -987,7 +994,7 @@ pub mod panel {
         #[test]
         fn typing_the_arguments_leaves_it_where_it_opened() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
             let opened = placed(&panel, at(8, 20), None);
 
             assert_eq!(placed(&panel, at(15, 20), Some(Position::new(8, 20))).x, opened.x);
@@ -996,7 +1003,7 @@ pub mod panel {
         #[test]
         fn arguments_continued_on_another_row_take_it_along() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
             let moved = placed(&panel, at(4, 21), Some(Position::new(8, 20)));
 
             assert_eq!(
@@ -1084,7 +1091,7 @@ pub mod panel {
         #[test]
         fn a_signature_sits_above_the_status_line_on_the_left() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
 
             let area = placed(&panel, None, None);
 
@@ -1096,8 +1103,8 @@ pub mod panel {
         #[test]
         fn showing_nothing_closes_it() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
-            panel.show(None, 1, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
+            panel.show(None, BUFFER, Some(ModeId::new("test.insert")));
 
             assert_eq!(placed(&panel, None, None).height, 0);
         }
@@ -1105,11 +1112,11 @@ pub mod panel {
         #[test]
         fn documentation_makes_the_panel_taller() {
             let mut bare = SignaturePanel::new();
-            bare.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            bare.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
             let mut documented = SignaturePanel::new();
             documented.show(
                 Some(Signature { documentation: Some("Adds things up.".into()), ..signature() }),
-                1,
+                BUFFER,
                 Some(ModeId::new("test.insert")),
             );
 
@@ -1122,26 +1129,26 @@ pub mod panel {
         #[test]
         fn the_mode_recorded_is_the_one_typed_in() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.other")));
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.other")));
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
 
-            assert_eq!(panel.asked_in, Some((1, ModeId::new("test.insert"))));
+            assert_eq!(panel.asked_in, Some((BUFFER, ModeId::new("test.insert"))));
         }
 
         #[test]
         fn an_answer_to_an_untyped_edit_keeps_the_mode_already_recorded() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
-            panel.show(Some(signature()), 1, None);
+            panel.show(Some(signature()), BUFFER, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), BUFFER, None);
 
-            assert_eq!(panel.asked_in, Some((1, ModeId::new("test.insert"))));
+            assert_eq!(panel.asked_in, Some((BUFFER, ModeId::new("test.insert"))));
             assert!(placed(&panel, None, None).height > 0);
         }
 
         #[test]
         fn an_answer_to_an_untyped_edit_opens_nothing_on_its_own() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), 1, None);
+            panel.show(Some(signature()), BUFFER, None);
 
             assert_eq!(panel.asked_in, None);
             assert_eq!(placed(&panel, None, None).height, 0);

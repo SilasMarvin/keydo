@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use keydo_types::WindowId;
+
 use crate::action::Action;
 use crate::action::invocation::ActionInvocation;
 use crate::context::CtxMut;
@@ -15,7 +17,6 @@ use crate::event::Event;
 use crate::provider::AnyRequest;
 use crate::provider::RequestKind;
 use crate::settings::SettingChange;
-use crate::window::WindowId;
 
 /// What a window asks of the client showing it.
 #[derive(Debug, Clone)]

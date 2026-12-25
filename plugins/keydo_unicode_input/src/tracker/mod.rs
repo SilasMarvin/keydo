@@ -7,7 +7,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::transaction::Transaction;
-use keydo_core::window::WindowId;
+use keydo_types::WindowId;
 use ropey::Rope;
 
 use crate::table::CURSOR;

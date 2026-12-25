@@ -44,7 +44,6 @@ use gen_lsp_types::TextDocumentIdentifier;
 use gen_lsp_types::TextDocumentPositionParams;
 use gen_lsp_types::Uri;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::core::FileLoad;
 use keydo_core::buffer::events::BufferClosed;
@@ -70,11 +69,12 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::events::SelectionChanged;
 use keydo_core::window::WindowClosed;
-use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::handle::Handle;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use ropey::Rope;
 use serde_json::Value;
 
@@ -1255,6 +1255,10 @@ mod tests {
     use crate::wire::workspace::Change;
     use crate::wire::workspace::WorkspaceEdit;
 
+    const WINDOW: WindowId = WindowId::new(1);
+    const BUFFER: BufferId = BufferId::new(1);
+    const OTHER_BUFFER: BufferId = BufferId::new(2);
+
     /// A bus that goes nowhere.
     struct Silent;
 
@@ -1357,13 +1361,13 @@ mod tests {
     #[test]
     fn every_buffer_holding_a_file_is_found() {
         let mut plugin = LspPlugin::default();
-        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
-        track(&mut plugin, 2, "/work/a.rs", vec![key("rust-analyzer")]);
-        track(&mut plugin, 3, "/work/b.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, OTHER_BUFFER, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, BufferId::new(3), "/work/b.rs", vec![key("rust-analyzer")]);
 
         let mut found = plugin.buffers_for_path(Path::new("/work/a.rs"));
         found.sort_unstable();
-        assert_eq!(found, [1, 2]);
+        assert_eq!(found, [BUFFER, OTHER_BUFFER]);
         assert_eq!(plugin.buffers_for_path(Path::new("/work/c.rs")), Vec::<BufferId>::new());
     }
 
@@ -1371,13 +1375,13 @@ mod tests {
     fn a_file_is_closed_once_the_last_buffer_holding_it_goes() {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(key("rust-analyzer"));
-        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
-        track(&mut plugin, 2, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, OTHER_BUFFER, "/work/a.rs", vec![key("rust-analyzer")]);
 
-        plugin.on_buffer_closed(&1).expect("closes");
+        plugin.on_buffer_closed(&BUFFER).expect("closes");
         assert!(notices(&mut received).is_empty(), "the other buffer still holds the file");
 
-        plugin.on_buffer_closed(&2).expect("closes");
+        plugin.on_buffer_closed(&OTHER_BUFFER).expect("closes");
         assert_eq!(
             notices(&mut received),
             [Notice::DidClose { uri: uri::from_path(Path::new("/work/a.rs")) }]
@@ -1389,16 +1393,16 @@ mod tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(key("rust-analyzer"));
         plugin.capabilities.insert(key("rust-analyzer"), Capabilities::default());
-        let request = DocumentRequest { buffer_id: 1, id: 7 };
-        plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover, 1), request);
-        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
-        track(&mut plugin, 2, "/work/b.rs", vec![key("rust-analyzer")]);
+        let request = DocumentRequest { buffer_id: BUFFER, id: 7 };
+        plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover, WINDOW), request);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, OTHER_BUFFER, "/work/b.rs", vec![key("rust-analyzer")]);
 
-        plugin.on_buffer_closed(&1).expect("closes");
+        plugin.on_buffer_closed(&BUFFER).expect("closes");
         assert!(plugin.servers.is_running(&key("rust-analyzer")), "b.rs is open");
         assert!(plugin.capabilities.contains_key(&key("rust-analyzer")));
 
-        plugin.on_buffer_closed(&2).expect("closes");
+        plugin.on_buffer_closed(&OTHER_BUFFER).expect("closes");
         assert!(!plugin.servers.is_running(&key("rust-analyzer")));
         assert!(plugin.capabilities.is_empty(), "a server that is gone offers nothing");
         assert!(plugin.in_flight.is_empty(), "nothing is waiting on a connection that has gone");
@@ -1454,7 +1458,7 @@ mod tests {
                 buffer_id,
                 changes.clone(),
                 version,
-                Some(1),
+                Some(WINDOW),
                 Some(ModeId::new("test.insert")),
             );
             stage.read_only(|ctx| plugin.describe_edit(&edit, ctx.buffers())).expect("describes");
@@ -2192,6 +2196,12 @@ mod ask_tests {
     use crate::completion::trigger_of;
     use crate::servers::Outbound;
 
+    const WINDOW: WindowId = WindowId::new(1);
+    const OTHER_WINDOW: WindowId = WindowId::new(10);
+    const THIRD_WINDOW: WindowId = WindowId::new(11);
+    const BUFFER: BufferId = BufferId::new(1);
+    const OTHER_BUFFER: BufferId = BufferId::new(2);
+
     struct Silent;
 
     impl DispatchSink for Silent {
@@ -2247,13 +2257,18 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut to_server = plugin.servers.connect(server.clone());
         signing(&mut plugin, &server, &[]);
-        track(&mut plugin, 1, "/work/a.py", vec![server.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![server.clone()]);
         let shown = Arc::new(Shown::default());
         let dispatch = DispatchBus::new(shown.clone());
         plugin
-            .ask_one::<SignatureHelpRequest>(&dispatch, 1, 1, &server, signature_question(), |_| {
-                Box::new(|_| ())
-            })
+            .ask_one::<SignatureHelpRequest>(
+                &dispatch,
+                WINDOW,
+                BUFFER,
+                &server,
+                signature_question(),
+                |_| Box::new(|_| ()),
+            )
             .expect("asked");
         let Some(Outbound::Request { reply, .. }) = sent(&mut to_server).pop() else {
             panic!("the question went to the server");
@@ -2286,7 +2301,7 @@ mod ask_tests {
 
     /// Asks rust-analyzer what the call in `buffer_id` takes, on behalf of window 1.
     fn ask_signature(plugin: &mut LspPlugin, buffer_id: BufferId) -> anyhow::Result<()> {
-        ask_signature_from(plugin, 1, buffer_id)
+        ask_signature_from(plugin, WINDOW, buffer_id)
     }
 
     /// Asks on behalf of one window, which is what decides whose answer is superseded.
@@ -2311,14 +2326,14 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut to_server = plugin.servers.connect(server.clone());
         signing(&mut plugin, &server, &[]);
-        track(&mut plugin, 1, "/work/a.rs", vec![server]);
-        ask_signature(&mut plugin, 1).expect("asked");
-        ask_signature(&mut plugin, 1).expect("asked again");
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![server]);
+        ask_signature(&mut plugin, BUFFER).expect("asked");
+        ask_signature(&mut plugin, BUFFER).expect("asked again");
         let asked = traffic(&mut to_server).asked;
 
-        assert!(!plugin.take_answer(1, Feature::SignatureHelp, asked[0]), "superseded");
-        assert!(plugin.take_answer(1, Feature::SignatureHelp, asked[1]));
-        assert!(!plugin.take_answer(1, Feature::SignatureHelp, asked[1]), "already answered");
+        assert!(!plugin.take_answer(WINDOW, Feature::SignatureHelp, asked[0]), "superseded");
+        assert!(plugin.take_answer(WINDOW, Feature::SignatureHelp, asked[1]));
+        assert!(!plugin.take_answer(WINDOW, Feature::SignatureHelp, asked[1]), "already answered");
     }
 
     #[test]
@@ -2329,9 +2344,9 @@ mod ask_tests {
         let mut to_second = plugin.servers.connect(second.clone());
         signing(&mut plugin, &first, &[]);
         signing(&mut plugin, &second, &[]);
-        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![first, second]);
 
-        ask_signature(&mut plugin, 1).expect("the second one shows signatures");
+        ask_signature(&mut plugin, BUFFER).expect("the second one shows signatures");
 
         assert!(traffic(&mut to_first).asked.is_empty(), "listed first, but not the one named");
         assert_eq!(traffic(&mut to_second).asked.len(), 1);
@@ -2343,13 +2358,13 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
         signing(&mut plugin, &attached, &[]);
-        track(&mut plugin, 1, "/work/a.rs", vec![attached]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![attached]);
 
-        ask_signature(&mut plugin, 1).expect("asked");
+        ask_signature(&mut plugin, BUFFER).expect("asked");
         let first = traffic(&mut received).asked;
         assert_eq!(first.len(), 1);
 
-        ask_signature(&mut plugin, 1).expect("asked again");
+        ask_signature(&mut plugin, BUFFER).expect("asked again");
         assert_eq!(
             traffic(&mut received).cancelled,
             first,
@@ -2363,9 +2378,9 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
         signing(&mut plugin, &attached, &[]);
-        track(&mut plugin, 1, "/work/a.rs", vec![attached]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![attached]);
 
-        ask_signature(&mut plugin, 1).expect("asked");
+        ask_signature(&mut plugin, BUFFER).expect("asked");
 
         assert!(traffic(&mut received).cancelled.is_empty(), "nothing was in flight to take back");
     }
@@ -2376,11 +2391,11 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
         signing(&mut plugin, &attached, &[]);
-        track(&mut plugin, 1, "/work/a.rs", vec![attached.clone()]);
-        track(&mut plugin, 2, "/work/b.rs", vec![attached]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![attached.clone()]);
+        track(&mut plugin, OTHER_BUFFER, "/work/b.rs", vec![attached]);
 
-        ask_signature_from(&mut plugin, 10, 1).expect("the first pane asks");
-        ask_signature_from(&mut plugin, 11, 2).expect("the second pane asks");
+        ask_signature_from(&mut plugin, OTHER_WINDOW, BUFFER).expect("the first pane asks");
+        ask_signature_from(&mut plugin, THIRD_WINDOW, OTHER_BUFFER).expect("the second pane asks");
 
         let traffic = traffic(&mut received);
         assert_eq!(traffic.asked.len(), 2, "both panes are waiting on an answer");
@@ -2396,14 +2411,14 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
         signing(&mut plugin, &attached, &[]);
-        track(&mut plugin, 1, "/work/a.rs", vec![attached.clone()]);
-        track(&mut plugin, 2, "/work/b.rs", vec![attached]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![attached.clone()]);
+        track(&mut plugin, OTHER_BUFFER, "/work/b.rs", vec![attached]);
 
-        ask_signature_from(&mut plugin, 10, 1).expect("the first pane asks");
-        ask_signature_from(&mut plugin, 11, 2).expect("the second pane asks");
+        ask_signature_from(&mut plugin, OTHER_WINDOW, BUFFER).expect("the first pane asks");
+        ask_signature_from(&mut plugin, THIRD_WINDOW, OTHER_BUFFER).expect("the second pane asks");
         let ids = traffic(&mut received).asked;
 
-        plugin.on_window_closed(&10).expect("closes");
+        plugin.on_window_closed(&OTHER_WINDOW).expect("closes");
 
         assert_eq!(traffic(&mut received).cancelled, ids[..1], "only the closed pane's question");
         assert_eq!(plugin.in_flight.len(), 1, "the open pane is still waiting");
@@ -2413,7 +2428,9 @@ mod ask_tests {
     fn nothing_is_asked_about_a_file_no_server_watches() {
         let mut plugin = LspPlugin::default();
 
-        let Err(refused) = ask_signature(&mut plugin, 1) else { panic!("nobody is watching it") };
+        let Err(refused) = ask_signature(&mut plugin, BUFFER) else {
+            panic!("nobody is watching it")
+        };
 
         assert!(
             refused.to_string().contains("No language server is watching this file"),
@@ -2427,9 +2444,9 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
         plugin.capabilities.insert(attached.clone(), Capabilities::default());
-        track(&mut plugin, 1, "/work/a.rs", vec![attached]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![attached]);
 
-        let Err(refused) = ask_signature(&mut plugin, 1) else {
+        let Err(refused) = ask_signature(&mut plugin, BUFFER) else {
             panic!("it cannot show signatures")
         };
 
@@ -2452,7 +2469,7 @@ mod ask_tests {
         let to_second = plugin.servers.connect(second.clone());
         hovering(&mut plugin, &first);
         hovering(&mut plugin, &second);
-        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![first, second]);
         (plugin, to_first, to_second)
     }
 
@@ -2462,8 +2479,8 @@ mod ask_tests {
         let into = Arc::clone(&delivered);
         plugin
             .ask_all::<HoverRequest, _>(
-                1,
-                1,
+                WINDOW,
+                BUFFER,
                 hover_question(),
                 |_, result| hover::contents_of(result),
                 move |gathered| into.lock().expect("not poisoned").push(gathered),
@@ -2554,7 +2571,7 @@ mod ask_tests {
         assert_eq!(traffic(&mut to_second).cancelled, old_second.asked);
         old_first.replies.remove(0)(Ok(prose("already on its way")));
         old_second.replies.remove(0)(Err(RequestFailed::Cancelled));
-        assert!(!plugin.take_gathered(Feature::Hover, 1, only(&superseded).id));
+        assert!(!plugin.take_gathered(Feature::Hover, WINDOW, only(&superseded).id));
     }
 
     /// Says `server` can find definitions.
@@ -2575,7 +2592,7 @@ mod ask_tests {
         plugin
             .ask_all::<DefinitionRequest, _>(
                 window_id,
-                1,
+                BUFFER,
                 definition_question(),
                 |_, result| result,
                 move |gathered| into.lock().expect("not poisoned").push(gathered),
@@ -2614,7 +2631,7 @@ mod ask_tests {
         let to_second = plugin.servers.connect(second.clone());
         defining(&mut plugin, &first);
         defining(&mut plugin, &second);
-        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![first, second]);
         (plugin, to_first, to_second)
     }
 
@@ -2622,7 +2639,7 @@ mod ask_tests {
     fn every_server_that_finds_definitions_is_asked() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
 
-        gather_definition(&mut plugin, 1);
+        gather_definition(&mut plugin, WINDOW);
 
         assert_eq!(traffic(&mut to_first).asked.len(), 1);
         assert_eq!(traffic(&mut to_second).asked.len(), 1);
@@ -2631,7 +2648,7 @@ mod ask_tests {
     #[test]
     fn answers_come_in_configured_order_whichever_arrives_first() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
 
         reply_of(&mut to_second)(Ok(json!("second")));
         assert!(delivered.lock().expect("not poisoned").is_empty(), "the first is still out");
@@ -2648,7 +2665,7 @@ mod ask_tests {
     #[test]
     fn one_server_failing_still_delivers_the_other() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
 
         reply_of(&mut to_first)(Err(refused()));
         reply_of(&mut to_second)(Ok(json!("second")));
@@ -2666,9 +2683,9 @@ mod ask_tests {
         let mut to_second = plugin.servers.connect(second.clone());
         defining(&mut plugin, &gone);
         defining(&mut plugin, &second);
-        track(&mut plugin, 1, "/work/a.py", vec![gone.clone(), second]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![gone.clone(), second]);
 
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
         assert!(
             delivered.lock().expect("not poisoned").is_empty(),
             "the gone server replied while it was asked, and the other is still out"
@@ -2684,7 +2701,7 @@ mod ask_tests {
     #[test]
     fn nothing_found_with_a_failure_reports_the_failure() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
 
         reply_of(&mut to_first)(Ok(Value::Null));
         reply_of(&mut to_second)(Err(refused()));
@@ -2696,7 +2713,7 @@ mod ask_tests {
     #[test]
     fn nothing_found_by_every_server_says_so() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
 
         reply_of(&mut to_first)(Ok(Value::Null));
         reply_of(&mut to_second)(Ok(Value::Null));
@@ -2717,9 +2734,9 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut to_second = plugin.servers.connect(second.clone());
         defining(&mut plugin, &second);
-        track(&mut plugin, 1, "/work/a.py", vec![starting.clone(), second]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![starting.clone(), second]);
 
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
         reply_of(&mut to_second)(Ok(Value::Null));
         status::server_states().remove(&starting, status::SessionId(0));
 
@@ -2730,11 +2747,11 @@ mod ask_tests {
     #[test]
     fn asking_again_takes_back_every_server_s_question_and_drops_the_old_answers() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
-        let superseded = gather_definition(&mut plugin, 1);
+        let superseded = gather_definition(&mut plugin, WINDOW);
         let mut old_first = traffic(&mut to_first);
         let mut old_second = traffic(&mut to_second);
 
-        let current = gather_definition(&mut plugin, 1);
+        let current = gather_definition(&mut plugin, WINDOW);
 
         let mut new_first = traffic(&mut to_first);
         let mut new_second = traffic(&mut to_second);
@@ -2743,13 +2760,13 @@ mod ask_tests {
         old_first.replies.remove(0)(Err(RequestFailed::Cancelled));
         old_second.replies.remove(0)(Ok(json!("already on its way")));
         let superseded = only(&superseded);
-        assert!(!plugin.take_gathered(Feature::Definition, 1, superseded.id), "superseded");
+        assert!(!plugin.take_gathered(Feature::Definition, WINDOW, superseded.id), "superseded");
 
         new_first.replies.remove(0)(Ok(Value::Null));
         new_second.replies.remove(0)(Ok(Value::Null));
         let current = only(&current);
-        assert!(plugin.take_gathered(Feature::Definition, 1, current.id));
-        assert!(!plugin.take_gathered(Feature::Definition, 1, current.id), "already answered");
+        assert!(plugin.take_gathered(Feature::Definition, WINDOW, current.id));
+        assert!(!plugin.take_gathered(Feature::Definition, WINDOW, current.id), "already answered");
     }
 
     #[test]
@@ -2784,29 +2801,29 @@ mod ask_tests {
     #[test]
     fn a_closing_window_drops_the_answers_it_was_gathering() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
         let mut first = traffic(&mut to_first);
         let mut second = traffic(&mut to_second);
 
-        plugin.on_window_closed(&1).expect("closes");
+        plugin.on_window_closed(&WINDOW).expect("closes");
 
         assert_eq!(traffic(&mut to_first).cancelled, first.asked);
         assert_eq!(traffic(&mut to_second).cancelled, second.asked);
         first.replies.remove(0)(Err(RequestFailed::Cancelled));
         second.replies.remove(0)(Err(RequestFailed::Cancelled));
-        assert!(!plugin.take_gathered(Feature::Definition, 1, only(&delivered).id));
+        assert!(!plugin.take_gathered(Feature::Definition, WINDOW, only(&delivered).id));
     }
 
     #[test]
     fn asking_where_no_server_watches_still_drops_the_answers_being_gathered() {
         let (mut plugin, mut to_first, mut to_second) = two_defining();
-        let delivered = gather_definition(&mut plugin, 1);
+        let delivered = gather_definition(&mut plugin, WINDOW);
         let mut first = traffic(&mut to_first);
         let mut second = traffic(&mut to_second);
 
         let refused = plugin.ask_all::<DefinitionRequest, _>(
-            1,
-            2,
+            WINDOW,
+            OTHER_BUFFER,
             definition_question(),
             |_, result| result,
             |_: Gathered<Value>| panic!("nothing was asked"),
@@ -2817,7 +2834,7 @@ mod ask_tests {
         assert_eq!(traffic(&mut to_second).cancelled, second.asked);
         first.replies.remove(0)(Ok(json!([])));
         second.replies.remove(0)(Err(RequestFailed::Cancelled));
-        assert!(!plugin.take_gathered(Feature::Definition, 1, only(&delivered).id));
+        assert!(!plugin.take_gathered(Feature::Definition, WINDOW, only(&delivered).id));
     }
 
     /// Says `server` completes, and after which characters on their own.
@@ -2830,10 +2847,10 @@ mod ask_tests {
 
     /// Asks for completions on behalf of window 1 as a keystroke typing `text` would.
     fn ask_completion_after(plugin: &mut LspPlugin, dispatch: &DispatchBus, text: &str) {
-        let asked = Origin { buffer_id: 1, source_generation: 0, epoch: 0 };
+        let asked = Origin { buffer_id: BUFFER, source_generation: 0, epoch: 0 };
         let question = Question { anchor: None, asked, cursor: 0 };
         let position = Position { line: 0, character: 0 };
-        plugin.ask_completion_at(dispatch, 1, 1, position, trigger_of(text), question);
+        plugin.ask_completion_at(dispatch, WINDOW, BUFFER, position, trigger_of(text), question);
     }
 
     /// Two connected servers on buffer 1 that complete names; only the second lists `.`.
@@ -2844,7 +2861,7 @@ mod ask_tests {
         let to_second = plugin.servers.connect(second.clone());
         completing(&mut plugin, &first, &[]);
         completing(&mut plugin, &second, &["."]);
-        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![first, second]);
         (plugin, to_first, to_second)
     }
 
@@ -2903,7 +2920,7 @@ mod ask_tests {
         assert_eq!(first_now.cancelled, first.asked, "its old answer would land otherwise");
         assert_eq!(traffic(&mut to_second).cancelled, second.asked);
         first.replies.remove(0)(Err(RequestFailed::Cancelled));
-        assert!(!plugin.take_answer(1, Feature::Completion, first.asked[0]), "taken back");
+        assert!(!plugin.take_answer(WINDOW, Feature::Completion, first.asked[0]), "taken back");
     }
 
     #[test]
@@ -2917,7 +2934,7 @@ mod ask_tests {
 
         assert_eq!(traffic(&mut to_first).cancelled, first.asked, "nobody lists `(`");
         assert_eq!(traffic(&mut to_second).cancelled, second.asked);
-        assert!(!plugin.take_answer(1, Feature::Completion, first.asked[0]), "taken back");
+        assert!(!plugin.take_answer(WINDOW, Feature::Completion, first.asked[0]), "taken back");
     }
 
     #[test]
@@ -2926,7 +2943,7 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let mut to_server = plugin.servers.connect(server.clone());
         completing(&mut plugin, &server, &[]);
-        track(&mut plugin, 1, "/work/a.py", vec![server]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![server]);
         let heard = Arc::new(Heard::default());
 
         ask_completion_after(&mut plugin, &DispatchBus::new(heard.clone()), "a");
@@ -2940,7 +2957,7 @@ mod ask_tests {
         assert!(heard.shown.lock().expect("not poisoned").is_empty(), "no toast per keystroke");
         let answers = heard.completions.lock().expect("not poisoned").clone();
         assert_eq!(answers, [("pyright".to_string(), asked.asked[0], 0)], "an empty answer");
-        assert!(plugin.take_answer(1, Feature::Completion, asked.asked[0]));
+        assert!(plugin.take_answer(WINDOW, Feature::Completion, asked.asked[0]));
         assert!(plugin.in_flight.is_empty());
     }
 
@@ -2954,11 +2971,11 @@ mod ask_tests {
         let mut second = traffic(&mut to_second);
 
         first.replies.remove(0)(Ok(json!([])));
-        assert!(plugin.take_answer(1, Feature::Completion, first.asked[0]));
+        assert!(plugin.take_answer(WINDOW, Feature::Completion, first.asked[0]));
         second.replies.remove(0)(Ok(json!([{ "label": "append" }])));
 
         assert!(traffic(&mut to_second).cancelled.is_empty());
-        assert!(plugin.take_answer(1, Feature::Completion, second.asked[0]));
+        assert!(plugin.take_answer(WINDOW, Feature::Completion, second.asked[0]));
         let answers = heard.completions.lock().expect("not poisoned").clone();
         assert_eq!(
             answers,
@@ -2982,7 +2999,7 @@ mod ask_tests {
             buffer_id,
             txn.changes().clone(),
             1,
-            Some(1),
+            Some(WINDOW),
             Some(ModeId::new("test.insert")),
         )
     }
@@ -2992,10 +3009,17 @@ mod ask_tests {
     fn ask_signature_of(plugin: &mut LspPlugin, server: &ServerKey) -> i64 {
         let mut asked = None;
         plugin
-            .ask_one::<SignatureHelpRequest>(&silent(), 1, 1, server, signature_question(), |id| {
-                asked = Some(id);
-                Box::new(|_| ())
-            })
+            .ask_one::<SignatureHelpRequest>(
+                &silent(),
+                WINDOW,
+                BUFFER,
+                server,
+                signature_question(),
+                |id| {
+                    asked = Some(id);
+                    Box::new(|_| ())
+                },
+            )
             .expect("asked");
         asked.expect("an id")
     }
@@ -3011,7 +3035,7 @@ mod ask_tests {
         ResolvedSignature {
             asked_id,
             server: server.clone(),
-            buffer_id: 1,
+            buffer_id: BUFFER,
             signature: Some(signature),
             typed_in: Some(ModeId::new("test.insert")),
         }
@@ -3024,15 +3048,15 @@ mod ask_tests {
         let _to_second = plugin.servers.connect(second.clone());
         signing(&mut plugin, &first, &["<"]);
         signing(&mut plugin, &second, &["("]);
-        track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![first.clone(), second.clone()]);
 
-        let opening = plugin.signature_server(&typing(1, "("), false).expect("a `(` asks");
+        let opening = plugin.signature_server(&typing(BUFFER, "("), false).expect("a `(` asks");
         assert_eq!(opening, second, "only the second named `(`");
         let asked_id = ask_signature_of(&mut plugin, &opening);
-        assert!(plugin.hear_signature(1, &signature_from(&opening, asked_id)));
+        assert!(plugin.hear_signature(WINDOW, &signature_from(&opening, asked_id)));
 
         assert_eq!(
-            plugin.signature_server(&typing(1, "1"), true),
+            plugin.signature_server(&typing(BUFFER, "1"), true),
             Some(second),
             "the argument being typed is asked of the server showing the call"
         );
@@ -3045,17 +3069,17 @@ mod ask_tests {
         let _to_second = plugin.servers.connect(second.clone());
         signing(&mut plugin, &first, &["(", "<"]);
         signing(&mut plugin, &second, &["("]);
-        track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![first.clone(), second.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &second);
-        assert!(plugin.hear_signature(1, &signature_from(&second, asked_id)));
+        assert!(plugin.hear_signature(WINDOW, &signature_from(&second, asked_id)));
 
         assert_eq!(
-            plugin.signature_server(&typing(1, "("), true),
+            plugin.signature_server(&typing(BUFFER, "("), true),
             Some(second),
             "both name `(`, and the second is showing the call"
         );
         assert_eq!(
-            plugin.signature_server(&typing(1, "<"), true),
+            plugin.signature_server(&typing(BUFFER, "<"), true),
             Some(first),
             "only the first names `<`"
         );
@@ -3068,13 +3092,13 @@ mod ask_tests {
         let _to_second = plugin.servers.connect(second.clone());
         signing(&mut plugin, &first, &["("]);
         signing(&mut plugin, &second, &["(", "<"]);
-        track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![first.clone(), second.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &second);
-        assert!(plugin.hear_signature(1, &signature_from(&second, asked_id)));
+        assert!(plugin.hear_signature(WINDOW, &signature_from(&second, asked_id)));
 
         // Left behind when the panel closed itself, on Esc say.
-        assert_eq!(plugin.signature_server(&typing(1, "("), false), Some(first));
-        assert_eq!(plugin.signature_server(&typing(1, "1"), false), None);
+        assert_eq!(plugin.signature_server(&typing(BUFFER, "("), false), Some(first));
+        assert_eq!(plugin.signature_server(&typing(BUFFER, "1"), false), None);
     }
 
     #[test]
@@ -3084,13 +3108,13 @@ mod ask_tests {
         let _to_rust = plugin.servers.connect(rust.clone());
         signing(&mut plugin, &rust, &["("]);
         signing(&mut plugin, &typescript, &["("]);
-        track(&mut plugin, 1, "/work/a.rs", vec![rust.clone()]);
-        track(&mut plugin, 2, "/work/b.ts", vec![typescript.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![rust.clone()]);
+        track(&mut plugin, OTHER_BUFFER, "/work/b.ts", vec![typescript.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &rust);
-        assert!(plugin.hear_signature(1, &signature_from(&rust, asked_id)));
+        assert!(plugin.hear_signature(WINDOW, &signature_from(&rust, asked_id)));
 
         // Whatever the panel says, rust-analyzer does not serve this file.
-        assert_eq!(plugin.signature_server(&typing(2, "("), true), Some(typescript));
+        assert_eq!(plugin.signature_server(&typing(OTHER_BUFFER, "("), true), Some(typescript));
     }
 
     #[test]
@@ -3098,9 +3122,9 @@ mod ask_tests {
         let server = key("rust-analyzer");
         let mut plugin = LspPlugin::default();
         signing(&mut plugin, &server, &["("]);
-        track(&mut plugin, 1, "/work/a.rs", vec![server]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![server]);
 
-        assert_eq!(plugin.signature_server(&typing(1, "1"), false), None);
+        assert_eq!(plugin.signature_server(&typing(BUFFER, "1"), false), None);
     }
 
     #[test]
@@ -3109,15 +3133,18 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let _to_server = plugin.servers.connect(server.clone());
         signing(&mut plugin, &server, &["("]);
-        track(&mut plugin, 1, "/work/a.rs", vec![server.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![server.clone()]);
 
         let superseded = ask_signature_of(&mut plugin, &server);
         let current = ask_signature_of(&mut plugin, &server);
 
-        assert!(!plugin.hear_signature(1, &signature_from(&server, superseded)));
+        assert!(!plugin.hear_signature(WINDOW, &signature_from(&server, superseded)));
         assert!(plugin.showing_signature.is_empty(), "it opened nothing");
-        assert!(plugin.hear_signature(1, &signature_from(&server, current)));
-        assert!(!plugin.hear_signature(1, &signature_from(&server, current)), "already answered");
+        assert!(plugin.hear_signature(WINDOW, &signature_from(&server, current)));
+        assert!(
+            !plugin.hear_signature(WINDOW, &signature_from(&server, current)),
+            "already answered"
+        );
     }
 
     #[test]
@@ -3128,14 +3155,14 @@ mod ask_tests {
         let _to_second = plugin.servers.connect(second.clone());
         signing(&mut plugin, &first, &["("]);
         signing(&mut plugin, &second, &["<"]);
-        track(&mut plugin, 1, "/work/a.rs", vec![first.clone(), second.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![first.clone(), second.clone()]);
 
         let superseded = ask_signature_of(&mut plugin, &first);
         let current = ask_signature_of(&mut plugin, &second);
 
         assert_eq!(traffic(&mut to_first).cancelled, [superseded]);
-        assert!(!plugin.hear_signature(1, &signature_from(&first, superseded)));
-        assert!(plugin.hear_signature(1, &signature_from(&second, current)));
+        assert!(!plugin.hear_signature(WINDOW, &signature_from(&first, superseded)));
+        assert!(plugin.hear_signature(WINDOW, &signature_from(&second, current)));
     }
 
     #[test]
@@ -3144,12 +3171,12 @@ mod ask_tests {
         let mut plugin = LspPlugin::default();
         let _to_server = plugin.servers.connect(server.clone());
         signing(&mut plugin, &server, &["("]);
-        track(&mut plugin, 1, "/work/a.rs", vec![server.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![server.clone()]);
         let asked_id = ask_signature_of(&mut plugin, &server);
-        assert!(plugin.hear_signature(1, &signature_from(&server, asked_id)));
+        assert!(plugin.hear_signature(WINDOW, &signature_from(&server, asked_id)));
 
         plugin.forget(&server);
 
-        assert_eq!(plugin.signature_server(&typing(1, "1"), true), None, "its panel still up");
+        assert_eq!(plugin.signature_server(&typing(BUFFER, "1"), true), None, "its panel still up");
     }
 }

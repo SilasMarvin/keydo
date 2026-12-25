@@ -5,14 +5,14 @@
 //! widget's own calls, so it reaches no window of its own. The caller holds the buffer's read
 //! lock: a provider that locked the buffer again would deadlock behind any queued writer.
 
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use ropey::RopeSlice;
 
-use crate::buffer::BufferId;
 use crate::buffer::core::Buffer;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::mark::store::MarkStore;
-use crate::window::WindowId;
 
 /// A document's stored state and its primary cursor: everything a layout may depend on.
 #[derive(Clone, Copy)]
@@ -63,7 +63,7 @@ impl<'a> DocumentView<'a> {
         window: WindowId,
     ) -> Self {
         DocumentView {
-            buffer_id: 1,
+            buffer_id: BufferId::new(1),
             text,
             epoch: 0,
             cursor,

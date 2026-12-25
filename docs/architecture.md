@@ -18,9 +18,12 @@ Each crate owns one concern, so a plugin depends on the API it uses and nothing 
   its accept loop, the render diff sent to each client, fetching and building grammars, the
   health report and installing logging. An editor's `main` depends on it.
 - [`keydo_server_common`](../crates/keydo_server_common) owns the RPC protocol, socket paths,
-  log line format and log file that `keydo` and `kdc` share. It has message types of its own,
-  which `keydo` converts to and from core's, so `kdc` builds without the engine. An action
-  crosses as its command line.
+  log line format and log file that `keydo` and `kdc` share. Its frames and cursor are its own,
+  which `keydo` builds from core's, so `kdc` builds without the engine. An action crosses as its
+  command line.
+- [`keydo_types`](../crates/keydo_types) owns Keydo's ids and the data the engine and `kdc`
+  exchange: window, buffer and server ids, a client's environment and the cursor style. Each
+  crosses the wire as itself.
 - [`keydo_loader`](../crates/keydo_loader) owns Keydo's directories and finding a
   workspace's root, which core, `keydo` and `kdc` all need.
 - [`keydo_stdx`](../crates/keydo_stdx) owns text and system utilities with no Keydo types, which

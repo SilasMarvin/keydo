@@ -281,6 +281,7 @@ fn line_chars(rope: RopeSlice<'_>, doc_line: usize) -> Option<Range> {
 mod tests {
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
+    use keydo_types::WindowId;
     use ropey::Rope;
 
     use super::*;
@@ -374,7 +375,7 @@ mod tests {
             },
         );
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, WindowId::new(1));
 
         let line = line_chars(rope.slice(..), 0).expect("the only line");
 
@@ -392,11 +393,14 @@ mod layout_tests {
     use keydo_core::theme::ui;
     use keydo_core::tui::widget::document::formatter::TextFormat;
     use keydo_core::tui::widget::document::layout::RowAlign;
+    use keydo_types::WindowId;
     use ropey::Rope;
 
     use super::*;
     use crate::diagnostic::Reporter;
     use crate::servers::status::ServerKey;
+
+    const WINDOW: WindowId = WindowId::new(1);
 
     fn diagnostic(severity: Severity, message: &str) -> Diagnostic {
         Diagnostic {
@@ -426,7 +430,7 @@ mod layout_tests {
             tree.insert(*range, diagnostic.clone());
         }
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, cursor, 1);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, cursor, WINDOW);
         let format = TextFormat { viewport_width: width, ..TextFormat::default() };
         let mut sink = LayoutSink::default();
         providing(EditorConfig::default(), |ctx| {
@@ -526,7 +530,7 @@ mod layout_tests {
         marks.get_mut::<Diagnostics>().insert(Range { start: 0, end: 3 }, deprecated);
         let mut sink = DecorationSink::default();
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, WINDOW);
         let visible = Visible::for_test(0..1, None);
 
         let expected = providing(EditorConfig::default(), |ctx| {
@@ -550,7 +554,7 @@ mod layout_tests {
         tree.insert(Range { start: 3, end: 6 }, diagnostic(Severity::Hint, "the hint"));
         let mut sink = DecorationSink::default();
         let extensions = Extensions::default();
-        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
+        let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, WINDOW);
         let visible = Visible::for_test(0..1, None);
 
         providing(EditorConfig::default(), |ctx| {

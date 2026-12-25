@@ -31,7 +31,7 @@ use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
-use keydo_helix_movement::actions::modes::ExitInsertMode;
+use keydo_helix_movement::actions::ExitInsertMode;
 use keydo_jump_list::JumpListPlugin;
 use keydo_lean::LeanPlugin;
 use keydo_lean::goal::ToggleLeanGoals;

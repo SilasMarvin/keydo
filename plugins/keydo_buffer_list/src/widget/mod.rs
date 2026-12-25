@@ -4,7 +4,6 @@ use clap::Parser;
 use keydo_core::action::Action;
 use keydo_core::action::ClapParams;
 use keydo_core::action::WidgetActionOutcome;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::save;
 use keydo_core::buffer::shared::SharedBuffer;
 use keydo_core::buffer::store::RemoveBufferError;
@@ -29,6 +28,7 @@ use keydo_picker::OpenTarget;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
+use keydo_types::BufferId;
 use serde::Deserialize;
 use serde::Serialize;
 

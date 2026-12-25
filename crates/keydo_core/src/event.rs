@@ -1,10 +1,11 @@
 use std::any::Any;
 use std::any::TypeId;
 
+use keydo_types::WindowId;
+
 use crate::context::EventScope;
 use crate::context::Global;
 use crate::context::InWindow;
-use crate::window::WindowId;
 
 /// Something that happened, which plugins can listen for.
 pub trait Event: Send + Sync + 'static {
@@ -93,6 +94,9 @@ mod tests {
     use crate::term::TerminalInputEvent;
     use crate::window::WindowClosed;
 
+    const WINDOW: WindowId = WindowId::new(7);
+    const OTHER_WINDOW: WindowId = WindowId::new(3);
+
     struct AboutNothing;
 
     impl Event for AboutNothing {
@@ -107,24 +111,27 @@ mod tests {
 
     #[test]
     fn a_closed_window_carries_its_id_and_is_for_no_one_window() {
-        assert_eq!(AnyEvent::new::<WindowClosed>(7).window(), None);
+        assert_eq!(AnyEvent::new::<WindowClosed>(WINDOW).window(), None);
     }
 
     #[test]
     fn a_payload_is_read_only_as_its_own_event() {
-        let closed = AnyEvent::new::<WindowClosed>(7);
+        let closed = AnyEvent::new::<WindowClosed>(WINDOW);
 
         assert!(closed.is::<WindowClosed>());
-        assert_eq!(closed.payload::<WindowClosed>(), Some(&7));
+        assert_eq!(closed.payload::<WindowClosed>(), Some(&WINDOW));
         assert_eq!(closed.payload::<AboutNothing>(), None);
         let closed = closed.into_payload::<AboutNothing>().expect_err("not about nothing");
-        assert_eq!(closed.into_payload::<WindowClosed>().ok(), Some(7));
+        assert_eq!(closed.into_payload::<WindowClosed>().ok(), Some(WINDOW));
     }
 
     #[test]
     fn input_is_for_the_window_it_happened_in() {
         let input = TerminalInputEvent { input: crossterm::event::Event::FocusGained };
 
-        assert_eq!(AnyEvent::new_in::<TerminalEvent>(3, input).window(), Some(3));
+        assert_eq!(
+            AnyEvent::new_in::<TerminalEvent>(OTHER_WINDOW, input).window(),
+            Some(OTHER_WINDOW)
+        );
     }
 }

@@ -1,3 +1,12 @@
+//! A gutter of line numbers: absolute, relative to the cursor's line, or both.
+//!
+//! Add [`LineNumberPlugin`] with `add_plugin(LineNumberPlugin::new(config))`. A
+//! [`LineNumberConfig`] picks the style. `Relative` and `Hybrid` number lines relative to the
+//! cursor in the modes their [`RelativeConfig`] allows and absolutely elsewhere; `Hybrid` keeps
+//! the gutter wide enough for absolute numbers. [`RelativeCurrentLine`] says what the cursor's
+//! own line shows. Each style says whether virtual and soft-wrapped lines are numbered. The plugin
+//! has no actions.
+
 use keydo_core::context::Ctx;
 use keydo_core::context::Global;
 use keydo_core::mode::ModeId;

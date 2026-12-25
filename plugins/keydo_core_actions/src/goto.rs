@@ -6,7 +6,6 @@ use std::time::Instant;
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -21,6 +20,7 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_stdx::error::with_causes;
 use keydo_stdx::path::expand_tilde;
 use keydo_stdx::path::normalize;
+use keydo_types::BufferId;
 use url::Url;
 
 use crate::CoreActionsPlugin;
@@ -546,15 +546,16 @@ mod tests {
 
     #[test]
     fn a_count_steps_that_far() {
-        let ids = [10, 20, 30];
+        let [a, b, c] = [10, 20, 30].map(BufferId::new);
+        let ids = [a, b, c];
         let step = |shown, direction, count| stepped(&ids, shown, direction, count);
 
-        assert_eq!(step(Some(10), Direction::Forward, 2), Some(30));
-        assert_eq!(step(Some(10), Direction::Forward, 7), Some(20));
-        assert_eq!(step(Some(10), Direction::Backward, 2), Some(20));
-        assert_eq!(step(Some(10), Direction::Backward, 3), Some(10));
-        assert_eq!(step(None, Direction::Forward, 1), Some(10), "from a buffer not listed");
-        assert_eq!(step(None, Direction::Backward, 1), Some(30));
+        assert_eq!(step(Some(a), Direction::Forward, 2), Some(c));
+        assert_eq!(step(Some(a), Direction::Forward, 7), Some(b));
+        assert_eq!(step(Some(a), Direction::Backward, 2), Some(b));
+        assert_eq!(step(Some(a), Direction::Backward, 3), Some(a));
+        assert_eq!(step(None, Direction::Forward, 1), Some(a), "from a buffer not listed");
+        assert_eq!(step(None, Direction::Backward, 1), Some(c));
         assert_eq!(stepped(&[], None, Direction::Forward, 1), None);
     }
 

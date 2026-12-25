@@ -7,13 +7,12 @@ use keydo_core::action::request::ActionRequest;
 use keydo_core::engine::EngineError;
 use keydo_core::engine::EngineHandle;
 use keydo_core::engine::WindowRequest;
-use keydo_core::multiplexer::ClientEnv;
-use keydo_core::window::WindowId;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::InitRequest;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::ServerResponse;
 use keydo_stdx::error::with_causes;
+use keydo_types::WindowId;
 use tarpc::serde_transport;
 use tarpc::server::Channel;
 use tokio::net::UnixListener;
@@ -119,7 +118,7 @@ impl KeydoServer for RpcServer {
                 }
             };
             let mut window = WindowRequest::new(width, height, client)
-                .with_client_env(ClientEnv::from_iter(client_env))
+                .with_client_env(client_env)
                 .with_starting_actions(starting_actions);
             if let Some(origin_window_id) = origin_window_id {
                 window = window.with_origin(origin_window_id);

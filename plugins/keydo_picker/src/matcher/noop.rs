@@ -13,7 +13,7 @@ use crate::matcher::PickerSnapshot;
 type Pushed<T> = Arc<Mutex<Vec<T>>>;
 
 /// Pushes to a [`NoOpMatcher`] and says there is something to list, until the matcher restarts.
-pub struct VecInjector<T> {
+struct VecInjector<T> {
     pushed: Weak<Mutex<Vec<T>>>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
@@ -26,7 +26,7 @@ impl<T: Send + Sync + 'static> MatcherInjector<T> for VecInjector<T> {
     }
 }
 
-pub struct VecSnapshot<'a, T> {
+struct VecSnapshot<'a, T> {
     items: &'a [T],
 }
 

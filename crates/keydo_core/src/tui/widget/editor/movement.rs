@@ -1,5 +1,6 @@
 use std::any::TypeId;
 
+use keydo_types::CursorStyle;
 use ropey::Rope;
 
 use crate::buffer::core::Buffer;
@@ -78,8 +79,8 @@ pub trait EditorMovement: Send + Sync + 'static {
     ) -> Option<MovementOutcome>;
 
     /// Cursor style to render for the current mode. Defaults to block.
-    fn cursor_style(&self, _mode: &ModeId) -> crate::tui::widget::cursor::CursorStyle {
-        crate::tui::widget::cursor::CursorStyle::Block
+    fn cursor_style(&self, _mode: &ModeId) -> CursorStyle {
+        CursorStyle::Block
     }
 
     /// Whether the cursor sits between characters, at a range's head, rather than on the last

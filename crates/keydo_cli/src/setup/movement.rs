@@ -15,8 +15,13 @@ pub enum Movement {
 pub(super) const STARTER_CARGO_TOML: &str = include_str!("../../starter/Cargo.toml.in");
 
 /// The starter's dependencies that only some movements use.
-const MOVEMENT_DEPENDENCIES: [&str; 4] =
-    ["keydo_flash", "keydo_helix_movement", "keydo_simple_movement", "keydo_vim_movement"];
+const MOVEMENT_DEPENDENCIES: [&str; 5] = [
+    "keydo_flash",
+    "keydo_helix_movement",
+    "keydo_simple_movement",
+    "keydo_types",
+    "keydo_vim_movement",
+];
 
 impl Movement {
     pub(super) fn title(self) -> &'static str {
@@ -78,7 +83,7 @@ impl Movement {
             Self::Helix => &["keydo_flash", "keydo_helix_movement"],
             Self::Vim => &["keydo_vim_movement"],
             Self::Simple => &["keydo_simple_movement"],
-            Self::None => &[],
+            Self::None => &["keydo_types"],
         }
     }
 

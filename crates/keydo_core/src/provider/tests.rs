@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use keydo_types::BufferId;
 use ropey::Rope;
 
 use super::*;
@@ -146,7 +147,8 @@ fn a_request_reaches_only_the_plugin_serving_its_name() {
     let env = engine::env(EditorConfig::default());
     let mut stage = Stage::new(env, scratch, Arc::new(NoopDispatchSink));
     let indentation = Indentation::spaces(IndentWidth::new(4).unwrap());
-    let request = FormatRequest::new("other", 1, 0, Rope::new(), indentation, LineEnding::LF);
+    let request =
+        FormatRequest::new("other", BufferId::new(1), 0, Rope::new(), indentation, LineEnding::LF);
     let (reply, mut answer) = FormatReply::channel();
     let request = AnyRequest::new::<Formatters>("other".into(), request, reply);
 

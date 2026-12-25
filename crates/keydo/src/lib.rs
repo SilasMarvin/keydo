@@ -35,11 +35,12 @@ use keydo_core::engine::Engine;
 use keydo_core::engine::EngineStartError;
 use keydo_core::keymap::KeymapEditError;
 use keydo_core::logging::LoggingConfig;
-use keydo_server_common::get_socket_path;
 use keydo_server_common::logging::ComponentFormatter;
 use keydo_server_common::logging::open_log_file;
 use keydo_server_common::remove_socket;
+use keydo_server_common::socket_path;
 use keydo_stdx::error::with_causes;
+use keydo_types::ServerId;
 use snafu::prelude::*;
 use tokio::net::UnixListener;
 use tracing_subscriber::EnvFilter;
@@ -147,7 +148,7 @@ fn install_logging(logging: &LoggingConfig) -> LoggingConfig {
 struct Args {
     /// Serve a workspace under this id
     #[arg(short, long, group = "mode")]
-    server: Option<u64>,
+    server: Option<ServerId>,
 
     /// Fetch the grammars of these languages and the ones embedded in them, or every grammar
     #[arg(long, group = "mode", value_name = "LANGUAGE", num_args = 0..)]
@@ -196,9 +197,9 @@ pub async fn run(build: impl FnOnce() -> Result<Editor, Error>) -> Result<(), Er
     Ok(())
 }
 
-async fn serve(editor: Editor, server: u64, logging: LoggingConfig) -> Result<(), Error> {
+async fn serve(editor: Editor, server: ServerId, logging: LoggingConfig) -> Result<(), Error> {
     let (engine, engine_handle) = Engine::new(editor, server, logging)?;
-    let socket_path = get_socket_path(server);
+    let socket_path = socket_path(server);
     let listener =
         UnixListener::bind(&socket_path).context(ServerSocketSnafu { path: &socket_path })?;
     let bound = std::fs::symlink_metadata(&socket_path)

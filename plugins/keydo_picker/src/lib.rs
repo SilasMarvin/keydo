@@ -1,3 +1,14 @@
+//! Pickers for plugins to build on: a query line over a list of items, filtered as the query
+//! changes, with an optional preview of the selected item.
+//!
+//! This crate is a library, not a plugin. A plugin defines a `Mode` whose widget is a
+//! [`PickerWidget`], fills it through the [`PickerInjector`] that [`PickerWidget::new`] returns,
+//! opens it with [`PickerWidget::open`] or [`PickerWidget::open_floating`], and registers its own
+//! actions over methods such as [`PickerWidget::select_next`] and [`PickerWidget::cancel`].
+//! [`NucleoMatcher`] matches fuzzily and [`NoOpMatcher`] lists every item in the order it arrives,
+//! whatever the query. [`preview`] has previews of files and buffers. `keydo_file_search` is a
+//! small complete example.
+
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -37,8 +48,8 @@ use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::WindowId;
 use keydo_core::window::handle::Handle;
+use keydo_types::WindowId;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
@@ -48,7 +59,7 @@ const MATCH_WAIT_MS: u64 = 10;
 /// How long a match that outlasted the wait is left before the picker looks at it again.
 const RUNNING_MATCH_RECHECK: Duration = Duration::from_millis(100);
 
-pub mod matcher;
+mod matcher;
 mod open;
 pub mod preview;
 

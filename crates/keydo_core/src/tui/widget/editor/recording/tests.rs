@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use keydo_types::WindowId;
 use ropey::Rope;
 
 use super::*;
@@ -17,9 +18,8 @@ use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
 use crate::tui::widget::editor::recording::progress::Steps;
 use crate::tui::widget::editor::recording::step::Over;
-use crate::window::WindowId;
 
-const WINDOW: WindowId = 3;
+const WINDOW: WindowId = WindowId::new(3);
 
 /// Whose recordings the tests make.
 struct Tester;
@@ -441,8 +441,11 @@ fn deleting_what_another_cursor_selects_is_no_part_of_it() {
 #[test]
 fn another_window_making_its_edits_one_undo_leaves_the_recording_right() {
     let mut editor = recording("\n", 0);
-    let mut other =
-        Editor::new(editor.document.buffer.clone(), NoopEditorMovementFactory.create(), WINDOW + 1);
+    let mut other = Editor::new(
+        editor.document.buffer.clone(),
+        NoopEditorMovementFactory.create(),
+        WindowId::new(4),
+    );
     type_text(&mut editor, "abc");
     let since = revision(&editor);
     for text in ["one ", "two "] {

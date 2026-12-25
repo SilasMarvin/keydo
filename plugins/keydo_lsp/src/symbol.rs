@@ -35,7 +35,6 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
-use keydo_core::window::WindowId;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
@@ -44,6 +43,7 @@ use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
+use keydo_types::WindowId;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use serde::Serialize;
@@ -786,7 +786,7 @@ mod tests {
         };
         let (_widget, injector): (SymbolsWidget, _) =
             PickerWidget::new(config, None, None, dispatch.clone());
-        let typed = search_as_typed(dispatch, 3, 7, Arc::clone(&results));
+        let typed = search_as_typed(dispatch, WindowId::new(3), 7, Arc::clone(&results));
 
         typed("par", &injector);
         typed("  ", &injector);

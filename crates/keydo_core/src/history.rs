@@ -2,6 +2,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use keydo_stdx::range::Range;
+use keydo_types::WindowId;
 use ropey::Rope;
 
 use crate::mark::RevisionSalvage;
@@ -10,7 +11,6 @@ use crate::selection::Selection;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
-use crate::window::WindowId;
 
 /// Stable identifier for a revision.
 ///
@@ -443,7 +443,7 @@ mod test {
     use super::*;
     use crate::mark::MarkId;
 
-    const TYPIST: WindowId = 1;
+    const TYPIST: WindowId = WindowId::new(1);
 
     #[derive(Debug, Clone)]
     struct State {
@@ -560,7 +560,7 @@ mod test {
         let doc = Rope::from("a");
         let txn = Transaction::change(&doc, [(1, 1, Some("b".into()))].into_iter());
 
-        history.commit_at(&txn, &doc, Some(by(TYPIST + 1)), Vec::new(), Join::Typing, t0);
+        history.commit_at(&txn, &doc, Some(by(WindowId::new(2))), Vec::new(), Join::Typing, t0);
 
         assert_eq!(history.current_revision().index(), 2, "a revision each");
     }
@@ -729,7 +729,7 @@ mod test {
         }));
         assert!(!folds(|history, _, _| {
             let own = history.revisions[history.current].selections.as_mut();
-            own.expect("recorded").window = TYPIST + 1;
+            own.expect("recorded").window = WindowId::new(2);
         }));
         assert!(!folds(|history, doc, t0| {
             type_into(history, doc, 1, "x", Join::New, t0);

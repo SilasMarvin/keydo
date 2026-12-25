@@ -19,6 +19,7 @@ keydo_stdx.workspace = true
 
 gen-lsp-types = "=0.11.0"
 globset.workspace = true
+keydo_types.workspace = true
 nucleo.workspace = true
 ropey.workspace = true
 serde = { workspace = true, features = ["derive"] }

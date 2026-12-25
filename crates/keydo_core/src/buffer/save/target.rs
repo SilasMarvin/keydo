@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use encoding_rs::UTF_16BE;
 use encoding_rs::UTF_16LE;
+use keydo_types::BufferId;
 use snafu::OptionExt;
 use snafu::ResultExt;
 
@@ -19,7 +20,6 @@ use super::SaveBufferError;
 use super::SourceChangedSnafu;
 use super::WriteFileSnafu;
 use super::cleanup;
-use crate::buffer::BufferId;
 use crate::buffer::core::language_config_at;
 use crate::buffer::disk::Snapshot;
 use crate::buffer::disk::destination;

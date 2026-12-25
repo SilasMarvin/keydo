@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use keydo_types::WindowId;
 use ropey::Rope;
 
 use super::*;
@@ -26,7 +27,7 @@ fn editor(marked: &str) -> Editor {
     let source = BufferSource::Memory { name: "test".into() };
     let buffer = Buffer::from_rope_with_source(source, Rope::from(text), None);
     let movement = NoopEditorMovementFactory.create();
-    let mut editor = Editor::new(SharedBuffer::new(buffer), movement, 1);
+    let mut editor = Editor::new(SharedBuffer::new(buffer), movement, WindowId::new(1));
     editor.set_selection(selection);
     editor
 }

@@ -1,3 +1,10 @@
+//! Shows notifications as toasts in the top right of each window, newest first.
+//!
+//! Add [`NotificationToastPlugin`] with `add_plugin(NotificationToastPlugin::new(duration,
+//! max_visible))`, or `NotificationToastPlugin::default()` for three seconds and three toasts.
+//! Each `UserNotification` a window receives stays up for `duration`, and one past
+//! `max_visible` drops the oldest. The plugin has no actions.
+
 use std::collections::VecDeque;
 use std::time::Duration;
 use std::time::Instant;

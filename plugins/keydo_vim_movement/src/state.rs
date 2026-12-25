@@ -2,12 +2,12 @@
 //! session; per buffer, the undo groups; and for the whole editor, the registers, the last
 //! find and the last change.
 
-use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
 use keydo_core::history::RevisionId;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_types::BufferId;
 
 use crate::carets::Shape;
 use crate::edit::repeat::LastChange;

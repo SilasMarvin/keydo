@@ -6,7 +6,7 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::dispatch::ClientAction;
 use keydo_core::register_action;
-use keydo_core::window::WindowId;
+use keydo_types::WindowId;
 use serde::Deserialize;
 use serde::Serialize;
 

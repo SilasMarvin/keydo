@@ -19,6 +19,7 @@ keydo_jump_list.workspace = true
 keydo_lsp.workspace = true
 keydo_snippet.workspace = true
 keydo_stdx.workspace = true
+keydo_types.workspace = true
 
 ropey.workspace = true
 tracing.workspace = true

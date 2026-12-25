@@ -30,7 +30,6 @@ use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -46,10 +45,11 @@ use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::window::WindowId;
 use keydo_core::window::handle::ActiveHandle;
 use keydo_core::window::handle::Handle;
 use keydo_snippet::session::Indenting;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use nucleo::Config;
 use nucleo::Matcher;
 use nucleo::Utf32Str;
@@ -1115,6 +1115,7 @@ mod tests {
     use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::window::WindowOpened;
+    use keydo_types::BufferId;
     use ropey::Rope;
     use serde_json::json;
 
@@ -1123,6 +1124,10 @@ mod tests {
     use crate::servers::Outbound;
     use crate::sync_tests::Serving;
     use crate::tests;
+
+    const WINDOW: WindowId = WindowId::new(3);
+    const OTHER_WINDOW: WindowId = WindowId::new(2);
+    const BUFFER: BufferId = BufferId::new(1);
 
     const SPACES: Indentation = Indentation::spaces(IndentWidth::new(4).expect("1 to 16"));
 
@@ -1139,7 +1144,7 @@ mod tests {
     }
 
     /// A plugin that tracks one buffer against one server that offers completion.
-    fn plugin_completing(buffer_id: keydo_core::buffer::BufferId) -> LspPlugin {
+    fn plugin_completing(buffer_id: BufferId) -> LspPlugin {
         let attached = completing_server();
         let mut plugin = LspPlugin::default();
         let path = std::path::PathBuf::from("/work/a.rs");
@@ -1163,46 +1168,46 @@ mod tests {
         let typed_in = typed.then(|| ModeId::new("test.insert"));
         let start = Rope::from_str("let tot\n");
         let txn = Transaction::change(&start, [(7, 7, Some("a".into()))].into_iter());
-        BufferEdit::new(buffer_id, txn.changes().clone(), 1, Some(3), typed_in)
+        BufferEdit::new(buffer_id, txn.changes().clone(), 1, Some(WINDOW), typed_in)
     }
 
     /// `edit` as made by `window` and producing `version`.
     fn authored(window: Option<WindowId>, version: u64) -> BufferEdit {
-        let edit = one_character(1, false);
+        let edit = one_character(BUFFER, false);
         BufferEdit::new(edit.buffer_id, edit.changes, version, window, None)
     }
 
     #[test]
     fn only_another_authors_edit_since_the_list_was_asked_for_counts_as_elsewhere() {
-        let mut plugin = plugin_completing(1);
-        let asked = Origin { buffer_id: 1, source_generation: 0, epoch: 4 };
-        plugin.note_author(&authored(Some(2), 4));
+        let mut plugin = plugin_completing(BUFFER);
+        let asked = Origin { buffer_id: BUFFER, source_generation: 0, epoch: 4 };
+        plugin.note_author(&authored(Some(OTHER_WINDOW), 4));
         plugin.note_author(&authored(None, 3));
-        plugin.note_author(&authored(Some(3), 6));
-        assert!(!plugin.edited_elsewhere(asked, 3), "its own typing, and others' from before");
+        plugin.note_author(&authored(Some(WINDOW), 6));
+        assert!(!plugin.edited_elsewhere(asked, WINDOW), "its own typing, and others' from before");
 
         plugin.note_author(&authored(None, 7));
-        assert!(plugin.edited_elsewhere(asked, 3), "a server edit since");
+        assert!(plugin.edited_elsewhere(asked, WINDOW), "a server edit since");
         assert!(
-            !plugin.edited_elsewhere(Origin { buffer_id: 2, ..asked }, 3),
+            !plugin.edited_elsewhere(Origin { buffer_id: BufferId::new(2), ..asked }, WINDOW),
             "another buffer's edits say nothing about this one"
         );
 
-        let mut plugin = plugin_completing(1);
-        plugin.note_author(&authored(Some(2), 5));
-        assert!(plugin.edited_elsewhere(asked, 3), "another window's edit since");
+        let mut plugin = plugin_completing(BUFFER);
+        plugin.note_author(&authored(Some(OTHER_WINDOW), 5));
+        assert!(plugin.edited_elsewhere(asked, WINDOW), "another window's edit since");
     }
 
     #[test]
     fn a_character_the_user_typed_opens_a_list() {
-        let buffer_id = 1;
+        let buffer_id = BUFFER;
         let plugin = plugin_completing(buffer_id);
         assert!(plugin.worth_completing(&one_character(buffer_id, true)));
     }
 
     #[test]
     fn a_character_an_action_inserted_does_not() {
-        let buffer_id = 1;
+        let buffer_id = BUFFER;
         let plugin = plugin_completing(buffer_id);
         assert!(
             !plugin.worth_completing(&one_character(buffer_id, false)),
@@ -2058,7 +2063,7 @@ mod tests {
                 ..labelled(&["new"]).remove(0)
             })
             .collect();
-        let asked = Origin { buffer_id: 1, source_generation: 0, epoch: 0 };
+        let asked = Origin { buffer_id: BUFFER, source_generation: 0, epoch: 0 };
         let bucket =
             panel::Bucket { server: offering_server(), order: 0, items: overloads.into(), asked };
         let mut list = panel::CompletionPanel::new(bucket, 0, "");
@@ -2688,10 +2693,13 @@ pub mod panel {
     mod tests {
 
         use keydo_snippet::session::Indenting;
+        use keydo_types::BufferId;
 
         use super::*;
         use crate::completion::Landing;
         use crate::completion::landing;
+
+        const BUFFER: BufferId = BufferId::new(1);
 
         fn full() -> Rect {
             Rect { x: 0, y: 0, width: 120, height: 40 }
@@ -2763,7 +2771,7 @@ pub mod panel {
                 server: server(order),
                 order,
                 items: items.into(),
-                asked: Origin { buffer_id: 1, source_generation: 0, epoch },
+                asked: Origin { buffer_id: BUFFER, source_generation: 0, epoch },
             }
         }
 
@@ -3185,7 +3193,7 @@ pub mod panel {
             let mut panel = CompletionPanel::new(bucket(0, offers(0, &["load"]), 1), 4, "lo");
             panel.show(bucket(1, offers(1, &["log"]), 2), 4, "lo");
 
-            let first = Origin { buffer_id: 1, source_generation: 0, epoch: 1 };
+            let first = Origin { buffer_id: BUFFER, source_generation: 0, epoch: 1 };
             assert_eq!(panel.chosen().expect("a row").1, first);
             panel.step(1);
             assert_eq!(panel.chosen().expect("a row").1, Origin { epoch: 2, ..first });

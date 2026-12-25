@@ -5,7 +5,6 @@ use anyhow::anyhow;
 use keydo_core::action::Action;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::save;
 use keydo_core::buffer::save::AfterSave;
 use keydo_core::buffer::save::SaveTarget;
@@ -40,6 +39,7 @@ use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_stdx::error::with_causes;
 use keydo_stdx::path::expand_tilde;
+use keydo_types::BufferId;
 
 use crate::CoreActionsPlugin;
 

@@ -5,6 +5,8 @@
 use std::any::TypeId;
 use std::marker::PhantomData;
 
+use keydo_types::WindowId;
+
 use super::CtxMut;
 use super::Effects;
 use super::Global;
@@ -34,7 +36,6 @@ use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
 use crate::window::ReachFn;
-use crate::window::WindowId;
 use crate::window::WindowOp;
 use crate::window::handle::ActiveHandle;
 use crate::window::handle::Handle;

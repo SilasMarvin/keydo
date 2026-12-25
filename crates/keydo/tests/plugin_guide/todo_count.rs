@@ -2,7 +2,6 @@
 
 use keydo_core::action::Action;
 use keydo_core::action::PluginTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferSaved;
 use keydo_core::buffer::events::SavedFile;
 use keydo_core::buffer::store::BufferReads;
@@ -15,6 +14,7 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_action;
+use keydo_types::BufferId;
 
 pub struct TodoCountPlugin;
 

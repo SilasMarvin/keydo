@@ -10,10 +10,11 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 use ropey::Rope;
 use tokio::sync::oneshot;
 
-use crate::buffer::BufferId;
 use crate::buffer::core::Buffer;
 use crate::buffer::disk::QueuedSave;
 use crate::buffer::disk::Snapshot;
@@ -39,7 +40,6 @@ use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 use crate::tui::widget::editor::Editor;
 use crate::tui::widget::editor::movement::PreparedEdit;
-use crate::window::WindowId;
 
 /// The text to format, as it stood when asked.
 #[derive(Debug)]

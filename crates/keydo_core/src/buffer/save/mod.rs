@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use encoding_rs as encoding;
 use keydo_stdx::error::with_causes;
+use keydo_types::WindowId;
 use ropey::Rope;
 use snafu::OptionExt;
 use snafu::ResultExt;
@@ -36,7 +37,6 @@ use crate::format;
 use crate::notification::Notification;
 use crate::notification::UserNotification;
 use crate::syntax::LanguageRegistry;
-use crate::window::WindowId;
 
 pub(crate) mod cleanup;
 mod encode;
@@ -487,6 +487,8 @@ mod tests {
     use crate::test::engine::Stage;
     use crate::transaction::Transaction;
 
+    const WINDOW: WindowId = WindowId::new(1);
+
     #[test]
     fn a_failed_write_names_the_file_once_then_why() {
         let path = PathBuf::from("/a");
@@ -673,7 +675,7 @@ mod tests {
     }
 
     fn then(n: u32) -> Option<AfterSave> {
-        Some(AfterSave::new(1, ActionInvocation::of::<Then>(Step { n })))
+        Some(AfterSave::new(WINDOW, ActionInvocation::of::<Then>(Step { n })))
     }
 
     fn steps(recorder: &Recorder) -> Vec<u32> {
@@ -822,9 +824,9 @@ mod tests {
         assert!(!buffer.read().is_modified());
 
         let mut buffer = buffer.write();
-        buffer.undo(1, &LanguageRegistry::default()).expect("the cleanup undoes");
+        buffer.undo(WINDOW, &LanguageRegistry::default()).expect("the cleanup undoes");
         assert_eq!(buffer.rope.to_string(), "a \t\r\nb\r\n  \r\nc  ");
-        assert!(buffer.undo(1, &LanguageRegistry::default()).is_none(), "one step");
+        assert!(buffer.undo(WINDOW, &LanguageRegistry::default()).is_none(), "one step");
     }
 
     #[tokio::test]

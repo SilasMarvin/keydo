@@ -99,6 +99,10 @@ use crate::tui::widget::editor::Editor;
 use crate::tui::widget::editor::events::SelectionChanged;
 use crate::window::WindowOp;
 
+const WINDOW: WindowId = WindowId::new(1);
+const OTHER_WINDOW: WindowId = WindowId::new(2);
+const CLOSED_WINDOW: WindowId = WindowId::new(7);
+
 fn test_env() -> EngineEnv {
     engine::env(EditorConfig::default())
 }
@@ -141,16 +145,24 @@ fn remove(widget_id: u64) -> WindowOp {
 
 #[test]
 fn writes_are_grouped_by_the_window_they_are_for() {
-    let grouped = group_by_window(vec![(1, remove(10)), (2, remove(20)), (1, remove(11))]);
+    let grouped = group_by_window(vec![
+        (WINDOW, remove(10)),
+        (OTHER_WINDOW, remove(20)),
+        (WINDOW, remove(11)),
+    ]);
 
     assert_eq!(grouped.len(), 2, "two windows");
-    assert_eq!(grouped[0].0, 1);
-    assert_eq!(grouped[1].0, 2);
+    assert_eq!(grouped[0].0, WINDOW);
+    assert_eq!(grouped[1].0, OTHER_WINDOW);
 }
 
 #[test]
 fn a_window_keeps_the_order_its_writes_were_queued_in() {
-    let grouped = group_by_window(vec![(1, remove(10)), (2, remove(20)), (1, remove(11))]);
+    let grouped = group_by_window(vec![
+        (WINDOW, remove(10)),
+        (OTHER_WINDOW, remove(20)),
+        (WINDOW, remove(11)),
+    ]);
 
     let first = &grouped[0].1;
     assert_eq!(first.len(), 2);
@@ -168,7 +180,7 @@ fn an_action_for_a_window_that_has_closed_is_dropped_quietly() {
     let invocation = ActionInvocation::new(ActionId::new("test.absent"), ParamsSource::Unit, None);
     let bus = runner.bus();
 
-    let outcome = runner.run_action_invocation(7, &invocation, &bus);
+    let outcome = runner.run_action_invocation(CLOSED_WINDOW, &invocation, &bus);
 
     assert!(outcome.is_ok(), "dropped, not failed: {outcome:?}");
     assert!(dispatched.try_recv().is_err(), "and nobody was told");
@@ -178,8 +190,10 @@ fn an_action_for_a_window_that_has_closed_is_dropped_quietly() {
 fn queued_writes_for_a_window_that_has_closed_are_dropped() {
     let (mut runner, _dispatched) = test_runner();
 
-    let applied = runner
-        .apply_queued_ops(vec![(7, WindowOp::RemoveWidget { widget_id: WidgetId::from_raw(1) })]);
+    let applied = runner.apply_queued_ops(vec![(
+        CLOSED_WINDOW,
+        WindowOp::RemoveWidget { widget_id: WidgetId::from_raw(1) },
+    )]);
 
     assert!(applied.is_ok(), "a window that is gone is not a failure: {applied:?}");
     assert!(runner.written_to.is_empty(), "and nothing is marked for repaint");
@@ -1729,7 +1743,7 @@ async fn help_for_an_action_is_shown_as_information_and_not_refused() {
     runner.env = reassembled(&runner.env, KeymapRegistry::new(), actions.finish());
 
     let request = ActionRequest::command_line("test.runner.go --help");
-    runner.handle_action_request(1, request).await.expect("help is an answer");
+    runner.handle_action_request(WINDOW, request).await.expect("help is an answer");
 
     let shown = announced::<UserNotification>(&mut dispatched);
     let [notification] = shown.as_slice() else { panic!("shown once: {shown:?}") };
@@ -1745,7 +1759,7 @@ async fn arguments_that_do_not_parse_are_reported_once() {
     runner.env = reassembled(&runner.env, KeymapRegistry::new(), actions.finish());
 
     let request = ActionRequest::command_line("test.runner.go nine");
-    let rejected = runner.handle_action_request(1, request).await.expect_err("rejected");
+    let rejected = runner.handle_action_request(WINDOW, request).await.expect_err("rejected");
     let rejected = keydo_stdx::error::with_causes(&rejected);
 
     let shown = announced::<UserNotification>(&mut dispatched);

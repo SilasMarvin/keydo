@@ -21,7 +21,6 @@ use keydo_core::action::ClapParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
@@ -43,6 +42,7 @@ use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -828,6 +828,9 @@ mod tests {
     use crate::tests::sent;
     use crate::wire::capabilities::Capabilities;
 
+    const BUFFER: BufferId = BufferId::new(1);
+    const OTHER_BUFFER: BufferId = BufferId::new(2);
+
     fn server(name: &str) -> ServerKey {
         ServerKey { name: name.into(), root: "/w".into() }
     }
@@ -976,20 +979,24 @@ mod tests {
 
     #[test]
     fn a_command_waits_for_the_version_its_own_edit_produced() {
-        let mut pending = pending(&[(1, 5), (2, 9)]);
+        let mut pending = pending(&[(BUFFER, 5), (OTHER_BUFFER, 9)]);
 
-        assert_eq!(pending.heard(2, 5), Heard::Waiting, "another buffer at the same version");
-        assert_eq!(pending.heard(1, 5), Heard::Waiting, "one of two told");
-        assert_eq!(pending.heard(2, 9), Heard::Ready);
+        assert_eq!(
+            pending.heard(OTHER_BUFFER, 5),
+            Heard::Waiting,
+            "another buffer at the same version"
+        );
+        assert_eq!(pending.heard(BUFFER, 5), Heard::Waiting, "one of two told");
+        assert_eq!(pending.heard(OTHER_BUFFER, 9), Heard::Ready);
     }
 
     #[test]
     fn another_version_of_the_same_buffer_is_not_taken_for_the_actions_edit() {
-        let mut pending = pending(&[(1, 5)]);
+        let mut pending = pending(&[(BUFFER, 5)]);
 
-        assert_eq!(pending.heard(1, 4), Heard::Waiting, "an edit made before the action's");
-        assert_eq!(pending.heard(1, 6), Heard::Waiting, "an edit made after it");
-        assert_eq!(pending.heard(1, 5), Heard::Ready);
+        assert_eq!(pending.heard(BUFFER, 4), Heard::Waiting, "an edit made before the action's");
+        assert_eq!(pending.heard(BUFFER, 6), Heard::Waiting, "an edit made after it");
+        assert_eq!(pending.heard(BUFFER, 5), Heard::Ready);
     }
 
     #[test]
@@ -1272,7 +1279,7 @@ mod tests {
         let resolved = Arc::new(Resolved::default());
         let dispatch = DispatchBus::new(resolved.clone());
 
-        let origin = Origin { buffer_id: 1, source_generation: 0, epoch: 0 };
+        let origin = Origin { buffer_id: BUFFER, source_generation: 0, epoch: 0 };
         plugin.resolve_code_action(origin, chosen, &dispatch).expect("asked");
 
         assert!(sent(&mut to_first).is_empty(), "pyright offered nothing");

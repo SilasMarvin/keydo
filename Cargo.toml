@@ -40,6 +40,7 @@ keydo_splash = { path = "plugins/keydo_splash", version = "0.1.0" }
 keydo_status_line = { path = "plugins/keydo_status_line", version = "0.1.0" }
 keydo_stdx = { path = "crates/keydo_stdx", version = "0.1.0" }
 keydo_theme_picker = { path = "plugins/keydo_theme_picker", version = "0.1.0" }
+keydo_types = { path = "crates/keydo_types", version = "0.1.0" }
 keydo_unicode_input = { path = "plugins/keydo_unicode_input", version = "0.1.0" }
 keydo_which_key = { path = "plugins/keydo_which_key", version = "0.1.0" }
 

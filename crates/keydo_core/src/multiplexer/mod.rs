@@ -1,14 +1,12 @@
 //! How keydo opens panes in its clients' terminal multiplexers.
 
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::OsStr;
-use std::ffi::OsString;
-use std::fmt;
 use std::io;
 use std::process::Command;
 use std::process::ExitStatus;
 
+use keydo_types::ClientEnv;
 use snafu::Snafu;
 
 /// Opens keydo panes in a terminal multiplexer.
@@ -50,32 +48,8 @@ impl<'a> PaneRequest<'a> {
     /// environment. Its `Debug` prints that environment, so keep it out of logs.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
-        command.env_clear().envs(&self.client_env.0);
+        command.env_clear().envs(self.client_env);
         command
-    }
-}
-
-/// The environment variables a client was started with.
-///
-/// They can hold secrets, so `Debug` shows only how many there are.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct ClientEnv(BTreeMap<OsString, OsString>);
-
-impl ClientEnv {
-    pub fn get(&self, name: impl AsRef<OsStr>) -> Option<&OsStr> {
-        self.0.get(name.as_ref()).map(OsString::as_os_str)
-    }
-}
-
-impl<K: Into<OsString>, V: Into<OsString>> FromIterator<(K, V)> for ClientEnv {
-    fn from_iter<I: IntoIterator<Item = (K, V)>>(vars: I) -> Self {
-        Self(vars.into_iter().map(|(name, value)| (name.into(), value.into())).collect())
-    }
-}
-
-impl fmt::Debug for ClientEnv {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ClientEnv").field("len", &self.0.len()).finish_non_exhaustive()
     }
 }
 

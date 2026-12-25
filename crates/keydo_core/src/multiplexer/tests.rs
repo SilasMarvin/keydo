@@ -1,7 +1,8 @@
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
-use super::ClientEnv;
+use keydo_types::ClientEnv;
+
 use super::LaunchMode;
 use super::MultiplexerError;
 use super::PaneRequest;
@@ -32,10 +33,4 @@ fn a_pane_command_sees_only_the_clients_environment() {
         .output()
         .expect("env runs");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "REX_BLOCK=block:1\n");
-}
-
-#[test]
-fn a_client_env_keeps_its_values_out_of_debug() {
-    let env = ClientEnv::from_iter([("API_TOKEN", "hunter2")]);
-    assert_eq!(format!("{env:?}"), "ClientEnv { len: 1, .. }");
 }

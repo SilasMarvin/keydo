@@ -6,7 +6,6 @@ use gen_lsp_types::FormattingOptions;
 use gen_lsp_types::TextDocumentIdentifier;
 use gen_lsp_types::TextEdit;
 use gen_lsp_types::WorkDoneProgressParams;
-use keydo_core::buffer::BufferId;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::format::FormatReply;
@@ -16,6 +15,7 @@ use keydo_core::indent::IndentStyle;
 use keydo_core::indent::Indentation;
 use keydo_core::line_ending::LineEnding;
 use keydo_stdx::error::with_causes;
+use keydo_types::BufferId;
 use ropey::Rope;
 use serde_json::Value;
 
@@ -158,6 +158,8 @@ mod tests {
     use crate::tests::track;
     use crate::wire::capabilities::Capabilities;
 
+    const BUFFER: BufferId = BufferId::new(1);
+
     fn edit(line: u32, from: u32, to: u32, text: &str) -> TextEdit {
         TextEdit {
             range: Range {
@@ -211,13 +213,16 @@ mod tests {
         let server = key("rust-analyzer");
         let capabilities = Capabilities { document_formatting: true, ..Capabilities::default() };
         plugin.capabilities.insert(server.clone(), capabilities);
-        track(&mut plugin, 1, "/work/a.rs", vec![server.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![server.clone()]);
         plugin.sent.insert(PathBuf::from("/work/a.rs"), Held { text: Rope::new(), version: 4 });
 
-        assert_eq!(plugin.formatting_server(1, 4).map(|(_, attached)| attached), Ok(server));
-        assert!(plugin.formatting_server(1, 3).is_err(), "the servers hold a later text");
-        assert!(plugin.formatting_server(1, 5).is_err(), "the servers have yet to hear of it");
-        assert!(plugin.formatting_server(2, 4).is_err(), "nothing tracks that buffer");
+        assert_eq!(plugin.formatting_server(BUFFER, 4).map(|(_, attached)| attached), Ok(server));
+        assert!(plugin.formatting_server(BUFFER, 3).is_err(), "the servers hold a later text");
+        assert!(plugin.formatting_server(BUFFER, 5).is_err(), "the servers have yet to hear of it");
+        assert!(
+            plugin.formatting_server(BufferId::new(2), 4).is_err(),
+            "nothing tracks that buffer"
+        );
     }
 
     /// Asks `plugin` to format `text`, as buffer 1 at `version`, on the loop; returns the answer.
@@ -228,7 +233,7 @@ mod tests {
     ) -> oneshot::Receiver<Result<Rope, String>> {
         let indentation = Indentation::spaces(IndentWidth::new(4).unwrap());
         let text = Rope::from_str(text);
-        let request = FormatRequest::new("lsp", 1, version, text, indentation, LineEnding::LF);
+        let request = FormatRequest::new("lsp", BUFFER, version, text, indentation, LineEnding::LF);
         let (reply, answer) = FormatReply::channel();
         let scratch = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "scratch".into() },
@@ -244,7 +249,7 @@ mod tests {
     #[test]
     fn a_format_of_an_edit_the_servers_have_not_heard_fails_through_the_reply() {
         let mut plugin = LspPlugin::default();
-        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![key("rust-analyzer")]);
         plugin.sent.insert(PathBuf::from("/work/a.rs"), Held { text: Rope::new(), version: 4 });
 
         let mut answer = format(&mut plugin, 5, "");
@@ -261,7 +266,7 @@ mod tests {
         let mut received = plugin.servers.connect(server.clone());
         let capabilities = Capabilities { document_formatting: true, ..Capabilities::default() };
         plugin.capabilities.insert(server.clone(), capabilities);
-        track(&mut plugin, 1, "/work/a.rs", vec![server]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![server]);
         plugin.sent.insert(PathBuf::from("/work/a.rs"), Held { text: Rope::new(), version: 4 });
         let answer = format(&mut plugin, 4, text);
         let Ok(Outbound::Request { reply, .. }) = received.try_recv() else {
@@ -297,10 +302,10 @@ mod tests {
     #[test]
     fn a_format_with_no_connection_to_its_server_says_it_is_not_running() {
         let mut plugin = LspPlugin::default();
-        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![key("rust-analyzer")]);
         plugin.sent.insert(PathBuf::from("/work/a.rs"), Held { text: Rope::new(), version: 4 });
 
-        let refused = plugin.formatting_server(1, 4).map(|_| ());
+        let refused = plugin.formatting_server(BUFFER, 4).map(|_| ());
 
         assert_eq!(refused, Err("rust-analyzer is not running".into()));
     }
@@ -311,10 +316,10 @@ mod tests {
         let mut plugin = LspPlugin::default();
         let _received = plugin.servers.connect(running.clone());
         plugin.capabilities.insert(running.clone(), Capabilities::default());
-        track(&mut plugin, 1, "/work/a.py", vec![stopped, running]);
+        track(&mut plugin, BUFFER, "/work/a.py", vec![stopped, running]);
         plugin.sent.insert(PathBuf::from("/work/a.py"), Held { text: Rope::new(), version: 4 });
 
-        let Err(refused) = plugin.formatting_server(1, 4).map(|_| ()) else {
+        let Err(refused) = plugin.formatting_server(BUFFER, 4).map(|_| ()) else {
             panic!("nobody formats")
         };
 
@@ -337,10 +342,10 @@ mod tests {
         let state = status::State::Failed("no manifest".into());
         status::server_states().set(failed.0.clone(), status::SessionId(0), state);
         let mut plugin = LspPlugin::default();
-        track(&mut plugin, 1, "/work/a.rs", vec![failed.0.clone()]);
+        track(&mut plugin, BUFFER, "/work/a.rs", vec![failed.0.clone()]);
         plugin.sent.insert(PathBuf::from("/work/a.rs"), Held { text: Rope::new(), version: 4 });
 
-        let refused = plugin.formatting_server(1, 4).map(|_| ());
+        let refused = plugin.formatting_server(BUFFER, 4).map(|_| ());
 
         assert_eq!(refused, Err("format-failed-to-start is not running".into()));
     }

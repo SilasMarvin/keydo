@@ -1,17 +1,10 @@
-//! Helix-style modal movement for the keydo editor.
+//! Helix-style modal editing: select first, then act on the selection, in normal, select and
+//! insert modes.
 //!
-//! This plugin provides:
-//! - `EditorNormal`, `EditorSelect`, and `EditorInsert` modes for the editor widget.
-//! - The motions and text objects behind them, for actions of your own: [`motion`] and
-//!   [`textobject`].
-//! - Widget actions for all of them.
-//! - A default keymap layer with helix-style bindings (overridable by higher-priority user layers).
-//! - [`HelixMovementFactory`], the `EditorMovement` provider that handles insert-mode text input
-//!   and per-mode cursor styles.
-//!
-//! Install it by setting `GlobalConfig::editor_movement` to
-//! `Arc::new(HelixMovementFactory)` and adding [`HelixMovementPlugin`] to the
-//! builder.
+//! Give the editor [`HelixMovementFactory`] and add [`HelixMovementPlugin`] with the plugins it
+//! requires. The keys are in [`install_default_keymap`], and any of them can be bound again in a
+//! layer above. The motions and text objects behind them are in [`motion`] and [`textobject`],
+//! for actions of your own.
 
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
@@ -27,7 +20,6 @@ use keydo_core::plugin::registrar::PluginRegistrar;
 use keydo_core::register_mode;
 use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::cursor::CursorStyle;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
@@ -42,6 +34,7 @@ use keydo_core_actions::SaveAndCloseWindow;
 use keydo_core_actions::SaveBuffer;
 use keydo_jump_list::JumpListPlugin;
 use keydo_lsp::LspPlugin;
+use keydo_types::CursorStyle;
 use ropey::RopeSlice;
 
 use crate::actions::FinishInsert;

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use keydo_types::WindowId;
 use parking_lot::Mutex;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
@@ -19,7 +20,6 @@ use crate::test::engine::Stage;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::RenderOnly;
 use crate::tui::widget::Renderable;
-use crate::window::WindowId;
 
 /// Keeps the window each event and action was sent to.
 #[derive(Default)]

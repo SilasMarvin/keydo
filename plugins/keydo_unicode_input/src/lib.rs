@@ -16,7 +16,6 @@ mod decoration;
 mod table;
 mod tracker;
 
-use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::BufferEdited;
@@ -35,8 +34,9 @@ use keydo_core::tui::widget::editor::movement::PreparedEdit;
 use keydo_core::window::ModeChange;
 use keydo_core::window::ModeChanged;
 use keydo_core::window::WindowClosed;
-use keydo_core::window::WindowId;
 use keydo_core::window::handle::Handle;
+use keydo_types::BufferId;
+use keydo_types::WindowId;
 
 use crate::decoration::PendingUnderline;
 use crate::table::Table;

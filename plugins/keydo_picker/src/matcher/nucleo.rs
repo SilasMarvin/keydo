@@ -16,7 +16,7 @@ use crate::matcher::PickerSnapshot;
 // ── NucleoInjector ────────────────────────────────────────────────────────────
 
 /// Injector that wraps nucleo's injector.
-pub struct NucleoInjector<T> {
+struct NucleoInjector<T> {
     inner: Injector<T>,
 }
 
@@ -32,7 +32,7 @@ impl<T: Send + Sync + PickerItem> MatcherInjector<T> for NucleoInjector<T> {
 
 /// Wrapper around nucleo's snapshot that provides a zero-allocation
 /// interface for rendering only visible rows.
-pub struct NucleoSnapshot<'a, T: Send + Sync + 'static> {
+struct NucleoSnapshot<'a, T: Send + Sync + 'static> {
     inner: &'a nucleo::Snapshot<T>,
 }
 
