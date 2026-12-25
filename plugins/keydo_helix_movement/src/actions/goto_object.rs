@@ -11,6 +11,7 @@ use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
 use super::editor_action;
+use crate::last_motion::make_motion;
 use crate::textobject::goto_object;
 
 /// Tells the user that no language at a cursor marks `object`, or the `part` of it asked for.
@@ -45,14 +46,26 @@ fn goto(
     behaviour: Movement,
     ctx: &mut CtxMut<'_, Of<Editor>>,
 ) {
-    let count = count(ctx.read_only());
+    let count = count(ctx.read_only()).into();
+    make_motion(editor, ctx, behaviour, move |editor, behaviour, ctx| {
+        goto_counted(editor, object, direction, count, behaviour, ctx)
+    });
+}
+
+fn goto_counted(
+    editor: &mut Editor,
+    object: SyntaxObject,
+    direction: Direction,
+    count: usize,
+    behaviour: Movement,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) {
     let found = {
         let buffer = editor.document().buffer().read();
         let selection = editor.document().selection().clone();
         let text = buffer.rope().slice(..);
         let languages = ctx.runtime().languages();
         buffer.syntax().and_then(|syntax| {
-            let count = count.into();
             goto_object(text, syntax, languages, selection, object, direction, count, behaviour)
         })
     };

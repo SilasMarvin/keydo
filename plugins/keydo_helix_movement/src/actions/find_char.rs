@@ -17,6 +17,7 @@ use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
+use crate::last_motion::make_motion;
 use crate::motion::find_char;
 
 /// Defines an action that applies the `$method` motion to the next character typed, with the
@@ -43,9 +44,11 @@ macro_rules! find_char_action {
             ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
                 Ok(WidgetActionOutcome::read_char(|editor: &mut Editor, ch, ctx| {
                     let count = count(ctx.read_only()).into();
-                    editor.transform_selection(|buffer, range| {
-                        let text = buffer.rope().slice(..);
-                        find_char::$method(text, range, ch, count, $behaviour)
+                    make_motion(editor, ctx, $behaviour, move |editor, behaviour, _ctx| {
+                        editor.transform_selection(|buffer, range| {
+                            let text = buffer.rope().slice(..);
+                            find_char::$method(text, range, ch, count, behaviour)
+                        });
                     });
                     Ok(WidgetActionOutcome::done())
                 }))

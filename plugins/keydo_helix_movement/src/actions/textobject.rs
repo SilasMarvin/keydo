@@ -10,6 +10,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
+use keydo_core::movement::Movement;
 use keydo_core::movement::pair::Pair;
 use keydo_core::register_action;
 use keydo_core::syntax::textobject::SyntaxObject;
@@ -18,6 +19,7 @@ use keydo_core::tui::widget::editor::Editor;
 use super::count;
 use super::goto_object::report_unmarked;
 use super::list_delimiters;
+use crate::last_motion::make_motion;
 use crate::textobject::Extent;
 use crate::textobject::TextObject;
 use crate::textobject::select_textobject;
@@ -73,19 +75,21 @@ fn select_around(
 fn select_object(extent: Extent) -> WidgetActionOutcome<Editor> {
     WidgetActionOutcome::choose_key(objects(), move |editor: &mut Editor, object, ctx| {
         let count = count(ctx.read_only()).into();
-        let selected = {
-            let buffer = editor.document().buffer().read();
-            let (text, syntax) = (buffer.rope().slice(..), buffer.syntax());
-            let selection = editor.document().selection().clone();
-            let languages = ctx.runtime().languages();
-            select_textobject(text, syntax, languages, selection, object, extent, count)
-        };
-        if let Some(selected) = selected {
-            editor.set_selection(selected);
-        } else if let TextObject::Syntax(object) = object {
-            let part = if extent == Extent::Inside { "the inside of " } else { "" };
-            report_unmarked(editor, part, object, ctx);
-        }
+        make_motion(editor, ctx, Movement::Move, move |editor, _behaviour, ctx| {
+            let selected = {
+                let buffer = editor.document().buffer().read();
+                let (text, syntax) = (buffer.rope().slice(..), buffer.syntax());
+                let selection = editor.document().selection().clone();
+                let languages = ctx.runtime().languages();
+                select_textobject(text, syntax, languages, selection, object, extent, count)
+            };
+            if let Some(selected) = selected {
+                editor.set_selection(selected);
+            } else if let TextObject::Syntax(object) = object {
+                let part = if extent == Extent::Inside { "the inside of " } else { "" };
+                report_unmarked(editor, part, object, ctx);
+            }
+        });
         Ok(WidgetActionOutcome::done())
     })
 }

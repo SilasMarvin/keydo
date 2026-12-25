@@ -16,6 +16,8 @@ use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
 use ropey::RopeSlice;
 
+use crate::last_motion::make_motion;
+
 pub mod case;
 pub mod edit;
 pub mod extend;
@@ -111,6 +113,21 @@ pub(crate) fn move_counted(
     let count = count(ctx).into();
     editor.transform_selection(|buffer, range| {
         motion(buffer.rope().slice(..), range, count, behaviour)
+    });
+}
+
+/// Moves every range by paragraphs, as many as the count prefix, and keeps that to be repeated.
+pub(crate) fn move_by_paragraph(
+    editor: &mut Editor,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+    motion: fn(RopeSlice<'_>, Range, usize, Movement) -> Range,
+    behaviour: Movement,
+) {
+    let count = count(ctx.read_only()).into();
+    make_motion(editor, ctx, behaviour, move |editor, behaviour, _ctx| {
+        editor.transform_selection(|buffer, range| {
+            motion(buffer.rope().slice(..), range, count, behaviour)
+        });
     });
 }
 
