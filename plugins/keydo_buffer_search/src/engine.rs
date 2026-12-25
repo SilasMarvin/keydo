@@ -11,13 +11,6 @@ use keydo_stdx::rope::RegexOptions;
 use keydo_stdx::rope::RopeRegex;
 use ropey::RopeSlice;
 
-pub fn reversed(direction: Direction) -> Direction {
-    match direction {
-        Direction::Forward => Direction::Backward,
-        Direction::Backward => Direction::Forward,
-    }
-}
-
 /// Compile a pattern with Helix's smart-case rule: case-insensitive unless the
 /// pattern contains an uppercase character. Returns `None` for an empty or
 /// invalid pattern (the caller treats both as "don't move").

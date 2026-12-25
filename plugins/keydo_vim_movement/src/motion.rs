@@ -7,13 +7,6 @@ use crate::text::Class;
 use crate::text::Step;
 use crate::text::Text;
 
-pub(crate) fn reversed(direction: Direction) -> Direction {
-    match direction {
-        Direction::Forward => Direction::Backward,
-        Direction::Backward => Direction::Forward,
-    }
-}
-
 /// What `f`, `F`, `t` or `T` looks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Find {
@@ -252,7 +245,7 @@ impl Motion {
             Self::Search { reversed: backwards, from_word } => {
                 let search = text.search()?;
                 let towards = search.direction();
-                let towards = if backwards { reversed(towards) } else { towards };
+                let towards = if backwards { towards.reversed() } else { towards };
                 let word = from_word.then(|| text.word_at(from)).flatten();
                 let from = word.map_or(from, |(start, _)| start);
                 exclusive(search.nth(text.slice(), from, towards, steps)?.start)

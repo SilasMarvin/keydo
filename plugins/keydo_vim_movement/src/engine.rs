@@ -31,7 +31,6 @@ use crate::edit::operate::operate_on_selection;
 use crate::motion::Find;
 use crate::motion::Motion;
 use crate::motion::Purpose;
-use crate::motion::reversed;
 use crate::object::Object;
 use crate::operator::Operator;
 use crate::operator::Target;
@@ -269,7 +268,7 @@ pub(crate) fn repeat_find(editor: &mut Editor, ctx: &mut EditorCtx<'_>, backward
         return;
     };
     if backwards {
-        find.direction = reversed(find.direction);
+        find.direction = find.direction.reversed();
     }
     motion(editor, ctx, Motion::Find { find, again: true });
 }

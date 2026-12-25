@@ -431,7 +431,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
         return;
     };
     let slice = guard.rope().slice(..);
-    let search_dir = if key_forward { last.direction } else { engine::reversed(last.direction) };
+    let search_dir = if key_forward { last.direction } else { last.direction.reversed() };
     let primary = editor.document().selection().primary();
     let from = match search_dir {
         Direction::Forward => primary.to(),
