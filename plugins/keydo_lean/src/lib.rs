@@ -44,7 +44,7 @@ pub struct LeanPlugin {
     goal_width: u16,
     /// Each window's goal panel, while it shows a Lean file.
     panels: HashMap<WindowId, Handle<GoalPanel>>,
-    /// Whether the goal panel is put away in every window, until toggled back.
+    /// Whether the goal panel is put away in every window, until switched back on.
     hidden: bool,
     /// Windows a cursor has moved in, which showing the panel again reaches.
     windows: HashSet<WindowId>,
@@ -78,7 +78,7 @@ impl LeanPlugin {
     }
 
     /// Whether the goal panel opens by itself in a window showing a Lean file; when `false`, it
-    /// stays put away until [`ToggleGoals`](crate::goal::ToggleGoals).
+    /// stays put away until [`ToggleLeanGoals`](crate::goal::ToggleLeanGoals) shows it.
     pub fn auto_open(mut self, open: bool) -> Self {
         self.hidden = !open;
         self
@@ -150,6 +150,7 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
+    use keydo_core::action::Switch;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::save::SaveTarget;
     use keydo_core::config::EditorConfig;
@@ -172,7 +173,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::restart::Restart;
 
     /// The plugin over one window showing a Lean file holding `text`.
     struct Fixture {
@@ -219,9 +219,9 @@ mod tests {
             self.recorder.take_actions_of::<AskServer>()
         }
 
-        fn restart(&mut self, restart: Restart) {
+        fn restart(&mut self) {
             let plugin = self.plugged.plugin();
-            self.stage.handle(|ctx| plugin.restart_file(&restart, ctx)).expect("restarted");
+            self.stage.handle(|ctx| plugin.restart_file(&(), ctx)).expect("restarted");
         }
 
         fn answer(&mut self, channel: &str, at: usize, result: serde_json::Value) {
@@ -449,7 +449,7 @@ mod tests {
         let (elsewhere, other) = (fixture.window_id() + 1, (fixture.buffer_id() + 1, 0, 4));
         fixture.plugged.plugin().asked.insert(elsewhere, other);
 
-        fixture.restart(Restart::Current);
+        fixture.restart();
 
         let asked = fixture.asked();
         assert_eq!(asked.len(), 2);
@@ -463,7 +463,7 @@ mod tests {
         fixture.move_to(25);
         let _first = fixture.asked();
 
-        fixture.restart(Restart::Current);
+        fixture.restart();
 
         let reopened = fixture.recorder.take_actions_of::<ReopenDocuments>();
         let asked = fixture.asked().len();
@@ -472,6 +472,30 @@ mod tests {
             [Arc::new(Reopen { server: "lean".into(), buffer_ids: vec![fixture.buffer_id()] })]
         );
         assert_eq!(asked, 2, "goals and expected type, asked after the reopen");
+    }
+
+    #[test]
+    fn restarting_all_files_reopens_each_lean_file() {
+        let mut fixture = fixture("theorem t : True := trivial\n");
+        let path = fixture.dir.path().join("B.lean");
+        fs::write(&path, "theorem u : True := trivial\n").expect("write");
+        let plugin = fixture.plugged.plugin();
+        let other = fixture.stage.handle(|ctx| {
+            let languages = ctx.runtime().languages();
+            let lean = Buffer::builder().with_languages(languages).from_file(path).build();
+            let lean = ctx.insert_buffer(lean.expect("a buffer"));
+            let notes = Buffer::builder().scratch("notes").build().expect("a buffer");
+            let _notes = ctx.insert_buffer(notes);
+            plugin.restart_all_files(&(), ctx).expect("restarted");
+            lean.id()
+        });
+
+        let reopened = fixture.recorder.take_actions_of::<ReopenDocuments>();
+        let mut reopened = reopened[0].buffer_ids.clone();
+        reopened.sort();
+        let mut lean = [fixture.buffer_id(), other];
+        lean.sort();
+        assert_eq!(reopened, lean);
     }
 
     /// The goal panel's rows, from its rule to the window's right edge, less trailing spaces.
@@ -512,25 +536,25 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_put_away_stays_away_until_toggled_back() {
+    fn the_panel_put_away_stays_away_until_switched_back_on() {
         let mut fixture = fixture("theorem t : True := by\n  trivial\n");
         fixture.move_to(25);
         let _first = fixture.asked();
         let plugin = fixture.plugged.plugin();
 
-        fixture.stage.handle(|ctx| plugin.toggle_goals(&(), ctx)).expect("toggled");
+        fixture.stage.handle(|ctx| plugin.toggle_goals(&Switch::Toggle, ctx)).expect("switched");
         assert!(!fixture.drawn().contains("Nothing to prove"), "put away");
         fixture.move_to(3);
         assert!(fixture.asked().is_empty() && !fixture.drawn().contains("Nothing to prove"));
 
         let plugin = fixture.plugged.plugin();
-        fixture.stage.handle(|ctx| plugin.toggle_goals(&(), ctx)).expect("toggled");
+        fixture.stage.handle(|ctx| plugin.toggle_goals(&Switch::Toggle, ctx)).expect("switched");
         assert_eq!(fixture.asked().len(), 2, "asked about the editor's cursor");
         assert!(fixture.drawn().contains("Nothing to prove"));
     }
 
     #[test]
-    fn a_panel_not_opened_by_itself_waits_for_the_toggle() {
+    fn a_panel_not_opened_by_itself_waits_to_be_switched_on() {
         let mut fixture = fixture("theorem t : True := by\n  trivial\n");
         let plugin = fixture.plugged.plugin();
         *plugin = std::mem::take(plugin).auto_open(false);
@@ -540,7 +564,7 @@ mod tests {
         assert!(fixture.asked().is_empty() && !fixture.drawn().contains("Nothing to prove"));
 
         let plugin = fixture.plugged.plugin();
-        fixture.stage.handle(|ctx| plugin.toggle_goals(&(), ctx)).expect("toggled");
+        fixture.stage.handle(|ctx| plugin.toggle_goals(&Switch::Toggle, ctx)).expect("switched");
         assert!(fixture.drawn().contains("Nothing to prove"));
     }
 }

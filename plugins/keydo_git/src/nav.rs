@@ -49,18 +49,18 @@ fn jump_to(editor: &mut Editor, doc_line: usize) {
     editor.align_view(ViewAlign::Center);
 }
 
-pub struct NextHunk;
+pub struct GotoNextHunk;
 
-impl Action for NextHunk {
-    const ID: &'static str = "keydo_git.next_hunk";
-    const TITLE: &'static str = "Next Hunk";
-    const DESCRIPTION: &'static str = "Jump to the next changed hunk in the focused editor.";
+impl Action for GotoNextHunk {
+    const ID: &'static str = "keydo_git.goto_next_hunk";
+    const TITLE: &'static str = "Go to Next Hunk";
+    const DESCRIPTION: &'static str = "Go to the next changed hunk in the file.";
     const CATEGORY: &'static str = "Git";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(NextHunk, in *, next_hunk);
+register_action!(GotoNextHunk, in *, next_hunk);
 
 fn next_hunk(
     editor: &mut Editor,
@@ -81,18 +81,18 @@ fn next_hunk(
     Ok(WidgetActionOutcome::done())
 }
 
-pub struct PrevHunk;
+pub struct GotoPrevHunk;
 
-impl Action for PrevHunk {
-    const ID: &'static str = "keydo_git.prev_hunk";
-    const TITLE: &'static str = "Previous Hunk";
-    const DESCRIPTION: &'static str = "Jump to the previous changed hunk in the focused editor.";
+impl Action for GotoPrevHunk {
+    const ID: &'static str = "keydo_git.goto_prev_hunk";
+    const TITLE: &'static str = "Go to Previous Hunk";
+    const DESCRIPTION: &'static str = "Go to the previous changed hunk in the file.";
     const CATEGORY: &'static str = "Git";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(PrevHunk, in *, prev_hunk);
+register_action!(GotoPrevHunk, in *, prev_hunk);
 
 fn prev_hunk(
     editor: &mut Editor,
@@ -119,7 +119,7 @@ impl Action for ResetHunk {
     const ID: &'static str = "keydo_git.reset_hunk";
     const TITLE: &'static str = "Reset Hunk";
     const DESCRIPTION: &'static str =
-        "Revert the hunk under the cursor to its base version (a buffer edit; not staged).";
+        "Revert the hunk under the cursor to its base version, without staging it.";
     const CATEGORY: &'static str = "Git";
     type Params = ();
     type Target = WidgetTarget<Editor>;

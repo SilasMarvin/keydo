@@ -1,6 +1,6 @@
 //! Find-char motions (`f`/`t`/`F`/`T`): the character typed next is the target.
 //!
-//! Each motion comes in two flavors: a normal-mode `Find*`/`Till*` that moves
+//! Each motion comes in two flavors: a normal-mode `Find*` that moves
 //! the cursor ([`Movement::Move`]) and a select-mode `Extend*` that keeps the
 //! anchor and extends the selection ([`Movement::Extend`]). The flavor is fixed
 //! at the binding (one action type per mode), mirroring the rest of the keymap.
@@ -55,16 +55,16 @@ macro_rules! find_char_action {
 find_char_action!(
     FindNextChar,
     "keydo_helix_movement.find_next_char",
-    "Find Next Char",
+    "Find Next Character",
     "Move to the next occurrence of the next character typed.",
     Movement::Move,
     find_next_char
 );
 
 find_char_action!(
-    ExtendFindNextChar,
-    "keydo_helix_movement.extend_find_next_char",
-    "Extend To Next Char",
+    ExtendToNextChar,
+    "keydo_helix_movement.extend_to_next_char",
+    "Extend to Next Character",
     "Extend the selection to the next occurrence of the next character typed.",
     Movement::Extend,
     find_next_char
@@ -75,16 +75,16 @@ find_char_action!(
 find_char_action!(
     FindPrevChar,
     "keydo_helix_movement.find_prev_char",
-    "Find Previous Char",
+    "Find Previous Character",
     "Move to the previous occurrence of the next character typed.",
     Movement::Move,
     find_prev_char
 );
 
 find_char_action!(
-    ExtendFindPrevChar,
-    "keydo_helix_movement.extend_find_prev_char",
-    "Extend To Previous Char",
+    ExtendToPrevChar,
+    "keydo_helix_movement.extend_to_prev_char",
+    "Extend to Previous Character",
     "Extend the selection to the previous occurrence of the next character typed.",
     Movement::Extend,
     find_prev_char
@@ -93,18 +93,18 @@ find_char_action!(
 // ---- Find Till Char (`t`) ----
 
 find_char_action!(
-    FindTillChar,
-    "keydo_helix_movement.find_till_char",
-    "Find Till Char",
+    FindTillNextChar,
+    "keydo_helix_movement.find_till_next_char",
+    "Find Till Next Character",
     "Move to just before the next occurrence of the next character typed.",
     Movement::Move,
     find_till_char
 );
 
 find_char_action!(
-    ExtendFindTillChar,
-    "keydo_helix_movement.extend_find_till_char",
-    "Extend Till Char",
+    ExtendTillNextChar,
+    "keydo_helix_movement.extend_till_next_char",
+    "Extend Till Next Character",
     "Extend the selection to just before the next occurrence of the next character typed.",
     Movement::Extend,
     find_till_char
@@ -113,9 +113,9 @@ find_char_action!(
 // ---- Till Previous Char (`T`) ----
 
 find_char_action!(
-    TillPrevChar,
-    "keydo_helix_movement.till_prev_char",
-    "Till Previous Char",
+    FindTillPrevChar,
+    "keydo_helix_movement.find_till_prev_char",
+    "Find Till Previous Character",
     "Move to just after the previous occurrence of the next character typed.",
     Movement::Move,
     till_prev_char
@@ -124,7 +124,7 @@ find_char_action!(
 find_char_action!(
     ExtendTillPrevChar,
     "keydo_helix_movement.extend_till_prev_char",
-    "Extend Till Previous Char",
+    "Extend Till Previous Character",
     "Extend the selection to just after the previous occurrence of the next character typed.",
     Movement::Extend,
     till_prev_char

@@ -5,10 +5,10 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::mode::Mode;
 use keydo_core::register_action;
 use keydo_core::register_mode;
+use keydo_picker::OpenSelectionArgs;
 
 use crate::plugin::FileSearchPlugin;
 use crate::widget::FileSearchPickerWidget;
-use crate::widget::OpenFileSearchSelectionArgs;
 
 pub const FILE_SEARCH_MODE: &str = "keydo_file_search.file_search";
 
@@ -26,9 +26,9 @@ register_mode!(FileSearchPickerMode);
 pub struct OpenFileSearch;
 
 impl Action for OpenFileSearch {
-    const ID: &'static str = "keydo_file_search.open";
+    const ID: &'static str = "keydo_file_search.open_file_search";
     const TITLE: &'static str = "Open File Search";
-    const DESCRIPTION: &'static str = "Open the file search widget in a floating client.";
+    const DESCRIPTION: &'static str = "Search the project's files by name.";
     const CATEGORY: &'static str = "File Search";
     type Params = ();
     type Target = PluginTarget<FileSearchPlugin>;
@@ -39,9 +39,9 @@ keydo_core::register_action!(OpenFileSearch, FileSearchPlugin::open);
 pub struct ShowFileSearch;
 
 impl Action for ShowFileSearch {
-    const ID: &'static str = "keydo_file_search.show";
+    const ID: &'static str = "keydo_file_search.show_file_search";
     const TITLE: &'static str = "Show File Search";
-    const DESCRIPTION: &'static str = "Show the file search widget in the current window.";
+    const DESCRIPTION: &'static str = "Show the file search in the current window.";
     const CATEGORY: &'static str = "File Search";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -50,54 +50,56 @@ impl Action for ShowFileSearch {
 
 keydo_core::register_action!(ShowFileSearch, FileSearchPlugin::show);
 
-pub struct OpenFileSearchSelection;
+pub struct OpenSelectedFile;
 
-impl Action for OpenFileSearchSelection {
-    const ID: &'static str = "keydo_file_search.open_selection";
-    const TITLE: &'static str = "Open File Search Selection";
-    const DESCRIPTION: &'static str =
-        "Open the selected file search entry in the current window or a new pane.";
+impl Action for OpenSelectedFile {
+    const ID: &'static str = "keydo_file_search.open_selected_file";
+    const TITLE: &'static str = "Open Selected File";
+    const DESCRIPTION: &'static str = "Open the selected file in the current window or a new pane.";
     const CATEGORY: &'static str = "File Search";
-    type Params = ClapParams<OpenFileSearchSelectionArgs>;
+    const SEARCHABLE: bool = false;
+    type Params = ClapParams<OpenSelectionArgs>;
     type Target = WidgetTarget<FileSearchPickerWidget>;
 }
 
 register_action!(
-    OpenFileSearchSelection,
+    OpenSelectedFile,
     in FileSearchPickerMode,
     crate::widget::open_selected
 );
 
-pub struct NextFileSearchMatch;
+pub struct NextFileItem;
 
-impl Action for NextFileSearchMatch {
-    const ID: &'static str = "keydo_file_search.next_match";
-    const TITLE: &'static str = "Next File Search Match";
-    const DESCRIPTION: &'static str = "Move selection to the next file search match.";
+impl Action for NextFileItem {
+    const ID: &'static str = "keydo_file_search.next_file_item";
+    const TITLE: &'static str = "Next File Item";
+    const DESCRIPTION: &'static str = "Move to the next file in the list.";
     const CATEGORY: &'static str = "File Search";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<FileSearchPickerWidget>;
 }
 
 register_action!(
-    NextFileSearchMatch,
+    NextFileItem,
     in FileSearchPickerMode,
     FileSearchPickerWidget::select_next
 );
 
-pub struct PrevFileSearchMatch;
+pub struct PrevFileItem;
 
-impl Action for PrevFileSearchMatch {
-    const ID: &'static str = "keydo_file_search.prev_match";
-    const TITLE: &'static str = "Previous File Search Match";
-    const DESCRIPTION: &'static str = "Move selection to the previous file search match.";
+impl Action for PrevFileItem {
+    const ID: &'static str = "keydo_file_search.prev_file_item";
+    const TITLE: &'static str = "Previous File Item";
+    const DESCRIPTION: &'static str = "Move to the previous file in the list.";
     const CATEGORY: &'static str = "File Search";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<FileSearchPickerWidget>;
 }
 
 register_action!(
-    PrevFileSearchMatch,
+    PrevFileItem,
     in FileSearchPickerMode,
     FileSearchPickerWidget::select_prev
 );
@@ -105,9 +107,9 @@ register_action!(
 pub struct CancelFileSearch;
 
 impl Action for CancelFileSearch {
-    const ID: &'static str = "keydo_file_search.cancel";
+    const ID: &'static str = "keydo_file_search.cancel_file_search";
     const TITLE: &'static str = "Cancel File Search";
-    const DESCRIPTION: &'static str = "Cancel the picker.";
+    const DESCRIPTION: &'static str = "Close the file search.";
     const CATEGORY: &'static str = "File Search";
     const SEARCHABLE: bool = false;
     type Params = ();

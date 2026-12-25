@@ -5,11 +5,11 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::mode::Mode;
 use keydo_core::register_action;
 use keydo_core::register_mode;
+use keydo_picker::OpenSelectionArgs;
 
 use crate::plugin::BufferListPlugin;
 use crate::widget::BufferListPicker;
-use crate::widget::CloseBufferListSelectionArgs;
-use crate::widget::OpenBufferListSelectionArgs;
+use crate::widget::CloseSelectedBufferArgs;
 
 pub const BUFFER_LIST_MODE: &str = "keydo_buffer_list.buffer_list";
 
@@ -27,9 +27,9 @@ register_mode!(BufferListMode);
 pub struct OpenBufferList;
 
 impl Action for OpenBufferList {
-    const ID: &'static str = "keydo_buffer_list.open";
+    const ID: &'static str = "keydo_buffer_list.open_buffer_list";
     const TITLE: &'static str = "Open Buffer List";
-    const DESCRIPTION: &'static str = "Open the list of open buffers in a floating client.";
+    const DESCRIPTION: &'static str = "List the open buffers.";
     const CATEGORY: &'static str = "Buffer List";
     type Params = ();
     type Target = PluginTarget<BufferListPlugin>;
@@ -40,7 +40,7 @@ register_action!(OpenBufferList, BufferListPlugin::open);
 pub struct ShowBufferList;
 
 impl Action for ShowBufferList {
-    const ID: &'static str = "keydo_buffer_list.show";
+    const ID: &'static str = "keydo_buffer_list.show_buffer_list";
     const TITLE: &'static str = "Show Buffer List";
     const DESCRIPTION: &'static str = "Show the list of open buffers in the current window.";
     const CATEGORY: &'static str = "Buffer List";
@@ -51,77 +51,82 @@ impl Action for ShowBufferList {
 
 register_action!(ShowBufferList, BufferListPlugin::show);
 
-pub struct OpenBufferListSelection;
+pub struct OpenSelectedBuffer;
 
-impl Action for OpenBufferListSelection {
-    const ID: &'static str = "keydo_buffer_list.open_selection";
-    const TITLE: &'static str = "Open Buffer List Selection";
+impl Action for OpenSelectedBuffer {
+    const ID: &'static str = "keydo_buffer_list.open_selected_buffer";
+    const TITLE: &'static str = "Open Selected Buffer";
     const DESCRIPTION: &'static str =
         "Show the selected buffer in the current window or a new pane.";
     const CATEGORY: &'static str = "Buffer List";
-    type Params = ClapParams<OpenBufferListSelectionArgs>;
+    const SEARCHABLE: bool = false;
+    type Params = ClapParams<OpenSelectionArgs>;
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_action!(OpenBufferListSelection, in BufferListMode, crate::widget::open_selected);
+register_action!(OpenSelectedBuffer, in BufferListMode, crate::widget::open_selected);
 
-pub struct SaveBufferListSelection;
+pub struct SaveSelectedBuffer;
 
-impl Action for SaveBufferListSelection {
-    const ID: &'static str = "keydo_buffer_list.save_selection";
-    const TITLE: &'static str = "Save Buffer List Selection";
+impl Action for SaveSelectedBuffer {
+    const ID: &'static str = "keydo_buffer_list.save_selected_buffer";
+    const TITLE: &'static str = "Save Selected Buffer";
     const DESCRIPTION: &'static str = "Save the selected buffer to its file.";
     const CATEGORY: &'static str = "Buffer List";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_action!(SaveBufferListSelection, in BufferListMode, crate::widget::save_selected);
+register_action!(SaveSelectedBuffer, in BufferListMode, crate::widget::save_selected);
 
-pub struct CloseBufferListSelection;
+pub struct CloseSelectedBuffer;
 
-impl Action for CloseBufferListSelection {
-    const ID: &'static str = "keydo_buffer_list.close_selection";
-    const TITLE: &'static str = "Close Buffer List Selection";
+impl Action for CloseSelectedBuffer {
+    const ID: &'static str = "keydo_buffer_list.close_selected_buffer";
+    const TITLE: &'static str = "Close Selected Buffer";
     const DESCRIPTION: &'static str =
         "Close the selected buffer, refusing unsaved changes unless forced.";
     const CATEGORY: &'static str = "Buffer List";
-    type Params = ClapParams<CloseBufferListSelectionArgs>;
+    const SEARCHABLE: bool = false;
+    type Params = ClapParams<CloseSelectedBufferArgs>;
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_action!(CloseBufferListSelection, in BufferListMode, crate::widget::close_selected);
+register_action!(CloseSelectedBuffer, in BufferListMode, crate::widget::close_selected);
 
-pub struct NextBufferListMatch;
+pub struct NextBufferItem;
 
-impl Action for NextBufferListMatch {
-    const ID: &'static str = "keydo_buffer_list.next_match";
-    const TITLE: &'static str = "Next Buffer List Match";
-    const DESCRIPTION: &'static str = "Move selection to the next buffer.";
+impl Action for NextBufferItem {
+    const ID: &'static str = "keydo_buffer_list.next_buffer_item";
+    const TITLE: &'static str = "Next Buffer Item";
+    const DESCRIPTION: &'static str = "Move to the next buffer in the list.";
     const CATEGORY: &'static str = "Buffer List";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_action!(NextBufferListMatch, in BufferListMode, BufferListPicker::select_next);
+register_action!(NextBufferItem, in BufferListMode, BufferListPicker::select_next);
 
-pub struct PrevBufferListMatch;
+pub struct PrevBufferItem;
 
-impl Action for PrevBufferListMatch {
-    const ID: &'static str = "keydo_buffer_list.prev_match";
-    const TITLE: &'static str = "Previous Buffer List Match";
-    const DESCRIPTION: &'static str = "Move selection to the previous buffer.";
+impl Action for PrevBufferItem {
+    const ID: &'static str = "keydo_buffer_list.prev_buffer_item";
+    const TITLE: &'static str = "Previous Buffer Item";
+    const DESCRIPTION: &'static str = "Move to the previous buffer in the list.";
     const CATEGORY: &'static str = "Buffer List";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<BufferListPicker>;
 }
 
-register_action!(PrevBufferListMatch, in BufferListMode, BufferListPicker::select_prev);
+register_action!(PrevBufferItem, in BufferListMode, BufferListPicker::select_prev);
 
 pub struct CancelBufferList;
 
 impl Action for CancelBufferList {
-    const ID: &'static str = "keydo_buffer_list.cancel";
+    const ID: &'static str = "keydo_buffer_list.cancel_buffer_list";
     const TITLE: &'static str = "Cancel Buffer List";
     const DESCRIPTION: &'static str = "Close the buffer list.";
     const CATEGORY: &'static str = "Buffer List";

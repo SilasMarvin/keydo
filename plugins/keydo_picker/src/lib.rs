@@ -49,6 +49,7 @@ const MATCH_WAIT_MS: u64 = 10;
 const RUNNING_MATCH_RECHECK: Duration = Duration::from_millis(100);
 
 pub mod matcher;
+mod open;
 pub mod preview;
 
 pub use matcher::MatcherInjector;
@@ -56,6 +57,8 @@ pub use matcher::NoOpMatcher;
 pub use matcher::NucleoMatcher;
 pub use matcher::PickerMatcher;
 pub use matcher::PickerSnapshot;
+pub use open::OpenSelectionArgs;
+pub use open::OpenTarget;
 
 /// The pickers of the window it is sent to have something new to show.
 pub(crate) struct PickerRefresh;

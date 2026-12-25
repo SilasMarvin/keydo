@@ -3,9 +3,9 @@ mod plugin;
 mod widget;
 
 pub use actions::CancelFileSearch;
-pub use actions::NextFileSearchMatch;
+pub use actions::NextFileItem;
 pub use actions::OpenFileSearch;
-pub use actions::OpenFileSearchSelection;
-pub use actions::PrevFileSearchMatch;
+pub use actions::OpenSelectedFile;
+pub use actions::PrevFileItem;
 pub use actions::ShowFileSearch;
 pub use plugin::FileSearchPlugin;

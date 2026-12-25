@@ -182,10 +182,10 @@ impl Event for RenameResolved {
 }
 
 /// Opens the prompt. Nothing is sent until a name is typed.
-pub struct Rename;
+pub struct RenameSymbol;
 
-impl Action for Rename {
-    const ID: &'static str = "keydo_lsp.rename";
+impl Action for RenameSymbol {
+    const ID: &'static str = "keydo_lsp.rename_symbol";
     const TITLE: &'static str = "Rename Symbol";
     const DESCRIPTION: &'static str = "Rename the symbol under the cursor, everywhere it is used.";
     const CATEGORY: &'static str = "LSP";
@@ -193,7 +193,7 @@ impl Action for Rename {
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-keydo_core::register_action!(Rename, crate::LspPlugin::rename);
+keydo_core::register_action!(RenameSymbol, crate::LspPlugin::rename);
 
 pub(crate) fn open(
     ctx: &mut CtxMut<'_, InWindow>,
@@ -206,11 +206,11 @@ pub(crate) fn open(
     ctx.set_focus(handle);
 }
 
-pub(crate) struct CommitRename;
+pub(crate) struct ConfirmRename;
 
-impl Action for CommitRename {
-    const ID: &'static str = "keydo_lsp.commit_rename";
-    const TITLE: &'static str = "Commit Rename";
+impl Action for ConfirmRename {
+    const ID: &'static str = "keydo_lsp.confirm_rename";
+    const TITLE: &'static str = "Confirm Rename";
     const DESCRIPTION: &'static str = "Send the typed name to the language server.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
@@ -218,7 +218,7 @@ impl Action for CommitRename {
     type Target = WidgetTarget<RenamePrompt>;
 }
 
-register_action!(CommitRename, in RenameMode, RenamePrompt::commit);
+register_action!(ConfirmRename, in RenameMode, RenamePrompt::commit);
 
 pub(crate) struct CancelRename;
 

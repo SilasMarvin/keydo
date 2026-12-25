@@ -2532,12 +2532,10 @@ name = "keydo_file_search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap",
  "ignore",
  "keydo_core",
  "keydo_core_actions",
  "keydo_picker",
- "serde",
  "tracing",
 ]
 
@@ -2611,7 +2609,6 @@ dependencies = [
  "keydo_lsp",
  "keydo_stdx",
  "ropey",
- "serde",
  "serde_json",
  "tempfile",
  "tracing",
@@ -2699,10 +2696,12 @@ name = "keydo_picker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "keydo_core",
  "nucleo",
  "parking_lot",
  "ropey",
+ "serde",
  "unicode-width",
 ]
 

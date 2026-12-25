@@ -38,6 +38,8 @@ pub enum ActionSearchError {
 }
 
 const ID_LEN_FIELD_NAME: &str = "id_len";
+/// Above what the n-gram clause gives a title with only some of the words.
+const BOOST_TITLE: f32 = 100.0;
 const BOOST_ID_RAW_PREFIX: f32 = 25.0;
 const BOOST_ID_RAW_FUZZY: f32 = 8.0;
 const BOOST_ID_SHORT_RAW_PREFIX: f32 = 20.0;
@@ -71,9 +73,10 @@ impl ActionSearch {
     /// - `id_len` (fast + stored): length of the id for a small length bonus.
     ///
     /// Scoring priority (handled by dis-max + boosts + tweak_score):
-    /// 1) Title token-set (all query tokens must appear in title; order-independent).
+    /// 1) Title token-set (all query tokens must appear in title; order-independent) — highest
+    ///    boost.
     /// 2) Title token-set fuzzy (typo tolerance; lower boost).
-    /// 3) raw-id prefix (exact prefix) — highest boost.
+    /// 3) raw-id prefix (exact prefix) — high boost.
     /// 4) raw-id fuzzy — typo tolerance.
     /// 5) short-id prefix (last segment, exact prefix) — snake_case friendly.
     /// 6) short-id fuzzy — typo tolerance for short ids.
@@ -244,7 +247,7 @@ impl ActionSearch {
         let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(9);
 
         if let Ok(title_query) = self.title_parser.parse_query(query_l) {
-            clauses.push(Box::new(BoostQuery::new(title_query, 18.0)));
+            clauses.push(Box::new(BoostQuery::new(title_query, BOOST_TITLE)));
         }
         if let Ok(title_fuzzy_query) = self.title_fuzzy_parser.parse_query(query_l) {
             clauses.push(Box::new(BoostQuery::new(title_fuzzy_query, 6.0)));

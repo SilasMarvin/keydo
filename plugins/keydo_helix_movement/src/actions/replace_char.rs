@@ -20,8 +20,8 @@ pub struct ReplaceChar;
 
 impl Action for ReplaceChar {
     const ID: &'static str = "keydo_helix_movement.replace_char";
-    const TITLE: &'static str = "Replace Char";
-    const DESCRIPTION: &'static str = "Replace the char under the cursor (or each char in the selection) with the next typed character.";
+    const TITLE: &'static str = "Replace Character";
+    const DESCRIPTION: &'static str = "Replace every character selected with the next one typed.";
     const CATEGORY: &'static str = "Editing";
     type Params = ();
     type Target = WidgetTarget<Editor>;

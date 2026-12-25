@@ -52,7 +52,7 @@ impl Action for SaveBuffer {
     const ID: &'static str = "keydo_core_actions.save_buffer";
     const TITLE: &'static str = "Save Buffer";
     const DESCRIPTION: &'static str = "Save the currently focused editor buffer.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ClapParams<SaveBufferArgs>;
     type Target = WidgetTarget<Editor>;
 }
@@ -86,7 +86,7 @@ impl Action for SaveAs {
     const ID: &'static str = "keydo_core_actions.save_as";
     const TITLE: &'static str = "Save As";
     const DESCRIPTION: &'static str = "Save the buffer under a new path in every pane showing it.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ClapParams<SaveAsArgs>;
     type Target = PluginTarget<CoreActionsPlugin>;
 }
@@ -114,18 +114,18 @@ fn after_save<S: Windowed>(
     Ok(invocation.map(|invocation| AfterSave::new(ctx.window_id(), invocation)))
 }
 
-pub struct SaveAll;
+pub struct SaveAllBuffers;
 
-impl Action for SaveAll {
-    const ID: &'static str = "keydo_core_actions.save_all";
-    const TITLE: &'static str = "Save All";
+impl Action for SaveAllBuffers {
+    const ID: &'static str = "keydo_core_actions.save_all_buffers";
+    const TITLE: &'static str = "Save All Buffers";
     const DESCRIPTION: &'static str = "Save every open file with unsaved changes.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Buffers";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-register_action!(SaveAll, save_all);
+register_action!(SaveAllBuffers, save_all);
 
 fn save_buffer(
     editor: &mut Editor,

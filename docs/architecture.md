@@ -285,16 +285,16 @@ way.
 
 The config is compiled into the user's binary, so a change made while keydo runs lasts for the
 session only. Each part of `GlobalConfig` that can change has an action in
-`keydo_core_actions::settings`: `SetTheme` takes a theme name, `SetSoftWrap` a `Switch` (`on`,
+`keydo_core_actions::settings`: `SetTheme` takes a theme name, `ToggleSoftWrap` a `Switch` (`on`,
 `off` or `toggle`), `SetScrolloff` a `u16`, and so on. A binding names the action and its typed
 params:
 
 ```rust
-layer.bind::<EditorNormal>().action_with::<SetSoftWrap>(Switch::Toggle).keys("Leader w");
+layer.bind::<EditorNormal>().action::<ToggleSoftWrap>().keys("Leader w");
 ```
 
 From the palette or `kdc --action` the same action reads its params as typed:
-`keydo_core_actions.set_soft_wrap toggle`.
+`keydo_core_actions.toggle_soft_wrap on`.
 
 Each is an ordinary plugin action that is also a `keydo_core::settings::SettingAction`, whose
 `apply(params, &mut GlobalConfig) -> bool` makes its change. Running it sends a `SettingChange`

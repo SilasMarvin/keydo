@@ -62,7 +62,7 @@ macro_rules! goto_object {
         editor_action!(
             $goto_next,
             concat!("keydo_helix_movement.goto_next_", $id),
-            concat!("Next ", $title),
+            concat!("Go to Next ", $title),
             concat!("Select the next ", $what, "."),
             "Movement",
             |editor, ctx| goto(
@@ -76,7 +76,7 @@ macro_rules! goto_object {
         editor_action!(
             $goto_prev,
             concat!("keydo_helix_movement.goto_prev_", $id),
-            concat!("Previous ", $title),
+            concat!("Go to Previous ", $title),
             concat!("Select the previous ", $what, "."),
             "Movement",
             |editor, ctx| goto(
@@ -89,7 +89,7 @@ macro_rules! goto_object {
         );
         editor_action!(
             $extend_next,
-            concat!("keydo_helix_movement.extend_next_", $id),
+            concat!("keydo_helix_movement.extend_to_next_", $id),
             concat!("Extend to Next ", $title),
             concat!("Extend the selection to the next ", $what, "."),
             "Movement",
@@ -103,7 +103,7 @@ macro_rules! goto_object {
         );
         editor_action!(
             $extend_prev,
-            concat!("keydo_helix_movement.extend_prev_", $id),
+            concat!("keydo_helix_movement.extend_to_prev_", $id),
             concat!("Extend to Previous ", $title),
             concat!("Extend the selection to the previous ", $what, "."),
             "Movement",
@@ -125,8 +125,8 @@ goto_object!(
     "function",
     GotoNextFunction,
     GotoPrevFunction,
-    ExtendNextFunction,
-    ExtendPrevFunction
+    ExtendToNextFunction,
+    ExtendToPrevFunction
 );
 
 goto_object!(
@@ -136,8 +136,8 @@ goto_object!(
     "type definition",
     GotoNextType,
     GotoPrevType,
-    ExtendNextType,
-    ExtendPrevType
+    ExtendToNextType,
+    ExtendToPrevType
 );
 
 goto_object!(
@@ -147,8 +147,8 @@ goto_object!(
     "parameter or argument",
     GotoNextParameter,
     GotoPrevParameter,
-    ExtendNextParameter,
-    ExtendPrevParameter
+    ExtendToNextParameter,
+    ExtendToPrevParameter
 );
 
 goto_object!(
@@ -158,8 +158,8 @@ goto_object!(
     "comment",
     GotoNextComment,
     GotoPrevComment,
-    ExtendNextComment,
-    ExtendPrevComment
+    ExtendToNextComment,
+    ExtendToPrevComment
 );
 
 goto_object!(
@@ -169,8 +169,8 @@ goto_object!(
     "test",
     GotoNextTest,
     GotoPrevTest,
-    ExtendNextTest,
-    ExtendPrevTest
+    ExtendToNextTest,
+    ExtendToPrevTest
 );
 
 goto_object!(
@@ -180,8 +180,8 @@ goto_object!(
     "entry of a collection",
     GotoNextEntry,
     GotoPrevEntry,
-    ExtendNextEntry,
-    ExtendPrevEntry
+    ExtendToNextEntry,
+    ExtendToPrevEntry
 );
 
 goto_object!(
@@ -191,6 +191,6 @@ goto_object!(
     "XML, HTML or JSX element",
     GotoNextElement,
     GotoPrevElement,
-    ExtendNextElement,
-    ExtendPrevElement
+    ExtendToNextElement,
+    ExtendToPrevElement
 );

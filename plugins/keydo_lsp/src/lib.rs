@@ -31,10 +31,10 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
-pub use diagnostic::nav::FirstDiagnostic;
-pub use diagnostic::nav::LastDiagnostic;
-pub use diagnostic::nav::NextDiagnostic;
-pub use diagnostic::nav::PrevDiagnostic;
+pub use diagnostic::nav::GotoFirstDiagnostic;
+pub use diagnostic::nav::GotoLastDiagnostic;
+pub use diagnostic::nav::GotoNextDiagnostic;
+pub use diagnostic::nav::GotoPrevDiagnostic;
 use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::SignatureHelpParams;
@@ -1184,40 +1184,43 @@ impl Plugin for LspPlugin {
 
         // The prompt's and the pickers' own keys.
         let layer = registrar.default_keys();
-        layer.bind::<rename::RenameMode>().action::<rename::CommitRename>().keys("Enter");
+        layer.bind::<rename::RenameMode>().action::<rename::ConfirmRename>().keys("Enter");
         layer.bind::<rename::RenameMode>().action::<rename::CancelRename>().keys("Esc");
 
         layer
             .bind::<references::ReferencesMode>()
-            .action::<references::OpenReferenceSelection>()
+            .action::<references::OpenSelectedReference>()
             .keys("Enter");
         layer
             .bind::<references::ReferencesMode>()
-            .action::<references::NextReference>()
+            .action::<references::NextReferenceItem>()
             .keys("Down");
-        layer.bind::<references::ReferencesMode>().action::<references::PrevReference>().keys("Up");
+        layer
+            .bind::<references::ReferencesMode>()
+            .action::<references::PrevReferenceItem>()
+            .keys("Up");
         layer
             .bind::<references::ReferencesMode>()
             .action::<references::CancelReferences>()
             .keys("Esc");
 
         // One mode serves both symbol searches.
-        layer.bind::<symbol::SymbolsMode>().action::<symbol::OpenSymbolSelection>().keys("Enter");
-        layer.bind::<symbol::SymbolsMode>().action::<symbol::NextSymbol>().keys("Down");
-        layer.bind::<symbol::SymbolsMode>().action::<symbol::PrevSymbol>().keys("Up");
+        layer.bind::<symbol::SymbolsMode>().action::<symbol::OpenSelectedSymbol>().keys("Enter");
+        layer.bind::<symbol::SymbolsMode>().action::<symbol::NextSymbolItem>().keys("Down");
+        layer.bind::<symbol::SymbolsMode>().action::<symbol::PrevSymbolItem>().keys("Up");
         layer.bind::<symbol::SymbolsMode>().action::<symbol::CancelSymbols>().keys("Esc");
 
         layer
             .bind::<code_action::CodeActionsMode>()
-            .action::<code_action::ApplyCodeActionSelection>()
+            .action::<code_action::ApplySelectedCodeAction>()
             .keys("Enter");
         layer
             .bind::<code_action::CodeActionsMode>()
-            .action::<code_action::NextCodeAction>()
+            .action::<code_action::NextCodeActionItem>()
             .keys("Down");
         layer
             .bind::<code_action::CodeActionsMode>()
-            .action::<code_action::PrevCodeAction>()
+            .action::<code_action::PrevCodeActionItem>()
             .keys("Up");
         layer
             .bind::<code_action::CodeActionsMode>()
@@ -1959,7 +1962,7 @@ mod sync_tests {
             .stage
             .handle(|ctx| plugin.goto::<gen_lsp_types::DefinitionRequest>(&(), ctx))
             .expect("handled");
-        serving.stage.handle(|ctx| plugin.workspace_symbols(&(), ctx)).expect("handled");
+        serving.stage.handle(|ctx| plugin.open_workspace_symbols(&(), ctx)).expect("handled");
         let named = "This file's language servers are not installed: \
                      absent (keydo-no-such-absent), missing (keydo-no-such-missing)";
         assert_eq!(serving.told(), [named, named]);

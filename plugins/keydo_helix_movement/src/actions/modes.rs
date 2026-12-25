@@ -31,9 +31,9 @@ pub(crate) fn exit_select_mode_if_active(ctx: &mut CtxMut<'_, Of<Editor>>) {
 }
 
 editor_action!(
-    InsertBefore,
-    "keydo_helix_movement.insert_before",
-    "Insert Before",
+    InsertBeforeSelection,
+    "keydo_helix_movement.insert_before_selection",
+    "Insert Before Selection",
     "Enter insert mode before the selection.",
     "Modes",
     |editor, ctx| {
@@ -45,9 +45,9 @@ editor_action!(
 );
 
 editor_action!(
-    AppendAfter,
-    "keydo_helix_movement.append_after",
-    "Append After",
+    AppendAfterSelection,
+    "keydo_helix_movement.append_after_selection",
+    "Append After Selection",
     "Enter insert mode after the selection.",
     "Modes",
     |editor, ctx| {
@@ -99,8 +99,8 @@ editor_action!(
 );
 
 editor_action!(
-    ChangeSelectionNoYank,
-    "keydo_helix_movement.change_selection_no_yank",
+    ChangeSelectionWithoutYanking,
+    "keydo_helix_movement.change_selection_without_yanking",
     "Change Selection Without Yanking",
     "Delete the selection and enter insert mode, on an indented line in place of whole lines, \
      leaving the yank register untouched.",
@@ -112,8 +112,8 @@ editor_action!(
 );
 
 editor_action!(
-    OpenBelow,
-    "keydo_helix_movement.open_below",
+    OpenLineBelow,
+    "keydo_helix_movement.open_line_below",
     "Open Line Below",
     "Open the count prefix of indented lines below each selected line and enter insert mode.",
     "Modes",
@@ -125,8 +125,8 @@ editor_action!(
 );
 
 editor_action!(
-    OpenAbove,
-    "keydo_helix_movement.open_above",
+    OpenLineAbove,
+    "keydo_helix_movement.open_line_above",
     "Open Line Above",
     "Open the count prefix of indented lines above each selected line and enter insert mode.",
     "Modes",
@@ -142,7 +142,7 @@ editor_action!(
     "keydo_helix_movement.insert_newline_below",
     "Insert Newline Below",
     "Insert a blank line below the cursor's line without moving the cursor.",
-    "Modes",
+    "Editing",
     |editor, ctx| {
         editor.insert_newline_below(ctx.runtime());
         exit_select_mode_if_active(ctx);
@@ -154,7 +154,7 @@ editor_action!(
     "keydo_helix_movement.insert_newline_above",
     "Insert Newline Above",
     "Insert a blank line above the cursor's line without moving the cursor.",
-    "Modes",
+    "Editing",
     |editor, ctx| {
         editor.insert_newline_above(ctx.runtime());
         exit_select_mode_if_active(ctx);

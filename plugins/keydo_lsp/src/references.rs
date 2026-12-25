@@ -181,26 +181,26 @@ impl Action for FindReferences {
 
 register_action!(FindReferences, crate::LspPlugin::find_references);
 
-pub(crate) struct OpenReferences;
+pub(crate) struct OpenReferencesPane;
 
-impl Action for OpenReferences {
-    const ID: &'static str = "keydo_lsp.open_references";
-    const TITLE: &'static str = "Open References";
-    const DESCRIPTION: &'static str = "Open the references picker in a floating client.";
+impl Action for OpenReferencesPane {
+    const ID: &'static str = "keydo_lsp.open_references_pane";
+    const TITLE: &'static str = "Open References Pane";
+    const DESCRIPTION: &'static str = "Open a pane listing the references a server answered with.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
-register_action!(OpenReferences, crate::LspPlugin::open_references);
+register_action!(OpenReferencesPane, crate::LspPlugin::open_references_pane);
 
 pub(crate) struct ShowReferences;
 
 impl Action for ShowReferences {
     const ID: &'static str = "keydo_lsp.show_references";
     const TITLE: &'static str = "Show References";
-    const DESCRIPTION: &'static str = "Mount the references picker in the current window.";
+    const DESCRIPTION: &'static str = "Show the references picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ClapParams<picker::BatchArgs>;
@@ -214,54 +214,55 @@ pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, batch: u64) -> anyhow::Result<
     picker::spawn_float(ctx, format!("{} {batch}", ShowReferences::ID))
 }
 
-pub(crate) struct OpenReferenceSelection;
+pub(crate) struct OpenSelectedReference;
 
-impl Action for OpenReferenceSelection {
-    const ID: &'static str = "keydo_lsp.references.open";
-    const TITLE: &'static str = "Open Reference";
-    const DESCRIPTION: &'static str = "Jump to the selected reference in the originating window.";
+impl Action for OpenSelectedReference {
+    const ID: &'static str = "keydo_lsp.open_selected_reference";
+    const TITLE: &'static str = "Open Selected Reference";
+    const DESCRIPTION: &'static str =
+        "Go to the selected reference in the window the picker was opened from.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_action!(OpenReferenceSelection, in ReferencesMode, picker::open_selected);
+register_action!(OpenSelectedReference, in ReferencesMode, picker::open_selected);
 
-pub(crate) struct NextReference;
+pub(crate) struct NextReferenceItem;
 
-impl Action for NextReference {
-    const ID: &'static str = "keydo_lsp.references.next";
-    const TITLE: &'static str = "Next Reference";
-    const DESCRIPTION: &'static str = "Move selection down.";
+impl Action for NextReferenceItem {
+    const ID: &'static str = "keydo_lsp.next_reference_item";
+    const TITLE: &'static str = "Next Reference Item";
+    const DESCRIPTION: &'static str = "Move to the next reference in the list.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_action!(NextReference, in ReferencesMode, ReferencesWidget::select_next);
+register_action!(NextReferenceItem, in ReferencesMode, ReferencesWidget::select_next);
 
-pub(crate) struct PrevReference;
+pub(crate) struct PrevReferenceItem;
 
-impl Action for PrevReference {
-    const ID: &'static str = "keydo_lsp.references.prev";
-    const TITLE: &'static str = "Previous Reference";
-    const DESCRIPTION: &'static str = "Move selection up.";
+impl Action for PrevReferenceItem {
+    const ID: &'static str = "keydo_lsp.prev_reference_item";
+    const TITLE: &'static str = "Previous Reference Item";
+    const DESCRIPTION: &'static str = "Move to the previous reference in the list.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_action!(PrevReference, in ReferencesMode, ReferencesWidget::select_prev);
+register_action!(PrevReferenceItem, in ReferencesMode, ReferencesWidget::select_prev);
 
 pub(crate) struct CancelReferences;
 
 impl Action for CancelReferences {
-    const ID: &'static str = "keydo_lsp.references.cancel";
+    const ID: &'static str = "keydo_lsp.cancel_references";
     const TITLE: &'static str = "Cancel References";
-    const DESCRIPTION: &'static str = "Close the picker.";
+    const DESCRIPTION: &'static str = "Close the references picker.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
     type Params = ();
@@ -341,12 +342,12 @@ impl LspPlugin {
         ctx: &mut CtxMut<'_, InWindow>,
     ) -> anyhow::Result<()> {
         let batch = self.references.park(ParkedLocations { title, targets });
-        ctx.dispatch_action_here::<OpenReferences>(picker::BatchArgs { batch });
+        ctx.dispatch_action_here::<OpenReferencesPane>(picker::BatchArgs { batch });
         Ok(())
     }
 
     /// Launches the floating client that will hold the picker.
-    pub(crate) fn open_references(
+    pub(crate) fn open_references_pane(
         &mut self,
         payload: &ClapParams<picker::BatchArgs>,
         ctx: &mut CtxMut<'_, InWindow>,

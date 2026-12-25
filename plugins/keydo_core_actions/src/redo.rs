@@ -12,7 +12,7 @@ impl Action for Redo {
     const ID: &'static str = "keydo_core_actions.redo";
     const TITLE: &'static str = "Redo";
     const DESCRIPTION: &'static str = "Redo the most recently undone edit on the focused buffer.";
-    const CATEGORY: &'static str = "Core";
+    const CATEGORY: &'static str = "Editing";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }
