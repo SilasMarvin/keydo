@@ -2,13 +2,15 @@
 
 Your editor relies on your multiplexer to create panes. When it opens something in a pane, such as a picker or a tool like Yazi, it asks the `Multiplexer` in your config to open a floating pane or a new pane running a script.
 
-## Supported multiplexers
+## Built-in multiplexers
+
+Keydo has built-in support for:
 
 - Rex
 - Zellij
 - tmux
 
-For others, see [Using another multiplexer](#using-another-multiplexer).
+You can also [add your own](#using-another-multiplexer).
 
 ## Detecting your multiplexer
 
