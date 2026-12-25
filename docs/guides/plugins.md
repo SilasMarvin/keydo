@@ -140,7 +140,7 @@ registrar.default_keys().bind::<TodoList>().action::<CloseTodos>().keys("Esc");
 Users can [remove](configuration.md#removing-default-keys) any of them, and their own bindings win.
 
 Bind what your own widgets need, such as `Enter` and `Esc` in a picker. Bind in the editor's modes
-only when the keys are the point of the plugin, as in `keydo_buffer_search`. Otherwise export the
+only when the keys are the point of the plugin, as in `keydo_vim_movement`. Otherwise export the
 action and let the user choose its keys.
 
 Put several keys under one prefix in a [group](configuration.md#groups). If your plugin does bind in

@@ -34,12 +34,14 @@ lists its keys.
 | --- | --- | --- | --- |
 | [`keydo_helix_movement`](../../plugins/keydo_helix_movement/README.md) | `HelixMovementFactory`, `HelixMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorSelect` | Helix |
 | [`keydo_simple_movement`](../../plugins/keydo_simple_movement/README.md) | `SimpleMovementFactory`, `SimpleMovementPlugin` | `Editing` | Arrows, `Shift` to select, `Ctrl+c`, `Ctrl+v`, `Ctrl+z` |
+| [`keydo_vim_movement`](../../plugins/keydo_vim_movement/README.md) | `VimMovementFactory`, `VimMovementPlugin` | `EditorNormal`, `EditorInsert`, `EditorVisual`, `EditorVisualLine`, `EditorVisualBlock`, `EditorOperatorPending` | Vim, after Neovim |
 
 The starter uses Helix movement. To switch to simple movement:
 
 1. Run `cargo add keydo_simple_movement`.
 2. Replace the factory and the plugin.
-3. Bind your own keys in `Editing` instead of `EditorNormal`.
+3. Bind your own keys in `Editing` instead of `EditorNormal`, and drop any that use
+   `ExitInsertMode`, as there is no other mode to go to.
 4. Choose a leader you do not type. With `Space` as the leader, a space waits for the next key.
 
 ```rust
@@ -47,8 +49,18 @@ let mut config = GlobalConfig::new(Arc::new(SimpleMovementFactory), keydo_multip
 config.leader = KeySequence::from("Ctrl+k");
 ```
 
-`keydo_buffer_search` and `keydo_git` bind their default keys in Helix’s modes, so those keys do
-nothing under simple movement.
+To switch to Vim movement:
+
+1. Run `cargo add keydo_vim_movement`.
+2. Replace the factory and the plugin. The other plugins it requires are in the starter.
+3. Import `EditorNormal`, and `EditorInsert` if you bind keys in it, from `keydo_vim_movement`.
+4. Bind `keydo_vim_movement::actions::ExitInsert` wherever you use `ExitInsertMode`, as for `j k`
+   below. Helix's goes to Helix's normal mode, where no Vim key works.
+
+With `Space` as the leader, `Space` in normal mode waits for the next key instead of going right.
+
+`keydo_git` binds its default keys in Helix’s modes, so bind your own under other movement. Search
+keys belong to the movement: Helix and Vim bind theirs, and simple movement has none.
 
 To write your own, implement `EditorMovementFactory` and `EditorMovement`.
 [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) is the smaller example.
@@ -192,6 +204,15 @@ added, and the starter’s layer is at 100.
 
 There is no timeout. If a sequence is the start of a longer one, Keydo waits for the next key. Bind
 `g` and it runs only after a key that does not continue `g d`, `g g` or another `g` sequence.
+
+## Command aliases
+
+An alias is a short name for an action, to type in the command palette. Vim movement adds `w`, `q`
+and others. Add your own to the builder's catalog:
+
+```rust
+builder.catalog_mut::<CommandAlias>().set(CommandAlias::to::<FormatBuffer>("fmt"));
+```
 
 ## Settings
 

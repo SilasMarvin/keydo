@@ -2403,12 +2403,8 @@ name = "keydo_buffer_search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "keydo",
  "keydo_core",
- "keydo_core_actions",
- "keydo_helix_movement",
  "keydo_jump_list",
- "keydo_lsp",
  "keydo_stdx",
  "regex",
  "ropey",
@@ -2577,6 +2573,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "keydo",
+ "keydo_buffer_search",
  "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
@@ -2824,6 +2821,29 @@ dependencies = [
  "keydo_unicode_input",
  "keydo_which_key",
  "tokio",
+]
+
+[[package]]
+name = "keydo_vim_movement"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "keydo",
+ "keydo_buffer_search",
+ "keydo_clipboard",
+ "keydo_command_palette",
+ "keydo_core",
+ "keydo_core_actions",
+ "keydo_jump_list",
+ "keydo_lsp",
+ "keydo_snippet",
+ "keydo_stdx",
+ "rand 0.9.5",
+ "regex",
+ "ropey",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
