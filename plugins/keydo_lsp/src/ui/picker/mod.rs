@@ -1,0 +1,142 @@
+//! The pieces every LSP picker shares: a parked answer, a floating client, and its list.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::command::CommandExt;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
+use keydo_core::multiplexer::LaunchMode;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core_actions::FilePosition;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
+use keydo_picker::PickerItem;
+use keydo_picker::PickerMatcher;
+use keydo_picker::PickerWidget;
+use keydo_picker::preview::file::FilePreviewWidget;
+use keydo_picker::preview::file::FileTarget;
+use serde::Deserialize;
+use serde::Serialize;
+
+/// How many unclaimed answers to keep.
+const UNCLAIMED_LIMIT: usize = 4;
+
+/// Answers waiting for the panes that will show them.
+pub(crate) struct Parked<T> {
+    waiting: BTreeMap<u64, T>,
+    next: u64,
+}
+
+impl<T> Default for Parked<T> {
+    fn default() -> Self {
+        Self { waiting: BTreeMap::new(), next: 0 }
+    }
+}
+
+impl<T> Parked<T> {
+    /// Parks an answer, and returns the number to launch its pane with.
+    pub(crate) fn park(&mut self, answer: T) -> u64 {
+        self.next += 1;
+        self.waiting.insert(self.next, answer);
+        while self.waiting.len() > UNCLAIMED_LIMIT {
+            self.waiting.pop_first();
+        }
+        self.next
+    }
+
+    /// Takes the answer a pane was launched for.
+    pub(crate) fn claim(&mut self, batch: u64) -> Option<T> {
+        self.waiting.remove(&batch)
+    }
+
+    /// Reads an answer without claiming it.
+    pub(crate) fn peek(&self, batch: u64) -> Option<&T> {
+        self.waiting.get(&batch)
+    }
+}
+
+#[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
+pub(crate) struct BatchArgs {
+    /// Which answer to show.
+    pub batch: u64,
+}
+
+/// Launches a floating client that will run `action`.
+pub(crate) fn spawn_float(ctx: Ctx<'_, InWindow>, action: String) -> anyhow::Result<()> {
+    let mut command = Command::new("kdc");
+    command.arg("--action");
+    command.arg(action);
+    command.add_server_arg(ctx);
+    command.add_origin_window_arg(ctx);
+    command.run_in_pane(ctx, LaunchMode::Float)?;
+    Ok(())
+}
+
+/// A row that stands for somewhere in a file to go.
+pub(crate) trait Located: PickerItem {
+    fn path(&self) -> &Path;
+    /// 1-based.
+    fn line(&self) -> usize;
+    fn column(&self) -> usize;
+}
+
+/// The pane beside the list, showing the file the selected row is in.
+pub(crate) fn file_preview<T: Located>(ctx: Ctx<'_, InWindow>) -> FilePreviewWidget<T> {
+    FilePreviewWidget::new(
+        // The preview counts lines from zero and a row counts from one.
+        Box::new(|item: &T| {
+            FileTarget::new(item.path().to_path_buf(), Some(item.line().saturating_sub(1)))
+        }),
+        ctx,
+    )
+}
+
+/// Opens the selected row in the window the picker was launched from, and closes the picker.
+pub(crate) fn open_selected<M, T>(
+    picker: &mut PickerWidget<M, T>,
+    _payload: &(),
+    ctx: &mut CtxMut<'_, Of<PickerWidget<M, T>>>,
+) -> anyhow::Result<WidgetActionOutcome<PickerWidget<M, T>>>
+where
+    M: PickerMatcher<T>,
+    T: Located,
+{
+    let origin = ctx.origin().window_id;
+    if let Some(item) = picker.selected_item() {
+        // Opening a path that is not there makes an empty buffer and takes the one it replaces
+        // with it, unsaved edits included.
+        if !item.path().is_file() {
+            let path = item.path().display().to_string();
+            ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(format!(
+                "{path} is not a file on disk"
+            )));
+            picker.close();
+            ctx.remove();
+            return Ok(WidgetActionOutcome::done());
+        }
+        ctx.dispatch_action_in::<OpenFile>(
+            origin,
+            OpenFileArgs {
+                path: item.path().to_path_buf(),
+                position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),
+            },
+        );
+    }
+    picker.close();
+    ctx.remove();
+    Ok(WidgetActionOutcome::done())
+}
+
+/// A path as a picker row shows it: relative to the project root when it is inside one.
+pub(crate) fn under_root(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).display().to_string()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,720 @@
+use std::borrow::Cow;
+use std::iter::once;
+
+use ropey::Rope;
+use ropey::RopeSlice;
+
+use crate::Tendril;
+use crate::chars::char_is_word;
+use crate::selection::Range;
+use crate::selection::Selection;
+
+/// (from, to, replacement)
+pub type Change = (usize, usize, Option<Tendril>);
+pub type Deletion = (usize, usize);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Operation {
+    /// Move cursor by n characters.
+    Retain(usize),
+    /// Delete n characters.
+    Delete(usize),
+    /// Insert text at position.
+    Insert(Tendril),
+}
+
+impl Operation {
+    /// The number of characters affected by the operation.
+    pub fn len_chars(&self) -> usize {
+        match self {
+            Self::Retain(n) | Self::Delete(n) => *n,
+            Self::Insert(s) => s.chars().count(),
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Assoc {
+    Before,
+    After,
+    /// Acts like `After` if a word character is inserted
+    /// after the position, otherwise acts like `Before`
+    AfterWord,
+    /// Acts like `Before` if a word character is inserted
+    /// before the position, otherwise acts like `After`
+    BeforeWord,
+    /// Acts like `Before` but if the position is within an exact replacement
+    /// (exact size) the offset to the start of the replacement is kept
+    BeforeSticky,
+    /// Acts like `After` but if the position is within an exact replacement
+    /// (exact size) the offset to the start of the replacement is kept
+    AfterSticky,
+}
+
+impl Assoc {
+    /// Whether to stick to gaps
+    fn stay_at_gaps(self) -> bool {
+        !matches!(self, Self::BeforeWord | Self::AfterWord)
+    }
+
+    fn insert_offset(self, s: &str) -> usize {
+        let chars = s.chars().count();
+        match self {
+            Assoc::After | Assoc::AfterSticky => chars,
+            Assoc::AfterWord => s.chars().take_while(|&c| char_is_word(c)).count(),
+            // return position before inserted text
+            Assoc::Before | Assoc::BeforeSticky => 0,
+            Assoc::BeforeWord => chars - s.chars().rev().take_while(|&c| char_is_word(c)).count(),
+        }
+    }
+
+    pub fn sticky(self) -> bool {
+        matches!(self, Assoc::BeforeSticky | Assoc::AfterSticky)
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ChangeSet {
+    pub(crate) changes: Vec<Operation>,
+    /// The required document length. Will refuse to apply changes unless it matches.
+    len: usize,
+    len_after: usize,
+}
+
+impl ChangeSet {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self { changes: Vec::with_capacity(capacity), len: 0, len_after: 0 }
+    }
+
+    #[must_use]
+    pub fn new(doc: RopeSlice) -> Self {
+        let len = doc.len_chars();
+        Self { changes: Vec::new(), len, len_after: len }
+    }
+
+    /// The length, in chars, of the text these changes apply to.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The operations this changeset is made of, in order over the pre-edit document.
+    ///
+    /// For describing an edit to something that speaks its own edit format rather than
+    /// applying the changeset directly.
+    pub fn changes(&self) -> &[Operation] {
+        &self.changes
+    }
+
+    // Changeset builder operations: delete/insert/retain
+    pub(crate) fn delete(&mut self, n: usize) {
+        use Operation::*;
+        if n == 0 {
+            return;
+        }
+
+        self.len += n;
+
+        if let Some(Delete(count)) = self.changes.last_mut() {
+            *count += n;
+        } else {
+            self.changes.push(Delete(n));
+        }
+    }
+
+    pub(crate) fn insert(&mut self, fragment: Tendril) {
+        use Operation::*;
+
+        if fragment.is_empty() {
+            return;
+        }
+
+        // Avoiding std::str::len() to account for UTF-8 characters.
+        self.len_after += fragment.chars().count();
+
+        let new_last = match self.changes.as_mut_slice() {
+            [.., Insert(prev)] | [.., Insert(prev), Delete(_)] => {
+                prev.push_str(&fragment);
+                return;
+            }
+            [.., last @ Delete(_)] => std::mem::replace(last, Insert(fragment)),
+            _ => Insert(fragment),
+        };
+
+        self.changes.push(new_last);
+    }
+
+    pub(crate) fn retain(&mut self, n: usize) {
+        use Operation::*;
+        if n == 0 {
+            return;
+        }
+
+        self.len += n;
+        self.len_after += n;
+
+        if let Some(Retain(count)) = self.changes.last_mut() {
+            *count += n;
+        } else {
+            self.changes.push(Retain(n));
+        }
+    }
+
+    /// Combine two changesets together.
+    /// In other words,  If `this` goes `docA` → `docB` and `other` represents `docB` → `docC`, the
+    /// returned value will represent the change `docA` → `docC`.
+    pub fn compose(self, other: Self) -> Self {
+        assert!(self.len_after == other.len);
+
+        // composing fails in weird ways if one of the sets is empty
+        // a: [] len: 0 len_after: 1 | b: [Insert(Tendril<UTF8>(inline: "\n")), Retain(1)] len 1
+        if self.changes.is_empty() {
+            return other;
+        }
+        if other.changes.is_empty() {
+            return self;
+        }
+
+        let len = self.changes.len();
+
+        let mut changes_a = self.changes.into_iter();
+        let mut changes_b = other.changes.into_iter();
+
+        let mut head_a = changes_a.next();
+        let mut head_b = changes_b.next();
+
+        let mut changes = Self::with_capacity(len);
+
+        loop {
+            use std::cmp::Ordering;
+
+            use Operation::*;
+            match (head_a, head_b) {
+                // we are done
+                (None, None) => {
+                    break;
+                }
+                // deletion in A
+                (Some(Delete(i)), b) => {
+                    changes.delete(i);
+                    head_a = changes_a.next();
+                    head_b = b;
+                }
+                // insertion in B
+                (a, Some(Insert(current))) => {
+                    changes.insert(current);
+                    head_a = a;
+                    head_b = changes_b.next();
+                }
+                (None, val) | (val, None) => unreachable!("({:?})", val),
+                (Some(Retain(i)), Some(Retain(j))) => match i.cmp(&j) {
+                    Ordering::Less => {
+                        changes.retain(i);
+                        head_a = changes_a.next();
+                        head_b = Some(Retain(j - i));
+                    }
+                    Ordering::Equal => {
+                        changes.retain(i);
+                        head_a = changes_a.next();
+                        head_b = changes_b.next();
+                    }
+                    Ordering::Greater => {
+                        changes.retain(j);
+                        head_a = Some(Retain(i - j));
+                        head_b = changes_b.next();
+                    }
+                },
+                (Some(Insert(mut s)), Some(Delete(j))) => {
+                    let len = s.chars().count();
+                    match len.cmp(&j) {
+                        Ordering::Less => {
+                            head_a = changes_a.next();
+                            head_b = Some(Delete(j - len));
+                        }
+                        Ordering::Equal => {
+                            head_a = changes_a.next();
+                            head_b = changes_b.next();
+                        }
+                        Ordering::Greater => {
+                            // figure out the byte index of the truncated string end
+                            let (pos, _) = s.char_indices().nth(j).unwrap();
+                            s.replace_range(0..pos, "");
+                            head_a = Some(Insert(s));
+                            head_b = changes_b.next();
+                        }
+                    }
+                }
+                (Some(Insert(s)), Some(Retain(j))) => {
+                    let len = s.chars().count();
+                    match len.cmp(&j) {
+                        Ordering::Less => {
+                            changes.insert(s);
+                            head_a = changes_a.next();
+                            head_b = Some(Retain(j - len));
+                        }
+                        Ordering::Equal => {
+                            changes.insert(s);
+                            head_a = changes_a.next();
+                            head_b = changes_b.next();
+                        }
+                        Ordering::Greater => {
+                            // figure out the byte index of the truncated string end
+                            let (pos, _) = s.char_indices().nth(j).unwrap();
+                            let mut before = s;
+                            let after = before.split_off(pos);
+
+                            changes.insert(before);
+                            head_a = Some(Insert(after));
+                            head_b = changes_b.next();
+                        }
+                    }
+                }
+                (Some(Retain(i)), Some(Delete(j))) => match i.cmp(&j) {
+                    Ordering::Less => {
+                        changes.delete(i);
+                        head_a = changes_a.next();
+                        head_b = Some(Delete(j - i));
+                    }
+                    Ordering::Equal => {
+                        changes.delete(j);
+                        head_a = changes_a.next();
+                        head_b = changes_b.next();
+                    }
+                    Ordering::Greater => {
+                        changes.delete(j);
+                        head_a = Some(Retain(i - j));
+                        head_b = changes_b.next();
+                    }
+                },
+            };
+        }
+
+        // starting len should still equal original starting len
+        debug_assert!(changes.len == self.len);
+
+        changes
+    }
+
+    /// Returns a new changeset that reverts this one. Useful for `undo` implementation.
+    /// The document parameter expects the original document before this change was applied.
+    pub fn invert(&self, original_doc: &Rope) -> Self {
+        assert!(original_doc.len_chars() == self.len);
+
+        let mut changes = Self::with_capacity(self.changes.len());
+
+        let mut pos = 0;
+
+        for change in &self.changes {
+            use Operation::*;
+            match change {
+                Retain(n) => {
+                    changes.retain(*n);
+                    pos += n;
+                }
+                Delete(n) => {
+                    let text = Cow::from(original_doc.slice(pos..pos + *n));
+                    changes.insert(Tendril::from(text.as_ref()));
+                    pos += n;
+                }
+                Insert(s) => {
+                    let chars = s.chars().count();
+                    changes.delete(chars);
+                }
+            }
+        }
+
+        changes
+    }
+
+    /// Returns true if applied successfully.
+    pub fn apply(&self, text: &mut Rope) -> bool {
+        if text.len_chars() != self.len {
+            return false;
+        }
+
+        let mut pos = 0;
+
+        for change in &self.changes {
+            use Operation::*;
+            match change {
+                Retain(n) => {
+                    pos += n;
+                }
+                Delete(n) => {
+                    text.remove(pos..pos + *n);
+                    // pos += n;
+                }
+                Insert(s) => {
+                    text.insert(pos, s);
+                    pos += s.chars().count();
+                }
+            }
+        }
+        true
+    }
+
+    /// `true` when the set is empty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() || self.changes == [Operation::Retain(self.len)]
+    }
+
+    #[inline]
+    pub fn has_no_deletes(&self) -> bool {
+        self.changes.iter().all(|op| !matches!(op, Operation::Delete(_)))
+    }
+
+    /// Map a (mostly) *sorted* list of positions through the changes.
+    ///
+    /// This is equivalent to updating each position with `map_pos`:
+    ///
+    /// ``` no-compile
+    /// for (pos, assoc) in positions {
+    ///     *pos = changes.map_pos(*pos, assoc);
+    /// }
+    /// ```
+    /// However this function is significantly faster for sorted lists running
+    /// in `O(N+M)` instead of `O(NM)`. This function also handles unsorted/
+    /// partially sorted lists. However, in that case worst case complexity is
+    /// again `O(MN)`.  For lists that are often/mostly sorted (like the end of diagnostic ranges)
+    /// performance is usally close to `O(N + M)`
+    pub fn update_positions<'a>(&self, positions: impl Iterator<Item = (&'a mut usize, Assoc)>) {
+        use Operation::*;
+
+        let mut positions = positions.peekable();
+
+        let mut old_pos = 0;
+        let mut new_pos = 0;
+        let mut iter = self.changes.iter().enumerate().peekable();
+
+        'outer: loop {
+            macro_rules! map {
+                ($map: expr, $i: expr) => {
+                    loop {
+                        let Some((pos, assoc)) = positions.peek_mut() else {
+                            return;
+                        };
+                        // A pure insert just before claims a position at its own start.
+                        let claimed_before =
+                            **pos == old_pos && $i > 0 && matches!(self.changes[$i - 1], Insert(_));
+                        if **pos < old_pos || claimed_before {
+                            // Positions are not sorted, revert to the last Operation that
+                            // contains this position and continue iterating from there.
+                            // We can unwrap here since `pos` can not be negative
+                            // (unsigned integer) and iterating backwards to the start
+                            // should always move us back to the start
+                            for (i, change) in self.changes[..$i].iter().enumerate().rev() {
+                                match change {
+                                    Retain(i) => {
+                                        old_pos -= i;
+                                        new_pos -= i;
+                                    }
+                                    Delete(i) => {
+                                        old_pos -= i;
+                                    }
+                                    Insert(ins) => {
+                                        new_pos -= ins.chars().count();
+                                    }
+                                }
+                                if old_pos <= **pos {
+                                    iter = self.changes[i..].iter().enumerate().peekable();
+                                }
+                            }
+                            debug_assert!(old_pos <= **pos, "Reverse Iter across changeset works");
+                            continue 'outer;
+                        }
+                        #[allow(clippy::redundant_closure_call)]
+                        let Some(new_pos) = $map(**pos, *assoc) else {
+                            break;
+                        };
+                        **pos = new_pos;
+                        positions.next();
+                    }
+                };
+            }
+
+            let Some((i, change)) = iter.next() else {
+                map!(|pos, _| (old_pos == pos).then_some(new_pos), self.changes.len());
+                break;
+            };
+
+            let len = match change {
+                Delete(i) | Retain(i) => *i,
+                Insert(_) => 0,
+            };
+            let mut old_end = old_pos + len;
+
+            match change {
+                Retain(_) => {
+                    map!(|pos, _| (old_end > pos).then_some(new_pos + (pos - old_pos)), i);
+                    new_pos += len;
+                }
+                Delete(_) => {
+                    // in range
+                    map!(|pos, _| (old_end > pos).then_some(new_pos), i);
+                }
+                Insert(s) => {
+                    // a subsequent delete means a replace, consume it
+                    if let Some((_, Delete(len))) = iter.peek() {
+                        iter.next();
+
+                        old_end = old_pos + len;
+                        // in range of replaced text
+                        map!(
+                            |pos, assoc: Assoc| (old_end > pos).then(|| {
+                                // at point or tracking before
+                                if pos == old_pos && assoc.stay_at_gaps() {
+                                    new_pos
+                                } else {
+                                    let ins = assoc.insert_offset(s);
+                                    // if the deleted and inserted text have the exact same size
+                                    // keep the relative offset into the new text
+                                    if *len == ins && assoc.sticky() {
+                                        new_pos + (pos - old_pos)
+                                    } else {
+                                        new_pos + assoc.insert_offset(s)
+                                    }
+                                }
+                            }),
+                            i
+                        );
+                    } else {
+                        // at insert point
+                        map!(
+                            |pos, assoc: Assoc| (old_pos == pos).then(|| {
+                                // return position before inserted text
+                                new_pos + assoc.insert_offset(s)
+                            }),
+                            i
+                        );
+                    }
+
+                    new_pos += s.chars().count();
+                }
+            }
+            old_pos = old_end;
+        }
+        let out_of_bounds: Vec<_> = positions.collect();
+
+        panic!("Positions {out_of_bounds:?} are out of range for changeset len {old_pos}!",)
+    }
+
+    /// Map a position through the changes.
+    ///
+    /// `assoc` indicates which side to associate the position with. `Before` will keep the
+    /// position close to the character before, and will place it before insertions over that
+    /// range, or at that point. `After` will move it forward, placing it at the end of such
+    /// insertions.
+    pub fn map_pos(&self, mut pos: usize, assoc: Assoc) -> usize {
+        self.update_positions(once((&mut pos, assoc)));
+        pos
+    }
+
+    pub fn changes_iter(&self) -> ChangeIterator<'_> {
+        ChangeIterator::new(self)
+    }
+}
+
+/// Transaction represents a single undoable unit of changes. Several changes can be grouped into
+/// a single transaction.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Transaction {
+    changes: ChangeSet,
+    selection: Option<Selection>,
+}
+
+impl Transaction {
+    /// Create a new, empty transaction.
+    pub fn new(doc: &Rope) -> Self {
+        Self { changes: ChangeSet::new(doc.slice(..)), selection: None }
+    }
+
+    /// Changes made to the buffer.
+    pub fn changes(&self) -> &ChangeSet {
+        &self.changes
+    }
+
+    /// When set, explicitly updates the selection.
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
+    /// Returns true if applied successfully.
+    pub fn apply(&self, doc: &mut Rope) -> bool {
+        if self.changes.is_empty() {
+            return true;
+        }
+
+        // apply changes to the document
+        self.changes.apply(doc)
+    }
+
+    /// Generate a transaction that reverts this one.
+    pub fn invert(&self, original: &Rope) -> Self {
+        let changes = self.changes.invert(original);
+
+        Self { changes, selection: None }
+    }
+
+    pub fn compose(mut self, other: Self) -> Self {
+        self.changes = self.changes.compose(other.changes);
+        // Other selection takes precedence
+        self.selection = other.selection;
+        self
+    }
+
+    pub fn with_selection(mut self, selection: Selection) -> Self {
+        self.selection = Some(selection);
+        self
+    }
+
+    /// Generate a transaction from a set of changes.
+    pub fn change<I>(doc: &Rope, changes: I) -> Self
+    where
+        I: Iterator<Item = Change>,
+    {
+        let len = doc.len_chars();
+
+        let (lower, upper) = changes.size_hint();
+        let size = upper.unwrap_or(lower);
+        let mut changeset = ChangeSet::with_capacity(2 * size + 1); // rough estimate
+
+        let mut last = 0;
+        for (from, to, tendril) in changes {
+            // Verify ranges are ordered and not overlapping
+            debug_assert!(last <= from);
+            // Verify ranges are correct
+            debug_assert!(from <= to, "Edit end must end before it starts (should {from} <= {to})");
+
+            // Retain from last "to" to current "from"
+            changeset.retain(from - last);
+            let span = to - from;
+            match tendril {
+                Some(text) => {
+                    changeset.insert(text);
+                    changeset.delete(span);
+                }
+                None => changeset.delete(span),
+            }
+            last = to;
+        }
+
+        changeset.retain(len - last);
+
+        Self::from(changeset)
+    }
+
+    /// Generate a transaction from a set of potentially overlapping deletions
+    /// by merging overlapping deletions together.
+    pub fn delete<I>(doc: &Rope, deletions: I) -> Self
+    where
+        I: Iterator<Item = Deletion>,
+    {
+        let len = doc.len_chars();
+
+        let (lower, upper) = deletions.size_hint();
+        let size = upper.unwrap_or(lower);
+        let mut changeset = ChangeSet::with_capacity(2 * size + 1); // rough estimate
+
+        let mut last = 0;
+        for (mut from, to) in deletions {
+            if last > to {
+                continue;
+            }
+            if last > from {
+                from = last
+            }
+            debug_assert!(from <= to, "Edit end must end before it starts (should {from} <= {to})");
+            // Retain from last "to" to current "from"
+            changeset.retain(from - last);
+            changeset.delete(to - from);
+            last = to;
+        }
+
+        changeset.retain(len - last);
+
+        Self::from(changeset)
+    }
+
+    /// Generate a transaction with a change per selection range.
+    pub fn change_by_selection<F>(doc: &Rope, selection: &Selection, f: F) -> Self
+    where
+        F: FnMut(&Range) -> Change,
+    {
+        Self::change(doc, selection.iter().map(f))
+    }
+
+    /// Generate a transaction with a deletion per selection range.
+    /// Compared to using `change_by_selection` directly these ranges may overlap.
+    /// In that case they are merged
+    pub fn delete_by_selection<F>(doc: &Rope, selection: &Selection, f: F) -> Self
+    where
+        F: FnMut(&Range) -> Deletion,
+    {
+        Self::delete(doc, selection.iter().map(f))
+    }
+
+    /// Insert text at each selection head.
+    pub fn insert(doc: &Rope, selection: &Selection, text: Tendril) -> Self {
+        Self::change_by_selection(doc, selection, |range| {
+            (range.head, range.head, Some(text.clone()))
+        })
+    }
+
+    pub fn changes_iter(&self) -> ChangeIterator<'_> {
+        self.changes.changes_iter()
+    }
+}
+
+impl From<ChangeSet> for Transaction {
+    fn from(changes: ChangeSet) -> Self {
+        Self { changes, selection: None }
+    }
+}
+
+pub struct ChangeIterator<'a> {
+    iter: std::iter::Peekable<std::slice::Iter<'a, Operation>>,
+    pos: usize,
+}
+
+impl<'a> ChangeIterator<'a> {
+    fn new(changeset: &'a ChangeSet) -> Self {
+        let iter = changeset.changes.iter().peekable();
+        Self { iter, pos: 0 }
+    }
+}
+
+impl Iterator for ChangeIterator<'_> {
+    type Item = Change;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        use Operation::*;
+
+        loop {
+            match self.iter.next()? {
+                Retain(len) => {
+                    self.pos += len;
+                }
+                Delete(len) => {
+                    let start = self.pos;
+                    self.pos += len;
+                    return Some((start, self.pos, None));
+                }
+                Insert(s) => {
+                    let start = self.pos;
+                    // a subsequent delete means a replace, consume it
+                    if let Some(Delete(len)) = self.iter.peek() {
+                        self.iter.next();
+
+                        self.pos += len;
+                        return Some((start, self.pos, Some(s.clone())));
+                    } else {
+                        return Some((start, start, Some(s.clone())));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

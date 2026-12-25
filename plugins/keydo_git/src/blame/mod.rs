@@ -1,0 +1,154 @@
+//! GitHub-style blame gutter: a wide leftmost column showing, for each line, the commit
+//! that last touched it — `date · author · summary`. Info renders only on the first line of
+//! each commit run (continuation lines are blank), so consecutive lines from one commit
+//! read as a single block. Set globally, off by default; blame data is cached per
+//! buffer in [`GitState`] and computed on a worker (see `request_blame`).
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use keydo_core::action::Action;
+use keydo_core::action::PluginTarget;
+use keydo_core::action::Switch;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
+use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::register_action;
+use keydo_core::theme::ui;
+use keydo_core::tui::widget::document::gutter::GutterItem;
+use keydo_core::tui::widget::document::gutter::GutterLine;
+use keydo_core::tui::widget::document::gutter::GutterLines;
+use keydo_core::tui::widget::document::gutter::GutterRenderer;
+use keydo_core::tui::widget::document::provider::DocumentView;
+
+use crate::GitPlugin;
+use crate::repo::BlameLineInfo;
+use crate::state::GitShared;
+use crate::state::GitState;
+use crate::state::switch_flag;
+
+/// Column field widths: relative date (right-aligned), author, and commit summary.
+const DATE_W: usize = 4;
+const AUTHOR_W: usize = 14;
+const SUMMARY_W: usize = 20;
+/// A box-drawing separator between the blame column and the rest of the gutter, so the eye
+/// has a clear boundary (display width 3: space, bar, space).
+const SEP: &str = " │ ";
+const SEP_W: u16 = 3;
+/// Total reserved width: the three fields, their single-space gaps, and the separator.
+const BLAME_WIDTH: u16 = (DATE_W + 1 + AUTHOR_W + 1 + SUMMARY_W) as u16 + SEP_W;
+
+/// Sort leftmost — before the change signs (-10) and line numbers (0) — mirroring GitHub,
+/// where blame is the far-left column.
+const BLAME_ORDER: i32 = -20;
+
+/// Left-align `s` in `width`, padding with spaces or truncating with an ellipsis.
+fn cell(s: &str, width: usize) -> String {
+    if s.chars().count() <= width {
+        format!("{s:<width$}")
+    } else {
+        let mut out: String = s.chars().take(width.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Right-align `s` in `width` (dates always fit).
+fn rcell(s: &str, width: usize) -> String {
+    if s.chars().count() >= width {
+        s.chars().take(width).collect()
+    } else {
+        format!("{s:>width$}")
+    }
+}
+
+/// The blame column body (fixed width, no separator) for a line's info — blank on
+/// continuation lines so a commit run reads as one block.
+fn blame_body(info: Option<&BlameLineInfo>) -> String {
+    let (date, author, summary) = match info {
+        Some(info) => (info.date.as_str(), info.author.as_str(), info.summary.as_str()),
+        None => ("", "", ""),
+    };
+    format!("{} {} {}", rcell(date, DATE_W), cell(author, AUTHOR_W), cell(summary, SUMMARY_W))
+}
+
+pub struct BlameGutter {
+    shared: Arc<GitShared>,
+}
+
+impl BlameGutter {
+    pub fn new(shared: Arc<GitShared>) -> Self {
+        Self { shared }
+    }
+}
+
+impl GutterRenderer for BlameGutter {
+    fn enabled(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> bool {
+        self.shared.blame_visible.load(Ordering::Relaxed)
+    }
+
+    fn width(&self, _: Ctx<'_, Global>, _: DocumentView<'_>, _: &GutterLines) -> u16 {
+        BLAME_WIDTH
+    }
+
+    fn on_line(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        _: &GutterLines,
+        line: &GutterLine,
+        items: &mut Vec<GutterItem>,
+    ) {
+        // Blame info shows only on the first line of a commit run; blanks elsewhere. The
+        // body + separator always sum to the reserved width so the column stays fixed and
+        // the `│` runs unbroken down the whole gutter.
+        let info = (!line.is_virtual && !line.is_soft_wrapped)
+            .then(|| doc.buffer_ext.get::<GitState>()?.blame.get(line.doc_line)?.clone())
+            .flatten();
+
+        let theme = ctx.runtime().theme();
+        let text_fg = theme.fg(ui::TEXT_MUTED);
+        let sep_fg = theme.fg(ui::LINENR);
+
+        items.push(GutterItem {
+            order: BLAME_ORDER,
+            span: Span::styled(blame_body(info.as_ref()), Style::new().fg(text_fg)),
+        });
+        items.push(GutterItem {
+            order: BLAME_ORDER,
+            span: Span::styled(SEP, Style::new().fg(sep_fg)),
+        });
+    }
+}
+
+/// Shows or hides the blame gutter in every buffer. Turning it on kicks off blame computation for
+/// all open buffers (blame never runs while hidden).
+pub struct ToggleBlame;
+
+impl Action for ToggleBlame {
+    const ID: &'static str = "keydo_git.toggle_blame";
+    const TITLE: &'static str = "Toggle Blame";
+    const DESCRIPTION: &'static str = "Show who last changed each line, and when, beside it.";
+    const CATEGORY: &'static str = "Git";
+    type Params = Switch;
+    type Target = PluginTarget<GitPlugin>;
+}
+
+register_action!(ToggleBlame, toggle_blame);
+
+pub(crate) fn toggle_blame(
+    git: &mut GitPlugin,
+    switch: &Switch,
+    ctx: &mut CtxMut<'_, InWindow>,
+) -> anyhow::Result<()> {
+    if switch_flag(&git.shared.blame_visible, *switch) == Some(true) {
+        git.recompute_all_blame(&ctx.global_mut());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

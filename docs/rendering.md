@@ -300,7 +300,7 @@ A `Document` saves one, and an alignment asked for and not yet settled. Both are
 `resolved_view` gives the position a frame uses: the saved one moved by the alignment, then
 scrolled by `updated_view_position` until the cursor is inside the scrolloff bounds, using
 `visual_offset_from_anchor` and `char_idx_at_visual_offset` from
-`crates/keydo_core/src/position.rs`. It changes nothing. `Document::laid` calls it for every reader;
+`crates/keydo_core/src/position/mod.rs`. It changes nothing. `Document::laid` calls it for every reader;
 `Document::settle_view` saves what it returns and spends the alignment.
 
 Important notes:
@@ -345,7 +345,7 @@ settled, after the action.
 It starts at the beginning of a document line. A long, soft-wrapped line may require
 walking many offscreen graphemes before the first visible row.
 
-`crates/keydo_core/src/tui/widget/document/formatter.rs`
+`crates/keydo_core/src/tui/widget/document/formatter/mod.rs`
 
 Key structs:
 - `FormattedGrapheme`
@@ -427,7 +427,7 @@ it is called synchronously whenever a document is laid out (`Document::laid`) �
 every settle, and every handler that has to know where a character sits — so a provider has to be
 cheap and to answer the same way for the same state.
 
-`crates/keydo_core/src/tui/widget/document/layout.rs`
+`crates/keydo_core/src/tui/widget/document/layout/mod.rs`
 
 - Trait: `LayoutProvider`, with `enabled` as a cheap early-out and `layout` doing the work.
 - Registered with `PluginRegistrar::register_layout`, frozen at build, and called while core
@@ -469,7 +469,7 @@ diff hunk, and `keydo_lsp` registers `DiagnosticLineLayout` for the message unde
 Decorations paint; they never move text. Plugins register a provider once and it is called
 synchronously every frame — the same provider shape as gutters (section 6).
 
-`crates/keydo_core/src/tui/widget/document/decoration.rs`
+`crates/keydo_core/src/tui/widget/document/decoration/mod.rs`
 
 - Trait: `DecorationProvider`, with `enabled` as a cheap early-out and `decorate` doing
   the work.
@@ -605,7 +605,7 @@ Clipping behavior:
 
 ## 9) Positioning and visual offsets
 
-The positioning code lives in `crates/keydo_core/src/position.rs`. All conversions
+The positioning code lives in `crates/keydo_core/src/position/mod.rs`. All conversions
 between char indices and visual coordinates are built on top of `DocumentFormatter`.
 
 Key APIs:
@@ -627,7 +627,7 @@ Virtual lines are accounted for explicitly:
 
 ### 9.1 Grapheme model
 
-Graphemes are defined in `crates/keydo_core/src/graphemes.rs` and are used by
+Graphemes are defined in `crates/keydo_core/src/graphemes/mod.rs` and are used by
 `DocumentFormatter` and `TextRenderer`.
 
 Important details:
@@ -685,10 +685,10 @@ If you need to modify or extend rendering behavior, the most relevant files are:
 - `crates/keydo_core/src/window/mod.rs` (render order, widget store)
 - `crates/keydo_core/src/window/detach.rs` (the detach invariant, cross-widget reads)
 - `crates/keydo_core/src/tui/widget/document/mod.rs`
-- `crates/keydo_core/src/tui/widget/document/formatter.rs`
+- `crates/keydo_core/src/tui/widget/document/formatter/mod.rs`
 - `crates/keydo_core/src/tui/widget/document/text_annotation.rs`
-- `crates/keydo_core/src/tui/widget/document/layout.rs`
-- `crates/keydo_core/src/tui/widget/document/decoration.rs`
-- `crates/keydo_core/src/tui/widget/document/text_renderer.rs`
-- `crates/keydo_core/src/position.rs`
-- `crates/keydo_core/src/graphemes.rs`
+- `crates/keydo_core/src/tui/widget/document/layout/mod.rs`
+- `crates/keydo_core/src/tui/widget/document/decoration/mod.rs`
+- `crates/keydo_core/src/tui/widget/document/text_renderer/mod.rs`
+- `crates/keydo_core/src/position/mod.rs`
+- `crates/keydo_core/src/graphemes/mod.rs`

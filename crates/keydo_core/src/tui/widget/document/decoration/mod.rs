@@ -1,0 +1,488 @@
+//! The decoration seam: providers plugins register to paint over the text render and to name
+//! scopes the syntax highlighting draws.
+//!
+//! A provider is registered once, with
+//! [`register_decoration`](crate::plugin::registrar::PluginRegistrar::register_decoration), and
+//! called synchronously while a frame is painted, told where the view sits. It reads state from
+//! per-scope [`Extensions`](crate::extensions::Extensions) bags and emits declarative items into a
+//! [`DecorationSink`], in **buffer coordinates** (doc line / char index). Decorations only paint:
+//! anything that takes room on screen is a [`LayoutProvider`](super::layout::LayoutProvider)
+//! instead.
+//!
+//! Providers only add; none reads another's output. Overlaps resolve by `priority` at
+//! lowering.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use ratatui::style::Style;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::Tendril;
+use crate::context::Ctx;
+use crate::context::Global;
+use crate::graphemes::grapheme_width;
+use crate::mode::ModeId;
+use crate::provider::Providers;
+use crate::syntax::scope::ScopeId;
+use crate::theme::Theme;
+use crate::tui::widget::document::provider::DocumentView;
+
+/// A plugin-registered painter over the text render. See [`provider`](super::provider) for what
+/// it must not do.
+pub trait DecorationProvider: Send + Sync {
+    /// Cheap early-out; skip [`decorate`](Self::decorate) entirely when it returns false.
+    fn enabled(&self, _ctx: Ctx<'_, Global>, _doc: DocumentView<'_>) -> bool {
+        true
+    }
+
+    fn decorate(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    );
+}
+
+/// Where the document is in view, for one frame.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Visible {
+    /// Document lines in the viewport, `first..last`. A hint for cheap per-line work; the draw
+    /// clips what is off screen, so it need not be exact.
+    pub lines: Range<usize>,
+    /// The mode of the widget the document is drawn in; `None` for one that takes no keys.
+    pub mode: Option<ModeId>,
+}
+
+impl Visible {
+    pub(crate) fn new(lines: Range<usize>, mode: Option<ModeId>) -> Self {
+        Visible { lines, mode }
+    }
+
+    /// Lines `lines` in view of a widget in `mode`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(lines: Range<usize>, mode: Option<ModeId>) -> Self {
+        Self::new(lines, mode)
+    }
+}
+
+/// A full-width background highlight over one document line.
+pub struct LineHighlight {
+    pub doc_line: usize,
+    pub style: Style,
+    pub priority: i32,
+}
+
+/// An inline style patched over one char range (e.g. a diagnostic squiggle).
+pub struct RangeHighlight {
+    /// Half-open char range in the document.
+    pub range: Range<usize>,
+    pub style: Style,
+    pub priority: i32,
+}
+
+/// How a [`ScopeHighlight`] meets the syntax highlight beneath it, judged by the innermost
+/// grammar capture's scope name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeMerge {
+    /// Drawn unless the innermost capture is the scope or one beneath it, which says as much and
+    /// more.
+    Refine,
+    /// Drawn whatever the syntax highlight is.
+    Replace,
+}
+
+/// A char range named as one scope and drawn in place of the syntax highlight there, as its
+/// [`ScopeMerge`] says: the text's base style patched with the scope's, the syntax style
+/// dropped. A scope the theme does not style leaves the syntax highlight be.
+///
+/// Where scope highlights overlap, the highest `priority` (then the later emitted) alone decides
+/// the stretch; a lower one beneath is not consulted when the winner refines. Priorities rank
+/// scope highlights only, apart from range and line highlights.
+pub struct ScopeHighlight {
+    /// Half-open char range in the document.
+    pub range: Range<usize>,
+    pub scope: ScopeId,
+    pub merge: ScopeMerge,
+    pub priority: i32,
+}
+
+/// One grapheme drawn in place of a grapheme of the text, which stays as it is.
+pub struct GraphemeOverlay {
+    /// A char of the grapheme it is drawn in place of.
+    pub char_idx: usize,
+    pub grapheme: Tendril,
+    pub style: Style,
+    pub priority: i32,
+}
+
+/// Declarative, owned items emitted by a provider. One Vec per kind; the host lowers.
+#[derive(Default)]
+pub struct DecorationSink {
+    pub(crate) line_highlights: Vec<LineHighlight>,
+    pub(crate) range_highlights: Vec<RangeHighlight>,
+    pub(crate) scope_highlights: Vec<ScopeHighlight>,
+    pub(crate) overlays: Vec<GraphemeOverlay>,
+}
+
+impl DecorationSink {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn range_highlights(&self) -> &[RangeHighlight] {
+        &self.range_highlights
+    }
+
+    /// A full-width background highlight over `doc_line`.
+    pub fn line_highlight(&mut self, doc_line: usize, style: Style, priority: i32) {
+        self.line_highlights.push(LineHighlight { doc_line, style, priority });
+    }
+
+    /// An inline style patched onto the text's own; a fg here erases syntax highlighting.
+    pub fn range_highlight(&mut self, range: Range<usize>, style: Style, priority: i32) {
+        self.range_highlights.push(RangeHighlight { range, style, priority });
+    }
+
+    /// Names what `range` is, for the syntax highlighting to draw; see [`ScopeHighlight`].
+    pub fn scope_highlight(
+        &mut self,
+        range: Range<usize>,
+        scope: ScopeId,
+        merge: ScopeMerge,
+        priority: i32,
+    ) {
+        self.scope_highlights.push(ScopeHighlight { range, scope, merge, priority });
+    }
+
+    /// Draws the first grapheme of `grapheme` in place of the one at `char_idx`, in that one's
+    /// columns; a wider one is not drawn. `style` goes over the plain text style, under the
+    /// selection. The highest priority at a grapheme wins, then the one emitted later.
+    pub fn overlay(
+        &mut self,
+        char_idx: usize,
+        grapheme: impl Into<Tendril>,
+        style: Style,
+        priority: i32,
+    ) {
+        self.overlays.push(GraphemeOverlay {
+            char_idx,
+            grapheme: grapheme.into(),
+            style,
+            priority,
+        });
+    }
+}
+
+impl Providers<dyn DecorationProvider> {
+    /// Run every enabled provider into `sink`.
+    pub(crate) fn collect(
+        &self,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        sink: &mut DecorationSink,
+    ) {
+        for provider in self.iter() {
+            if provider.enabled(ctx, doc) {
+                provider.decorate(ctx, doc, visible, sink);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lowering: the host side that turns declarative sink items into the concrete
+// render primitives. Plugins never touch anything below this line.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct LoweredDecorations {
+    /// Doc line → priority-merged background style. Painted full-width under the line's
+    /// glyphs; the text draw patches its own fg (and any bg) on top.
+    line_bg: HashMap<usize, Style>,
+    /// Disjoint char ranges, sorted by start, each with its covering styles merged low→high.
+    ranges: Vec<(Range<usize>, Style)>,
+    /// Disjoint char ranges, sorted by start, each with the scope that won it.
+    scopes: Vec<(Range<usize>, ScopeClaim)>,
+    /// Sorted by char, each one grapheme; those sharing a char keep the order they were emitted
+    /// in.
+    overlays: Vec<GraphemeOverlay>,
+}
+
+impl LoweredDecorations {
+    /// Runs providers into `sink`, after what the host put there, and lowers the result.
+    pub(crate) fn collect(
+        registry: &Providers<dyn DecorationProvider>,
+        ctx: Ctx<'_, Global>,
+        doc: DocumentView<'_>,
+        visible: &Visible,
+        mut sink: DecorationSink,
+    ) -> Self {
+        registry.collect(ctx, doc, visible, &mut sink);
+        Self::lower(sink)
+    }
+
+    fn lower(sink: DecorationSink) -> Self {
+        // Line highlights *patch* low→high priority so a diff bg composes under syntax fg
+        // (never winner-take-all — that would erase the fg).
+        let mut highlights = sink.line_highlights;
+        highlights.sort_by_key(|h| h.priority);
+        let mut line_bg: HashMap<usize, Style> = HashMap::new();
+        for h in highlights {
+            line_bg
+                .entry(h.doc_line)
+                .and_modify(|existing| *existing = existing.patch(h.style))
+                .or_insert(h.style);
+        }
+
+        Self {
+            line_bg,
+            ranges: flatten_ranges(sink.range_highlights),
+            scopes: flatten_scopes(sink.scope_highlights),
+            overlays: single_graphemes(sink.overlays),
+        }
+    }
+
+    /// Walks this frame's scope highlights in render order.
+    pub fn scope_highlights(&self) -> ScopeStyleCursor<'_> {
+        ScopeStyleCursor { segments: &self.scopes, idx: 0, last: None }
+    }
+
+    /// Walks this frame's grapheme overlays in render order.
+    pub fn overlays(&self) -> OverlayCursor<'_> {
+        OverlayCursor { overlays: &self.overlays, idx: 0 }
+    }
+
+    /// Walks this frame's inline range styles in render order.
+    pub fn range_styles(&self) -> RangeStyleCursor<'_> {
+        RangeStyleCursor { segments: &self.ranges, idx: 0 }
+    }
+
+    /// The priority-merged background style for `doc_line`, if any provider highlighted it.
+    pub fn line_background(&self, doc_line: usize) -> Option<Style> {
+        self.line_bg.get(&doc_line).copied()
+    }
+}
+
+/// Cuts each overlay to its first grapheme, dropping the empty ones, and sorts them by char.
+fn single_graphemes(mut overlays: Vec<GraphemeOverlay>) -> Vec<GraphemeOverlay> {
+    overlays.retain_mut(|overlay| {
+        let Some(first) = overlay.grapheme.graphemes(true).next() else {
+            return false;
+        };
+        if first.starts_with(char::is_control) {
+            // A tab or a line ending has no width of its own to draw in one cell.
+            overlay.grapheme = " ".into();
+        } else if first.len() < overlay.grapheme.len() {
+            overlay.grapheme = first.into();
+        }
+        true
+    });
+    // A stable sort leaves overlays at one char in the order they were emitted.
+    overlays.sort_by_key(|overlay| overlay.char_idx);
+    overlays
+}
+
+/// Each stretch of text over which the set of `items` covering it holds still, with what `reduce`
+/// makes of that set (indices into `items`, in the order they opened); adjacent equal stretches
+/// are joined.
+fn sweep<H, T: PartialEq>(
+    items: &[H],
+    range: impl Fn(&H) -> &Range<usize>,
+    mut reduce: impl FnMut(&[usize]) -> T,
+) -> Vec<(Range<usize>, T)> {
+    // (position, +1 open / -1 close, index); closes sort before opens at the same position.
+    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(items.len() * 2);
+    for (i, item) in items.iter().enumerate() {
+        let range = range(item);
+        if !range.is_empty() {
+            events.push((range.start, 1, i));
+            events.push((range.end, -1, i));
+        }
+    }
+    // The index is part of the key: an unstable sort promises nothing about equal ones.
+    events.sort_unstable_by_key(|&(pos, delta, at)| (pos, delta, at));
+
+    let mut segments: Vec<(Range<usize>, T)> = Vec::new();
+    let mut active: Vec<usize> = Vec::new();
+    let mut prev = events.first().map_or(0, |event| event.0);
+    let mut i = 0;
+    while i < events.len() {
+        let pos = events[i].0;
+        if pos > prev && !active.is_empty() {
+            let value = reduce(&active);
+            match segments.last_mut() {
+                Some((range, last)) if range.end == prev && *last == value => range.end = pos,
+                _ => segments.push((prev..pos, value)),
+            }
+        }
+        while i < events.len() && events[i].0 == pos {
+            let (_, delta, idx) = events[i];
+            if delta > 0 {
+                active.push(idx);
+            } else {
+                active.retain(|&a| a != idx);
+            }
+            i += 1;
+        }
+        prev = pos;
+    }
+    segments
+}
+
+/// The covering styles of each stretch, patched low to high priority.
+fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
+    let mut order = Vec::new();
+    sweep(
+        &highlights,
+        |h| &h.range,
+        |active| {
+            order.clear();
+            order.extend_from_slice(active);
+            // Sink index breaks a priority tie: the later of two equal claims lands on top.
+            order.sort_by_key(|&idx| (highlights[idx].priority, idx));
+            order.iter().fold(Style::default(), |merged, &idx| merged.patch(highlights[idx].style))
+        },
+    )
+}
+
+/// The scope winning each stretch of text: the highest priority, and the later of equals.
+fn flatten_scopes(highlights: Vec<ScopeHighlight>) -> Vec<(Range<usize>, ScopeClaim)> {
+    sweep(
+        &highlights,
+        |h| &h.range,
+        |active| {
+            let winner = active
+                .iter()
+                .copied()
+                .max_by_key(|&idx| (highlights[idx].priority, idx))
+                .expect("a stretch is only reduced while something covers it");
+            ScopeClaim { scope: highlights[winner].scope, merge: highlights[winner].merge }
+        },
+    )
+}
+
+/// The scope a stretch of text is drawn as, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScopeClaim {
+    scope: ScopeId,
+    merge: ScopeMerge,
+}
+
+/// A syntax scope last checked against a refining scope, and whether it refines it.
+#[derive(Clone, Copy)]
+struct Refinement {
+    syntax: ScopeId,
+    scope: ScopeId,
+    refines: bool,
+}
+
+/// Draws scope highlights into syntax highlighting as graphemes draw; `char_idx` must be
+/// non-decreasing across calls.
+pub struct ScopeStyleCursor<'a> {
+    segments: &'a [(Range<usize>, ScopeClaim)],
+    idx: usize,
+    last: Option<Refinement>,
+}
+
+impl ScopeStyleCursor<'_> {
+    /// The style to draw `char_idx` in, given the syntax highlighter's innermost scope and style
+    /// there and the text's base style.
+    pub fn style_for(
+        &mut self,
+        char_idx: usize,
+        syntax: Option<ScopeId>,
+        syntax_style: Style,
+        base: Style,
+        theme: &Theme,
+    ) -> Style {
+        while let Some((range, _)) = self.segments.get(self.idx) {
+            if char_idx < range.end {
+                break;
+            }
+            self.idx += 1;
+        }
+        let Some((range, claim)) = self.segments.get(self.idx) else {
+            return syntax_style;
+        };
+        if !range.contains(&char_idx) {
+            return syntax_style;
+        }
+        let ScopeClaim { scope, merge } = *claim;
+        if merge == ScopeMerge::Refine
+            && let Some(syntax) = syntax
+            && self.refines(syntax, scope)
+        {
+            return syntax_style;
+        }
+        match theme.scope_style(scope) {
+            Some(style) => base.patch(style),
+            None => syntax_style,
+        }
+    }
+
+    fn refines(&mut self, syntax: ScopeId, scope: ScopeId) -> bool {
+        match self.last {
+            Some(last) if last.syntax == syntax && last.scope == scope => last.refines,
+            _ => {
+                let refines = syntax.is_within(scope);
+                self.last = Some(Refinement { syntax, scope, refines });
+                refines
+            }
+        }
+    }
+}
+
+/// Styles graphemes as they draw; `char_idx` must be non-decreasing across calls.
+pub struct RangeStyleCursor<'a> {
+    segments: &'a [(Range<usize>, Style)],
+    idx: usize,
+}
+
+impl RangeStyleCursor<'_> {
+    pub fn style_for(&mut self, char_idx: usize) -> Option<Style> {
+        while let Some((range, _)) = self.segments.get(self.idx) {
+            if char_idx < range.end {
+                break;
+            }
+            self.idx += 1;
+        }
+        self.segments
+            .get(self.idx)
+            .and_then(|(range, style)| range.contains(&char_idx).then_some(*style))
+    }
+}
+
+/// Hands out the overlay for each grapheme as it draws; `char_idx` must not decrease across calls.
+pub struct OverlayCursor<'a> {
+    overlays: &'a [GraphemeOverlay],
+    idx: usize,
+}
+
+impl<'a> OverlayCursor<'a> {
+    /// The overlay to draw in place of the grapheme of `chars` chars at `char_idx` that takes
+    /// `width` columns, if one that fits is anchored inside it.
+    pub fn overlay_for(
+        &mut self,
+        char_idx: usize,
+        chars: usize,
+        width: usize,
+    ) -> Option<&'a GraphemeOverlay> {
+        let overlays = self.overlays;
+        while overlays.get(self.idx).is_some_and(|overlay| overlay.char_idx < char_idx) {
+            self.idx += 1;
+        }
+        let first = self.idx;
+        while overlays.get(self.idx).is_some_and(|overlay| overlay.char_idx < char_idx + chars) {
+            self.idx += 1;
+        }
+        // `max_by_key` keeps the last of equal keys, which is the one emitted last.
+        overlays[first..self.idx]
+            .iter()
+            .filter(|overlay| grapheme_width(&overlay.grapheme) <= width)
+            .max_by_key(|overlay| overlay.priority)
+    }
+}
+
+#[cfg(test)]
+mod tests;

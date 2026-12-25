@@ -94,8 +94,11 @@ API harder to maintain.
 
 ### Tests
 
-Put unit tests beside the module in `#[cfg(test)] mod tests;` and include focused tests with each
-feature. Keep them deterministic: seed random numbers and do not sleep on the clock.
+Put a module's unit tests in their own file: `#[cfg(test)] mod tests;` in `name/mod.rs`, `lib.rs`
+or `main.rs`, with the tests in `tests.rs` beside it. When they outgrow one file, make it
+`tests/mod.rs` and give each group its own file beside it. `mise run //:check` rejects a test module
+written inline. Include focused tests with each feature. Keep them deterministic: seed random
+numbers and do not sleep on the clock.
 
 ## Pull requests
 

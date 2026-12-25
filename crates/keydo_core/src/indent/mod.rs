@@ -645,6 +645,4 @@ pub(crate) fn auto_detect_indent_style(text: &Rope) -> Option<IndentStyle> {
 }
 
 #[cfg(test)]
-mod corpus_tests;
-#[cfg(test)]
 mod tests;

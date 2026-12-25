@@ -255,7 +255,7 @@ events. See [Rendering](rendering.md) for scoped contexts and the layout contrac
 Keymaps match the focused widget and its attached floats. A partial sequence waits
 for another key. For example, the full configuration binds `j k` in insert mode,
 so a single `j` waits for the next key. See the
-[pending key state machine](../crates/keydo_core/src/window/pending_keys.rs).
+[pending key state machine](../crates/keydo_core/src/window/pending_keys/mod.rs).
 `Ctx::key_continuations` lists the keys that can come next, which `keydo_which_key` draws.
 
 A widget action can wait for the next key, as `f` does for the character to find. Its

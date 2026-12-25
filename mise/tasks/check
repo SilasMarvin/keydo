@@ -25,6 +25,31 @@ if [[ -n "$missing" ]]; then
   exit 1
 fi
 
+# Unit tests live in their own file: `#[cfg(test)] mod tests;`, never `mod tests { ... }`. A test
+# module is one whose cfg requires test: `cfg(test)`, or `cfg(all(...))` with `test` among its
+# arguments.
+inline=$(git ls-files -z '*.rs' ':(exclude,glob)crates/keydo_cli/starter/**' ':(exclude,glob)crates/*/tests/**' \
+  ':(exclude,glob)plugins/*/tests/**' ':(exclude,glob)example_config/tests/**' | xargs -0 awk '
+    FNR == 1 { armed = 0 }
+    {
+      line = $0
+      if (match(line, /^[[:space:]]*#\[cfg\((test|all\((.*,[[:space:]]*)?test[,)][^]]*)\)\][[:space:]]*/)) {
+        armed = 1
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+    armed {
+      while (match(line, /^[[:space:]]*#\[[^]]*\][[:space:]]*/)) line = substr(line, RSTART + RLENGTH)
+      if (line ~ /^[[:space:]]*(\/\/.*)?$/) next
+      if (line ~ /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod[[:space:]]+[[:alnum:]_]+[[:space:]]*\{/) print FILENAME ":" FNR
+      armed = 0
+    }')
+if [[ -n "$inline" ]]; then
+  echo "Move these test modules into their own files (see CONTRIBUTING.md, Tests):" >&2
+  echo "$inline" >&2
+  exit 1
+fi
+
 cargo check --locked --workspace --all-targets
 
 # Workspace feature unification gives plugins access to test-only APIs.

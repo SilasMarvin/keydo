@@ -62,7 +62,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target/grammars/.cache/keydo/runtime/grammars/*.so
-          key: grammars-${{ runner.os }}-${{ hashFiles('crates/keydo_core/src/syntax/config/**', 'crates/keydo/src/grammars.rs') }}
+          key: grammars-${{ runner.os }}-${{ hashFiles('crates/keydo_core/src/syntax/config/**', 'crates/keydo/src/grammars/**') }}
       - name: Build grammars
         if: runner.os == 'Linux' && steps.grammars.outputs.cache-hit != 'true'
         run: mise/tasks/grammars check
