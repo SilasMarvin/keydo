@@ -138,7 +138,6 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<keydo_theme_picker::OpenThemePicker>().keys("Leader t");
     layer.bind::<EditorNormal>().action::<ToggleSoftWrap>().keys("Leader w");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
-    layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
     layer
         .bind::<EditorNormal>()

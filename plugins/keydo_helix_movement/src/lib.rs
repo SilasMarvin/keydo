@@ -12,6 +12,7 @@
 //! builder.
 
 use keydo_buffer_search::BufferSearchPlugin;
+use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::context::Ctx;
 use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
@@ -29,6 +30,11 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_core_actions::CloseWindow;
+use keydo_core_actions::CoreActionsPlugin;
+use keydo_core_actions::SaveAllBuffers;
+use keydo_core_actions::SaveAndCloseWindow;
+use keydo_core_actions::SaveBuffer;
 use keydo_jump_list::JumpListPlugin;
 use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
@@ -133,7 +139,8 @@ impl EditorMovement for HelixMovement {
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
-    type Requires = (JumpListPlugin, LspPlugin, BufferSearchPlugin);
+    type Requires =
+        (CoreActionsPlugin, JumpListPlugin, LspPlugin, BufferSearchPlugin, CommandPalettePlugin);
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> anyhow::Result<()> {
         // The movement factory lives in GlobalConfig, which is frozen before
@@ -148,8 +155,21 @@ impl Plugin for HelixMovementPlugin {
         }
 
         install_default_keymap(registrar.default_keys());
+        add_aliases(registrar);
         Ok(())
     }
+}
+
+/// What to type for a command in the palette, which `:` opens.
+fn add_aliases(registrar: &mut PluginRegistrar<'_, HelixMovementPlugin>) {
+    registrar.alias::<SaveBuffer, _>("w");
+    registrar.alias::<SaveBuffer, _>("w!");
+    registrar.alias::<SaveAllBuffers, _>("wa");
+    registrar.alias::<SaveAndCloseWindow, _>("wq");
+    registrar.alias::<SaveAndCloseWindow, _>("wq!");
+    registrar.alias::<SaveAndCloseWindow, _>("x");
+    registrar.alias::<CloseWindow, _>("q");
+    registrar.alias::<CloseWindow, _>("q!");
 }
 
 /// Binds the default keys in `layer`. [`HelixMovementPlugin`] calls it.
@@ -175,6 +195,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_clipboard::ReplaceWithYankedText;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_command_palette::OpenCommandPalette;
     use keydo_core_actions::GotoFile;
     use keydo_core_actions::GotoLastAccessedBuffer;
     use keydo_core_actions::GotoLastEditedBuffer;
@@ -217,6 +238,9 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_snippet::session::GotoNextTabstop;
     use keydo_snippet::session::GotoPrevTabstop;
     use keydo_snippet::session::SnippetSession;
+
+    layer.bind::<EditorNormal>().action::<OpenCommandPalette>().keys(":");
+    layer.bind::<EditorSelect>().action::<OpenCommandPalette>().keys(":");
 
     // Search.
     layer.bind::<EditorNormal>().action::<OpenSearch>().keys("/");
