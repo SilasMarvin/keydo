@@ -4,6 +4,7 @@ pub mod builtin_movements;
 mod editor;
 pub mod events;
 mod indenting;
+pub mod insertion;
 pub mod movement;
 #[cfg(test)]
 mod screen_tests;

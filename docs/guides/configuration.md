@@ -73,6 +73,23 @@ a block on a character. To move a caret between characters by row, use `visual_t
 For Helix's motions and text objects, depend on `keydo_helix_movement` and use its `motion` and
 `textobject` modules.
 
+For a key that repeats an insert, as `.` does in Vim and Helix:
+
+1. Make the edit that starts the insert, if there is one, such as opening a line. Then call
+   `Editor::record_insertion`. Without an insert mode, call it whenever a motion ends what was typed.
+2. While typing, delete with `Editor::delete_back` for keys such as `Ctrl+w`. A repeat then deletes
+   by the same rule. Other deletions of text from before the insert are not repeated.
+3. Call `Editor::end_insertion` when typing is over, and keep what it returns with the key that
+   started it. Other plugins may still change the text as a mode ends, so call it from an action that
+   a handler of `ModeChanged` dispatches. If `Insertion::moved_away` says the cursor went elsewhere,
+   leave the edit that started the insert out of the repeat.
+4. To repeat it, read the buffer's current revision, make the starting edit again and pass the
+   insertion to `Editor::insert_again`. If the repeat ends in another mode than typing, call
+   `Editor::drop_unused_indentation`. Then pass the revision to `Editor::undo_as_one`, so that one
+   undo takes back all of it.
+
+[`last_insert.rs`](../../plugins/keydo_helix_movement/src/last_insert.rs) is an example.
+
 ## Modes
 
 A mode is a Rust type that belongs to one kind of widget. The focused widget is always in one mode,

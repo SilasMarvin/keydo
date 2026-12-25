@@ -14,6 +14,10 @@ local function char_column(line, byte)
   return vim.str_utfindex(line, "utf-32", math.min(byte, #line))
 end
 
+-- What `.` repeats when a case has changed nothing yet.
+function _G.do_nothing() end
+vim.o.operatorfunc = "v:lua.do_nothing"
+
 local results = {}
 for index, case in ipairs(cases) do
   vim.cmd("silent enew!")
@@ -21,6 +25,8 @@ for index, case in ipairs(cases) do
   if #lines > 1 then
     table.remove(lines)
   end
+  -- Before the text, as it moves the cursor.
+  vim.cmd("normal! g@l")
   -- Loading the text is not a change to undo.
   vim.bo.undolevels = -1
   vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)

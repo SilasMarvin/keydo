@@ -1,20 +1,25 @@
 //! Mode-change actions: entering and leaving insert and select mode.
 
-use keydo_clipboard::yank_into_register;
+use keydo_core::action::Action;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetTarget;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Of;
-use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::indent::LineEdge;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
-use keydo_core::selection::Range;
+use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
 use super::editor_action;
-use crate::EditorInsert;
 use crate::EditorNormal;
 use crate::EditorSelect;
+use crate::last_insert::InsertEntry;
+use crate::last_insert::enter_insert;
+use crate::last_insert::finish_insert;
+use crate::last_insert::repeat_insert;
+use crate::last_insert::step_back;
 
 /// Set the editor's mode.
 fn set_editor_mode<M: Mode<Widget = Editor>>(ctx: &mut CtxMut<'_, Of<Editor>>) {
@@ -36,12 +41,7 @@ editor_action!(
     "Insert Before Selection",
     "Enter insert mode before the selection.",
     "Modes",
-    |editor, ctx| {
-        editor.set_selection(
-            editor.document().selection().clone().transform(|range| Range::point(range.from())),
-        );
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::BeforeSelection)
 );
 
 editor_action!(
@@ -50,12 +50,7 @@ editor_action!(
     "Append After Selection",
     "Enter insert mode after the selection.",
     "Modes",
-    |editor, ctx| {
-        let selection =
-            editor.document().selection().clone().transform(|range| Range::point(range.to()));
-        editor.set_selection(selection);
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::AfterSelection)
 );
 
 editor_action!(
@@ -65,10 +60,7 @@ editor_action!(
     "Enter insert mode at the first non-whitespace character of each selected line, indenting \
      an empty one.",
     "Modes",
-    |editor, ctx| {
-        editor.insert_with_indent(LineEdge::Start, &ctx.config().editor, ctx.runtime());
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::LineEdge(LineEdge::Start))
 );
 
 editor_action!(
@@ -78,10 +70,7 @@ editor_action!(
     "Enter insert mode one past the last character of each selected line, indenting an empty \
      one.",
     "Modes",
-    |editor, ctx| {
-        editor.insert_with_indent(LineEdge::End, &ctx.config().editor, ctx.runtime());
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::LineEdge(LineEdge::End))
 );
 
 editor_action!(
@@ -91,11 +80,7 @@ editor_action!(
     "Delete the selection into the yank register and enter insert mode, on an indented line \
      in place of whole lines.",
     "Modes",
-    |editor, ctx| {
-        yank_into_register(editor, &mut ctx.global_mut());
-        editor.change_selection(&ctx.config().editor, ctx.runtime());
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::Change { yanks: true })
 );
 
 editor_action!(
@@ -105,10 +90,7 @@ editor_action!(
     "Delete the selection and enter insert mode, on an indented line in place of whole lines, \
      leaving the yank register untouched.",
     "Modes",
-    |editor, ctx| {
-        editor.change_selection(&ctx.config().editor, ctx.runtime());
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::Change { yanks: false })
 );
 
 editor_action!(
@@ -117,11 +99,7 @@ editor_action!(
     "Open Line Below",
     "Open the count prefix of indented lines below each selected line and enter insert mode.",
     "Modes",
-    |editor, ctx| {
-        let lines = count(ctx.read_only());
-        editor.open_line_below(lines, &ctx.config().editor, ctx.runtime());
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::LineBelow)
 );
 
 editor_action!(
@@ -130,11 +108,7 @@ editor_action!(
     "Open Line Above",
     "Open the count prefix of indented lines above each selected line and enter insert mode.",
     "Modes",
-    |editor, ctx| {
-        let lines = count(ctx.read_only());
-        editor.open_line_above(lines, &ctx.config().editor, ctx.runtime());
-        set_editor_mode::<EditorInsert>(ctx);
-    }
+    |editor, ctx| enter_insert(editor, ctx, InsertEntry::LineAbove)
 );
 
 editor_action!(
@@ -168,18 +142,7 @@ editor_action!(
     "Return to normal mode.",
     "Modes",
     |editor, ctx| {
-        // Like helix, leaving insert mode moves the cursor one grapheme left,
-        // without crossing the start of the line.
-        let selection = {
-            let buffer_guard = editor.document().buffer().read();
-            let slice = buffer_guard.rope().slice(..);
-            editor.document().selection().clone().transform(|range| {
-                let pos = range.cursor(slice);
-                let line_start = slice.line_to_char(slice.char_to_line(pos));
-                Range::point(prev_grapheme_boundary(slice, pos).max(line_start))
-            })
-        };
-        editor.set_selection(selection);
+        step_back(editor);
         set_editor_mode::<EditorNormal>(ctx);
     }
 );
@@ -201,3 +164,40 @@ editor_action!(
     "Modes",
     |_editor, ctx| set_editor_mode::<EditorNormal>(ctx)
 );
+
+editor_action!(
+    RepeatLastInsert,
+    "keydo_helix_movement.repeat_last_insert",
+    "Repeat Last Insert",
+    "Make the last insert again, with the key that started it, the count prefix times.",
+    "Editing",
+    |editor, ctx| {
+        let times = count(ctx.read_only());
+        repeat_insert(editor, ctx, times);
+        exit_select_mode_if_active(ctx);
+    }
+);
+
+/// Keeps what was inserted for [`RepeatLastInsert`]. Only the plugin itself sends it.
+pub(crate) struct FinishInsert;
+
+impl Action for FinishInsert {
+    const ID: &'static str = "keydo_helix_movement.finish_insert";
+    const TITLE: &'static str = "Finish Insert";
+    const DESCRIPTION: &'static str = "Keep what was inserted, for it to be repeated.";
+    const CATEGORY: &'static str = "Modes";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<Editor>;
+}
+
+fn on_finish_insert(
+    editor: &mut Editor,
+    _: &(),
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    finish_insert(editor, ctx);
+    Ok(WidgetActionOutcome::done())
+}
+
+register_action!(FinishInsert, in *, on_finish_insert);

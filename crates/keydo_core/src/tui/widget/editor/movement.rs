@@ -12,6 +12,7 @@ use crate::selection::Selection;
 use crate::syntax::LanguageRegistry;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
+use crate::tui::widget::editor::insertion::Key;
 
 #[derive(Clone)]
 pub struct PreparedEdit {
@@ -26,6 +27,8 @@ pub struct PreparedEdit {
     /// The edit auto-indents the lines it leaves cursors on, like Enter. Set by
     /// [`EditorView::prepare`].
     pub(crate) auto_indents: bool,
+    /// The key this carries out, to be carried out again when the insert is repeated.
+    pub(crate) key: Option<Key>,
 }
 
 impl PreparedEdit {
@@ -38,6 +41,7 @@ impl PreparedEdit {
             history_coalescing: false,
             typed_in: None,
             auto_indents: false,
+            key: None,
         }
     }
 
@@ -144,14 +148,11 @@ impl<'a> EditorView<'a> {
     /// Backspace in leading whitespace deletes back to the previous indent stop.
     pub fn edit(&self, intent: &TextIntent) -> Option<PreparedEdit> {
         let indent = IndentContext::new(self.buffer, self.languages, self.editor);
-        let replace = self.replaces_selection;
-        let txn = match intent {
-            TextIntent::Enter => Some(indent.insert_newline(self.selection, replace)),
-            TextIntent::Tab if !replace => Some(indent.insert_tab(self.selection, 1)),
-            TextIntent::Backspace if !replace => indent.delete_char_backward(self.selection),
-            _ => intent.to_transaction(self.rope(), self.selection, self.insert_config()),
-        }?;
-        Some(self.prepare(txn, intent))
+        let txn = carry_out(intent, &indent, self.selection, self.insert_config())?;
+        let mut edit = self.prepare(txn, intent);
+        let key = if self.replaces_selection { Key::Over } else { Key::Text };
+        edit.key = Some(key(intent.clone()));
+        Some(edit)
     }
 
     /// Stamp `txn`, which carries out `intent`, with this view's epoch for staleness detection. The
@@ -165,5 +166,21 @@ impl<'a> EditorView<'a> {
         edit.typed_in = intent.is_typed_text().then_some(self.mode);
         edit.auto_indents = matches!(intent, TextIntent::Enter);
         edit
+    }
+}
+
+/// What `intent` does at `selection`, as [`EditorView::edit`] says.
+pub(crate) fn carry_out(
+    intent: &TextIntent,
+    indent: &IndentContext,
+    selection: &Selection,
+    insert: TextInsertConfig,
+) -> Option<Transaction> {
+    let replace = insert.replace_selection;
+    match intent {
+        TextIntent::Enter => Some(indent.insert_newline(selection, replace)),
+        TextIntent::Tab if !replace => Some(indent.insert_tab(selection, 1)),
+        TextIntent::Backspace if !replace => indent.delete_char_backward(selection),
+        _ => intent.to_transaction(indent.rope(), selection, insert),
     }
 }

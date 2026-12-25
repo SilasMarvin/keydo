@@ -1,23 +1,21 @@
 //! Searching.
 
-use keydo_core::action::Action;
-use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetTarget;
 use keydo_core::movement::Direction;
-use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::editor_action;
+use super::internal_action;
 use crate::engine::EditorCtx;
 use crate::engine::cancel;
 use crate::engine::motion;
 use crate::motion::Motion;
+use crate::motion::Pattern;
 use crate::search::go_to_match;
 use crate::search::prompt;
 use crate::search::search_here;
 
 fn next(editor: &mut Editor, ctx: &mut EditorCtx<'_>, reversed: bool) {
-    motion(editor, ctx, Motion::Search { reversed, from_word: false });
+    motion(editor, ctx, Motion::Search { reversed, pattern: Pattern::Last });
 }
 
 editor_action!(
@@ -92,48 +90,20 @@ editor_action!(
     |editor, ctx| search_here(editor, ctx, Direction::Backward, false)
 );
 
-/// Defines an action only the search prompt runs.
-macro_rules! prompt_action {
-    ($action:ident, $id:literal, $title:literal, $desc:literal, |$editor:ident, $ctx:ident| $body:expr) => {
-        #[doc = $desc]
-        pub(crate) struct $action;
-
-        impl Action for $action {
-            const ID: &'static str = concat!("keydo_vim_movement.", $id);
-            const TITLE: &'static str = $title;
-            const DESCRIPTION: &'static str = $desc;
-            const CATEGORY: &'static str = "Search";
-            const SEARCHABLE: bool = false;
-            type Params = ();
-            type Target = WidgetTarget<Editor>;
-        }
-
-        const _: () = {
-            fn handler(
-                $editor: &mut Editor,
-                _: &(),
-                $ctx: &mut EditorCtx<'_>,
-            ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
-                $body;
-                Ok(WidgetActionOutcome::done())
-            }
-    register_action!($action, in *, handler);
-        };
-    };
-}
-
-prompt_action!(
+internal_action!(
     GotoSearchedMatch,
     "goto_searched_match",
     "Go to Searched Match",
     "Finish the command the search prompt was opened for.",
+    "Search",
     |editor, ctx| go_to_match(editor, ctx)
 );
 
-prompt_action!(
+internal_action!(
     DropSearch,
     "drop_search",
     "Drop Search",
     "Drop the command the search prompt was opened for.",
+    "Search",
     |_editor, ctx| cancel(ctx)
 );

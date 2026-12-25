@@ -29,6 +29,7 @@ mod tests;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::BindingScope;
@@ -48,6 +49,8 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_core::window::ModeChange;
+use keydo_core::window::ModeChanged;
 use keydo_core_actions::CloseWindow;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveAllBuffers;
@@ -57,6 +60,7 @@ use keydo_jump_list::JumpListPlugin;
 use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
+use crate::actions::FinishInsert;
 use crate::carets::Shape;
 use crate::text::Text;
 
@@ -174,6 +178,21 @@ impl Plugin for VimMovementPlugin {
         }
         install_default_keymap(registrar.default_keys());
         add_aliases(registrar);
+        registrar.on::<ModeChanged>().call(Self::on_mode_changed);
+        Ok(())
+    }
+}
+
+impl VimMovementPlugin {
+    /// Has the insert finished by an action, which runs after every plugin has heard of this.
+    fn on_mode_changed(
+        &mut self,
+        change: &ModeChange,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        if change.from == ModeId::of::<EditorInsert>() {
+            ctx.dispatch_action_here::<FinishInsert>(());
+        }
         Ok(())
     }
 }
@@ -416,6 +435,7 @@ fn bind_normal(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<JoinLinesAsIs>().keys("g J");
     layer.bind::<EditorNormal>().action::<AddToNumber>().keys("Ctrl+a");
     layer.bind::<EditorNormal>().action::<SubtractFromNumber>().keys("Ctrl+x");
+    layer.bind::<EditorNormal>().action::<RepeatLastChange>().keys(".");
     layer.bind::<EditorNormal>().action::<UndoChange>().keys("u");
     layer.bind::<EditorNormal>().action::<RedoChange>().keys("Ctrl+r");
 

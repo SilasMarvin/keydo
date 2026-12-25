@@ -1,17 +1,19 @@
 //! Pasting a register.
 
+use keydo_core::history::RevisionId;
 use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::carets::Shape;
 use crate::carets::with_text;
+use crate::change::Made;
+use crate::change::VisualChange;
 use crate::edit::Edit;
 use crate::edit::apply;
 use crate::edit::block;
 use crate::edit::block::beside;
 use crate::edit::block::paste_block;
-use crate::edit::block::selected_block;
 use crate::edit::group;
 use crate::edit::operate::Taken;
 use crate::edit::operate::selected;
@@ -20,11 +22,9 @@ use crate::edit::registers::read_register;
 use crate::edit::registers::store;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
-use crate::engine::revision;
-use crate::engine::take_pending;
 use crate::object::Span;
 use crate::register::Yanked;
-use crate::visual::remember_visual;
+use crate::visual::Selected;
 
 /// Inserts a register beside each cursor, giving where the cursors go.
 pub(crate) fn paste(
@@ -88,16 +88,26 @@ pub(crate) fn paste(
 
 /// Pastes a register over a visual selection, whose text goes to the unnamed register unless
 /// `keeps` it.
-pub(crate) fn paste_over(editor: &mut Editor, ctx: &mut EditorCtx<'_>, keeps: bool) {
-    let undo_to = revision(editor);
-    let pending = take_pending(ctx);
-    let shape = Shape::of(ctx.mode());
-    let Some(yanked) = read_register(ctx, pending.register) else { return };
-    if shape == Shape::Block || (yanked.blockwise && shape == Shape::Chars) {
-        paste_over_as_block(editor, ctx, &yanked, pending.count.unwrap_or(1), keeps);
-        return;
-    }
-    let carets = remember_visual(editor, ctx);
+pub(crate) fn paste_over(
+    editor: &mut Editor,
+    ctx: &mut EditorCtx<'_>,
+    change: VisualChange,
+    on: Selected,
+    keeps: bool,
+    undo_to: RevisionId,
+) -> Made {
+    let count = change.count.unwrap_or(1);
+    let Some(yanked) = read_register(ctx, change.register) else { return Made::Nothing };
+    let (carets, shape) = match on {
+        Selected::Carets(carets, shape) if !yanked.blockwise || shape == Shape::Lines => {
+            (carets, shape)
+        }
+        on => {
+            paste_over_as_block(editor, ctx, &yanked, count, on, keeps);
+            group(editor, undo_to, true);
+            return Made::Changed;
+        }
+    };
     let taken = selected(editor, ctx, &carets, shape);
     if !keeps && taken.iter().any(|taken| taken.span.start < taken.span.end) {
         store(editor, ctx, None, &taken, Some(shape.target()), false);
@@ -110,8 +120,7 @@ pub(crate) fn paste_over(editor: &mut Editor, ctx: &mut EditorCtx<'_>, keeps: bo
         let mut edits = Vec::new();
         for (index, taken) in taken.iter().enumerate() {
             let value = yanked.for_cursor(index, cursors);
-            let mut value =
-                normalize_line_endings(&value, line_ending).repeat(pending.count.unwrap_or(1));
+            let mut value = normalize_line_endings(&value, line_ending).repeat(count);
             let Span { start, end, linewise } = taken.span;
             let terminated = end > start && text.string(text.prev(end), end).ends_with('\n');
             match (linewise, yanked.linewise) {
@@ -145,6 +154,7 @@ pub(crate) fn paste_over(editor: &mut Editor, ctx: &mut EditorCtx<'_>, keeps: bo
     });
     finish_at(editor, ctx, cursors, carets.primary);
     group(editor, undo_to, false);
+    Made::Changed
 }
 
 /// [`paste_over`] where the selection or the register is a block. Text within a line goes to
@@ -154,15 +164,13 @@ fn paste_over_as_block(
     ctx: &mut EditorCtx<'_>,
     yanked: &Yanked,
     count: usize,
+    on: Selected,
     keeps: bool,
 ) {
-    let undo_to = revision(editor);
-    let shape = Shape::of(ctx.mode());
-    let carets = remember_visual(editor, ctx);
-    let block = (shape == Shape::Block).then(|| selected_block(editor, ctx, &carets));
-    let taken = match block {
-        Some(block) => block::taken(editor, ctx, block),
-        None => selected(editor, ctx, &carets, shape),
+    let shape = on.shape();
+    let (block, taken) = match on {
+        Selected::Block(block) => (Some(block), block::taken(editor, ctx, block)),
+        Selected::Carets(carets, shape) => (None, selected(editor, ctx, &carets, shape)),
     };
     if !keeps && !takes_nothing(&taken, shape == Shape::Block) {
         store(editor, ctx, None, &taken, Some(shape.target()), shape == Shape::Block);
@@ -194,5 +202,4 @@ fn paste_over_as_block(
         }
     };
     finish_at(editor, ctx, [cursor], 0);
-    group(editor, undo_to, true);
 }

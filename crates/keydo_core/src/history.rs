@@ -20,7 +20,7 @@ use crate::window::WindowId;
 ///
 /// Outside the crate it only names a revision to compare against; edits are stamped with
 /// [`EditorView::prepare`](crate::tui::widget::editor::movement::EditorView::prepare).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RevisionId(usize);
 
 impl RevisionId {
@@ -162,7 +162,9 @@ impl History {
                 self.revisions[self.current].timestamp = timestamp;
             }
             let folded = self.current;
-            self.fold_into_current(transaction, original_doc, selections, salvage);
+            let inversion = transaction.invert(original_doc);
+            self.fold_into_current(transaction.clone(), inversion, selections, salvage);
+            self.mutation_epoch = self.mutation_epoch.saturating_add(1);
             // Only an amendment can cancel a revision out; typing never deletes.
             debug_assert!(join != Join::Typing || self.current == folded);
             self.mark_typed(join);
@@ -204,13 +206,13 @@ impl History {
         }
     }
 
-    /// Folds `transaction`, made from `original_doc`, into the current revision, so one undo
+    /// Folds `transaction`, which `inversion` takes back, into the current revision, so one undo
     /// takes back both. The revision keeps the selection from before its first edit and takes
     /// the one after this edit.
     fn fold_into_current(
         &mut self,
-        transaction: &Transaction,
-        original_doc: &Rope,
+        transaction: Transaction,
+        inversion: Transaction,
         selections: Option<RevisionSelections>,
         salvage: Vec<SalvageEntry>,
     ) {
@@ -230,8 +232,8 @@ impl History {
             .collect();
         undo.append(&mut current.mark_salvage.undo);
         current.mark_salvage.undo = undo;
-        current.transaction = current.transaction.clone().compose(transaction.clone());
-        current.inversion = transaction.invert(original_doc).compose(current.inversion.clone());
+        current.transaction = current.transaction.clone().compose(transaction);
+        current.inversion = inversion.compose(current.inversion.clone());
         if let (Some(own), Some(latest)) = (current.selections.as_mut(), selections) {
             own.after = latest.after;
         }
@@ -240,7 +242,35 @@ impl History {
         if current.transaction.changes().is_empty() {
             self.retract_current();
         }
-        self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+    }
+
+    /// Folds the revisions `window` made since `since` into the last of them, so one undo takes
+    /// back all of them. The current revision, and so the text at it, stays the same one. Stops
+    /// short of a revision it may not amend, and of one that another revision, since undone, was
+    /// made from. `since` may itself have been amended away.
+    pub(crate) fn fold_since(&mut self, since: RevisionId, window: WindowId) {
+        while self.can_amend(window) {
+            let parent = self.revisions[self.current].parent;
+            let into = &self.revisions[parent.0];
+            let is_own = into.selections.as_ref().is_some_and(|own| own.window == window);
+            if parent.0 <= since.0 || !is_own || into.sealed || self.sibling().is_some() {
+                return;
+            }
+            let before = into.parent;
+            self.revisions.swap(parent.0, self.current);
+            self.revisions[self.current].last_child = None;
+            if self.revisions[before.0].last_child == Some(parent) {
+                self.revisions[before.0].last_child = Some(RevisionId(self.current));
+            }
+            // Left changing nothing, so that neither undo nor redo goes to it.
+            let last = &mut self.revisions[parent.0];
+            last.parent = before;
+            let transaction = std::mem::take(&mut last.transaction);
+            let inversion = std::mem::take(&mut last.inversion);
+            let salvage = std::mem::take(&mut last.mark_salvage.undo);
+            let selections = last.selections.take();
+            self.fold_into_current(transaction, inversion, selections, salvage);
+        }
     }
 
     /// Steps back from the current revision, a leaf that changes nothing, so the history stands
@@ -250,14 +280,20 @@ impl History {
         let retracted = self.current;
         let parent = self.revisions[retracted].parent;
         if self.revisions[parent.0].last_child == Some(RevisionId(retracted)) {
-            // A retracted revision changes nothing, so it is never a redo target.
-            let sibling = (1..retracted).rev().find(|&index| {
-                let revision = &self.revisions[index];
-                revision.parent == parent && !revision.transaction.changes().is_empty()
-            });
-            self.revisions[parent.0].last_child = sibling.map(RevisionId);
+            self.revisions[parent.0].last_child = self.sibling();
         }
         self.current = parent.0;
+    }
+
+    /// The last revision made from the same one as the current revision, before it. A retracted
+    /// one changes nothing and does not count.
+    fn sibling(&self) -> Option<RevisionId> {
+        let parent = self.revisions[self.current].parent;
+        let is_sibling = |&index: &usize| {
+            let revision = &self.revisions[index];
+            revision.parent == parent && !revision.transaction.changes().is_empty()
+        };
+        (parent.0 + 1..self.current).rev().find(is_sibling).map(RevisionId)
     }
 
     fn can_coalesce(
@@ -631,6 +667,75 @@ mod test {
 
         assert!(!history.can_amend(TYPIST));
         assert_ne!(type_into(&mut history, &mut doc, 1, "b", Join::Typing, t0), typed);
+    }
+
+    #[test]
+    fn revisions_are_folded_back_to_the_one_asked_for() {
+        let mut history = History::default();
+        let mut doc = Rope::new();
+        let t0 = Instant::now();
+        let since = type_into(&mut history, &mut doc, 0, "a", Join::New, t0);
+        type_into(&mut history, &mut doc, 1, "b", Join::New, t0);
+        type_into(&mut history, &mut doc, 2, "c", Join::New, t0);
+        let last = type_into(&mut history, &mut doc, 3, "d", Join::New, t0);
+        let epoch = history.mutation_epoch();
+
+        history.fold_since(since, TYPIST);
+
+        assert_eq!(history.current_revision(), last, "the text at it is the same");
+        assert_eq!(history.mutation_epoch(), epoch, "the text is the same");
+        let selections = history.selections(last).expect("recorded");
+        assert_eq!(
+            (&selections.before, &selections.after),
+            (&Selection::point(1), &Selection::point(4))
+        );
+        history.commit_undo();
+        assert_eq!(history.current_revision(), since);
+        history.commit_redo();
+        assert_eq!(history.current_revision(), last);
+    }
+
+    #[test]
+    fn folding_since_a_revision_amended_away_leaves_what_came_before_it() {
+        let mut history = History::default();
+        let mut doc = Rope::new();
+        let t0 = Instant::now();
+        type_into(&mut history, &mut doc, 0, "a", Join::New, t0);
+        let before = type_into(&mut history, &mut doc, 1, "b", Join::New, t0);
+        type_and_take_back(&mut history, &mut doc, 2, "c");
+        let since = RevisionId(history.revisions.len() - 1);
+
+        history.fold_since(since, TYPIST);
+
+        assert_eq!(history.current_revision(), before);
+    }
+
+    #[test]
+    fn folding_stops_at_a_saved_revision_and_at_one_edited_twice() {
+        let t0 = Instant::now();
+        let folds = |prepare: fn(&mut History, &mut Rope, Instant)| {
+            let mut history = History::default();
+            let mut doc = Rope::new();
+            type_into(&mut history, &mut doc, 0, "a", Join::New, t0);
+            prepare(&mut history, &mut doc, t0);
+            type_into(&mut history, &mut doc, 1, "b", Join::New, t0);
+            history.fold_since(RevisionId::ROOT, TYPIST);
+            history.revisions[history.current].parent == RevisionId::ROOT
+        };
+
+        assert!(folds(|_, _, _| {}));
+        assert!(!folds(|history, _, _| {
+            history.seal_current();
+        }));
+        assert!(!folds(|history, _, _| {
+            let own = history.revisions[history.current].selections.as_mut();
+            own.expect("recorded").window = TYPIST + 1;
+        }));
+        assert!(!folds(|history, doc, t0| {
+            type_into(history, doc, 1, "x", Join::New, t0);
+            history.commit_undo();
+            doc.remove(1..2);
+        }));
     }
 
     #[test]

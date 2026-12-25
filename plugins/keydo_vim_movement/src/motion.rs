@@ -17,6 +17,17 @@ pub(crate) struct Find {
     pub(crate) till: bool,
 }
 
+/// What a search looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pattern {
+    /// What was typed for it, as at `/`.
+    Typed,
+    /// The word at the cursor, from its start, as `*` and `#` do.
+    Word { direction: Direction, whole: bool },
+    /// Whatever was last searched for, as `n` and `N` do.
+    Last,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Motion {
     Left,
@@ -46,18 +57,19 @@ pub(crate) enum Motion {
     FirstLine,
     /// To line `count`, or the last.
     LastLine,
-    /// To the next match; `again` for `;` and `,`, which look past one right beside the cursor.
-    Find {
+    Find(Find),
+    /// The last find again, for `;`, or the other way when `reversed`, for `,`. It looks past a
+    /// match right beside the cursor.
+    FindAgain {
         find: Find,
-        again: bool,
+        reversed: bool,
     },
     Bracket,
     Paragraph(Direction),
     /// To the next match of the last search, or the previous one when `reversed`.
     Search {
         reversed: bool,
-        /// Look from the start of the word at the cursor, as `*` and `#` do.
-        from_word: bool,
+        pattern: Pattern,
     },
 }
 
@@ -233,7 +245,13 @@ impl Motion {
                 let target = self.target_line(text, from, count)?;
                 linewise(text.line_start(target))
             }
-            Self::Find { find, again } => find.landing(text, from, steps, again),
+            Self::Find(find) => find.landing(text, from, steps, false),
+            Self::FindAgain { mut find, reversed } => {
+                if reversed {
+                    find.direction = find.direction.reversed();
+                }
+                find.landing(text, from, steps, true)
+            }
             Self::Bracket => match count {
                 Some(percent) => {
                     let lines = text.last_line() + 1;
@@ -243,11 +261,14 @@ impl Motion {
                 None => inclusive(bracket(text, text.on_char(from))?),
             },
             Self::Paragraph(direction) => paragraph(text, line, steps, direction),
-            Self::Search { reversed: backwards, from_word } => {
+            Self::Search { reversed: backwards, pattern } => {
                 let search = text.search()?;
                 let towards = search.direction();
                 let towards = if backwards { towards.reversed() } else { towards };
-                let word = from_word.then(|| text.word_at(from)).flatten();
+                let word = match pattern {
+                    Pattern::Word { .. } => text.word_at(from),
+                    Pattern::Typed | Pattern::Last => None,
+                };
                 let from = word.map_or(from, |(start, _)| start);
                 exclusive(search.nth(text.slice(), from, towards, steps)?.start)
             }

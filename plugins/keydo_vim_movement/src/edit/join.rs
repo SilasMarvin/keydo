@@ -1,20 +1,20 @@
 //! Joining lines.
 
+use keydo_core::history::RevisionId;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::editor::Editor;
 
-use crate::carets::Shape;
+use crate::block::at_column;
 use crate::carets::with_text;
+use crate::change::Made;
 use crate::edit::Edit;
 use crate::edit::apply;
 use crate::edit::block::collapse;
 use crate::edit::group;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
-use crate::engine::revision;
-use crate::engine::take_pending;
 use crate::state::Caret;
-use crate::visual::remember_visual;
+use crate::visual::Selected;
 
 /// Joins each run of lines, dropping indentation and, `with_space`, putting a space between.
 pub(crate) fn join(
@@ -57,27 +57,40 @@ pub(crate) fn join(
 }
 
 /// Joins the lines of a visual selection.
-pub(crate) fn join_selection(editor: &mut Editor, ctx: &mut EditorCtx<'_>, with_space: bool) {
-    let undo_to = revision(editor);
-    take_pending(ctx);
-    let shape = Shape::of(ctx.mode());
-    let carets = remember_visual(editor, ctx);
-    if shape == Shape::Block {
+pub(crate) fn join_selection(
+    editor: &mut Editor,
+    ctx: &mut EditorCtx<'_>,
+    selected: Selected,
+    with_space: bool,
+    undo_to: RevisionId,
+) -> Made {
+    let blockwise = matches!(selected, Selected::Block(_));
+    if blockwise {
         // So that undoing it leaves one cursor.
         collapse(editor, None);
     }
-    let runs: Vec<_> = with_text(editor, |text| {
-        let run = |caret: &Caret| {
-            let (first, last) = (text.line_of(caret.from()), text.line_of(caret.to()));
-            let last = last.max(first + 1);
-            (last <= text.last_line()).then_some((first, last))
-        };
-        carets.all.iter().filter_map(run).collect()
+    let (runs, starts, primary): (Vec<_>, Vec<_>, _) = with_text(editor, |text| match selected {
+        Selected::Block(block) => {
+            let start = at_column(text, block.first, block.left, block.tab_width).0;
+            (vec![(block.first, block.last)], vec![start], 0)
+        }
+        Selected::Carets(carets, _) => {
+            let run = |caret: &Caret| (text.line_of(caret.from()), text.line_of(caret.to()));
+            let starts = carets.all.iter().map(|caret| caret.from()).collect();
+            (carets.all.iter().map(run).collect(), starts, carets.primary)
+        }
     });
+    let last_line = with_text(editor, |text| text.last_line());
+    let runs: Vec<_> = runs
+        .into_iter()
+        .map(|(first, last)| (first, last.max(first + 1)))
+        .filter(|(_, last)| *last <= last_line)
+        .collect();
     if runs.is_empty() {
-        finish_at(editor, ctx, carets.all.iter().map(|caret| caret.from()), carets.primary);
-    } else {
-        join(editor, ctx, &runs, with_space, carets.primary);
+        finish_at(editor, ctx, starts, primary);
+        return Made::Changed;
     }
-    group(editor, undo_to, shape == Shape::Block);
+    join(editor, ctx, &runs, with_space, primary);
+    group(editor, undo_to, blockwise);
+    Made::Changed
 }

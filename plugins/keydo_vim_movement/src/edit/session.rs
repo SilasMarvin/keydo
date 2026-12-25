@@ -2,9 +2,11 @@
 
 use keydo_core::history::RevisionId;
 use keydo_core::line_ending::normalize_line_endings;
+use keydo_core::mode::ModeId;
 use keydo_core::selection::Range;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::editor::Editor;
+use ropey::RopeSlice;
 
 use crate::EditorInsert;
 use crate::carets::with_text;
@@ -14,13 +16,16 @@ use crate::edit::apply;
 use crate::edit::block::collapse;
 use crate::edit::group;
 use crate::edit::registers::read_register;
+use crate::edit::repeat::LastChange;
 use crate::edit::set_points;
 use crate::engine::EditorCtx;
 use crate::engine::finish_at;
 use crate::engine::revision;
 use crate::engine::set_mode;
+use crate::motion::prev_word;
 use crate::state::Entered;
 use crate::state::InsertSession;
+use crate::state::shared;
 use crate::state::window;
 use crate::text::Text;
 
@@ -67,39 +72,85 @@ fn insert_at_cursors(editor: &mut Editor, ctx: &EditorCtx<'_>, text: &str) {
 
 /// Starts insert mode at the editor's cursors.
 pub(crate) fn start_insert(
-    editor: &Editor,
+    editor: &mut Editor,
     ctx: &mut EditorCtx<'_>,
     undo_to: RevisionId,
     entered: Entered,
+    change: LastChange,
+    before: Option<LastChange>,
 ) {
     let buffer = editor.document().buffer().read().id();
-    let session = InsertSession { buffer, undo_to, began: revision(editor), entered };
+    let began = revision(editor);
+    let session = InsertSession { buffer, undo_to, began, entered, change, before };
+    editor.record_insertion();
     window(ctx, |state| state.insert = Some(session));
     set_mode::<EditorInsert>(ctx);
 }
 
 /// Leaves insert mode.
 pub(crate) fn exit_insert(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
-    let Some(session) = take_session(editor, ctx) else {
+    let Some(mut session) = take_session(editor, ctx) else {
         step_back(editor, ctx);
         return;
     };
     let has_typed = revision(editor) != session.began;
-    if session.entered == Entered::Change && !has_typed {
+    if session.change.copies() > 1 {
+        take_typed(editor, &mut session.change);
+        session.change.type_out(editor, ctx, 1, session.undo_to);
+    }
+    leave(editor, ctx, session.entered, has_typed, session.undo_to);
+    // `finish_insert` takes it once other plugins have made their last edits to what was typed.
+    window(ctx, |state| state.insert = Some(session));
+}
+
+/// Keeps the change insert mode was part of for `.`, once the mode was left and what other plugins
+/// did about it is done.
+pub(crate) fn finish_insert(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
+    if ctx.mode() == ModeId::of::<EditorInsert>() {
+        return;
+    }
+    if let Some(session) = take_session(editor, ctx) {
+        let last = finished(editor, session);
+        shared(ctx, |state| state.last_change = Some(last));
+    }
+}
+
+/// The change a session made, or the one before when an arrow key was the last thing done.
+fn finished(editor: &mut Editor, session: InsertSession) -> LastChange {
+    let InsertSession { mut change, before, .. } = session;
+    take_typed(editor, &mut change);
+    before.filter(|_| !change.has_typed()).unwrap_or(change)
+}
+
+fn take_typed(editor: &mut Editor, change: &mut LastChange) {
+    if let Some(insertion) = editor.end_insertion() {
+        change.inserted(insertion);
+    }
+}
+
+/// Goes to normal mode after typing, as `Esc` does.
+pub(crate) fn leave(
+    editor: &mut Editor,
+    ctx: &mut EditorCtx<'_>,
+    entered: Entered,
+    has_typed: bool,
+    undo_to: RevisionId,
+) {
+    if entered == Entered::Change && !has_typed {
         drop_unused_indent(editor, ctx);
     }
     step_back(editor, ctx);
-    let home = match session.entered {
+    let home = match entered {
         Entered::Block { home } => Some(home.filter(|_| has_typed)),
         _ => None,
     };
     if let Some(home) = home {
         collapse(editor, home);
     }
-    group(editor, session.undo_to, home.is_some());
+    group(editor, undo_to, home.is_some());
 }
 
-/// Moves the cursors in insert mode as `go` does, which ends what one undo takes back.
+/// Moves the cursors in insert mode as `go` does, and if they moved starts the insert over.
 pub(crate) fn move_in_insert(
     editor: &mut Editor,
     ctx: &mut EditorCtx<'_>,
@@ -113,6 +164,12 @@ pub(crate) fn move_in_insert(
     if heads(editor) == before {
         return;
     }
+    restart_insert(editor, ctx);
+}
+
+/// Ends what one undo takes back and `.` repeats, and goes on inserting.
+pub(crate) fn restart_insert(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
+    let mut last = None;
     if let Some(session) = take_session(editor, ctx) {
         let blockwise = matches!(session.entered, Entered::Block { .. });
         group(editor, session.undo_to, blockwise);
@@ -120,8 +177,10 @@ pub(crate) fn move_in_insert(
             let cursor = editor.document().selection().primary().head;
             set_points(editor, vec![cursor], 0);
         }
+        last = Some(finished(editor, session));
     }
-    start_insert(editor, ctx, revision(editor), Entered::Insert);
+    let undo_to = revision(editor);
+    start_insert(editor, ctx, undo_to, Entered::Insert, LastChange::typing(), last);
 }
 
 /// Ends the insert session, if the editor still shows its buffer.
@@ -167,24 +226,17 @@ pub(crate) fn insert_register(editor: &mut Editor, ctx: &mut EditorCtx<'_>, name
     insert_at_cursors(editor, ctx, &text);
 }
 
-/// Deletes back from each cursor to where `to` says, while in insert mode.
-pub(crate) fn delete_back(
-    editor: &mut Editor,
-    ctx: &mut EditorCtx<'_>,
-    to: impl Fn(Text, usize) -> usize,
-) {
-    let selection = editor.document().selection().clone();
-    let edits: Vec<Edit> = with_text(editor, |text| {
-        let text = text.while_typing();
-        let edit = |range: &Range| {
-            let start = to(text, range.head);
-            // At a line's start there is only the line end before it to take.
-            let start = if start == range.head { text.prev(range.head) } else { start };
-            (start, range.head, None)
-        };
-        selection.iter().map(edit).collect()
-    });
-    let at: Vec<_> = selection.iter().map(|range| range.head).collect();
-    let cursors = apply(editor, ctx, edits, &at, Assoc::Before);
-    set_points(editor, cursors, selection.primary_index());
+/// Where `Ctrl+w` in insert mode deletes back to.
+pub(crate) fn word_back(text: RopeSlice<'_>, pos: usize) -> usize {
+    let text = Text::new(text).while_typing();
+    let line_start = line_back(text.slice(), pos);
+    prev_word(text, pos, 1, false).map_or(line_start, |start| start.max(line_start))
+}
+
+/// Where `Ctrl+u` in insert mode deletes back to.
+pub(crate) fn line_back(text: RopeSlice<'_>, pos: usize) -> usize {
+    let text = Text::new(text).while_typing();
+    let line_start = text.line_start(text.line_of(pos));
+    // At a line's start there is only the line end before it to take.
+    if pos == line_start { text.prev(pos) } else { line_start }
 }

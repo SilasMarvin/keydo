@@ -92,7 +92,7 @@ const OBJECTS: [&str; 20] = [
 const OPERATORS: [&str; 10] = ["d", "c", "y", ">", "<", "g u", "g U", "g ~", "2 d", "\" a d"];
 
 /// Whole commands that take no motion.
-const COMMANDS: [&str; 41] = [
+const COMMANDS: [&str; 44] = [
     "x",
     "3 x",
     "X",
@@ -134,6 +134,9 @@ const COMMANDS: [&str; 41] = [
     "C X Esc",
     "c c X Esc",
     "o Esc",
+    "3 i X Y Esc",
+    "2 o X Esc",
+    "2 A X Esc",
 ];
 
 const VISUAL_ENDS: [&str; 22] = [
@@ -146,7 +149,7 @@ const BLOCK_ENDS: [&str; 9] =
     ["I X Esc", "A X Esc", "$ A X Esc", "$ d", "$ y", "O d", "O I X Esc", "I Esc", "c Esc"];
 
 /// Commands that build on each other, each played on every text.
-const SEQUENCES: [&[&str]; 61] = [
+const SEQUENCES: [&[&str]; 144] = [
     &["\" a y w", "w", "\" A y w", "\" a p"],
     &["\" a y y", "\" b y w", "\" a P", "\" b p"],
     &["d d", "d d", "\" 2 p", "\" 1 P"],
@@ -208,6 +211,95 @@ const SEQUENCES: [&[&str]; 61] = [
     &["d g j", "d g k"],
     &["v l l Esc", "0 i X X Esc", "g v y"],
     &["V >", "g v y"],
+    // Counts.
+    &["2 d w", "3 .", "."],
+    &["x", "3 .", ".", "2 ."],
+    &["2 d 2 l", "."],
+    &["d d", ".", "p", "."],
+    &["3 i a b Esc", ".", "2 ."],
+    &["2 A X Enter Y Esc", "g g ."],
+    &["2 o X Esc", "."],
+    &["2 O X Esc", "."],
+    &["3 o Esc", "."],
+    &["2 a X Left Y Esc", "."],
+    &["3 A X End Esc", "."],
+    &["3 A X Home Esc", "."],
+    &["3 A X Right Esc", "."],
+    &["c 2 w X Esc", "w .", "2 ."],
+    &["2 s X Esc", "l ."],
+    // What counts as a change.
+    &["x", "d f Q", "."],
+    &["x", "d Esc", "."],
+    &["x", "r Esc", "."],
+    &["x", "c i ( X Esc", "g g ."],
+    &["x", "y w", "."],
+    &["x", "u g g 0", "."],
+    &["x", "w", ". ."],
+    &["A X Esc", "i Esc", "."],
+    &["D", "x", "x", "0 ."],
+    &["x", "0 X", "l l ."],
+    &["x", "0 d h", "l l ."],
+    &["x", "G J", "g g ."],
+    &["x", "$ 5 r z", "0 ."],
+    &["x", "Ctrl+a", "."],
+    &["x", "\" b p", "."],
+    &["x", "G d j", "g g ."],
+    &["x", "g g d k", "."],
+    &["."],
+    // Each kind of change.
+    &["r z", "w ."],
+    &["~", "."],
+    &["2 ~", "."],
+    &["J", "."],
+    &["Ctrl+a", ".", "3 .", "."],
+    &["> >", "j ."],
+    &["g U w", "w ."],
+    &["d i w", "w ."],
+    &["d a w", "."],
+    &["d t e", "."],
+    &["C X Esc", "j 0 ."],
+    &["c c X Esc", "j ."],
+    &["\" a d w", "\" b .", "\" a P"],
+    &["d w", "\" a .", ".", "\" a P"],
+    &["v l d", "\" a .", "\" a P"],
+    &["\" 1 p", "\" a .", "."],
+    &["d d", "d d", "\" 1 p", ".", "."],
+    // Typing.
+    &["c w X Y Esc", "w .", "w ."],
+    &["A Space X Ctrl+w Y Esc", "g g ."],
+    &["A Ctrl+w X Esc", "g g ."],
+    &["A Backspace Backspace X Esc", "g g ."],
+    &["g g 0 i X Y Ctrl+u Z Esc", "w ."],
+    &["g g 0 o X Enter Y Z Ctrl+w W Esc", "."],
+    &["g g 0 c w X Home Ctrl+u Esc", "w ."],
+    &["g g 0 c w X Home Ctrl+w Esc", "w ."],
+    &["i X Enter Y Esc", "j ."],
+    &["i X Delete Y Esc", "w ."],
+    &["o X Enter Y Esc", "."],
+    &["c w X Y Left Esc", "w ."],
+    &["c w X Y Left Z Esc", "w ."],
+    &["y w", "i Ctrl+r \" Esc", "x", "P", "."],
+    // Searches.
+    &["d / e Enter", "."],
+    &["d / e Enter", "/ o Enter", "."],
+    &["/ e Enter", "d n", "/ o Enter", "."],
+    &["d *", "w", "."],
+    &["d #", "w", "."],
+    &["d g *", "j", "."],
+    &["c * X Esc", "w", "."],
+    &["f e", "d ;", "f o", "0", "."],
+    &["f e", "d ,", "f o", "$", "."],
+    &["t e", "d ;", "0", "."],
+    // Selections.
+    &["v l l d", ".", "4 ."],
+    &["v j d", "."],
+    &["V j d", ".", "3 ."],
+    &["v l c X Esc", "w ."],
+    &["Ctrl+v j l d", "$ ."],
+    &["Ctrl+v j l A X Esc", "$ ."],
+    &["Ctrl+v j l A X Esc", "$ h ."],
+    &["v e g U", "w ."],
+    &["V >", "j ."],
 ];
 
 /// The keys of `operator` over `target`, leaving insert mode if it goes there.
@@ -266,6 +358,10 @@ pub(super) fn listed() -> Vec<Case> {
             cases.push(case(text, line, column, keys));
         }
     }
+    // A selection ends where its last character does, which can be wide.
+    for keys in [["v l d", "j 0", "."], ["v l c X Esc", "j 0", "."], ["v j d", "j 0", "."]] {
+        cases.push(case("世界 one\n世 two\nabcdefgh\nabcdefgh\nabcdefgh\n", 0, 0, &keys));
+    }
     cases
 }
 
@@ -312,6 +408,7 @@ fn made_up(rng: &mut StdRng) -> Case {
                 format!("Ctrl+v {down}{motion} {}", end.trim())
             }
             8 if found => (if rng.random() { ";" } else { "," }).to_owned(),
+            9 if changed => (if rng.random() { "." } else { "2 ." }).to_owned(),
             // Undo leaves the cursor in another place than Neovim's, so it is put back.
             _ if changed => "u g g 0".to_owned(),
             _ => motion.to_owned(),

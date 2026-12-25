@@ -158,6 +158,7 @@ every cursor but the primary when there is none (`CancelCommand`).
 | `g J` | Join lines, changing no whitespace | `JoinLinesAsIs` |
 | `Ctrl+a` | Add `<count>` to the number at or after the cursor | `AddToNumber` |
 | `Ctrl+x` | Subtract `<count>` from the number at or after the cursor | `SubtractFromNumber` |
+| `.` | Make the last change again, with all it typed; `<count>` replaces the count it had | `RepeatLastChange` |
 | `u` | Undo a command, with all it typed | `UndoChange` |
 | `Ctrl+r` | Redo | `RedoChange` |
 | `:` | Open the [command palette](#commands) | `OpenCommandPalette` |
@@ -301,7 +302,6 @@ it found before pressing `Enter`. Closing the last window loses unsaved changes.
 Not here:
 
 - Ex commands but for the names [above](#commands). Go to a line with `42 G`.
-- `.`, and a count before `i`, `a`, `o` or another key that starts inserting, which types once.
 - Macros, marks and folds.
 - Replace mode, sentences, and sentence and tag objects.
 - `Ctrl+a` and `Ctrl+x` over a selection.
@@ -332,6 +332,18 @@ Different:
   `Esc` at the end of a file without a final newline, the cursor goes back to the line before.
 - A key with no binding after an operator is ignored, and the operator keeps waiting.
 - An operator or object whose count runs out of text does nothing. Neovim moves the cursor first.
+- `.` repeats changes made with the keys here, and not ones another plugin's action made, such as a
+  rename or code action.
+- `.` after pasting over a selection pastes over as much text again. Neovim only deletes it.
+- `.` after a change to selected lines leaves the cursor where selecting them again would.
+- `.` after a change to a `v $` selection changes from the cursor to the line's end. Neovim goes
+  back to the line's start.
+- `.` after a `J` whose count ran past the last line keeps the count as typed.
+- `.` does nothing when what it changes is not there, such as `c i (` outside parentheses. Neovim can
+  run the text that was typed as commands.
+- `3 i` repeats the text as typed, so a Unicode abbreviation finished by `Esc` is only replaced in
+  the first copy, and `.` repeats it unreplaced.
+- `.` repeats the text that `Ctrl+r` put in, even if the register has changed since.
 
 ## Testing against Neovim
 

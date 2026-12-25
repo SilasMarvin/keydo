@@ -26,9 +26,11 @@ use crate::carets::set_carets;
 use crate::carets::with_text;
 use crate::change::Change;
 use crate::change::ChangeKind;
-use crate::edit;
+use crate::change::VisualChange;
+use crate::change::VisualCommand;
 use crate::edit::block::collapse;
-use crate::edit::operate::operate_on_selection;
+use crate::edit::repeat::make;
+use crate::edit::repeat::make_visual;
 use crate::motion::Find;
 use crate::motion::Motion;
 use crate::motion::Purpose;
@@ -40,6 +42,8 @@ use crate::state::LINE_ENDS;
 use crate::state::Pending;
 use crate::state::shared;
 use crate::state::window;
+use crate::visual::Selected;
+use crate::visual::change_selection;
 use crate::visual::remember_visual;
 
 pub(crate) type EditorCtx<'a> = CtxMut<'a, Of<Editor>>;
@@ -245,18 +249,15 @@ fn leave_operator_pending(ctx: &mut EditorCtx<'_>) {
 
 pub(crate) fn find(editor: &mut Editor, ctx: &mut EditorCtx<'_>, find: Find) {
     shared(ctx, |state| state.last_find = Some(find));
-    motion(editor, ctx, Motion::Find { find, again: false });
+    motion(editor, ctx, Motion::Find(find));
 }
 
-pub(crate) fn repeat_find(editor: &mut Editor, ctx: &mut EditorCtx<'_>, backwards: bool) {
-    let Some(mut find) = shared(ctx, |state| state.last_find) else {
+pub(crate) fn repeat_find(editor: &mut Editor, ctx: &mut EditorCtx<'_>, reversed: bool) {
+    let Some(find) = shared(ctx, |state| state.last_find) else {
         cancel(ctx);
         return;
     };
-    if backwards {
-        find.direction = find.direction.reversed();
-    }
-    motion(editor, ctx, Motion::Find { find, again: true });
+    motion(editor, ctx, Motion::FindAgain { find, reversed });
 }
 
 /// Drops the command being typed.
@@ -281,30 +282,25 @@ pub(crate) fn escape(editor: &mut Editor, ctx: &mut EditorCtx<'_>) {
 /// An operator's key: waits for its target in normal mode, takes lines when doubled, and applies
 /// to a visual selection at once.
 pub(crate) fn operator(editor: &mut Editor, ctx: &mut EditorCtx<'_>, operator: Operator) {
+    if Shape::of(ctx.mode()) != Shape::Cursor {
+        change_selection(editor, ctx, VisualCommand::Operate(operator));
+        return;
+    }
     let pending = take_pending(ctx);
-    match Shape::of(ctx.mode()) {
-        Shape::Cursor if ctx.mode() == ModeId::of::<EditorOperatorPending>() => {
-            set_mode::<EditorNormal>(ctx);
-            // `gcc` ends in the key that is `c` by itself.
-            let is_doubled = match pending.operator {
-                Some(Operator::Comment(_)) => {
-                    matches!(operator, Operator::Comment(_) | Operator::Change)
-                }
-                waiting => waiting == Some(operator),
-            };
-            if let Some(waiting) = pending.operator.filter(|_| is_doubled) {
-                operate(editor, ctx, waiting, Target::Lines, pending);
-            }
-        }
-        Shape::Cursor => {
-            let operator = Some(operator);
-            window(ctx, |state| state.pending = Pending { operator, ..pending });
-            set_mode::<EditorOperatorPending>(ctx);
-        }
-        shape => {
-            let carets = remember_visual(editor, ctx);
-            operate_on_selection(editor, ctx, operator, pending, &carets, shape);
-        }
+    if ctx.mode() != ModeId::of::<EditorOperatorPending>() {
+        let operator = Some(operator);
+        window(ctx, |state| state.pending = Pending { operator, ..pending });
+        set_mode::<EditorOperatorPending>(ctx);
+        return;
+    }
+    set_mode::<EditorNormal>(ctx);
+    // `gcc` ends in the key that is `c` by itself.
+    let is_doubled = match pending.operator {
+        Some(Operator::Comment(_)) => matches!(operator, Operator::Comment(_) | Operator::Change),
+        waiting => waiting == Some(operator),
+    };
+    if let Some(waiting) = pending.operator.filter(|_| is_doubled) {
+        operate(editor, ctx, waiting, Target::Lines, pending);
     }
 }
 
@@ -335,7 +331,10 @@ pub(crate) fn operator_on_lines(
     } else if of_block == OfBlock::ToLineEnds {
         carets.all[carets.primary].column = Some(LINE_ENDS);
     }
-    operate_on_selection(editor, ctx, operator, pending, &carets, shape);
+    let selected = Selected::new(editor, ctx, carets, shape);
+    let Pending { count, register, .. } = pending;
+    let change = VisualChange { command: VisualCommand::Operate(operator), count, register };
+    make_visual(editor, ctx, change, selected);
 }
 
 /// Applies `operator` to `target` with nothing left to type.
@@ -348,7 +347,7 @@ pub(crate) fn operate(
 ) {
     let Pending { count, register, .. } = pending;
     let kind = ChangeKind::Operate { operator, target };
-    edit::make(editor, ctx, Change { kind, count, register });
+    make(editor, ctx, Change { kind, count, register });
 }
 
 /// Where an operator that leaves the cursor at the start of what it took puts it.

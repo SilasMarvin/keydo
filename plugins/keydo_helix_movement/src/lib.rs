@@ -16,6 +16,7 @@
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
 use keydo_core::context::InWindow;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::KeymapLayer;
@@ -32,6 +33,8 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_core::window::ModeChange;
+use keydo_core::window::ModeChanged;
 use keydo_core_actions::CloseWindow;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_core_actions::SaveAllBuffers;
@@ -41,7 +44,10 @@ use keydo_jump_list::JumpListPlugin;
 use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
+use crate::actions::FinishInsert;
+
 pub mod actions;
+mod last_insert;
 pub mod motion;
 pub mod textobject;
 
@@ -160,6 +166,21 @@ impl Plugin for HelixMovementPlugin {
 
         install_default_keymap(registrar.default_keys());
         add_aliases(registrar);
+        registrar.on::<ModeChanged>().call(Self::on_mode_changed);
+        Ok(())
+    }
+}
+
+impl HelixMovementPlugin {
+    /// Has the insert finished by an action, which runs after every plugin has heard of this.
+    fn on_mode_changed(
+        &mut self,
+        change: &ModeChange,
+        ctx: &mut CtxMut<'_, InWindow>,
+    ) -> anyhow::Result<()> {
+        if change.from == ModeId::of::<EditorInsert>() {
+            ctx.dispatch_action_here::<FinishInsert>(());
+        }
         Ok(())
     }
 }
@@ -484,6 +505,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBeforeSelection>().keys("i");
     layer.bind::<EditorNormal>().action::<ChangeSelection>().keys("c");
+    layer.bind::<EditorNormal>().action::<RepeatLastInsert>().keys(".");
     layer.bind::<EditorNormal>().action::<ChangeSelectionWithoutYanking>().keys("Alt+c");
     layer.bind::<EditorNormal>().action::<AppendAfterSelection>().keys("a");
     layer.bind::<EditorNormal>().action::<InsertAtLineStart>().keys("I");
@@ -586,6 +608,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<ToggleBlockComments>().keys("Leader C");
     layer.bind::<EditorSelect>().action::<ToggleLineComments>().keys("Leader Alt+c");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
+    layer.bind::<EditorSelect>().action::<RepeatLastInsert>().keys(".");
     layer.bind::<EditorSelect>().action::<ChangeSelectionWithoutYanking>().keys("Alt+c");
 
     layer.bind::<EditorSelect>().action::<Yank>().keys("y");
@@ -719,18 +742,21 @@ mod test {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
+    use keydo_core::context::RuntimeEnv;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::notification::Notification;
     use keydo_core::notification::UserNotification;
     use keydo_core::selection::Range;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Plugged;
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_core::test::skip_without_grammar;
     use ropey::Rope;
 
     use super::*;
+    use crate::last_insert::finish_insert;
 
     fn normalized(text: &str, selection: Selection, mode: &'static str) -> Selection {
         let rope = Rope::from_str(text);
@@ -774,15 +800,14 @@ mod test {
         stage_of(buffer.expect("a buffer"))
     }
 
-    fn stage_of(buffer: Buffer) -> Stage {
+    fn environment() -> RuntimeEnv {
         let mut keymaps = KeymapRegistry::new();
         install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
-        let env = runtime::env_with_movement(
-            EditorConfig::default(),
-            Arc::new(HelixMovementFactory),
-            keymaps,
-        );
-        Stage::new(env, buffer, Arc::new(NoopDispatchSink))
+        runtime::env_with_movement(EditorConfig::default(), Arc::new(HelixMovementFactory), keymaps)
+    }
+
+    fn stage_of(buffer: Buffer) -> Stage {
+        Stage::new(environment(), buffer, Arc::new(NoopDispatchSink))
     }
 
     /// The text and the part of it selected.
@@ -806,6 +831,94 @@ mod test {
         let mut stage = stage(text);
         stage.press(keys);
         shown(&mut stage).0
+    }
+
+    /// The text after each of `steps`, with the plugin hearing of mode changes as in the server.
+    fn texts_after(text: &str, steps: &[&str]) -> Vec<String> {
+        let mut env = environment();
+        let mut helix = Plugged::new(HelixMovementPlugin, &mut env);
+        let sent = Arc::new(Recorder::default());
+        let buffer = Buffer::builder().from_rope("shown", Rope::from(text)).build();
+        let mut stage = Stage::new(env, buffer.expect("a buffer"), sent.clone());
+        stage.settle();
+        let press = |keys: &&str| {
+            stage.press(keys);
+            for change in sent.take_events::<ModeChanged>() {
+                stage.deliver::<ModeChanged, _>(&mut helix, change);
+            }
+            if !sent.take_actions_of::<FinishInsert>().is_empty() {
+                stage.act(finish_insert);
+            }
+            shown(&mut stage).0
+        };
+        steps.iter().map(press).collect()
+    }
+
+    #[test]
+    fn the_last_insert_is_repeated_with_the_key_that_started_it() {
+        for (text, steps, expected) in [
+            ("ab ab", &["i x y Esc", "w w ."][..], "xyab xyab"),
+            ("one two", &["e a x Esc", "e ."], "onex twox"),
+            ("ab\ncd\n", &["A x Esc", "j ."], "abx\ncdx\n"),
+            ("ab\ncd\n", &["l I x Esc", "j ."], "xab\nxcd\n"),
+            ("ab\n", &["o x Esc", "."], "ab\nx\nx\n"),
+            ("ab\n", &["O x Esc", "."], "x\nx\nab\n"),
+            ("one two", &["e c x Esc", "w w ."], "x x"),
+            ("ab\n", &["2 o x Esc", "g g ,  ."], "ab\nx\nx\nx\n"),
+            ("ab\n", &["i x Enter y Esc", "."], "x\nx\nyyab\n"),
+            ("ab", &["A x y Backspace Esc", "."], "abxx"),
+        ] {
+            let texts = texts_after(text, steps);
+            assert_eq!(texts.last().map(String::as_str), Some(expected), "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn only_inserts_are_repeated() {
+        assert_eq!(texts_after("abcd", &["."]), ["abcd"]);
+        assert_eq!(texts_after("abcd", &["A x Esc", "g h d", "."]), ["abcdx", "bcdx", "bcdxx"]);
+        assert_eq!(texts_after("abcd", &["A x Esc", "i Esc", "."]), ["abcdx"; 3]);
+    }
+
+    #[test]
+    fn a_count_repeats_the_insert_that_many_times() {
+        assert_eq!(texts_after("ab", &["A x Esc", "3 .", "u"]), ["abx", "abxxxx", "abx"]);
+        assert_eq!(texts_after("abc", &["a x y Esc", "3 ."])[1], "axyxyxyxybc");
+        let changed = texts_after("one two three four", &["e c x Esc", "w w 3 ."]);
+        assert_eq!(changed[1], "x xthree four");
+        // Each time leaves insert mode, which empties the last line.
+        let opened = texts_after("  a\n", &["o Enter x Enter Esc", "g g 2 ."]);
+        let one_by_one = texts_after("  a\n", &["o Enter x Enter Esc", "g g .", "."]);
+        assert_eq!(opened[1], one_by_one[2]);
+    }
+
+    #[test]
+    fn an_insert_repeated_is_undone_at_once() {
+        let steps = ["e c x Enter y Esc", "w w .", "u"];
+        let texts = texts_after("one two", &steps);
+        assert_eq!(texts[2], texts[0]);
+        assert_ne!(texts[1], texts[0]);
+    }
+
+    #[test]
+    fn an_insert_is_repeated_at_every_selection() {
+        assert_eq!(texts_after("ab\nab\n", &["i x Esc", "g h C ."])[1], "xxab\nxab\n");
+    }
+
+    #[test]
+    fn repeating_an_insert_leaves_select_mode() {
+        let mut stage = stage("one two");
+        stage.press("e c x Esc");
+        stage.act(finish_insert);
+        stage.press("w w v .");
+        assert_eq!(shown(&mut stage).0, "x x");
+        assert_eq!(stage.act(|_: &mut Editor, ctx| ctx.mode()), ModeId::of::<EditorNormal>());
+    }
+
+    #[test]
+    fn typing_after_moving_away_is_repeated_on_its_own() {
+        let texts = texts_after("ab\ncd\n", &["A x Down y Esc", "g g ."]);
+        assert_eq!(texts, ["abx\ncdy\n", "yabx\ncdy\n"]);
     }
 
     #[test]

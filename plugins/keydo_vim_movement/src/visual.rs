@@ -10,6 +10,10 @@ use crate::carets::carets;
 use crate::carets::set_carets;
 use crate::carets::tab_width;
 use crate::carets::with_text;
+use crate::change::VisualChange;
+use crate::change::VisualCommand;
+use crate::edit::block::selected_block;
+use crate::edit::repeat::make_visual;
 use crate::engine::EditorCtx;
 use crate::engine::cancel;
 use crate::engine::finish_at;
@@ -21,6 +25,45 @@ use crate::state::LastCaret;
 use crate::state::LastVisual;
 use crate::state::window;
 use crate::text::Text;
+
+/// What a visual command changes.
+#[derive(Debug, Clone)]
+pub(crate) enum Selected {
+    /// Characters or whole lines, as the shape says.
+    Carets(Carets, Shape),
+    Block(Block),
+}
+
+impl Selected {
+    pub(crate) fn new(editor: &Editor, ctx: &EditorCtx<'_>, carets: Carets, shape: Shape) -> Self {
+        if shape == Shape::Block {
+            Self::Block(selected_block(editor, ctx, &carets))
+        } else {
+            Self::Carets(carets, shape)
+        }
+    }
+
+    pub(crate) fn shape(&self) -> Shape {
+        match self {
+            Self::Carets(_, shape) => *shape,
+            Self::Block(_) => Shape::Block,
+        }
+    }
+}
+
+/// Runs a command on the visual selection.
+pub(crate) fn change_selection(
+    editor: &mut Editor,
+    ctx: &mut EditorCtx<'_>,
+    command: VisualCommand,
+) {
+    let pending = take_pending(ctx);
+    let shape = Shape::of(ctx.mode());
+    let carets = remember_visual(editor, ctx);
+    let selected = Selected::new(editor, ctx, carets, shape);
+    let change = VisualChange { command, count: pending.count, register: pending.register };
+    make_visual(editor, ctx, change, selected);
+}
 
 /// Goes to a visual mode, or leaves it when already there.
 pub(crate) fn visual(editor: &mut Editor, ctx: &mut EditorCtx<'_>, shape: Shape) {

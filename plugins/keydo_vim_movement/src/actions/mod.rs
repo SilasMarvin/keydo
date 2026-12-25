@@ -33,14 +33,21 @@ macro_rules! editor_action {
     // The body gives the outcome, to wait for another key.
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
      outcome |$editor:ident, $ctx:ident| $body:expr) => {
+        $crate::actions::editor_action!(
+            @define pub, true, $action, $id, $title, $desc, $category, |$editor, $ctx| $body
+        );
+    };
+    (@define $vis:vis, $searchable:literal, $action:ident, $id:literal, $title:literal,
+     $desc:literal, $category:literal, |$editor:ident, $ctx:ident| $body:expr) => {
         #[doc = $desc]
-        pub struct $action;
+        $vis struct $action;
 
         impl ::keydo_core::action::Action for $action {
             const ID: &'static str = concat!("keydo_vim_movement.", $id);
             const TITLE: &'static str = $title;
             const DESCRIPTION: &'static str = $desc;
             const CATEGORY: &'static str = $category;
+            const SEARCHABLE: bool = $searchable;
             type Params = ();
             type Target =
                 ::keydo_core::action::WidgetTarget<::keydo_core::tui::widget::editor::Editor>;
@@ -65,3 +72,19 @@ macro_rules! editor_action {
 }
 
 pub(crate) use editor_action;
+
+/// Defines an action that only the plugin itself sends.
+macro_rules! internal_action {
+    ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
+     |$editor:ident, $ctx:ident| $body:expr) => {
+        $crate::actions::editor_action!(
+            @define pub(crate), false, $action, $id, $title, $desc, $category,
+            |$editor, $ctx| {
+                $body;
+                ::keydo_core::action::WidgetActionOutcome::done()
+            }
+        );
+    };
+}
+
+pub(crate) use internal_action;

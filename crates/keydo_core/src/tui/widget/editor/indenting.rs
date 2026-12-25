@@ -7,6 +7,7 @@ use crate::config::EditorConfig;
 use crate::indent::IndentContext;
 use crate::indent::LineEdge;
 use crate::indent::Open;
+use crate::input::TextIntent;
 use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::object;
@@ -15,6 +16,7 @@ use crate::selection::Range;
 use crate::selection::Selection;
 use crate::transaction::Transaction;
 use crate::tui::widget::editor::Editor;
+use crate::tui::widget::editor::insertion::Key;
 use crate::tui::widget::editor::movement::PreparedEdit;
 
 impl Editor {
@@ -136,8 +138,10 @@ impl Editor {
         let edit = self.indent_edit(config, runtime, |context, selection| {
             Some(context.insert_tab(selection, usize::from(count)))
         });
-        if let Some(edit) = edit {
-            let _ = self.apply_indent_edit(edit, false, runtime);
+        if let Some((txn, base_epoch)) = edit {
+            let mut edit = PreparedEdit::new(txn, base_epoch);
+            edit.key = (count == 1).then_some(Key::Text(TextIntent::Tab));
+            let _ = self.apply_prepared_edit(&edit, runtime);
         }
     }
 

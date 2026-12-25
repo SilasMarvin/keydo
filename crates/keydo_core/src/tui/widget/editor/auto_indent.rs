@@ -82,7 +82,14 @@ impl AutoIndent {
         if self.spans.is_empty() || *self.session_mode.get_or_insert(mode) == mode {
             return None;
         }
-        deletion(rope, std::mem::take(&mut self.spans))
+        self.take_all(rope, epoch)
+    }
+
+    /// Takes every span, ending the insert session. Returns their deletion from `rope`, which is
+    /// at `epoch`.
+    pub(crate) fn take_all(&mut self, rope: &Rope, epoch: u64) -> Option<Transaction> {
+        let spans = std::mem::take(&mut self.spans);
+        if self.epoch == epoch { deletion(rope, spans) } else { None }
     }
 
     /// `txn`, measured at `base_epoch` against `rope`, with the deletion of each span it leaves

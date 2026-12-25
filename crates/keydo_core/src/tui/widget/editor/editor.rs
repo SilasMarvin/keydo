@@ -3,6 +3,8 @@ use std::sync::Arc;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
+use crate::buffer::core::Buffer;
+use crate::buffer::core::HistoryStep;
 use crate::buffer::shared::SharedBuffer;
 use crate::context::Ctx;
 use crate::context::CtxMut;
@@ -13,6 +15,7 @@ use crate::history::RevisionSelections;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
+use crate::syntax::LanguageRegistry;
 use crate::term::TerminalInput;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
@@ -25,6 +28,7 @@ use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::editor::auto_indent::AutoIndent;
 use crate::tui::widget::editor::events::SelectionChange;
 use crate::tui::widget::editor::events::SelectionChanged;
+use crate::tui::widget::editor::insertion::Recorder;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
@@ -62,7 +66,7 @@ pub struct Editor {
     pub(crate) document: Document,
     pub(crate) movement: Box<dyn EditorMovement>,
     /// The window this editor is in, named on every edit it applies.
-    window: WindowId,
+    pub(super) window: WindowId,
     /// A selection the next text typed replaces, while it is still the selection.
     replacing: Option<Selection>,
     /// Where the selection was when it last settled, against which buffer.
@@ -70,6 +74,8 @@ pub struct Editor {
     /// Leading whitespace auto-indent put in at this editor's cursors, emptied when the editor
     /// settles in another mode or a typed or auto-indenting edit lands on another line.
     pub(crate) auto_indent: AutoIndent,
+    /// What is being inserted, while a movement has it recorded.
+    pub(super) recorder: Option<Recorder>,
 }
 
 impl Editor {
@@ -118,14 +124,16 @@ impl Editor {
             replacing: None,
             settled: None,
             auto_indent: AutoIndent::default(),
+            recorder: None,
         }
     }
 
     /// Takes over what `previous`, the editor this one replaces on the same buffer, as a jump
     /// within it does, still owes the buffer: its untouched auto-indentation, so the session that
-    /// put it in still empties it.
+    /// put it in still empties it, and the insert being recorded.
     pub(crate) fn take_over(&mut self, previous: &mut Editor) {
         self.auto_indent = std::mem::take(&mut previous.auto_indent);
+        self.recorder = previous.recorder.take();
     }
 
     pub fn set_selection(&mut self, selection: Selection) {
@@ -162,6 +170,10 @@ impl Editor {
             let armed = self.replacing.take();
             self.replacing = armed.map(|armed| armed.clamp_to(changes.len()).map(changes));
             self.document.follow(changes);
+            if let Some(recorder) = &mut self.recorder {
+                let revision = self.document.buffer.read().history.current_revision();
+                recorder.at(revision).follow(changes);
+            }
         }
         // Mapping keeps an offset whose span was replaced, so it can land inside a grapheme.
         self.document.clamp_selection();
@@ -202,8 +214,22 @@ impl Editor {
         let txn = &edit.transaction;
         let typing = edit.history_coalescing && txn.changes().has_no_deletes();
         let join = if typing { Join::Typing } else { Join::New };
-        self.commit_edit(txn, edit.base_epoch, edit.typed_in, join, edit.auto_indents, runtime)
-            .is_some()
+        let before = self.recorder.is_some().then(|| {
+            (self.document.buffer.read().rope.clone(), self.document.selection().primary())
+        });
+        let applied =
+            self.commit_edit(txn, edit.base_epoch, edit.typed_in, join, edit.auto_indents, runtime);
+        if let (Some(recorder), Some((text, before)), Some(changes)) =
+            (&mut self.recorder, before, &applied)
+        {
+            let recording = recorder.at(self.document.buffer.read().history.current_revision());
+            let after = self.document.selection().primary();
+            match &edit.key {
+                Some(key) => recording.typed(key, changes, &text, before, after),
+                None => recording.edited(changes, &text, before, after),
+            }
+        }
+        applied.is_some()
     }
 
     /// Applies `txn`, measured at `base_epoch`, as part of this editor's last edit, so one undo
@@ -218,13 +244,18 @@ impl Editor {
         auto_indents: bool,
         runtime: &GlobalRuntime,
     ) -> bool {
-        self.commit_edit(txn, base_epoch, None, Join::Amend, auto_indents, runtime).is_some()
+        let amended = self.commit_edit(txn, base_epoch, None, Join::Amend, auto_indents, runtime);
+        if let (Some(recorder), Some(changes)) = (&mut self.recorder, &amended) {
+            let revision = self.document.buffer.read().history.current_revision();
+            recorder.at(revision).follow(changes);
+        }
+        amended.is_some()
     }
 
     /// Commits `txn`, measured at `base_epoch`, placed as `join` says, and carries the selection,
     /// the armed replacement and the record of untouched auto-indentation through it. A typed or
     /// auto-indenting edit also empties the auto-indented lines it leaves behind. Returns the
-    /// epoch it produced, or `None`, with nothing changed, when the buffer refuses it.
+    /// changes it made, or `None`, with nothing changed, when the buffer refuses it.
     fn commit_edit(
         &mut self,
         txn: &Transaction,
@@ -233,7 +264,7 @@ impl Editor {
         join: Join,
         auto_indents: bool,
         runtime: &GlobalRuntime,
-    ) -> Option<u64> {
+    ) -> Option<ChangeSet> {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
         // Mapping the selection through changes that do not fit would panic.
         buffer.check(txn, base_epoch).ok()?;
@@ -268,32 +299,35 @@ impl Editor {
         self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
         let text = buffer.rope.slice(..);
         self.auto_indent.carry(txn.changes(), base_epoch, text, epoch, selection, auto_indents);
-        Some(epoch)
+        Some(txn.changes().clone())
     }
 
     /// Undo the most recent edit. Returns `false` at the history root.
     pub fn undo(&mut self, runtime: &GlobalRuntime) -> bool {
-        let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some(step) = buffer.undo(self.window, runtime.languages()) else {
-            return false;
-        };
-        *selection = match step.selection {
-            Some((window, own)) if window == self.window => own,
-            _ => selection.clone().map(&step.changes),
-        };
-        true
+        self.step_history(Buffer::undo, runtime)
     }
 
     /// Redo the most recently undone edit. Returns `false` at the history head.
     pub fn redo(&mut self, runtime: &GlobalRuntime) -> bool {
+        self.step_history(Buffer::redo, runtime)
+    }
+
+    fn step_history(
+        &mut self,
+        step: fn(&mut Buffer, WindowId, &LanguageRegistry) -> Option<HistoryStep>,
+        runtime: &GlobalRuntime,
+    ) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some(step) = buffer.redo(self.window, runtime.languages()) else {
+        let Some(step) = step(&mut buffer, self.window, runtime.languages()) else {
             return false;
         };
         *selection = match step.selection {
             Some((window, own)) if window == self.window => own,
             _ => selection.clone().map(&step.changes),
         };
+        if let Some(recorder) = &mut self.recorder {
+            recorder.step_to(&buffer.history, &step.changes, selection.primary());
+        }
         true
     }
 
