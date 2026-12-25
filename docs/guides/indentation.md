@@ -5,9 +5,13 @@ port of Helix's, and it follows the style a file already uses.
 
 ## How a buffer is indented
 
-A buffer's indentation has three parts: the style (tabs or spaces), the width of a level of spaces,
-and the width a tab is drawn at. Keydo takes each part from the first of these sources that sets
-it:
+A buffer's indentation has three parts:
+
+- The style: tabs or spaces
+- The width of a level of spaces
+- The width a tab is drawn at
+
+Each comes from the first of these that sets it:
 
 1. The style you set for the buffer with `set_indent_style`.
 2. The `.editorconfig` files that apply to the file.
@@ -15,7 +19,7 @@ it:
 4. The language's `indent`.
 5. The editor's default, `editor.indentation` in your config.
 
-Each part is decided on its own. A `.editorconfig` with `indent_style = space` and no
+A `.editorconfig` with `indent_style = space` and no
 `indent_size` takes the width from the next source that gives one: the file's own, else the
 language's.
 
@@ -57,11 +61,14 @@ python.comment_tokens = vec!["#".into()];
 - `indent_width` is the columns in a level of spaces, from 1 to 16.
 - `tab_width` is the columns a tab is drawn at, from 1 to 16.
 
-The language's indent query is `queries.indents`. `comment_tokens` are the tokens that start a
-line comment, which Enter continues and joining lines removes. `block_comment_tokens` are the pairs
-around a block comment. The `ToggleComments` action takes out any of them and puts in the first.
-`quote_tokens` are the markers that open a line of a block quote, like Markdown's `>`, which Enter
-continues inside a quote.
+Related settings:
+
+- `queries.indents` is the indent query.
+- `comment_tokens` start a line comment. Enter continues them and joining lines removes them.
+- `block_comment_tokens` are the pairs around a block comment.
+- `quote_tokens` open a line of a block quote, like Markdown's `>`. Enter continues them.
+
+`ToggleComments` takes out any comment token and puts in the first.
 
 ### The editor's default
 
@@ -103,10 +110,15 @@ these captures:
 - `@opaque` marks a node, such as a multi-line string, whose inner lines keep the indentation they
   have.
 
-Other captures, like `@first`, do nothing but feed predicates. Besides tree-sitter's `#eq?`,
-`#match?` and their negations, the predicates are `#not-kind-eq?`, `#same-line?`,
-`#not-same-line?`, `#one-line?` and `#not-one-line?`; every predicate of a pattern must hold. The
-one property is `(#set! "scope" "header")`: the scope of an `@indent` then opens on its parent's
+Other captures, like `@first`, do nothing but feed predicates. All of a
+pattern's predicates must hold:
+
+- `#eq?`, `#match?` and their negations, from tree-sitter
+- `#not-kind-eq?`
+- `#same-line?` and `#not-same-line?`
+- `#one-line?` and `#not-one-line?`
+
+The one property is `(#set! "scope" "header")`: the scope of an `@indent` then opens on its parent's
 first line, so the first line of a body without braces, such as Python's after `if x:`, is inside
 it. Any other scope, like the `"tail"` and `"all"` of older Helix queries, does not compile;
 `kdc --health` reports it.
@@ -140,8 +152,11 @@ These live in `keydo_core_actions`:
 | Normal, Select | `Alt+e`     | Move to the end of the parent node       |
 | Normal, Select | `Alt+b`     | Move to the start of the parent node     |
 
-A line that holds only the indentation Enter, `o`, `O`, `A`, `I` or `c` put in, which you have
-only deleted from since, is emptied when you leave the mode you were typing in, joining your last
-undo step, or when you type somewhere else, in that edit's undo step. Moving off the line and
-back keeps it. Leaving the mode right after a save keeps it, so the buffer stays saved; after
-another window's edit it always stays.
+A line holding only the indentation Enter, `o`, `O`, `A`, `I` or `c` put in, or what you have left
+of it, is emptied when you:
+
+- Leave the mode you were typing in, as part of your last undo step
+- Type somewhere else, as part of that edit's undo step
+
+It stays if you move off the line and back, leave the mode right after a save, or another window
+edits the buffer.

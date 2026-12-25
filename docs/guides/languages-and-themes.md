@@ -20,8 +20,13 @@ theme.set_syntax("keyword", Color::from_u32(0xf7ab72));
 | `LanguageConfig` | `keydo_core::syntax::config` |
 | `ServerConfig` | `keydo_lsp::config`, see [Configuring a language server](language-servers.md) |
 
-Each catalog has the same methods. `get_mut(name)` edits an entry in place, `add(entry)` adds
-one under a new name, `set(entry)` replaces any of the same name, and `remove(name)` drops one.
+Every catalog has:
+
+- `get_mut(name)` edits an entry in place.
+- `add(entry)` adds one under a new name.
+- `set(entry)` replaces any of the same name.
+- `remove(name)` drops one.
+
 A name that is missing, or already taken for `add`, is an error.
 
 Edits apply in the order they are written, so make them after adding your plugins. `build()`
@@ -192,8 +197,17 @@ goes to in Helix movement. Capture the whole of one as `around` and its body as 
   body: (_) @function.inside) @function.around
 ```
 
-The names are `function`, `class` (the `t` key), `parameter` (`a`), `comment`, `test` (`T`), `entry`
-and `xml-element`. `inside` is what `m i` selects and `around` what `m a` does, and a key says so
+The names and their Helix keys:
+
+- `function`: `f`
+- `class`: `t`
+- `parameter`: `a`
+- `comment`: `c`
+- `test`: `T`
+- `entry`: `e`
+- `xml-element`: `x`
+
+`inside` is what `m i` selects and `around` what `m a` does, and a key says so
 when the query lacks its part. Jumps stop at `movement` if the query has it, then `around`, then
 `inside`. Nodes captured by one name in one match are one object.
 

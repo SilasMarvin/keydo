@@ -2,15 +2,29 @@
 
 Your editor relies on your multiplexer to create panes. When it opens something in a pane, such as a picker or a tool like Yazi, it asks the `Multiplexer` in your config to open a floating pane or a new pane running a script.
 
+## Supported multiplexers
+
+- Rex
+- Zellij
+- tmux
+
+For others, see [Using another multiplexer](#using-another-multiplexer).
+
 ## Detecting your multiplexer
 
-`keydo_multiplexer` supports zellij, tmux and Rex. `detect` picks the one each client runs in:
+`detect` picks the one each client runs in:
 
 ```rust
 let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
 ```
 
-Detection runs each time a pane opens. It looks for `ZELLIJ`, `TMUX` and `REX_BLOCK`, in that order, in the environment of the client the pane opens for. Clients of one server can run in different multiplexers. Outside all three, opening a pane fails with an error. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
+Each time a pane opens, it takes the first of these set in that client's environment:
+
+1. `ZELLIJ`
+2. `TMUX`
+3. `REX_BLOCK`
+
+If none is set, opening the pane fails. Clients of one server can run in different multiplexers. To always use one, pass it directly, such as `Arc::new(keydo_multiplexer::Tmux)`.
 
 ## Focus
 
