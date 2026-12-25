@@ -6,7 +6,7 @@ on:
       - .github/workflows/grammars.yml
       - Cargo.lock
       - crates/keydo/src/grammars.rs
-      - crates/keydo/src/health.rs
+      - crates/keydo/src/health/**
       - crates/keydo_core/queries/**
       - crates/keydo_core/src/syntax/**
       - crates/keydo_loader/**

@@ -4,6 +4,27 @@
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 
+# Every workspace member takes the workspace lints, such as self_named_module_files.
+missing=""
+for manifest in crates/*/Cargo.toml plugins/*/Cargo.toml example_config/Cargo.toml; do
+  # POSIX awk, so it runs the same with BSD and GNU awk.
+  # Takes a [lints] table holding workspace = true, or lints.workspace = true before any table.
+  if ! awk '
+    BEGIN { top = 1 }
+    /^[[:space:]]*\[/ { top = 0; lints = ($0 ~ /^[[:space:]]*\[lints\][[:space:]]*(#.*)?$/); next }
+    lints && /^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$/ { found = 1 }
+    top && /^[[:space:]]*lints[[:space:]]*\.[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$/ { found = 1 }
+    END { exit !found }
+  ' "$manifest"; then
+    missing+="$manifest"$'\n'
+  fi
+done
+if [[ -n "$missing" ]]; then
+  echo "Add [lints] workspace = true to these manifests:" >&2
+  printf '%s' "$missing" >&2
+  exit 1
+fi
+
 cargo check --locked --workspace --all-targets
 
 # Workspace feature unification gives plugins access to test-only APIs.

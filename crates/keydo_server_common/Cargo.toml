@@ -19,3 +19,6 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 [dev-dependencies]
 rmp-serde.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

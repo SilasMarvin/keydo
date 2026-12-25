@@ -38,11 +38,11 @@ const QUARTERS: [char; 16] =
     [' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█'];
 
 static TILT: LazyLock<Option<Clip>> = LazyLock::new(|| {
-    let bytes = include_bytes!("../assets/tilt.zlib");
+    let bytes = include_bytes!("../../assets/tilt.zlib");
     Clip { left: 0, above: 0, width: WIDTH, height: HEIGHT, bytes: Vec::new() }.inflate(bytes)
 });
 static BACKDROP: LazyLock<Option<Clip>> = LazyLock::new(|| {
-    let bytes = include_bytes!("../assets/backdrop.zlib");
+    let bytes = include_bytes!("../../assets/backdrop.zlib");
     let width = BACKDROP_LEFT + WIDTH + BACKDROP_RIGHT;
     let height = BACKDROP_ABOVE + HEIGHT + BACKDROP_BELOW;
     Clip { left: BACKDROP_LEFT, above: BACKDROP_ABOVE, width, height, bytes: Vec::new() }

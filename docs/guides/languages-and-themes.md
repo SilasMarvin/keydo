@@ -141,7 +141,7 @@ completion is, fills itself with `theme.surface(ui::MENU)` instead.
 
 ## Languages
 
-Keydo bundles [definitions](../../crates/keydo_core/src/syntax/config/bundled.rs) for about 340
+Keydo bundles [definitions](../../crates/keydo_core/src/syntax/config/bundled/mod.rs) for about 340
 languages, ported from Helix. Add one it lacks:
 
 ```rust

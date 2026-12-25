@@ -9,6 +9,10 @@ rust-version = "1.95"
 license = "MPL-2.0"
 repository = "https://github.com/SilasMarvin/keydo"
 
+[workspace.lints.clippy]
+# Modules with submodules live in name/mod.rs, never name.rs beside name/.
+self_named_module_files = "deny"
+
 [workspace.dependencies]
 keydo = { path = "crates/keydo", version = "0.1.0" }
 keydo_buffer_list = { path = "plugins/keydo_buffer_list", version = "0.1.0" }

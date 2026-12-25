@@ -15,3 +15,6 @@ keydo_core_actions.workspace = true
 keydo_picker.workspace = true
 ignore.workspace = true
 tracing.workspace = true
+
+[lints]
+workspace = true

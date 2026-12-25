@@ -8,7 +8,7 @@ use serde::de::MapAccess;
 use serde::de::Visitor;
 
 /// Lean's abbreviations, from vscode-lean4; see `data/README.md`.
-const LEAN: &str = include_str!("../data/abbreviations.json");
+const LEAN: &str = include_str!("../../data/abbreviations.json");
 
 /// Where a symbol puts the cursor once it goes in.
 pub(crate) const CURSOR: &str = "$CURSOR";

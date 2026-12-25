@@ -11,7 +11,7 @@ and its tests work. This guide shows how the parts fit together, and the code ha
 | To do this | Read |
 | --- | --- |
 | Pick from a list inside the window | [`keydo_theme_picker`](../../plugins/keydo_theme_picker/src/lib.rs) |
-| Pick from a list in a floating pane | [`keydo_buffer_list`](../../plugins/keydo_buffer_list/src/plugin.rs), then its `widget.rs` and `actions.rs` |
+| Pick from a list in a floating pane | [`keydo_buffer_list`](../../plugins/keydo_buffer_list/src/plugin.rs), then its `widget` and `actions` modules |
 | Search in the background and fill a list | [`keydo_live_grep`](../../plugins/keydo_live_grep/src/lib.rs) |
 | Draw a popup that goes away on a timer | [`keydo_notification_toast`](../../plugins/keydo_notification_toast/src/lib.rs) |
 | Show the keys that can come next, or draw a popup from the window's state alone | [`keydo_which_key`](../../plugins/keydo_which_key/src/lib.rs) |
@@ -131,7 +131,7 @@ git plugin binds `Leader g n`.
 
 Keydo and its plugins each define events, so search the codebase for the one you need. The most used
 are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
-[`window/window.rs`](../../crates/keydo_core/src/window/window.rs).
+[`window/mod.rs`](../../crates/keydo_core/src/window/mod.rs).
 
 ## Naming actions
 
