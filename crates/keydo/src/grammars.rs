@@ -416,9 +416,14 @@ fn inspect_source_at(grammar: &Grammar, dir: Option<&Path>) -> Result<SourceStat
             // Resolve the configured `revision` to the same SHA `HEAD` would
             // resolve to. Without this, a configured branch name (or anything
             // else non-SHA) would compare unequal to the SHA that
-            // `fetch_grammar` checks out.
-            let target_rev = git(&dir, ["rev-parse", "--verify", revision.as_str()])
-                .context(InspectSourceSnafu { path: dir.clone() })?;
+            // `fetch_grammar` checks out. A full SHA that `HEAD` is on needs
+            // no resolving.
+            let target_rev = if *revision == current_rev {
+                current_rev.clone()
+            } else {
+                git(&dir, ["rev-parse", "--verify", revision.as_str()])
+                    .context(InspectSourceSnafu { path: dir.clone() })?
+            };
 
             if current_rev != target_rev {
                 Ok(SourceStatus::Stale {
