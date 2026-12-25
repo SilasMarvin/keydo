@@ -12,3 +12,6 @@ keydo_stdx.workspace = true
 
 directories.workspace = true
 dunce.workspace = true
+
+[lints]
+workspace = true

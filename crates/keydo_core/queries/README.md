@@ -4,7 +4,7 @@ These started as Helix's `runtime/queries` at `ffcec2edeb996a0169ca50e5d3e707cf1
 `lean/`, which is Keydo's own. They are ours to edit. Only the kinds Keydo reads are here.
 
 A query is written against its grammar's node names, so change it together with the commit
-[the language's definition](../src/syntax/config/bundled.rs) pins. `mise run grammars check NAME`
+[the language's definition](../src/syntax/config/bundled/mod.rs) pins. `mise run grammars check NAME`
 compiles it against that commit.
 
 `; inherits:` lines do nothing in Keydo. Which files make up a language's query, and in what order,

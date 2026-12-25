@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUNDLED = ROOT / "crates/keydo_core/src/syntax/config"
+BUNDLED = ROOT / "crates/keydo_core/src/syntax/config/bundled"
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).absolute()
 # Apart from the user's own grammars, and kept so that a second run is quick.
 HOME = TARGET / "grammars"
@@ -50,7 +50,8 @@ class Upgrade:
 
 def read_definitions():
     """Every pin by grammar, and the grammar of every language that has one."""
-    files = [BUNDLED / "bundled.rs", *sorted((BUNDLED / "bundled").glob("*.rs"))]
+    # The definitions, without their tests.
+    files = sorted(f for f in BUNDLED.glob("*.rs") if not f.stem.endswith("tests"))
     texts = {file: file.read_text() for file in files}
     pins, languages = {}, {}
     for file, text in texts.items():
@@ -59,7 +60,7 @@ def read_definitions():
                 sys.exit(f"{grammar} is pinned twice")
             pins[grammar] = Pin(grammar, remote, commit, file)
     shared = {}
-    for function in SHARED.finditer(texts[files[0]]):
+    for function in SHARED.finditer(texts[BUNDLED / "mod.rs"]):
         if pin := PIN.search(function[0]):
             shared[function[1]] = pin[1]
     for text in texts.values():

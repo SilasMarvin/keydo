@@ -19,3 +19,6 @@ smallvec.workspace = true
 [dev-dependencies]
 keydo_core = { workspace = true, features = ["test-support"] }
 ropey.workspace = true
+
+[lints]
+workspace = true

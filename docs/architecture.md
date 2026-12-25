@@ -10,9 +10,9 @@ Each crate owns one concern, so a plugin depends on the API it uses and nothing 
 
 - [`keydo_core`](../crates/keydo_core) owns the plugin API, the editor model (buffers,
   windows, widgets, keymaps, actions, events), loading compiled grammars and the
-  [engine](../crates/keydo_core/src/engine.rs) that runs them: the `Engine` event loop with its
+  [engine](../crates/keydo_core/src/engine/mod.rs) that runs them: the `Engine` event loop with its
   `EngineHandle`, and the file watcher that reloads buffers changed on disk. Its
-  [`EditorBuilder`](../crates/keydo_core/src/editor.rs) builds the `Editor` an engine runs.
+  [`EditorBuilder`](../crates/keydo_core/src/editor/mod.rs) builds the `Editor` an engine runs.
   It has no transport, so a plugin builds and tests against it alone.
 - [`keydo`](../crates/keydo) owns what an editor binary needs beyond that: the tarpc server and
   its accept loop, the render diff sent to each client, fetching and building grammars, the
@@ -46,7 +46,7 @@ The two directions of the RPC protocol are defined in
 - **Client:** terminal events.
 
 The `keydo` crate serves them: it accepts each client, connects its callback socket and hands the
-[engine](../crates/keydo_core/src/engine.rs) in `keydo_core` a `WindowClient` that renders, exits
+[engine](../crates/keydo_core/src/engine/mod.rs) in `keydo_core` a `WindowClient` that renders, exits
 and writes to the terminal over RPC. The engine owns the loop and knows nothing of sockets; it
 awaits each of those three calls inline. A tool using `--action` with both `--server` and `--window`
 connects to an existing server for a single request.
@@ -60,7 +60,7 @@ changing these types. Rebuild both binaries and restart the workspace server tog
 ## Saving files
 
 Every save to a buffer's current path goes through
-[`request_save`](../crates/keydo_core/src/buffer/save.rs), which
+[`request_save`](../crates/keydo_core/src/buffer/save/mod.rs), which
 takes the buffer and an optional `then`: an `AfterSave`, naming an action and the window to run
 it in. Save, Save All, the buffer list and Save As to the current path call it. It applies the
 whitespace cleanups, takes a snapshot of the resulting revision and queues it on a worker. With
@@ -117,7 +117,7 @@ ACLs or extended attributes from the original. For hard links, the writer keeps
 a backup and writes in place so all names still refer to the same file. If
 rollback fails, the error includes the path to the backup.
 
-[`SaveAs`](../plugins/keydo_core_actions/src/save.rs) prompts for a path or accepts
+[`SaveAs`](../plugins/keydo_core_actions/src/save/mod.rs) prompts for a path or accepts
 one as an argument. Relative paths start in the file's directory, or the working
 directory for a scratch buffer. Saving to the current path is a plain save. Once
 confirmed, Save As to a new path runs synchronously on the editor loop. It writes
@@ -194,7 +194,7 @@ unformatted. No `then` runs.
 
 ## Registration
 
-The [builder](../crates/keydo_core/src/editor.rs) assembles an editor in stages, and `build`
+The [builder](../crates/keydo_core/src/editor/mod.rs) assembles an editor in stages, and `build`
 returns an `Editor`. `keydo::run` takes the function that builds it, installs the logging
 subscriber, calls it and serves the `Editor` in an `Engine`.
 Logging is installed first, so a warning the builder or a plugin's `setup` logs, such as a missing
@@ -212,7 +212,7 @@ theme with a fallback, reaches the log.
    conditionally.
 
 Themes, languages and other named definitions live in a
-[`Catalog`](../crates/keydo_core/src/catalog.rs) per type, which starts with what Keydo
+[`Catalog`](../crates/keydo_core/src/catalog/mod.rs) per type, which starts with what Keydo
 bundles. Plugins edit catalogs in `setup` and the editor's `main` edits them on the
 builder, both through `catalog_mut`, in program order. `build` validates every catalog
 and freezes them into the `GlobalRuntime`, so a plugin reads them from the runtime
@@ -258,7 +258,7 @@ so a single `j` waits for the next key. See the
 A widget action can wait for the next key, as `f` does for the character to find. Its
 [claim](../crates/keydo_core/src/window/claim.rs) gets that key before the keymap, unless one is typed
 while focus is elsewhere, and can wait for another. An action that takes one of several
-[choices](../crates/keydo_core/src/action/key_choices.rs) has them listed by `Ctx::key_continuations`.
+[choices](../crates/keydo_core/src/action/key_choices/mod.rs) has them listed by `Ctx::key_continuations`.
 
 A matched binding can run an inline function or invoke a registered action.
 `WidgetDispatch` can target:

@@ -16,3 +16,6 @@ ropey.workspace = true
 
 [dev-dependencies]
 keydo_core = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

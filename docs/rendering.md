@@ -123,7 +123,7 @@ the mode and a `Ctx<'_, InWindow>`, so no layout depends on which widget has foc
 
 ### 0.3) Laying a window out and drawing it
 
-`crates/keydo_core/src/window/window.rs`
+`crates/keydo_core/src/window/mod.rs`
 
 - `Window::layout` works out where everything goes: docked widgets by priority, the main widget in
   what is left, then floating widgets by z-index (0.4), and the focused widget's cursor.
@@ -134,7 +134,7 @@ the mode and a `Ctx<'_, InWindow>`, so no layout depends on which widget has foc
 
 The engine settles every widget in a window after an action, input or a global event in it, a
 config change, an edit from another window, or any event a widget took or a handler wrote into the
-window for (`settle_widgets` in `crates/keydo_core/src/engine/runner.rs`). Settling repeats while it
+window for (`settle_widgets` in `crates/keydo_core/src/engine/runner/mod.rs`). Settling repeats while it
 queues anything, at most `SETTLE_PASSES` times, then the engine draws. The main widget settles
 first, then docked widgets by priority, then floats in placement order, each widget's attachments
 right after it. `DispatchBus::redraw` only draws. A frame
@@ -255,7 +255,7 @@ tree, and nothing above `Window::layout` changes. A new scope is one sealed impl
 **Entry points**
 - `Editor::render` lays its document out in its area and paints it:
   `self.document.laid(area, Some(mode), ctx.in_window()).paint(buf, Some(cursor_style))`.
-  - `crates/keydo_core/src/tui/widget/editor/editor.rs`
+  - `crates/keydo_core/src/tui/widget/editor/mod.rs`
 - `Document::laid` and `Laid::paint` are the editor's layout and paint.
   - `crates/keydo_core/src/tui/widget/document/mod.rs`
 
@@ -682,7 +682,7 @@ positions computed from `DocumentFormatter`.
 ## 12) Where to look next
 
 If you need to modify or extend rendering behavior, the most relevant files are:
-- `crates/keydo_core/src/window/window.rs` (render order, widget store)
+- `crates/keydo_core/src/window/mod.rs` (render order, widget store)
 - `crates/keydo_core/src/window/detach.rs` (the detach invariant, cross-widget reads)
 - `crates/keydo_core/src/tui/widget/document/mod.rs`
 - `crates/keydo_core/src/tui/widget/document/formatter.rs`

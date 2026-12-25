@@ -13,3 +13,6 @@ miniz_oxide = "0.8.9"
 
 [dev-dependencies]
 keydo_core = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

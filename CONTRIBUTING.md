@@ -51,6 +51,8 @@ API harder to maintain.
 
 - Write consistent, defensive Rust. `mise format` applies `rustfmt.toml`.
 - Keep modules small. Shared helpers go in `keydo_stdx` or `keydo_server_common`.
+- A module with submodules lives in `name/mod.rs`, never `name.rs` beside `name/`. Clippy's
+  `self_named_module_files` lint enforces this.
 - Log with `tracing`, not `println!`.
 - Import items with `use` instead of writing long paths. If two names collide, write the full path
   for one.
