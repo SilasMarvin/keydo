@@ -163,6 +163,11 @@ fn words_an_action_does_not_take_are_left_out_of_its_command() {
 }
 
 #[test]
+fn an_action_found_by_other_words_is_shown_before_it_runs() {
+    assert_eq!(completed("blame off").as_deref(), Some("test_git.toggle_blame "));
+}
+
+#[test]
 fn words_that_all_name_an_action_run_it() {
     assert_eq!(completed("toggle inlay hints"), None);
     assert_eq!(completed("hint inlay"), None);

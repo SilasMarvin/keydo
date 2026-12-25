@@ -223,6 +223,47 @@ mod tests {
         Some(id)
     }
 
+    /// The id and title of the action `words` finds first.
+    fn found_first(editor: &Keydo, words: &str) -> Option<(&'static str, String)> {
+        let results = editor.actions().search_actions(words, 1).expect("searched");
+        let action = results.first()?.action;
+        Some((action.id.as_str(), action.metadata.title.to_string()))
+    }
+
+    #[test]
+    fn a_title_finds_its_action_first() {
+        let editor = build_editor().expect("the editor builds");
+        let mut missed = Vec::new();
+        for action in editor.actions().searchable_actions() {
+            let title = action.metadata.title.as_str();
+            // The movement plugins share some titles, so any action of that title will do.
+            match found_first(&editor, title) {
+                Some((_, found)) if found == title => {}
+                found => missed.push((title.to_owned(), found)),
+            }
+        }
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+
+    #[test]
+    fn short_searches_find_what_they_mean() {
+        let editor = build_editor().expect("the editor builds");
+        for (words, id) in [
+            ("save", "keydo_core_actions.save_as"),
+            ("save all", "keydo_core_actions.save_all_buffers"),
+            ("refresh all", "keydo_core_actions.refresh_all_buffers"),
+            ("toggle blame off", "keydo_git.toggle_blame"),
+            ("inlay hints on", "keydo_lsp.toggle_inlay_hints"),
+            ("soft wrap off", "keydo_core_actions.toggle_soft_wrap"),
+            ("scrolloff 5", "keydo_core_actions.set_scrolloff"),
+            ("open file src/main.rs", "keydo_core_actions.open_file"),
+            ("open hunks rev:main", "keydo_git.open_hunks"),
+            ("toggle_inlay_", "keydo_lsp.toggle_inlay_hints"),
+        ] {
+            assert_eq!(found_first(&editor, words).map(|(id, _)| id), Some(id), "{words}");
+        }
+    }
+
     #[test]
     fn actions_are_named_by_the_rules() {
         let editor = build_editor().expect("the editor builds");

@@ -66,18 +66,18 @@ fn jump_forward(
     Ok(WidgetActionOutcome::done())
 }
 
-pub struct SaveJump;
+pub struct AddJump;
 
-impl Action for SaveJump {
-    const ID: &'static str = "keydo_jump_list.save_jump";
-    const TITLE: &'static str = "Save Jump";
+impl Action for AddJump {
+    const ID: &'static str = "keydo_jump_list.add_jump";
+    const TITLE: &'static str = "Add Jump";
     const DESCRIPTION: &'static str = "Add the selection to the window's jump list.";
     const CATEGORY: &'static str = "Jump List";
     type Params = ();
     type Target = WidgetTarget<Editor>;
 }
 
-register_action!(SaveJump, in *, save_selection);
+register_action!(AddJump, in *, save_selection);
 
 fn save_selection(
     editor: &mut Editor,

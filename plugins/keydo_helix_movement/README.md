@@ -65,7 +65,7 @@ The editor starts in normal mode. `Esc` returns to it from insert and select mod
 | `Ctrl+d` | Move down half a page | `MoveHalfPageDown` |
 | `Ctrl+o` | Go back in the jump list | `JumpBackward` |
 | `Ctrl+i`, `Tab` | Go forward in the jump list | `JumpForward` |
-| `Ctrl+s` | Save the selection to the jump list | `SaveJump` |
+| `Ctrl+s` | Add the selection to the jump list | `AddJump` |
 
 ### Changes
 

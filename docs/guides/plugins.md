@@ -63,7 +63,7 @@ impl Plugin for TodoCountPlugin {
 pub struct CountTodos;
 
 impl Action for CountTodos {
-    const ID: &'static str = "todo_count.count";
+    const ID: &'static str = "todo_count.count_todos";
     const TITLE: &'static str = "Count TODOs";
     const DESCRIPTION: &'static str = "Count the TODOs in this buffer.";
     const CATEGORY: &'static str = "TODO";

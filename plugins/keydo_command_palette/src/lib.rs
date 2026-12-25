@@ -181,7 +181,6 @@ struct ActionEntry {
     title: Tendril,
     category: Tendril,
     args_help: Option<Tendril>,
-    takes_args: bool,
     bindings: Vec<BindingInfo>,
     is_plugin: bool,
 }
@@ -323,11 +322,9 @@ impl CommandPaletteWidget {
         self.selected_action().map(|entry| entry.id.clone())
     }
 
-    /// Whether running the selected action would leave none of `words` out. An action that takes no
-    /// arguments has no use for the rest, so any words found it.
+    /// Whether each of `words` names the selected action, so that it is surely the one meant.
     fn names_selected_action(&self, words: &str) -> bool {
-        self.selected_action()
-            .is_none_or(|action| !action.takes_args || action.unnamed_words(words).is_none())
+        self.selected_action().is_some_and(|action| action.unnamed_words(words).is_none())
     }
 
     /// Whether `word` is an action's id, or looks like part of one.
@@ -356,7 +353,7 @@ impl CommandPaletteWidget {
     fn complete_action(&mut self, actions: &ActionRegistry) {
         let Some(action) = self.selected_action() else { return };
         let (query, mut args) = self.split_input();
-        if !self.is_id(&query) && action.takes_args {
+        if !self.is_id(&query) {
             let rest = action.unnamed_words(&query).unwrap_or_default();
             if actions.parse_command_line(&command_line(&action.id, rest)).is_ok() {
                 args = rest.to_string();
@@ -483,7 +480,6 @@ impl ActionEntry {
             title: action.metadata.title.clone(),
             category: action.metadata.category.clone(),
             args_help: action.args_help.full.clone(),
-            takes_args: action.params_type() != TypeId::of::<()>(),
             bindings,
             is_plugin,
         }

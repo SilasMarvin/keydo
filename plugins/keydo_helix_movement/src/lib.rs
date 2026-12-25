@@ -175,9 +175,9 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     use keydo_core_actions::indent::SmartTab;
     use keydo_flash::actions::ExtendToWord;
     use keydo_flash::actions::JumpToWord;
+    use keydo_jump_list::actions::AddJump;
     use keydo_jump_list::actions::JumpBackward;
     use keydo_jump_list::actions::JumpForward;
-    use keydo_jump_list::actions::SaveJump;
     use keydo_jump_list::picker::OpenJumpList;
     use keydo_lsp::GotoFirstDiagnostic;
     use keydo_lsp::GotoLastDiagnostic;
@@ -232,7 +232,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorNormal>().action::<JumpBackward>().keys("Ctrl+o");
     layer.bind::<EditorNormal>().action::<JumpForward>().keys("Ctrl+i");
     layer.bind::<EditorNormal>().action::<JumpForward>().keys("Tab");
-    layer.bind::<EditorNormal>().action::<SaveJump>().keys("Ctrl+s");
+    layer.bind::<EditorNormal>().action::<AddJump>().keys("Ctrl+s");
     layer.bind::<EditorNormal>().action::<OpenJumpList>().keys("Leader j");
 
     // Find/till char: the next key is the target.
@@ -453,7 +453,7 @@ pub fn install_default_keymap(layer: &mut KeymapLayer) {
     layer.bind::<EditorSelect>().action::<JumpBackward>().keys("Ctrl+o");
     layer.bind::<EditorSelect>().action::<JumpForward>().keys("Ctrl+i");
     layer.bind::<EditorSelect>().action::<JumpForward>().keys("Tab");
-    layer.bind::<EditorSelect>().action::<SaveJump>().keys("Ctrl+s");
+    layer.bind::<EditorSelect>().action::<AddJump>().keys("Ctrl+s");
 
     layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("Ctrl+u");
     layer.bind::<EditorSelect>().action::<ExtendHalfPageDown>().keys("Ctrl+d");
