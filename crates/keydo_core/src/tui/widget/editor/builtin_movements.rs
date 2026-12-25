@@ -1,11 +1,12 @@
 //! What movement plugins share on the editor widget.
 //!
 //! [`Editor::transform_selection`] and [`Editor::transform_selection_by_row`] apply a plugin's own
-//! motions. The rest works for any kind of selection, or needs the layout, indentation or language
+//! motions. The rest edits and reshapes the selection, or needs the layout, indentation or language
 //! that core has.
 //!
-//! What moves by row or page, `goto_line` and `collapse_selection` take the cursor to be a block on
-//! a character. For a caret between characters, apply [`visual_target`] or [`textual_target`] with
+//! A method that uses where the cursor is, and not only the text selected, takes it to be a block
+//! on a character: moving by row or scrolling the view does, as does adding a line beside the
+//! cursor's. For a caret between characters, apply [`visual_target`] or [`textual_target`] with
 //! [`Editor::transform_selection_by_row`].
 //!
 //! Names follow [`crate::movement`], plus `align_*`/`scroll_*` for operations that move the
@@ -60,7 +61,7 @@ type VerticalMotion = fn(
     usize,
     Movement,
     &TextFormat,
-    &mut TextAnnotations<'_>,
+    &TextAnnotations<'_>,
 ) -> Range;
 
 impl Editor {
@@ -85,14 +86,14 @@ impl Editor {
         area: Rect,
         mode: Option<ModeId>,
         ctx: Ctx<'_, InWindow>,
-        mut transform: impl FnMut(RopeSlice<'_>, Range, &TextFormat, &mut TextAnnotations<'_>) -> Range,
+        mut transform: impl FnMut(RopeSlice<'_>, Range, &TextFormat, &TextAnnotations<'_>) -> Range,
     ) {
         let selection = {
             let laid = self.document.laid(area, mode, ctx);
             let (text, format) = (laid.text(), laid.layout().format());
-            let mut annotations = laid.layout().annotations();
+            let annotations = laid.layout().annotations();
             let selection = self.document.selection().clone();
-            selection.transform(|range| transform(text, range, format, &mut annotations))
+            selection.transform(|range| transform(text, range, format, &annotations))
         };
         self.set_selection(selection);
     }

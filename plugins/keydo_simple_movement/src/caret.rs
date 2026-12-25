@@ -71,7 +71,7 @@ pub fn move_caret_vertically(
     count: usize,
     behaviour: Movement,
     text_fmt: &TextFormat,
-    annotations: &mut TextAnnotations,
+    annotations: &TextAnnotations,
 ) -> Range {
     let from = match (behaviour, dir) {
         (Movement::Extend, _) => range.head,

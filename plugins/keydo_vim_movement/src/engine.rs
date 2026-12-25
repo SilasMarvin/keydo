@@ -124,7 +124,7 @@ pub(crate) fn travel(
 
 /// Where `motion` takes a caret's cursor, and the column it then keeps.
 fn moved(
-    editor: &mut Editor,
+    editor: &Editor,
     ctx: &mut EditorCtx<'_>,
     caret: Caret,
     motion: Motion,
@@ -163,7 +163,7 @@ fn moved(
 /// Where a caret's cursor is after moving over lines, or over drawn rows, and the column it keeps.
 /// Columns depend on how text is drawn, so this needs the window's layout.
 pub(crate) fn vertical(
-    editor: &mut Editor,
+    editor: &Editor,
     ctx: &mut EditorCtx<'_>,
     caret: Caret,
     direction: Direction,
@@ -187,15 +187,15 @@ pub(crate) fn vertical(
     }
     let last_line = with_text(editor, |text| text.last_line());
     let laid = editor.document().laid(area, Some(ctx.mode()), ctx.in_window());
-    let mut annotations = laid.layout().annotations();
+    let annotations = laid.layout().annotations();
     let (text, format) = (laid.text(), laid.layout().format());
     let find = if rows { visual_target } else { textual_target };
     let kept = caret.column.map(|col| Position { row: 0, col });
-    let mut to = find(text, caret.cursor, kept, direction, lines, format, &mut annotations);
+    let mut to = find(text, caret.cursor, kept, direction, lines, format, &annotations);
     // The last row is of the empty line a rope has after a final newline.
     if rows && direction == Direction::Forward && text.char_to_line(to.char_idx) > last_line {
         let back = Direction::Backward;
-        to = visual_target(text, to.char_idx, Some(to.kept), back, 1, format, &mut annotations);
+        to = visual_target(text, to.char_idx, Some(to.kept), back, 1, format, &annotations);
     }
     (to.char_idx, Some(to.kept.col))
 }
