@@ -1,5 +1,4 @@
 pub mod config;
-pub mod grammar;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -43,7 +42,8 @@ pub fn runtime_dirs() -> &'static [PathBuf] {
     &RUNTIME_DIRS
 }
 
-fn find_runtime_file(rel_path: &Path) -> Option<PathBuf> {
+/// The first file at `rel_path` in [`runtime_dirs`], if any has one.
+pub fn find_runtime_file(rel_path: &Path) -> Option<PathBuf> {
     RUNTIME_DIRS.iter().find_map(|rt_dir| {
         let path = rt_dir.join(rel_path);
         if path.exists() { Some(path) } else { None }

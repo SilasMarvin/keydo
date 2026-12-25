@@ -11,6 +11,7 @@ use keydo_core::catalog::Catalog;
 use keydo_core::catalog::CatalogError;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::config::LanguageConfig;
+use keydo_core::syntax::grammar::get_language;
 use keydo_stdx::error::with_causes;
 
 use crate::grammars;
@@ -38,7 +39,7 @@ fn inspect(runtime: &GlobalRuntime, language: &LanguageConfig) -> Row {
             "ERROR"
         }
     };
-    let grammar = match keydo_loader::grammar::get_language(&grammar.name) {
+    let grammar = match get_language(&grammar.name) {
         Ok(Some(_)) => "LOADED",
         Ok(None) => "MISSING",
         Err(err) => {

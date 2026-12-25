@@ -1,6 +1,6 @@
 [package]
 name = "keydo_loader"
-description = "Keydo's directories, and its loader of compiled grammars"
+description = "Keydo's directories and workspace lookup"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,5 @@ repository.workspace = true
 [dependencies]
 keydo_stdx.workspace = true
 
-snafu.workspace = true
-tree-house.workspace = true
 directories.workspace = true
 dunce.workspace = true

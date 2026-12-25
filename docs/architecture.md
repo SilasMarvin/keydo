@@ -9,7 +9,7 @@ multiplexer, plugins and keymaps. Cargo links those dependencies into the server
 Each crate owns one concern, so a plugin depends on the API it uses and nothing that serves it.
 
 - [`keydo_core`](../crates/keydo_core) owns the plugin API, the editor model (buffers,
-  windows, widgets, keymaps, actions, events) and the
+  windows, widgets, keymaps, actions, events), loading compiled grammars and the
   [engine](../crates/keydo_core/src/engine.rs) that runs them: the `Engine` event loop with its
   `EngineHandle`, and the file watcher that reloads buffers changed on disk. Its
   [`EditorBuilder`](../crates/keydo_core/src/editor.rs) builds the `Editor` an engine runs.
@@ -18,10 +18,11 @@ Each crate owns one concern, so a plugin depends on the API it uses and nothing 
   its accept loop, the render diff sent to each client, fetching and building grammars, the
   health report and installing logging. An editor's `main` depends on it.
 - [`keydo_server_common`](../crates/keydo_server_common) owns the RPC protocol, socket paths,
-  log line format and log file that `keydo` and `kdc` share. It names core's types on the wire,
-  such as window ids and action requests, and core never depends on it.
-- [`keydo_loader`](../crates/keydo_loader) owns Keydo's directories and loading compiled
-  grammars, which core, `keydo` and `kdc` all need.
+  log line format and log file that `keydo` and `kdc` share. It has message types of its own,
+  which `keydo` converts to and from core's, so `kdc` builds without the engine. An action
+  crosses as its command line.
+- [`keydo_loader`](../crates/keydo_loader) owns Keydo's directories and finding a
+  workspace's root, which core, `keydo` and `kdc` all need.
 - [`keydo_stdx`](../crates/keydo_stdx) owns text and system utilities with no Keydo types, which
   the other crates and several plugins share.
 - [`keydo_cli`](../crates/keydo_cli) is `kdc`: the terminal client, `--setup` with its starter

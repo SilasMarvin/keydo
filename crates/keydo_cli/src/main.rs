@@ -18,9 +18,11 @@ use snafu::ensure;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 
+use crate::file_arg::FileArg;
 use crate::setup::movement::Movement;
 
 mod editor;
+mod file_arg;
 mod install;
 mod run;
 mod setup;
@@ -118,8 +120,8 @@ struct Args {
     #[arg(long)]
     health: bool,
 
-    #[arg(value_parser = clap::value_parser!(keydo_core_actions::OpenFileArgs))]
-    files: Vec<keydo_core_actions::OpenFileArgs>,
+    #[arg(value_parser = clap::value_parser!(FileArg))]
+    files: Vec<FileArg>,
 
     #[arg(short, long)]
     server: Option<u64>,
@@ -212,7 +214,7 @@ async fn run_command(args: &Args) -> Result<(), Error> {
                     .with_whatever_context::<_, String, Error>(|_| {
                         format!("Could not make an absolute path for {:?}", file.path)
                     })?;
-                Ok(keydo_core_actions::OpenFileArgs { path: absolute, position: file.position })
+                Ok(FileArg { path: absolute, ..file.clone() })
             })
             .collect();
         Some(parsed?)

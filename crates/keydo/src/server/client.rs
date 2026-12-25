@@ -6,7 +6,12 @@ use std::path::PathBuf;
 use keydo_core::engine::ClientFuture;
 use keydo_core::engine::Frame;
 use keydo_core::engine::WindowClient;
+use keydo_core::tui::widget::cursor::CursorStyle;
+use keydo_core::window::CursorRenderInfo;
+use keydo_core::window::PrimaryCursor;
 use keydo_server_common::BufferCellUpdate;
+use keydo_server_common::Cursor;
+use keydo_server_common::CursorShape;
 use keydo_server_common::KeydoClientClient;
 use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
@@ -62,11 +67,22 @@ impl RpcWindowClient {
     }
 }
 
+fn wire_cursor(cursor: CursorRenderInfo) -> Cursor {
+    let PrimaryCursor { position: (x, y), style, blink, .. } = cursor.primary;
+    let shape = match style {
+        CursorStyle::Block => CursorShape::Block,
+        CursorStyle::Underline => CursorShape::Underline,
+        CursorStyle::Bar => CursorShape::Bar,
+    };
+    Cursor { x, y, shape, blink }
+}
+
 // The engine names the operation that failed, so these return tarpc's error as it is.
 impl WindowClient for RpcWindowClient {
     fn render(&mut self, frame: Frame) -> ClientFuture<'_> {
         let Frame { cells: buffer, cursor, .. } = frame;
-        let render = RenderResult { payload: self.payload(buffer), cursor };
+        let render =
+            RenderResult { payload: self.payload(buffer), cursor: cursor.map(wire_cursor) };
         Box::pin(async move { Ok(self.client.render(context::current(), render).await?) })
     }
 

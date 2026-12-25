@@ -32,6 +32,7 @@ use tree_house::tree_sitter::Point;
 use tree_house::tree_sitter::Tree;
 
 pub mod config;
+pub mod grammar;
 pub mod scope;
 pub mod textobject;
 
@@ -311,7 +312,7 @@ impl LanguageData {
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.name;
         let Some(grammar) = &config.grammar else { return Ok(None) };
-        let grammar = keydo_loader::grammar::get_language(&grammar.name)?;
+        let grammar = grammar::get_language(&grammar.name)?;
         let Some(grammar) = grammar else {
             tracing::info!(
                 "Skipping syntax config for '{name}' because the parser's shared library does not exist",
@@ -471,7 +472,7 @@ pub enum LanguageRegistryError {
 pub enum SyntaxConfigError {
     #[snafu(transparent)]
     #[non_exhaustive]
-    LoadGrammar { source: keydo_loader::grammar::GrammarRuntimeError },
+    LoadGrammar { source: grammar::GrammarRuntimeError },
 
     #[snafu(display("Could not compile the queries for '{name}'"))]
     #[non_exhaustive]

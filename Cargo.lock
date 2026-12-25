@@ -2268,6 +2268,7 @@ dependencies = [
  "keydo_stdx",
  "libc",
  "ratatui",
+ "shlex",
  "snafu",
  "tarpc",
  "tempfile",
@@ -2488,8 +2489,6 @@ dependencies = [
  "directories",
  "dunce",
  "keydo_stdx",
- "snafu",
- "tree-house",
 ]
 
 [[package]]
@@ -2556,7 +2555,6 @@ name = "keydo_server_common"
 version = "0.1.0"
 dependencies = [
  "crossterm 0.29.0",
- "keydo_core",
  "libc",
  "ratatui",
  "rmp-serde",

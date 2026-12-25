@@ -1,3 +1,10 @@
+use std::sync::Arc;
+
+use keydo_core::buffer::core::Buffer as TextBuffer;
+use keydo_core::config::EditorConfig;
+use keydo_core::test::engine;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use ratatui::layout::Rect;
 
 use super::*;
@@ -39,4 +46,24 @@ async fn a_frame_of_another_size_is_sent_whole() {
     let resized = client.payload(filled(4, "a"));
 
     assert!(matches!(resized, RenderPayload::Full { .. }));
+}
+
+#[test]
+fn a_cursor_is_sent_where_it_is_and_as_it_looks() {
+    let buffer = TextBuffer::builder().scratch("").build().expect("a buffer");
+    let env = engine::env(EditorConfig::default());
+    let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
+    // Core alone can build a cursor, so change one it drew.
+    let mut cursor = stage.draw_cells().1.expect("a cursor");
+    for (style, shape, blink) in [
+        (CursorStyle::Block, CursorShape::Block, false),
+        (CursorStyle::Underline, CursorShape::Underline, true),
+        (CursorStyle::Bar, CursorShape::Bar, false),
+    ] {
+        cursor.primary.position = (3, 7);
+        cursor.primary.style = style;
+        cursor.primary.blink = blink;
+
+        assert_eq!(wire_cursor(cursor.clone()), Cursor { x: 3, y: 7, shape, blink });
+    }
 }

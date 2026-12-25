@@ -7,6 +7,7 @@ use keydo_core::action::request::ActionRequest;
 use keydo_core::engine::EngineError;
 use keydo_core::engine::EngineHandle;
 use keydo_core::engine::WindowRequest;
+use keydo_core::multiplexer::ClientEnv;
 use keydo_core::window::WindowId;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::InitRequest;
@@ -98,8 +99,10 @@ impl KeydoServer for RpcServer {
             callback_socket,
             client_env,
             origin_window_id,
-            starting_action_requests,
+            starting_actions,
         } = request;
+        let starting_actions =
+            starting_actions.into_iter().map(ActionRequest::command_line).collect();
         let span = tracing::info_span!(
             "open_window",
             width,
@@ -116,8 +119,8 @@ impl KeydoServer for RpcServer {
                 }
             };
             let mut window = WindowRequest::new(width, height, client)
-                .with_client_env(client_env)
-                .with_starting_actions(starting_action_requests);
+                .with_client_env(ClientEnv::from_iter(client_env))
+                .with_starting_actions(starting_actions);
             if let Some(origin_window_id) = origin_window_id {
                 window = window.with_origin(origin_window_id);
             }
@@ -153,8 +156,9 @@ impl KeydoServer for RpcServer {
         self,
         _: tarpc::context::Context,
         window_id: WindowId,
-        request: ActionRequest,
+        command_line: String,
     ) -> ServerResponse<()> {
+        let request = ActionRequest::command_line(command_line);
         match self.engine.dispatch_request_in(window_id, request) {
             Ok(()) => ServerResponse::Ok(()),
             Err(err) => refused(err),
