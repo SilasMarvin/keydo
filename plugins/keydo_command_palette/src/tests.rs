@@ -41,6 +41,7 @@ editor_action!(ToggleBlame, "test_git.toggle_blame", "Toggle Blame", ());
 editor_action!(SetWrap, "test.set_wrap", "Set Wrap", Switch);
 editor_action!(GotoNextHunk, "test_git.goto_next_hunk", "Go to Next Hunk", ());
 editor_action!(SaveAs, "test.save_as", "Save As", String);
+editor_action!(SaveAsSet, "test.save_as_set", "Save As Set", ());
 editor_action!(SaveBuffer, "test.save_buffer", "Save Buffer", ());
 editor_action!(Undo, "test.undo", "Undo", ());
 editor_action!(UseTabs, "test.use_tabs", "Use Tabs", ());
@@ -148,6 +149,7 @@ fn arguments_after_a_title_are_shown_before_the_action_runs() {
         ("save file", "test.save_as file"),
         ("save as a", "test.save_as a"),
         ("save as blame", "test.save_as blame"),
+        ("save as s", "test.save_as_set "),
     ] {
         assert_eq!(completed(typed).as_deref(), Some(command), "{typed}");
     }

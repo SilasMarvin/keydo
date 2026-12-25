@@ -112,7 +112,7 @@ it. Any other scope, like the `"tail"` and `"all"` of older Helix queries, does 
 `kdc --health` reports it.
 
 With `editor.continue_comments` on, a new line opened from a line comment starts with the
-comment's token. The `set_continue_comments` action switches it while the editor runs.
+comment's token. The `toggle_continue_comments` action switches it while the editor runs.
 
 ## Actions
 
@@ -126,7 +126,7 @@ These live in `keydo_core_actions`:
   indent query computes.
 - `set_indent_style` takes `tabs`, a number of spaces, or `auto` to go back to what the buffer was
   detected or configured to use. Without an argument it shows the current style.
-- `set_continue_comments` turns comment continuation on or off.
+- `toggle_continue_comments` turns comment continuation on or off.
 
 `keydo_helix_movement` binds them as Helix does:
 

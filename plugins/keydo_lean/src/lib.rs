@@ -474,6 +474,30 @@ mod tests {
         assert_eq!(asked, 2, "goals and expected type, asked after the reopen");
     }
 
+    #[test]
+    fn restarting_all_files_reopens_each_lean_file() {
+        let mut fixture = fixture("theorem t : True := trivial\n");
+        let path = fixture.dir.path().join("B.lean");
+        fs::write(&path, "theorem u : True := trivial\n").expect("write");
+        let plugin = fixture.plugged.plugin();
+        let other = fixture.stage.handle(|ctx| {
+            let languages = ctx.runtime().languages();
+            let lean = Buffer::builder().with_languages(languages).from_file(path).build();
+            let lean = ctx.insert_buffer(lean.expect("a buffer"));
+            let notes = Buffer::builder().scratch("notes").build().expect("a buffer");
+            let _notes = ctx.insert_buffer(notes);
+            plugin.restart_all_files(&(), ctx).expect("restarted");
+            lean.id()
+        });
+
+        let reopened = fixture.recorder.take_actions_of::<ReopenDocuments>();
+        let mut reopened = reopened[0].buffer_ids.clone();
+        reopened.sort();
+        let mut lean = [fixture.buffer_id(), other];
+        lean.sort();
+        assert_eq!(reopened, lean);
+    }
+
     /// The goal panel's rows, from its rule to the window's right edge, less trailing spaces.
     fn panel_rows(fixture: &mut Fixture, width: u16) -> Vec<String> {
         let from = usize::from(width - 30);

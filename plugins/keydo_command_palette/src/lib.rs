@@ -356,8 +356,13 @@ impl CommandPaletteWidget {
             let is_one_word = !query.contains(char::is_whitespace);
             return named.is_by_every_word || is_one_word || !action.takes_args;
         }
-        named.is_by_every_word
-            && (named.is_in_full || is_only(&|entry| entry.named_by(query).is_by_every_word))
+        if named.is_in_full {
+            return named.is_by_every_word;
+        }
+        // `open file s` may be a file to open as well as "Open File Search".
+        let is_argument =
+            self.all_actions.iter().any(|entry| entry.takes_args && entry.titled_len(query) > 0);
+        !is_argument && is_only(&|entry| entry.named_by(query).is_by_every_word)
     }
 
     /// The action whose whole title or short id `query` starts with, unless all of `query` names
@@ -366,17 +371,10 @@ impl CommandPaletteWidget {
         if self.all_actions.iter().any(|action| action.named_by(query).is_by_every_word) {
             return None;
         }
-        let query = query.to_lowercase();
-        let words: Vec<&str> = query.split_whitespace().collect();
-        let title_len = |action: &ActionEntry| {
-            let title = action.title.to_lowercase();
-            let title: Vec<&str> = title.split(' ').collect();
-            let id: Vec<&str> = action.short_id().split('_').collect();
-            [title, id].iter().filter(|name| words.starts_with(name)).map(Vec::len).max()
-        };
         let titled = self.all_actions.iter().enumerate();
         titled
-            .filter_map(|(index, action)| Some((title_len(action)?, index)))
+            .map(|(index, action)| (action.titled_len(query), index))
+            .filter(|(len, _)| *len > 0)
             .max()
             .map(|(_, index)| index)
     }
@@ -422,7 +420,9 @@ impl CommandPaletteWidget {
         self.matches = if query.is_empty() {
             (0..self.all_actions.len()).collect()
         } else {
-            let results = match actions.search_actions(&query, self.all_actions.len().max(1)) {
+            // Actions that are not available here are found too, and dropped below.
+            let limit = actions.searchable_actions().count();
+            let results = match actions.search_actions(&query, limit) {
                 Ok(r) => r,
                 Err(err) => {
                     tracing::error!("action search failed: {err:#}");
@@ -439,7 +439,7 @@ impl CommandPaletteWidget {
                 .collect();
             if !self.is_id(&query) {
                 // The search takes a short word for a typo of almost any other.
-                found.sort_by_key(|index| {
+                found.sort_by_cached_key(|index| {
                     !self.all_actions[*index].named_by(&query).is_by_every_word
                 });
             }
@@ -507,6 +507,16 @@ impl ActionEntry {
     /// The id without its crate.
     fn short_id(&self) -> &str {
         self.id.split_once('.').map_or(&self.id, |(_, name)| name)
+    }
+
+    /// How many of `words` are its whole title or short id, if they start with it.
+    fn titled_len(&self, words: &str) -> usize {
+        let (words, title) = (words.to_lowercase(), self.title.to_lowercase());
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let title: Vec<&str> = title.split(' ').collect();
+        let id: Vec<&str> = self.short_id().split('_').collect();
+        let names = [title, id];
+        names.iter().filter(|name| words.starts_with(name)).map(Vec::len).max().unwrap_or(0)
     }
 
     /// The arguments in words searched for, which are those after the title. Unless the title is

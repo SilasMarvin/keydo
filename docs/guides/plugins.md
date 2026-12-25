@@ -142,7 +142,7 @@ are in [`buffer/events.rs`](../../crates/keydo_core/src/buffer/events.rs) and
   toggles without one. A setting with a value is `SetScrolloff`.
 - Commands people look up by name are separate actions, such as `PasteAfter` and `PasteBefore`. Use
   params for a value or an option, and give them a default when one choice is usual.
-- A picker has `OpenHunks`, a hidden `ShowHunks` that puts it in the current window, and `CancelHunks`.
+- A picker usually has `OpenHunks`, a hidden `ShowHunks` that puts it in the current window, and `CancelHunks`.
   Its rows have `NextHunkItem`, `PrevHunkItem` and `OpenSelectedHunk`. One that can open a row in a new
   pane takes `keydo_picker::OpenSelectionArgs`.
 - In a prompt, Enter is `ConfirmSearch` and Esc is `CancelSearch`.
