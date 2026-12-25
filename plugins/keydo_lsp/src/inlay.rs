@@ -302,8 +302,8 @@ mod tests {
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
     use keydo_core::settings::SettingChange;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::providing;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::providing;
     use keydo_core::tui::widget::document::formatter::TextFormat;
     use ropey::Rope;
     use serde_json::json;
@@ -348,7 +348,7 @@ mod tests {
             let doc = DocumentView::for_test(rope.slice(..), &marks, &extensions, 0, 1);
             providing(config.editor.clone(), |ctx| InlayLayout.enabled(ctx, doc))
         };
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut config = GlobalConfig::clone(&env.live_config().load().config);
         let toggle = SettingChange::new::<ToggleInlayHints>(Switch::Toggle);
 

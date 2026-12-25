@@ -67,7 +67,7 @@ pub enum CatalogError {
     #[non_exhaustive]
     Unknown { kind: &'static str, name: String, known: Vec<String> },
 
-    #[snafu(display("Invalid {kind}: {source}"))]
+    #[snafu(display("Invalid {kind}"))]
     #[non_exhaustive]
     Invalid {
         kind: &'static str,

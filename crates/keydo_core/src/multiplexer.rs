@@ -9,8 +9,6 @@ use std::io;
 use std::process::Command;
 use std::process::ExitStatus;
 
-use serde::Deserialize;
-use serde::Serialize;
 use snafu::Snafu;
 
 /// Opens keydo panes in a terminal multiplexer.
@@ -60,7 +58,7 @@ impl<'a> PaneRequest<'a> {
 /// The environment variables a client was started with.
 ///
 /// They can hold secrets, so `Debug` shows only how many there are.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClientEnv(BTreeMap<OsString, OsString>);
 
 impl ClientEnv {
@@ -77,22 +75,22 @@ impl<K: Into<OsString>, V: Into<OsString>> FromIterator<(K, V)> for ClientEnv {
 
 impl fmt::Debug for ClientEnv {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ClientEnv({} vars)", self.0.len())
+        f.debug_struct("ClientEnv").field("len", &self.0.len()).finish_non_exhaustive()
     }
 }
 
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum MultiplexerError {
-    #[snafu(display("Failed to start {program}: {source}"))]
+    #[snafu(display("Could not start {program}"))]
     #[non_exhaustive]
     Spawn { program: String, source: io::Error },
 
-    #[snafu(display("{program} failed ({status}){}", stderr_suffix(stderr)))]
+    #[snafu(display("{program} {}{}", keydo_stdx::process::ended(*status), stderr_suffix(stderr)))]
     #[non_exhaustive]
     Failed { program: String, status: ExitStatus, stderr: String },
 
-    #[snafu(display("{source}"))]
+    #[snafu(transparent)]
     #[non_exhaustive]
     Other { source: Box<dyn Error + Send + Sync> },
 }

@@ -171,9 +171,8 @@ impl Plugin for VimMovementPlugin {
         let default_mode = registrar.config().editor_movement.default_mode();
         if default_mode != ModeId::of::<EditorNormal>() {
             tracing::warn!(
-                %default_mode,
-                "VimMovementPlugin is loaded but GlobalConfig::editor_movement is not \
-                 VimMovementFactory; its keys will do nothing",
+                "GlobalConfig::editor_movement starts in {default_mode}, not VimMovementFactory's \
+                 mode, so its keys will do nothing"
             );
         }
         install_default_keymap(registrar.default_keys());

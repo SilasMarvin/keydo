@@ -1,9 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use keydo::Error;
-use keydo::Keydo;
-use keydo::LoggingConfig;
 use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_list::OpenBufferList;
 use keydo_buffer_search::BufferSearchPlugin;
@@ -11,6 +8,8 @@ use keydo_command_palette::CommandPalettePlugin;
 use keydo_command_palette::OpenCommandPalette;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
+use keydo_core::editor::Editor;
+use keydo_core::editor::EditorBuilder;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core_actions::CloseWindow;
@@ -48,16 +47,16 @@ use keydo_which_key::WhichKeyPlugin;
 mod status_line;
 
 #[tokio::main]
-async fn main() -> Result<(), Error> {
-    build_editor()?.run().await
+async fn main() -> Result<(), keydo::Error> {
+    keydo::run(build_editor).await
 }
 
-fn build_editor() -> Result<Keydo, Error> {
+fn build_editor() -> Result<Editor, keydo::Error> {
     let mut config = GlobalConfig::new(Arc::new(VimMovementFactory), keydo_multiplexer::detect());
     config.leader = KeySequence::char(' ');
     config.theme = ThemeConfig::from_env();
 
-    let mut builder = Keydo::builder(config, LoggingConfig::from_env())
+    let mut builder = EditorBuilder::new(config)
         .add_plugin(CoreActionsPlugin::new())?
         .add_plugin(VimMovementPlugin)?
         .add_plugin(JumpListPlugin)?
@@ -77,7 +76,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .add_plugin(status_line::status_line())?
         // Lists the keys that can follow an unfinished sequence.
         .add_plugin(WhichKeyPlugin::default())?
-        .set_splash_factory(build_splash_factory);
+        .with_splash_factory(build_splash_factory);
 
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
     layer.bind::<Splash>().action::<NewScratchBuffer>().keys("n");
@@ -107,7 +106,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<GotoNextHunk>().keys("] g");
     layer.bind::<EditorNormal>().action::<GotoPrevHunk>().keys("[ g");
 
-    builder.build()
+    Ok(builder.build()?)
 }
 
 #[cfg(test)]

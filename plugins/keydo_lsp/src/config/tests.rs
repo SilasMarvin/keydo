@@ -98,7 +98,7 @@ fn a_language_asking_for_an_undefined_server_is_an_error() {
     let result = runtime(|catalogs| {
         catalogs.catalog_mut::<ServerConfig>().remove(LEAN).unwrap();
     });
-    let error = result.err().expect("lean still asks for it").to_string();
+    let error = format!("{:#}", result.err().expect("lean still asks for it"));
     assert!(error.contains("lean asks for a server that is not defined"), "{error}");
 }
 
@@ -108,7 +108,7 @@ fn a_token_selector_that_does_not_read_is_an_error() {
         let server = catalogs.catalog_mut::<ServerConfig>().get_mut(LEAN).unwrap();
         server.semantic_tokens.leave("type.");
     });
-    let error = result.err().expect("the selector has an empty modifier").to_string();
+    let error = format!("{:#}", result.err().expect("the selector has an empty modifier"));
     assert!(error.contains("lean draws `type.`"), "{error}");
 }
 
@@ -187,7 +187,7 @@ fn a_root_marker_that_can_match_nothing_is_an_error() {
             catalogs.catalog_mut::<ServerConfig>().get_mut(LEAN).unwrap().roots =
                 vec!["lakefile.lean".into(), marker.into()];
         });
-        let error = result.err().expect("the marker is not usable").to_string();
+        let error = format!("{:#}", result.err().expect("the marker is not usable"));
         assert!(error.contains(&format!("lean has the root marker `{marker}`")), "{error}");
     }
 }

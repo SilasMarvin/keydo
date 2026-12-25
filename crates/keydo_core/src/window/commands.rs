@@ -16,12 +16,11 @@ use crate::window::FocusId;
 use crate::window::listener::RunnableEventListener;
 
 /// A type-erased, write-only reach closure: see [`WindowOp::WithWidget`].
-pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;
+pub(crate) type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;
 
 /// Runtime-private queued mutation. Drained by
 /// [`Window::apply_window_ops`](crate::window::Window::apply_window_ops).
-#[doc(hidden)]
-pub enum WindowOp {
+pub(crate) enum WindowOp {
     AddDockedRenderOnly {
         widget_id: WidgetId,
         widget: RenderOnlyEntry,

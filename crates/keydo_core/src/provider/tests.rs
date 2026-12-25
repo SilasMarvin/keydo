@@ -25,10 +25,10 @@ use crate::plugin::registrar::PluginRegistrar;
 use crate::plugin::wrapper::RunnablePlugin;
 use crate::runtime::GlobalRuntime;
 use crate::syntax::config::LanguageConfig;
-use crate::test::runtime;
-use crate::test::runtime::NoopDispatchSink;
-use crate::test::runtime::Stage;
-use crate::test::runtime::set_up;
+use crate::test::engine;
+use crate::test::engine::NoopDispatchSink;
+use crate::test::engine::Stage;
+use crate::test::engine::set_up;
 use crate::theme::TERMINAL;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::layout::LayoutSink;
@@ -139,11 +139,11 @@ fn a_request_reaches_only_the_plugin_serving_its_name() {
         Box::new(set_up(Answers::<0>, &mut registry).unwrap()),
         Box::new(set_up(Answers::<1>, &mut registry).unwrap()),
     ];
-    let actions = ActionRegistryBuilder::new().finish().unwrap();
+    let actions = ActionRegistryBuilder::new().finish();
     let mut plugins = PluginRegistry::new(plugins, &actions, &registry).expect("no actions");
     let scratch = BufferSource::Memory { name: "scratch".into() };
     let scratch = Buffer::from_rope_with_source(scratch, Rope::new(), None);
-    let env = runtime::env(EditorConfig::default());
+    let env = engine::env(EditorConfig::default());
     let mut stage = Stage::new(env, scratch, Arc::new(NoopDispatchSink));
     let indentation = Indentation::spaces(IndentWidth::new(4).unwrap());
     let request = FormatRequest::new("other", 1, 0, Rope::new(), indentation, LineEnding::LF);

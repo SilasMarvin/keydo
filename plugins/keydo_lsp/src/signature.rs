@@ -948,9 +948,9 @@ pub mod panel {
         use keydo_core::buffer::core::Buffer as TextBuffer;
         use keydo_core::config::EditorConfig;
         use keydo_core::selection::Selection;
-        use keydo_core::test::runtime;
-        use keydo_core::test::runtime::NoopDispatchSink;
-        use keydo_core::test::runtime::Stage;
+        use keydo_core::test::engine;
+        use keydo_core::test::engine::NoopDispatchSink;
+        use keydo_core::test::engine::Stage;
         use keydo_core::window::handle::Handle;
         use ropey::Rope;
 
@@ -1020,7 +1020,7 @@ pub mod panel {
         /// An editor on `text` with its cursor at `cursor`, and an empty panel over it.
         fn mounted(text: &str, cursor: usize) -> (Stage, Handle<SignaturePanel>) {
             let buffer = TextBuffer::builder().from_rope("signature", Rope::from_str(text)).build();
-            let env = runtime::env(EditorConfig::default());
+            let env = engine::env(EditorConfig::default());
             let mut stage = Stage::new(env, buffer.expect("buffer"), Arc::new(NoopDispatchSink));
             stage.act(|editor: &mut Editor, _| editor.set_selection(Selection::point(cursor)));
             let panel = stage.handle(|ctx| ctx.add_floating_render_only(SignaturePanel::new(), 10));

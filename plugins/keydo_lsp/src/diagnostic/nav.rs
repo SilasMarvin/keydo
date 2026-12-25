@@ -144,9 +144,9 @@ mod tests {
 
     use keydo_core::config::EditorConfig;
     use keydo_core::syntax::LanguageRegistry;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_core::transaction::Transaction;
     use keydo_jump_list::list::JumpList;
     use ropey::Rope;
@@ -212,7 +212,7 @@ mod tests {
     }
 
     fn stage(ranges: &[(usize, usize)], sent: &Arc<Recorder>) -> Stage {
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         Stage::new(env, buffer(ranges), Arc::clone(sent) as _)
     }
 

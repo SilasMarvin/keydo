@@ -74,7 +74,7 @@ pub struct BufferStore {
 }
 
 impl BufferStore {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             buffers: RwLock::new(BufferMap::default()),
             leases: RwLock::new(LeaseRegistry::new()),
@@ -85,7 +85,7 @@ impl BufferStore {
         }
     }
 
-    pub fn insert(self: &Arc<Self>, buffer: Buffer) -> BufferHandle {
+    pub(crate) fn insert(self: &Arc<Self>, buffer: Buffer) -> BufferHandle {
         let id = buffer.id;
         let lifetime = buffer.lifetime();
         let mut leases = self.leases.write();
@@ -112,8 +112,7 @@ impl BufferStore {
     }
 
     /// Points each file buffer at its new path and returns the ones that moved.
-    #[doc(hidden)]
-    pub fn retarget(&self, moves: &[(BufferId, PathBuf)]) -> Vec<(Retarget, SharedBuffer)> {
+    pub(crate) fn retarget(&self, moves: &[(BufferId, PathBuf)]) -> Vec<(Retarget, SharedBuffer)> {
         let buffers = self.buffers.read();
         let moved: Vec<_> = moves
             .iter()
@@ -197,8 +196,7 @@ impl BufferStore {
     }
 
     /// Takes the buffers closed since the last call.
-    #[doc(hidden)]
-    pub fn take_closed(&self) -> Vec<BufferId> {
+    pub(crate) fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
     }
 
@@ -217,14 +215,12 @@ impl BufferStore {
 
     /// Takes the saves made on the loop since the last call, oldest first. Announce them after
     /// the edits and [moves](Self::take_retargeted), which a save's listeners expect to have heard.
-    #[doc(hidden)]
-    pub fn take_saved(&self) -> Vec<SavedFile> {
+    pub(crate) fn take_saved(&self) -> Vec<SavedFile> {
         std::mem::take(&mut *self.saved.write())
     }
 
     /// Takes the open buffers pointed at a new path since the last call, one move each.
-    #[doc(hidden)]
-    pub fn take_retargeted(&self) -> Vec<Retarget> {
+    pub(crate) fn take_retargeted(&self) -> Vec<Retarget> {
         let mut retargeted = std::mem::take(&mut *self.retargeted.write());
         let buffers = self.buffers.read();
         retargeted.retain(|moved| {
@@ -240,20 +236,14 @@ pub fn canonical(path: &Path) -> PathBuf {
     destination(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-impl Default for BufferStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Why [`BufferStore::remove`] failed.
 #[derive(Debug, Snafu, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RemoveBufferError {
-    #[snafu(display("buffer {buffer_id} is not open"))]
+    #[snafu(display("Buffer {buffer_id} is not open"))]
     #[non_exhaustive]
     NotOpen { buffer_id: BufferId },
-    #[snafu(display("buffer {buffer_id} is still held by {handles} handles"))]
+    #[snafu(display("Buffer {buffer_id} is still held by {handles} handles"))]
     #[non_exhaustive]
     InUse { buffer_id: BufferId, handles: usize },
 }

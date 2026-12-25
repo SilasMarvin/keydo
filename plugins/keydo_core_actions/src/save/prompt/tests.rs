@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use keydo_core::action::ActionParams;
 use keydo_core::action::ClapParams;
-use keydo_core::action::registry::ActionRegistryBuilder;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::events::BufferRetargeted;
 use keydo_core::buffer::events::BufferSaved;
@@ -18,11 +17,12 @@ use keydo_core::mark::MarkNamespace;
 use keydo_core::notification::UserNotification;
 use keydo_core::selection::Selection;
 use keydo_core::syntax::LanguageRegistry;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Recorder;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Recorder;
+use keydo_core::test::engine::Stage;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_stdx::error::with_causes;
 use keydo_stdx::range::Range;
 use tempfile::TempDir;
 
@@ -60,10 +60,10 @@ impl Fixture {
     fn with_editor(file: Option<&str>, editor: EditorConfig) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let mut actions = ActionRegistryBuilder::new();
+        let mut actions = engine::Actions::new();
         actions.register_linked().unwrap();
         actions.register_plugin_action::<CloseWindow>().unwrap();
-        let env = runtime::env(editor).with_actions(actions.finish().unwrap());
+        let env = engine::env_with_actions(editor, actions.finish());
         let buffer = match file {
             None => Buffer::builder().scratch("scratch").build(),
             Some(name) => {
@@ -369,8 +369,8 @@ fn a_move_away_and_back_revokes_an_overwrite_prompt() {
     f.save_as(Some("other")).unwrap();
     let id = f.stage.buffer().id();
     let store = f.stage.env().buffers();
-    store.retarget(&[(id, f.root.join("away"))]);
-    store.retarget(&[(id, f.root.join("original"))]);
+    engine::retarget(store, &[(id, f.root.join("away"))]);
+    engine::retarget(store, &[(id, f.root.join("original"))]);
     f.confirm();
     f.assert_error("changed paths");
     assert_eq!(fs::read_to_string(other).unwrap(), "keep");
@@ -402,9 +402,9 @@ fn an_overwrite_is_refused_if_another_pane_opened_the_file_during_confirmation()
     f.stage.type_text("scratch");
     f.save_as(Some("other.rs")).unwrap();
     let other = Buffer::builder().from_file(path.clone()).build().unwrap();
-    let held = f.stage.env().buffers().insert(other);
+    let held = engine::insert(f.stage.env().buffers(), other);
     f.confirm();
-    f.assert_error("Already open");
+    f.assert_error("already open in Keydo");
     assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
     assert!(f.buffer().read().source().path().is_none());
     assert_eq!(f.stage.env().buffers().holding_file(&path), [held.id()]);
@@ -474,8 +474,9 @@ fn an_explicit_save_as_path_returns_write_errors_to_the_caller() {
     let mut f = Fixture::new(Some("original"));
     f.stage.type_text("edit");
     fs::create_dir(f.root.join("directory")).unwrap();
-    let error = f.save_as(Some("directory")).unwrap_err();
-    assert!(error.is::<save::SaveBufferError>());
+    let error = with_causes(&*f.save_as(Some("directory")).unwrap_err());
+    assert!(error.starts_with("Could not save \""), "{error}");
+    assert!(error.ends_with("directory\": The path is not a regular file"), "{error}");
     assert!(f.buffer().read().is_modified());
     assert!(f.sink.take_events::<BufferSaved>().is_empty());
     assert!(f.sink.take_events::<UserNotification>().is_empty());
@@ -486,7 +487,7 @@ fn a_picker_can_name_another_buffer_without_changing_the_active_one() {
     let mut f = Fixture::new(Some("shown"));
     let active = f.stage.buffer().id();
     let other = Buffer::builder().scratch("picked").build().unwrap();
-    let picked = f.stage.env().buffers().insert(other);
+    let picked = engine::insert(f.stage.env().buffers(), other);
     let args = ClapParams::new(SaveAsArgs::for_buffer(picked.id()));
     f.stage.handle(|ctx| save_as(&mut CoreActionsPlugin, &args, ctx)).unwrap();
     f.paste("new.rs");
@@ -506,8 +507,10 @@ fn a_dangling_symlink_already_held_by_a_buffer_reserves_its_destination() {
     symlink("middle", &link).unwrap();
     symlink("absent", f.root.join("middle")).unwrap();
     let opened = Buffer::builder().from_file(link).build().unwrap();
-    let _handle = f.stage.env().buffers().insert(opened);
-    assert!(f.save_as(Some("absent")).unwrap_err().to_string().contains("Already open"));
+    let _handle = engine::insert(f.stage.env().buffers(), opened);
+    let refused = with_causes(&*f.save_as(Some("absent")).unwrap_err());
+    assert!(refused.starts_with("Could not save \""), "{refused}");
+    assert!(refused.ends_with("absent\": The file is already open in Keydo"), "{refused}");
     assert!(!f.root.join("absent").exists());
 }
 
@@ -665,11 +668,13 @@ fn save_all_cleans_up_and_saves_every_modified_file() {
     let insert = Transaction::change(buffer.rope(), [(0, 0, Some("x".into()))].into_iter());
     let epoch = buffer.history().mutation_epoch();
     buffer.apply(insert.changes(), epoch, &LanguageRegistry::default()).unwrap();
-    let _other = f.stage.env().buffers().insert(buffer);
+    let _other = engine::insert(f.stage.env().buffers(), buffer);
     let clean = f.root.join("clean");
     fs::write(&clean, "c \n").unwrap();
-    let _clean =
-        f.stage.env().buffers().insert(Buffer::builder().from_file(clean.clone()).build().unwrap());
+    let _clean = engine::insert(
+        f.stage.env().buffers(),
+        Buffer::builder().from_file(clean.clone()).build().unwrap(),
+    );
 
     joined(|| f.stage.handle(|ctx| save_all(&mut CoreActionsPlugin, &(), ctx))).unwrap();
     assert_eq!(fs::read_to_string(f.root.join("shown")).unwrap(), "a original");

@@ -39,7 +39,7 @@ fn a_binding_goes_by_its_own_title_then_its_actions() {
 
     let mut actions = ActionRegistryBuilder::new();
     actions.register_plugin_action::<Named>().expect("it registers");
-    let actions = actions.finish().expect("the registry builds");
+    let actions = actions.finish();
     let mut keymaps = KeymapRegistry::new();
     let user = keymaps.push_layer(LayerId::new("user"), 0);
     user.bind::<First>().action::<Named>().keys("a");

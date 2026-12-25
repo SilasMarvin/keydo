@@ -29,7 +29,7 @@ fn chords(keys: &str) -> Vec<KeyChord> {
 }
 
 fn no_actions() -> ActionRegistry {
-    ActionRegistryBuilder::new().finish().expect("an empty registry builds")
+    ActionRegistryBuilder::new().finish()
 }
 
 fn noop(_: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
@@ -43,7 +43,7 @@ fn layer<'a>(keymaps: &'a mut KeymapRegistry, id: &str, priority: i32) -> &'a mu
 /// `Space g`, titled Git, holding `f` and the group `m`, which holds `l`.
 fn git() -> KeymapRegistry {
     let mut keymaps = KeymapRegistry::new();
-    keymaps.set_leader(KeySequence::from("Space"));
+    keymaps.set_leader(KeySequence::from("Space")).expect("a leader of chords");
     let plugin = layer(&mut keymaps, "plugin", 0);
     let mut git = plugin.group::<Scope>("Leader g").title("Git");
     git.func(noop).title("Fetch").keys("f");

@@ -1,7 +1,5 @@
-use std::convert::Infallible;
 use std::path::Path;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use anyhow::Context as _;
 use clap::Args;
@@ -44,34 +42,6 @@ pub struct OpenFileArgs {
     pub position: Option<FilePosition>,
 }
 
-impl FromStr for OpenFileArgs {
-    type Err = Infallible;
-
-    /// Parses `path[:LINE[:COLUMN]]`. LINE and COLUMN are 1-based; `0` is clamped to `1`
-    /// (the start of the line / column), matching Helix, so `foo:42:0` opens line 42, column 1
-    /// of `foo`. A non-numeric trailing segment is treated as literal path text, so `foo:bar:42`
-    /// opens line 42 of `foo:bar`. Always succeeds — the entire input is at worst a path with no
-    /// position.
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let mut remaining = input;
-        let mut nums: Vec<usize> = Vec::new();
-        while nums.len() < 2 {
-            let Some(idx) = remaining.rfind(':') else { break };
-            let suffix = &remaining[idx + 1..];
-            let Ok(n) = suffix.parse::<usize>() else { break };
-            nums.push(n.max(1));
-            remaining = &remaining[..idx];
-        }
-        let (path_text, position) = match nums.as_slice() {
-            [] => (input, None),
-            [line] => (remaining, Some(FilePosition { line: *line, column: None })),
-            [col, line] => (remaining, Some(FilePosition { line: *line, column: Some(*col) })),
-            _ => unreachable!(),
-        };
-        Ok(Self { path: PathBuf::from(path_text), position })
-    }
-}
-
 impl Action for OpenFile {
     const ID: &'static str = "keydo_core_actions.open_file";
     const TITLE: &'static str = "Open File";
@@ -109,8 +79,9 @@ pub(crate) fn open_at(ctx: &mut CtxMut<'_, InWindow>, params: &OpenFileArgs) -> 
 
 fn parse_open_url(params: &OpenFileArgs) -> anyhow::Result<Url> {
     let absolute = std::path::absolute(&params.path)
-        .context("Failed to create absolute path for open file")?;
-    Url::from_file_path(absolute).map_err(|_| anyhow::anyhow!("Invalid file path for URL"))
+        .context("Could not create absolute path for open file")?;
+    Url::from_file_path(absolute)
+        .map_err(|_| anyhow::anyhow!("Could not make a URL of the file path"))
 }
 
 pub struct NewScratchBuffer;
@@ -204,10 +175,10 @@ mod tests {
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::buffer::events::BufferOpened;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_jump_list::list::JumpList;
     use ropey::Rope;
 
@@ -233,7 +204,7 @@ mod tests {
 
     fn stage() -> Stage {
         Stage::new(
-            runtime::env(EditorConfig::default()),
+            engine::env(EditorConfig::default()),
             memory("shown"),
             Arc::new(NoopDispatchSink),
         )
@@ -243,7 +214,7 @@ mod tests {
     fn a_new_scratch_buffer_is_empty_and_keeps_the_previous_buffer_open() {
         let events = Arc::new(Recorder::default());
         let mut stage =
-            Stage::new(runtime::env(EditorConfig::default()), memory("shown"), events.clone());
+            Stage::new(engine::env(EditorConfig::default()), memory("shown"), events.clone());
         let previous = stage.buffer().id();
         stage.handle(|ctx| new_scratch_buffer(&mut CoreActionsPlugin, &(), ctx)).unwrap();
 
@@ -262,7 +233,7 @@ mod tests {
     #[test]
     fn showing_another_buffer_records_a_jump() {
         let mut stage = stage();
-        let other = stage.env().buffers().insert(memory("other"));
+        let other = engine::insert(stage.env().buffers(), memory("other"));
 
         assert_eq!(jumps_after_showing(&mut stage, other.id()), 1);
     }

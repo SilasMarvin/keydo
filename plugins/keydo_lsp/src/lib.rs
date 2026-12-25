@@ -74,6 +74,7 @@ use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::handle::Handle;
 use keydo_core_actions::CoreActionsPlugin;
+use keydo_stdx::error::with_causes;
 use ropey::Rope;
 use serde_json::Value;
 
@@ -432,19 +433,16 @@ impl LspPlugin {
                 // Told when the user asks for something: a language can name servers nobody has.
                 Err(StartError::NotInstalled { command }) => {
                     tracing::info!(server = %attached.name, "not started: {command} is not installed");
-                    not_installed.push(if command == attached.name {
-                        command
-                    } else {
-                        format!("{} ({command})", attached.name)
-                    });
+                    not_installed.push(format!("{} (`{command}`)", attached.name));
                     continue;
                 }
                 Err(err) => {
-                    tracing::error!(server = %attached.name, "could not start: {err}");
+                    let reason =
+                        format!("Could not start {}: {}", attached.name, with_causes(&err));
+                    tracing::error!("{reason}");
                     if self.reported_start_failures.insert(attached.clone()) {
-                        ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
-                            format!("{} could not start: {err}", attached.name),
-                        ));
+                        ctx.dispatch()
+                            .dispatch_event::<UserNotification>(Notification::error(reason));
                     }
                     continue;
                 }
@@ -1244,9 +1242,9 @@ mod tests {
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::event::Event;
     use keydo_core::mode::ModeId;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_core::transaction::Transaction;
     use ropey::Rope;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -1276,7 +1274,7 @@ mod tests {
             Rope::new(),
             None,
         );
-        Stage::new(runtime::env(EditorConfig::default()), scratch, Arc::clone(recorder) as _)
+        Stage::new(engine::env(EditorConfig::default()), scratch, Arc::clone(recorder) as _)
     }
 
     /// The `E` payloads among what `recorder` was handed since last asked.
@@ -1286,7 +1284,7 @@ mod tests {
 
     /// What a handler reads of a store holding `buffer`.
     pub(super) fn reads_holding(buffer: Buffer) -> BufferReads {
-        let stage = Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(Silent));
+        let stage = Stage::new(engine::env(EditorConfig::default()), buffer, Arc::new(Silent));
         stage.read_only(|ctx| ctx.buffers().clone())
     }
 
@@ -1440,7 +1438,7 @@ mod tests {
             None,
         );
         let buffer_id = buffer.id();
-        let _handle = buffers.insert(buffer);
+        let _handle = engine::insert(&buffers, buffer);
 
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(key("rust-analyzer"));
@@ -1496,7 +1494,7 @@ mod tests {
             None,
         );
         let buffer_id = buffer.id();
-        let handle = buffers.insert(buffer);
+        let handle = engine::insert(&buffers, buffer);
         let canonical_from = real.join("foo.rs").canonicalize().expect("it exists");
 
         let mut plugin = LspPlugin::default();
@@ -1558,7 +1556,7 @@ mod tests {
             None,
         );
         let buffer_id = buffer.id();
-        let _handle = buffers.insert(buffer);
+        let _handle = engine::insert(&buffers, buffer);
 
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(key("rust-analyzer"));
@@ -1618,7 +1616,7 @@ mod tests {
             None,
         );
         let buffer_id = buffer.id();
-        let handle = buffers.insert(buffer);
+        let handle = engine::insert(&buffers, buffer);
 
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(key("rust-analyzer"));
@@ -1657,11 +1655,14 @@ mod tests {
         let mut stage = bare_stage(&recorder);
         let buffers = Arc::clone(stage.env().buffers());
         let file = |path: &str| {
-            buffers.insert(Buffer::from_rope_with_source(
-                BufferSource::File { path: PathBuf::from(path), load: FileLoad::Complete },
-                Rope::from_str("fn main() {}\n"),
-                None,
-            ))
+            engine::insert(
+                &buffers,
+                Buffer::from_rope_with_source(
+                    BufferSource::File { path: PathBuf::from(path), load: FileLoad::Complete },
+                    Rope::from_str("fn main() {}\n"),
+                    None,
+                ),
+            )
         };
         let code = file("/work/src/main.rs");
         let notes = file("/work/src/docs/notes.txt");
@@ -1710,14 +1711,14 @@ mod sync_tests {
     use keydo_core::buffer::save::SaveTarget;
     use keydo_core::catalog::Catalogs;
     use keydo_core::config::EditorConfig;
-    use keydo_core::context::RuntimeEnv;
+    use keydo_core::context::EngineEnv;
     use keydo_core::event::AnyEvent;
     use keydo_core::event::Event;
     use keydo_core::syntax::config::LanguageConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::Plugged;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::Plugged;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_core::transaction::Transaction;
     use serde_json::json;
     use tempfile::TempDir;
@@ -1756,7 +1757,7 @@ mod sync_tests {
             let rust = catalogs.catalog_mut::<LanguageConfig>().get_mut("rust").expect("bundled");
             rust.language_servers = vec!["fake".into()];
             edit(&mut catalogs);
-            let mut env = runtime::env_with_catalogs(EditorConfig::default(), catalogs);
+            let mut env = engine::env_with_catalogs(EditorConfig::default(), catalogs);
             let mut plugged = Plugged::new(LspPlugin::default(), &mut env);
             let plugin = plugged.plugin();
             let server = ServerKey { name: "fake".into(), root: root.clone() };
@@ -1767,7 +1768,7 @@ mod sync_tests {
             Self { plugged, server, received, stage, path, recorder, _dir: dir }
         }
 
-        fn buffer(env: &RuntimeEnv, path: &Path) -> Buffer {
+        fn buffer(env: &EngineEnv, path: &Path) -> Buffer {
             let configured = env.live_config().load();
             Buffer::builder()
                 .with_languages(configured.runtime.languages())
@@ -1964,7 +1965,7 @@ mod sync_tests {
             .expect("handled");
         serving.stage.handle(|ctx| plugin.open_workspace_symbols(&(), ctx)).expect("handled");
         let named = "This file's language servers are not installed: \
-                     absent (keydo-no-such-absent), missing (keydo-no-such-missing)";
+                     absent (`keydo-no-such-absent`), missing (`keydo-no-such-missing`)";
         assert_eq!(serving.told(), [named, named]);
 
         serving.deliver::<BufferClosed>(buffer_id);
@@ -2029,7 +2030,8 @@ mod sync_tests {
 
         let told = serving.told();
         let [message] = told.as_slice() else { panic!("told once: {told:?}") };
-        assert!(message.starts_with("broken could not start"), "{message}");
+        assert!(message.starts_with("Could not start broken: The command `"), "{message}");
+        assert!(message.contains("not-executable"), "{message}");
     }
 
     #[tokio::test]
@@ -2039,7 +2041,7 @@ mod sync_tests {
         let _opened = serving.notices();
 
         let second = Serving::buffer(serving.stage.env(), &serving.path);
-        let second = serving.stage.env().buffers().insert(second).id();
+        let second = engine::insert(serving.stage.env().buffers(), second).id();
         serving.deliver::<BufferOpened>(second);
 
         assert_eq!(serving.notices(), []);
@@ -2098,7 +2100,7 @@ mod sync_tests {
         let path = serving.path.with_file_name("new.rs");
         let previous = serving.saved_file();
         fs::copy(&serving.path, &path).unwrap();
-        serving.stage.env().buffers().retarget(&[(id, path.clone())]);
+        engine::retarget(serving.stage.env().buffers(), &[(id, path.clone())]);
         serving.deliver::<BufferSaved>(previous.clone());
         assert!(serving.notices().is_empty());
         serving.deliver::<BufferSaved>(serving.saved_file());
@@ -2171,7 +2173,7 @@ mod ask_tests {
     use gen_lsp_types::TypeDefinitionRequest;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::test::runtime::Recorder;
+    use keydo_core::test::engine::Recorder;
     use keydo_core::transaction::Transaction;
     use serde_json::json;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -2276,7 +2278,10 @@ mod ask_tests {
             code: -32603,
             message: "internal error".into(),
         };
-        assert_eq!(shown_for(failure), ["textDocument/signatureHelp failed: internal error"]);
+        assert_eq!(
+            shown_for(failure),
+            ["Could not complete textDocument/signatureHelp: internal error"]
+        );
     }
 
     /// Asks rust-analyzer what the call in `buffer_id` takes, on behalf of window 1.
@@ -2533,7 +2538,7 @@ mod ask_tests {
         let gathered = only(&delivered);
         assert_eq!(hover::first_with_content(&gathered.answers), None);
         let said = gathered.why_unanswered().expect("something is said");
-        assert_eq!(said.message, "textDocument/hover failed: internal error");
+        assert_eq!(said.message, "Could not complete textDocument/hover: internal error");
     }
 
     #[test]
@@ -2685,7 +2690,7 @@ mod ask_tests {
         reply_of(&mut to_second)(Err(refused()));
 
         let said = only(&delivered).why_empty("No definition found").expect("something is said");
-        assert_eq!(said.message, "textDocument/definition failed: internal error");
+        assert_eq!(said.message, "Could not complete textDocument/definition: internal error");
     }
 
     #[test]

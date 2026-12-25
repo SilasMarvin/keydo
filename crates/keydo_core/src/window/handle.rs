@@ -117,12 +117,19 @@ impl<W: Focusable> Eq for ActiveHandle<W> {}
 pub struct ActiveWidget {
     pub(crate) id: FocusId,
     pub(crate) widget_type: TypeId,
+    /// The widget type's name, for messages.
+    pub(crate) widget_name: &'static str,
     pub(crate) mode: ModeId,
 }
 
 impl ActiveWidget {
-    pub(crate) fn new(id: FocusId, widget_type: TypeId, mode: ModeId) -> Self {
-        Self { id, widget_type, mode }
+    pub(crate) fn new(
+        id: FocusId,
+        widget_type: TypeId,
+        widget_name: &'static str,
+        mode: ModeId,
+    ) -> Self {
+        Self { id, widget_type, widget_name, mode }
     }
 
     pub fn id(&self) -> WidgetId {
@@ -135,6 +142,10 @@ impl ActiveWidget {
 
     pub fn mode(&self) -> ModeId {
         self.mode
+    }
+
+    pub(crate) fn widget_name(&self) -> &'static str {
+        self.widget_name
     }
 
     /// Its handle, when it is a `W`.

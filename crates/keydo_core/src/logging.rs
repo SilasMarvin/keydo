@@ -1,43 +1,31 @@
-use std::fmt;
-use std::fs;
-use std::path::Path;
+//! The editor's logging settings, which the binary that runs the engine installs.
 
-use tracing_subscriber::fmt::format::Format;
-use tracing_subscriber::fmt::format::FormatEvent;
-use tracing_subscriber::fmt::format::FormatFields;
-use tracing_subscriber::registry::LookupSpan;
+use std::path::PathBuf;
 
-pub struct ComponentFormatter {
-    component: &'static str,
-    inner: Format,
+/// Where the editor logs, and which events it keeps.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct LoggingConfig {
+    /// The file the log is written to.
+    pub path: PathBuf,
+    /// A `tracing` filter, such as `info` or `keydo_lsp=debug`.
+    pub filter: String,
 }
 
-impl ComponentFormatter {
-    #[must_use]
-    pub fn new(component: &'static str) -> Self {
-        Self { component, inner: Format::default() }
+impl LoggingConfig {
+    /// Logs to `path`, keeping the events `filter` selects. The filter is not checked here; the
+    /// binary that installs it reports one that does not parse.
+    pub fn new(path: PathBuf, filter: String) -> Self {
+        Self { path, filter }
     }
-}
 
-impl<S, N> FormatEvent<S, N> for ComponentFormatter
-where
-    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
-    N: for<'a> FormatFields<'a> + 'static,
-{
-    fn format_event(
-        &self,
-        ctx: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
-        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
-        event: &tracing::Event<'_>,
-    ) -> fmt::Result {
-        write!(writer, "[{}] ", self.component)?;
-        self.inner.format_event(ctx, writer, event)
+    /// The filter in `KEYDO_LOG` and the file in `KEYDO_LOG_PATH`, each defaulting when unset:
+    /// to `info`, and to the log in Keydo's state directory.
+    pub fn from_env() -> Self {
+        let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
+        let path = std::env::var("KEYDO_LOG_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| keydo_loader::config::default_log_path());
+        Self { path, filter }
     }
-}
-
-pub fn open_log_file(path: &Path) -> Result<fs::File, std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::OpenOptions::new().create(true).append(true).open(path)
 }

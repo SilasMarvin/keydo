@@ -74,7 +74,7 @@ fn validating_reports_what_the_kind_rejects() {
     catalogs.catalog_mut::<Snack>().get_mut("toast").unwrap().crumbs = 100;
 
     let error = catalogs.validate().unwrap_err();
-    assert_eq!(error.to_string(), "Invalid snack: too many crumbs");
+    assert_eq!(keydo_stdx::error::with_causes(&error), "Invalid snack: too many crumbs");
 }
 
 #[test]

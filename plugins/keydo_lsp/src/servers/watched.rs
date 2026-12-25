@@ -33,6 +33,7 @@ use keydo_core::watch::FileWatcher;
 use keydo_core::watch::Watch;
 use keydo_core::watch::WatchEvent;
 use keydo_core::watch::WatchSpec;
+use keydo_stdx::error::with_causes;
 use tokio::sync::mpsc;
 
 use crate::wire::jsonrpc::Message;
@@ -239,7 +240,7 @@ impl Rescans {
             }
         });
         if let Err(err) = started {
-            tracing::warn!("watched files cannot be looked at again: {err}");
+            tracing::warn!("watched files cannot be looked at again: {}", with_causes(&err));
         }
         Self { queue }
     }

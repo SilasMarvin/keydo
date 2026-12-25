@@ -462,11 +462,11 @@ impl Session {
                     Err(error) => {
                         tracing::error!(
                             server = %self.key.name,
-                            "initialize failed: {}",
+                            "Could not initialize: {}",
                             error.message
                         );
                         self.set_state(State::Failed(error.message.clone()));
-                        self.gave_up = Some(format!("initialize failed: {}", error.message));
+                        self.gave_up = Some(format!("Could not initialize: {}", error.message));
                         return ControlFlow::Break(());
                     }
                 }
@@ -754,9 +754,10 @@ impl Session {
         self.reports_status = true;
         self.quiescent = status_report.quiescent;
 
+        let message = status_report.message;
         let state = match (status_report.health.as_str(), status_report.quiescent) {
             ("error", _) => State::Failed(
-                status_report.message.unwrap_or_else(|| "server reported an error".to_string()),
+                message.clone().unwrap_or_else(|| "The server reported an error".to_string()),
             ),
             (_, true) => State::Ready,
             (_, false) => State::Loading { activity: self.current_activity() },
@@ -765,11 +766,13 @@ impl Session {
             return;
         }
         let became_ready = state == State::Ready;
-        if let State::Failed(reason) = &state {
-            self.dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
-                "{} failed: {reason}",
-                self.key.name
-            )));
+        if let State::Failed(_) = &state {
+            let server = &self.key.name;
+            let notice = match &message {
+                Some(message) => format!("{server} reports: {message}"),
+                None => format!("{server} reports an error"),
+            };
+            self.dispatch.dispatch_event::<UserNotification>(Notification::error(notice));
         }
         self.set_state(state);
         // A pull server gets asked; a push-only one gets the documents handed back.
@@ -2109,7 +2112,7 @@ mod tests {
 
         assert_eq!(
             told(&harness.events, &harness.key.name, running).await,
-            ["refused-test disconnected: initialize failed: no workspace"]
+            ["refused-test disconnected: Could not initialize: no workspace"]
         );
     }
 
@@ -2146,7 +2149,7 @@ mod tests {
 
         assert_eq!(
             told(&harness.events, &harness.key.name, running).await,
-            ["unhealthy-test failed: no Cargo.toml", "unhealthy-test disconnected"]
+            ["unhealthy-test reports: no Cargo.toml", "unhealthy-test disconnected"]
         );
     }
 

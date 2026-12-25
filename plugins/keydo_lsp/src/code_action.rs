@@ -42,6 +42,7 @@ use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
+use keydo_stdx::error::with_causes;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -113,7 +114,7 @@ pub(crate) fn resolution_of(
 ) -> Result<(Option<WorkspaceEdit>, Option<Command>), String> {
     let (resolved, edit) = without_edit(result);
     let resolved: CodeAction =
-        decode::read(resolved).ok_or("it came back as something keydo could not read")?;
+        decode::read(resolved).ok_or("it came back as something Keydo could not read")?;
     let edit = match edit {
         Some(edit) => WorkspaceEdit::from_wire(edit)
             .map_err(|unusable| format!("its edit cannot be read: {unusable}"))?,
@@ -615,7 +616,7 @@ impl LspPlugin {
                 if let Err(err) =
                     self.perform(&server, parked.origin, edit, command, &mut ctx.global_mut())
                 {
-                    refuse(ctx.dispatch(), err.to_string());
+                    refuse(ctx.dispatch(), with_causes(&*err));
                 }
                 Ok(())
             }
@@ -633,7 +634,7 @@ impl LspPlugin {
         }
         let (edit, command) = (resolution.edit.clone(), resolution.command.clone());
         if let Err(err) = self.perform(&resolution.server, resolution.origin, edit, command, ctx) {
-            refuse(ctx.dispatch(), err.to_string());
+            refuse(ctx.dispatch(), with_causes(&*err));
         }
         Ok(())
     }

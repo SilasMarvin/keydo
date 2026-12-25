@@ -4,13 +4,22 @@ Languages, themes and language servers are Rust values in your editor. It starts
 Keydo bundles. Add to them or edit them in `src/main.rs`, on the builder:
 
 ```rust
-let mut builder = Keydo::builder(config, LoggingConfig::from_env())
-    .add_plugin(CoreActionsPlugin::new())?
-    /* ... */;
+fn build_editor() -> Result<Editor, keydo::Error> {
+    let mut config = GlobalConfig::new(Arc::new(HelixMovementFactory), keydo_multiplexer::detect());
+    config.theme = ThemeConfig::from_env();
 
-let theme = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
-theme.set_syntax("keyword", Color::from_u32(0xf7ab72));
+    // And the other plugins, as the starter adds them.
+    let mut builder = EditorBuilder::new(config).add_plugin(CoreActionsPlugin::new())?;
+
+    let noctis = builder.catalog_mut::<Theme>().get_mut(NOCTIS_BORDO)?;
+    noctis.set_syntax("keyword", Color::from_u32(0xf7ab72));
+
+    Ok(builder.build()?)
+}
 ```
+
+The builder is a `keydo_core::editor::EditorBuilder`. A catalog edit fails with a `CatalogError`,
+which `keydo::Error` converts from, as it does from the builder's errors.
 
 `catalog_mut::<T>()` gives the catalog of one kind of definition:
 
@@ -30,8 +39,9 @@ Every catalog has:
 A name that is missing, or already taken for `add`, is an error.
 
 Edits apply in the order they are written, so make them after adding your plugins. `build()`
-checks the result. The starter's test calls it, so `cargo test` reports a mistake before you
-install. Afterwards run `kdc --install --config .` and restart the workspace server.
+checks the result, which `keydo::run` then serves. The starter's test calls it, so `cargo test`
+reports a mistake before you install. Afterwards run `kdc --install --config .` and restart the
+workspace server.
 
 ## Themes
 

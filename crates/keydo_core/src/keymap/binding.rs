@@ -28,8 +28,11 @@ pub struct Binding {
 }
 
 impl Binding {
-    #[doc(hidden)]
-    pub fn new(scope: KeyScope, sequence: KeySequence, invocation: BindingInvocation) -> Self {
+    pub(crate) fn new(
+        scope: KeyScope,
+        sequence: KeySequence,
+        invocation: BindingInvocation,
+    ) -> Self {
         Self { scope, sequence, title: None, invocation }
     }
 

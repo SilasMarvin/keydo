@@ -192,9 +192,10 @@ pub fn plain<R: Into<Rope>>(s: R, selection: &Selection) -> String {
     out
 }
 
-/// A runtime, and a window over one buffer, for tests in keydo_core and in plugins to drive.
+/// An engine environment, and a window over one buffer, for tests in keydo_core and in plugins to
+/// drive.
 #[cfg(any(test, feature = "test-support"))]
-pub mod runtime {
+pub mod engine {
     use std::any::TypeId;
     use std::mem;
     use std::path::PathBuf;
@@ -208,12 +209,15 @@ pub mod runtime {
 
     use crate::action::Action;
     use crate::action::ActionId;
+    use crate::action::PluginTargetOf;
+    use crate::action::alias::Alias;
     use crate::action::invocation::ActionInvocation;
     use crate::action::registry::ActionKind;
     use crate::action::registry::ActionRegistry;
     use crate::action::registry::ActionRegistryBuilder;
     use crate::attachment::Attachment;
     use crate::attachment::AttachmentFlow;
+    use crate::buffer::BufferId;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::buffer::events::BufferClosed;
@@ -224,18 +228,19 @@ pub mod runtime {
     use crate::buffer::events::BufferSaved;
     use crate::buffer::events::ModifiedChange;
     use crate::buffer::store::BufferHandle;
+    use crate::buffer::store::BufferStore;
     use crate::catalog::Catalogs;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
     use crate::context::Ctx;
     use crate::context::CtxMut;
+    use crate::context::EngineEnv;
+    use crate::context::EngineParts;
     use crate::context::EventCtx;
     use crate::context::Global;
     use crate::context::InWindow;
     use crate::context::Of;
-    use crate::context::RuntimeEnv;
-    use crate::context::RuntimeParts;
     use crate::context::WindowLookup;
     use crate::context::factory::CtxFactory;
     use crate::dispatch::Delayed;
@@ -243,16 +248,19 @@ pub mod runtime {
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
     use crate::dispatch::OnLoop;
+    use crate::engine::ServerSnapshot;
     use crate::event::AnyEvent;
     use crate::event::Event;
     use crate::extensions::GlobalExtensions;
     use crate::input::TextIntent;
     use crate::keymap::BindingInvocation;
     use crate::keymap::KeySequence;
+    use crate::keymap::KeymapLayer;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
     use crate::live_config::LiveConfig;
     use crate::live_config::LiveConfigWriter;
+    use crate::logging::LoggingConfig;
     use crate::multiplexer::ClientEnv;
     use crate::multiplexer::LaunchMode;
     use crate::multiplexer::Multiplexer;
@@ -265,8 +273,6 @@ pub mod runtime {
     use crate::provider::AnyRequest;
     use crate::provider::Registry;
     use crate::runtime::GlobalRuntime;
-    use crate::server::LoggingInfo;
-    use crate::server::ServerSnapshot;
     use crate::settings::SettingChange;
     use crate::term::TerminalEvent;
     use crate::term::TerminalInputEvent;
@@ -343,8 +349,9 @@ pub mod runtime {
         PluginWrapper::set_up(plugin, registrar)
     }
 
-    /// A runtime with no plugins, on keydo's own languages and theme, built once per process.
-    pub fn env(editor: EditorConfig) -> RuntimeEnv {
+    /// An engine's state with no plugins, on keydo's own languages and theme, built once per
+    /// process.
+    pub fn env(editor: EditorConfig) -> EngineEnv {
         env_and_writer(editor).0
     }
 
@@ -352,7 +359,7 @@ pub mod runtime {
     pub fn env_with_multiplexer(
         editor: EditorConfig,
         multiplexer: Arc<dyn Multiplexer>,
-    ) -> RuntimeEnv {
+    ) -> EngineEnv {
         env_parts(config(editor, multiplexer)).0
     }
 
@@ -362,22 +369,122 @@ pub mod runtime {
         editor: EditorConfig,
         movement: Arc<dyn EditorMovementFactory>,
         keymaps: KeymapRegistry,
-    ) -> RuntimeEnv {
+    ) -> EngineEnv {
         let config = GlobalConfig {
             editor,
             ..GlobalConfig::new(movement, Arc::new(RecordingMultiplexer::default()))
         };
+        env_with_keys(config, keymaps)
+    }
+
+    /// [`env()`] on `config`, its keys bound by `keymaps` with `Leader` standing for
+    /// `config.leader`, as an editor's are, for [`Stage::press`].
+    ///
+    /// # Panics
+    ///
+    /// If `config.leader` contains the `Leader` key, which an editor would warn of.
+    pub fn env_with_keys(config: GlobalConfig, mut keymaps: KeymapRegistry) -> EngineEnv {
+        keymaps.set_leader(config.leader.clone()).expect("a leader without the Leader key");
         let mut env = env_parts(Arc::new(config)).0;
         env.keymaps = Arc::new(keymaps);
         env
     }
 
     /// [`env()`], on `catalogs` rather than what Keydo bundles. A plugin's own `setup` does not
-    /// reach the catalogs of a runtime, so a test adds what the plugin would.
-    pub fn env_with_catalogs(editor: EditorConfig, catalogs: Catalogs) -> RuntimeEnv {
+    /// reach the catalogs of an engine, so a test adds what the plugin would.
+    pub fn env_with_catalogs(editor: EditorConfig, catalogs: Catalogs) -> EngineEnv {
         let config = config(editor, Arc::new(RecordingMultiplexer::default()));
         let runtime = GlobalRuntime::new(&config.theme, catalogs).expect("runtime");
         env_on(config, Arc::new(runtime)).0
+    }
+
+    /// Points each file buffer in `moves` at its new path. Nothing announces the move; a test
+    /// delivers the events it needs itself.
+    pub fn retarget(buffers: &Arc<BufferStore>, moves: &[(BufferId, PathBuf)]) {
+        buffers.retarget(moves);
+    }
+
+    /// The layer of `P`'s default keys in `keymaps`, for a test to fill as `P`'s setup does.
+    pub fn default_keys<P: Plugin>(keymaps: &mut KeymapRegistry) -> &mut KeymapLayer {
+        keymaps.default_keys::<P>()
+    }
+
+    /// [`env()`], with `actions` registered in place of the widget actions linked in.
+    pub fn env_with_actions(editor: EditorConfig, actions: ActionRegistry) -> EngineEnv {
+        env(editor).with_actions(actions)
+    }
+
+    /// An environment sharing `shared`'s config, actions, keymaps and providers, with no buffers or
+    /// globals of its own, so a test does not register and index its actions again.
+    pub fn fresh(shared: &EngineEnv) -> EngineEnv {
+        shared.fresh()
+    }
+
+    /// An empty buffer store, as an engine starts with.
+    pub fn buffer_store() -> Arc<BufferStore> {
+        Arc::new(BufferStore::new())
+    }
+
+    /// Opens `buffer` in `buffers`, as opening a file does.
+    pub fn insert(buffers: &Arc<BufferStore>, buffer: Buffer) -> BufferHandle {
+        buffers.insert(buffer)
+    }
+
+    /// `name` for `A`, unchecked, as an `alias` method makes it once `A`'s plugin is known to be
+    /// there.
+    pub fn alias<A: Action>(name: &str) -> Alias {
+        Alias::unchecked::<A>(name)
+    }
+
+    /// An action registry for a test to fill as the editor's builder does.
+    pub struct Actions(ActionRegistryBuilder);
+
+    impl Actions {
+        /// No actions yet.
+        pub fn new() -> Self {
+            Self(ActionRegistryBuilder::new())
+        }
+
+        /// Registers every widget and attachment action linked into the test binary.
+        pub fn register_linked(&mut self) -> anyhow::Result<()> {
+            self.0.register_linked()
+        }
+
+        /// Registers the plugin action `A`, as adding its plugin does.
+        pub fn register_plugin_action<A>(&mut self) -> anyhow::Result<()>
+        where
+            A: Action,
+            A::Target: PluginTargetOf,
+        {
+            Ok(self.0.register_plugin_action::<A>()?)
+        }
+
+        /// The registry, frozen.
+        pub fn finish(self) -> ActionRegistry {
+            self.0.finish()
+        }
+    }
+
+    impl Default for Actions {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// Changes a test engine's config, as the engine does when a setting changes.
+    pub struct ConfigWriter(LiveConfigWriter);
+
+    impl ConfigWriter {
+        /// Makes `config` and `runtime` current together.
+        pub fn store(&mut self, config: Arc<GlobalConfig>, runtime: Arc<GlobalRuntime>) {
+            self.0.store(config, runtime);
+        }
+
+        /// The writer itself, for an engine under test.
+        #[cfg(test)]
+        pub(crate) fn into_inner(self) -> LiveConfigWriter {
+            self.0
+        }
     }
 
     fn config(editor: EditorConfig, multiplexer: Arc<dyn Multiplexer>) -> Arc<GlobalConfig> {
@@ -401,18 +508,19 @@ pub mod runtime {
         Stage::new(env(editor), buffer, Arc::new(NoopDispatchSink)).read_only(read)
     }
 
-    /// Runs `read` with the context a document provider gets, on a runtime configured with
+    /// Runs `read` with the context a document provider gets, on an engine configured with
     /// `editor`.
     pub fn providing<R>(editor: EditorConfig, read: impl FnOnce(Ctx<'_, Global>) -> R) -> R {
         viewing(editor, |ctx| read(ctx.without_window()))
     }
 
-    /// [`env()`], and the writer that changes its config, as the runner holds it.
-    pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
-        env_parts(config(editor, Arc::new(RecordingMultiplexer::default())))
+    /// [`env()`], and the writer that changes its config, as the engine holds it.
+    pub fn env_and_writer(editor: EditorConfig) -> (EngineEnv, ConfigWriter) {
+        let (env, writer) = env_parts(config(editor, Arc::new(RecordingMultiplexer::default())));
+        (env, ConfigWriter(writer))
     }
 
-    fn env_parts(config: Arc<GlobalConfig>) -> (RuntimeEnv, LiveConfigWriter) {
+    fn env_parts(config: Arc<GlobalConfig>) -> (EngineEnv, LiveConfigWriter) {
         static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
         let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
         env_on(config, Arc::clone(runtime))
@@ -421,10 +529,10 @@ pub mod runtime {
     fn env_on(
         config: Arc<GlobalConfig>,
         runtime: Arc<GlobalRuntime>,
-    ) -> (RuntimeEnv, LiveConfigWriter) {
+    ) -> (EngineEnv, LiveConfigWriter) {
         let (live_config, writer) = LiveConfig::new(config, runtime);
-        let env = RuntimeEnv::new(RuntimeParts {
-            buffers: Arc::default(),
+        let env = EngineEnv::new(EngineParts {
+            buffers: buffer_store(),
             live_config,
             actions: Arc::new(widget_actions()),
             keymaps: Arc::new(KeymapRegistry::default()),
@@ -432,7 +540,7 @@ pub mod runtime {
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(
                 0,
-                LoggingInfo::new(PathBuf::new(), String::new()),
+                LoggingConfig::new(PathBuf::new(), String::new()),
             ),
             watcher: FileWatcher::new().expect("file watcher"),
             cwd: std::env::temp_dir(),
@@ -519,7 +627,7 @@ pub mod runtime {
                 DispatchMessage::Later(delayed) => self.later.lock().push(delayed),
                 DispatchMessage::OnLoop(on_loop) => self.on_loop.lock().push(on_loop),
                 DispatchMessage::Request(request) => self.requests.lock().push(request),
-                DispatchMessage::ServerAction { .. } | DispatchMessage::Redraw => {}
+                DispatchMessage::ClientAction { .. } | DispatchMessage::Redraw => {}
             }
         }
     }
@@ -538,7 +646,7 @@ pub mod runtime {
         /// Takes every timer armed by now, soonest due first.
         ///
         /// Timers due together come in the order they were armed. That order is this fake's;
-        /// the runner promises none for them.
+        /// the engine promises none for them.
         pub fn take(&self) -> Vec<Delayed> {
             let mut armed = mem::take(&mut *self.pending.lock());
             armed.sort_by_key(Delayed::due);
@@ -570,7 +678,7 @@ pub mod runtime {
     fn widget_actions() -> ActionRegistry {
         let mut actions = ActionRegistryBuilder::new();
         actions.register_linked().expect("the widget actions register");
-        actions.finish().expect("an action registry")
+        actions.finish()
     }
 
     /// The stage's window, for a handler run with no window of its own.
@@ -582,7 +690,7 @@ pub mod runtime {
         }
     }
 
-    /// The runtime holds no window but the stage's own.
+    /// The engine holds no window but the stage's own.
     struct NoOtherWindows;
 
     impl WindowLookup for NoOtherWindows {
@@ -602,7 +710,7 @@ pub mod runtime {
         /// # Panics
         ///
         /// If `env`'s providers `Arc` has been cloned.
-        pub fn new(plugin: P, env: &mut RuntimeEnv) -> Self {
+        pub fn new(plugin: P, env: &mut EngineEnv) -> Self {
             let mut registry = Registry::default();
             let config = Arc::clone(&env.live_config.load().config);
             let wrapper = set_up_with(plugin, &config, &mut registry).expect("the plugin sets up");
@@ -615,9 +723,9 @@ pub mod runtime {
         }
     }
 
-    /// One window over one buffer, driven the way the runner drives it.
+    /// One window over one buffer, driven the way the engine drives it.
     pub struct Stage {
-        env: RuntimeEnv,
+        env: EngineEnv,
         window: Window,
         buffer: BufferHandle,
         dispatch: DispatchBus,
@@ -630,7 +738,7 @@ pub mod runtime {
         /// An 80 by 24 window showing `buffer`, its dispatches handed to `sink` but for its
         /// timers, which [`Self::fire_timers`] fires. A window with no file is rooted at a temp
         /// dir.
-        pub fn new(env: RuntimeEnv, buffer: Buffer, sink: Arc<dyn DispatchSink>) -> Self {
+        pub fn new(env: EngineEnv, buffer: Buffer, sink: Arc<dyn DispatchSink>) -> Self {
             let timers = Arc::new(Timers::new(sink));
             let sink: Arc<dyn DispatchSink> = timers.clone();
             let env = env.with_cwd(std::env::temp_dir());
@@ -665,11 +773,11 @@ pub mod runtime {
             self
         }
 
-        pub fn env(&self) -> &RuntimeEnv {
+        pub fn env(&self) -> &EngineEnv {
             &self.env
         }
 
-        pub fn env_mut(&mut self) -> &mut RuntimeEnv {
+        pub fn env_mut(&mut self) -> &mut EngineEnv {
             &mut self.env
         }
 
@@ -704,7 +812,7 @@ pub mod runtime {
         }
 
         /// Runs `handler` as a plugin action runs in the window, then applies, settles and flushes
-        /// as the runner does.
+        /// as the engine does.
         pub fn handle<R>(&mut self, handler: impl FnOnce(&mut CtxMut<'_, InWindow>) -> R) -> R {
             let (result, ops) = {
                 let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
@@ -812,7 +920,7 @@ pub mod runtime {
             fired
         }
 
-        /// Hands the window's widgets an `E` as the runner does; `true` when one of them took it.
+        /// Hands the window's widgets an `E` as the engine does; `true` when one of them took it.
         pub fn tell<E: Event>(&mut self, payload: E::Payload) -> bool {
             let event = self.event::<E>(payload);
             self.tell_event(&event)
@@ -896,7 +1004,7 @@ pub mod runtime {
 
         fn terminal(&mut self, input: CrosstermEvent) {
             let window_id = self.window.id;
-            let input = TerminalInputEvent { window_id, input };
+            let input = TerminalInputEvent { input };
             self.tell_event(&AnyEvent::new_in::<TerminalEvent>(window_id, input));
         }
 
@@ -907,7 +1015,7 @@ pub mod runtime {
             let actions = Arc::clone(self.env.actions());
             let handlers = match actions.get(&invocation.action()).map(|action| &action.kind) {
                 Some(ActionKind::Widget(handlers)) => handlers,
-                Some(ActionKind::Attachment { .. }) => panic!("the stage runs no attachment's"),
+                Some(ActionKind::Attachment(_)) => panic!("the stage runs no attachment's"),
                 Some(ActionKind::Plugin { .. }) | None => {
                     self.dispatch.dispatch_invocation_in(self.window.id, invocation);
                     return;
@@ -992,7 +1100,7 @@ pub mod runtime {
             mem::take(&mut self.unannounced)
         }
 
-        /// Draws the window as the runner does, returning its cells and where its cursor is.
+        /// Draws the window as the engine does, returning its cells and where its cursor is.
         pub fn draw_cells(&mut self) -> (Cells, Option<CursorRenderInfo>) {
             let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
             let mut cells = Cells::empty(self.window.full());
@@ -1012,14 +1120,14 @@ pub mod runtime {
                 .collect()
         }
 
-        /// Applies, settles and flushes after a handler, as the runner does.
+        /// Applies, settles and flushes after a handler, as the engine does.
         fn finish(&mut self, ops: Vec<(WindowId, WindowOp)>) {
             self.apply(ops);
             self.settle();
             self.flush();
         }
 
-        /// Announces what the buffers have done, as the runner does after each unit of work.
+        /// Announces what the buffers have done, as the engine does after each unit of work.
         fn flush(&mut self) {
             self.announce_edits();
             for buffer in self.env.buffers.values() {

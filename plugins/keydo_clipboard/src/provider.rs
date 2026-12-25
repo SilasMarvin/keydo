@@ -46,29 +46,36 @@ pub enum ClipboardError {
 impl std::fmt::Display for ClipboardError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Spawn { command, source } => {
-                write!(f, "Failed to run clipboard command {command}: {source}")
+            Self::Spawn { command, .. } => {
+                write!(f, "Could not run the clipboard command {command}")
             }
             Self::TimedOut { command, timeout } => {
-                write!(f, "Clipboard command {command} did not finish within {timeout:?}")
+                write!(f, "The clipboard command {command} did not finish within {timeout:?}")
             }
             Self::CommandFailed { command, stderr } => {
-                write!(f, "Clipboard command {command} failed: {stderr}")
+                write!(f, "Could not complete the clipboard command {command}: {stderr}")
             }
-            Self::StdinWrite { command, source } => {
-                write!(f, "Failed to write to the stdin of clipboard command {command}: {source}")
+            Self::StdinWrite { command, .. } => {
+                write!(f, "Could not write to the stdin of the clipboard command {command}")
             }
             Self::NotUtf8 { command } => {
-                write!(f, "Clipboard command {command} produced non-UTF-8 output")
+                write!(f, "The output of the clipboard command {command} is not UTF-8")
             }
             Self::ReadingNotSupported { provider } => {
-                write!(f, "Clipboard provider {provider} cannot read the clipboard")
+                write!(f, "{provider} does not support reading the clipboard")
             }
         }
     }
 }
 
-impl std::error::Error for ClipboardError {}
+impl std::error::Error for ClipboardError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spawn { source, .. } | Self::StdinWrite { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 pub type ClipboardResult<T> = Result<T, ClipboardError>;
 

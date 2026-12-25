@@ -18,6 +18,7 @@ use keydo_core::notification::UserNotification;
 use keydo_core::register_action;
 use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_stdx::error::with_causes;
 use keydo_stdx::path::expand_tilde;
 use keydo_stdx::path::normalize;
 use url::Url;
@@ -207,7 +208,7 @@ fn goto_file(
         match file_named(&candidates, &dirs) {
             Some(file) => {
                 if let Err(error) = open_at(ctx, &file) {
-                    let notice = Notification::error(format!("{error:#}"));
+                    let notice = Notification::error(with_causes(&*error));
                     ctx.dispatch().dispatch_event::<UserNotification>(notice);
                 }
             }
@@ -401,9 +402,9 @@ mod tests {
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::config::EditorConfig;
     use keydo_core::selection::Selection;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_core::transaction::Transaction;
     use ropey::Rope;
 
@@ -417,9 +418,10 @@ mod tests {
     /// A stage showing `b`, with `a`, `c` and `d` open.
     fn stage() -> (Stage, [BufferId; 4], Arc<Recorder>) {
         let recorder = Arc::new(Recorder::default());
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let stage = Stage::new(env, memory("b"), recorder.clone());
-        let [a, c, d] = ["a", "c", "d"].map(|name| stage.env().buffers().insert(memory(name)).id());
+        let [a, c, d] =
+            ["a", "c", "d"].map(|name| engine::insert(stage.env().buffers(), memory(name)).id());
         let b = stage.buffer().id();
         (stage, [a, b, c, d], recorder)
     }
@@ -588,7 +590,7 @@ mod tests {
     #[test]
     fn only_so_much_of_a_long_line_or_selection_is_read() {
         let recorder = Arc::new(Recorder::default());
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let source = BufferSource::Memory { name: "long".into() };
         let text = Rope::from_str(&"x".repeat(5000));
         let buffer = Buffer::from_rope_with_source(source, text, None);
@@ -628,7 +630,7 @@ mod tests {
         fs::write(&shown, "a.rs e\u{301}.rs\n").expect("written");
         let buffer = Buffer::builder().from_file(shown).build().expect("built");
         let recorder = Arc::new(Recorder::default());
-        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, recorder.clone());
+        let mut stage = Stage::new(engine::env(EditorConfig::default()), buffer, recorder.clone());
 
         let cursors = [Range::new(0, 1), Range::new(5, 7)].into_iter().collect();
         select(&mut stage, Selection::new(cursors, 0));
@@ -739,7 +741,7 @@ mod tests {
         }
         let buffer = Buffer::builder().from_file(shown).build().expect("built");
         let recorder = Arc::new(Recorder::default());
-        let mut stage = Stage::new(runtime::env(EditorConfig::default()), buffer, recorder.clone());
+        let mut stage = Stage::new(engine::env(EditorConfig::default()), buffer, recorder.clone());
 
         let ranges = [(0, 5), (6, 9), (10, 14), (15, 20), (23, 23), (27, 27), (36, 36)];
         let ranges = ranges.map(|(from, to)| Range::new(from, to)).into_iter().collect();
@@ -766,7 +768,7 @@ mod tests {
         let shown = dir.path().join("shown.txt");
         fs::write(&shown, "see src/a.rs\n").expect("written");
         let buffer = Buffer::builder().from_file(shown).build().expect("built");
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut stage = Stage::new(env, buffer, Arc::new(Recorder::default()));
 
         select(&mut stage, Selection::single(4, 7));
@@ -784,7 +786,7 @@ mod tests {
         fs::write(&shown, "a b.txt nope\n").expect("written");
         let buffer = Buffer::builder().from_file(shown).build().expect("built");
         let recorder = Arc::new(Recorder::default());
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut stage = Stage::new(env, buffer, recorder.clone());
         let shown = stage.buffer().id();
 

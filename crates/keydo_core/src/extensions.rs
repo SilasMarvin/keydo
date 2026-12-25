@@ -117,14 +117,14 @@ impl std::ops::DerefMut for ExtensionsMut<'_> {
 }
 
 /// The process-wide [`Extensions`] bag.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct GlobalExtensions {
     inner: Arc<RwLock<Extensions>>,
 }
 
 impl GlobalExtensions {
-    pub fn new() -> Self {
-        Self::default()
+    pub(crate) fn new() -> Self {
+        Self { inner: Arc::new(RwLock::new(Extensions::default())) }
     }
 
     /// The bag to read, or `None`, logged, while a writer holds it.

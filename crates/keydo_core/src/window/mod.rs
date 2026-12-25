@@ -9,14 +9,14 @@ mod pending_keys;
 mod window;
 
 /// How many settle passes run in a row before a settle that never stops writing is given up on.
-pub const SETTLE_PASSES: usize = 4;
+pub(crate) const SETTLE_PASSES: usize = 4;
 
 pub(crate) use claim::ActiveClaim;
-pub use commands::ReachFn;
-pub use commands::WindowOp;
+pub(crate) use commands::ReachFn;
+pub(crate) use commands::WindowOp;
 pub use cursor::CursorRenderInfo;
 pub use cursor::PrimaryCursor;
-pub use pending_keys::KeyOutcome;
+pub(crate) use pending_keys::KeyOutcome;
 pub use pending_keys::PendingKeysSnapshot;
 pub use window::FocusId;
 pub use window::ModeChange;

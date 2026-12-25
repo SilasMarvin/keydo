@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use Operation::*;
+use keydo_stdx::error::with_causes;
 use regex_cursor::engines::meta::Regex;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
@@ -31,6 +32,7 @@ use tree_house::tree_sitter::Point;
 use tree_house::tree_sitter::Tree;
 
 pub mod config;
+pub mod grammar;
 pub mod scope;
 pub mod textobject;
 
@@ -95,18 +97,18 @@ pub struct SoftWrapConfigOverride {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum SyntaxError {
-    #[snafu(display("Failed to create new syntax"))]
+    #[snafu(display("Could not parse the text"))]
     #[non_exhaustive]
     Syntax {
-        error: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Failed to update syntax"))]
+    #[snafu(display("Could not update the syntax tree"))]
     #[non_exhaustive]
     Update {
-        error: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -140,8 +142,10 @@ impl Syntax {
         language: Language,
         loader: &LanguageRegistry,
     ) -> Result<Self, SyntaxError> {
-        let inner = tree_house::Syntax::new(source, language.0, PARSE_TIMEOUT, &loader.0)
-            .map_err(|e| SyntaxError::Syntax { error: e.to_string(), location: location!() })?;
+        let inner =
+            tree_house::Syntax::new(source, language.0, PARSE_TIMEOUT, &loader.0).map_err(|e| {
+                SyntaxError::Syntax { source: e.to_string().into(), location: location!() }
+            })?;
         Ok(Self { inner })
     }
 
@@ -160,9 +164,9 @@ impl Syntax {
         edits: &[InputEdit],
         loader: &LanguageRegistry,
     ) -> Result<(), SyntaxError> {
-        self.inner
-            .update(new_text, PARSE_TIMEOUT, edits, &loader.0)
-            .map_err(|e| SyntaxError::Update { error: e.to_string(), location: location!() })
+        self.inner.update(new_text, PARSE_TIMEOUT, edits, &loader.0).map_err(|e| {
+            SyntaxError::Update { source: e.to_string().into(), location: location!() }
+        })
     }
 
     /// The smallest node whose span covers `byte_range` (injection-layer-aware).
@@ -285,7 +289,7 @@ impl LanguageData {
             config.injection_regex.as_deref().map(Regex::new).transpose().map_err(|err| {
                 LanguageRegistryError::InjectionRegex {
                     language: config.name.clone(),
-                    error: err.to_string(),
+                    source: Box::new(err),
                     location: location!(),
                 }
             })?;
@@ -308,8 +312,7 @@ impl LanguageData {
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.name;
         let Some(grammar) = &config.grammar else { return Ok(None) };
-        let grammar =
-            keydo_loader::grammar::get_language(&grammar.name).context(LoadGrammarSnafu)?;
+        let grammar = grammar::get_language(&grammar.name)?;
         let Some(grammar) = grammar else {
             tracing::info!(
                 "Skipping syntax config for '{name}' because the parser's shared library does not exist",
@@ -328,7 +331,7 @@ impl LanguageData {
         )
         .map_err(|e| SyntaxConfigError::CompileSyntax {
             name: name.to_string(),
-            error: e.to_string(),
+            source: Box::new(e),
             location: location!(),
         })?;
         config.configure(|capture_name| Some(ScopeId::intern(capture_name).highlight()));
@@ -336,8 +339,9 @@ impl LanguageData {
         Ok(Some(config))
     }
 
-    /// Whether the grammar is installed and the queries compile against it.
-    #[doc(hidden)]
+    /// Whether the grammar is installed and the queries compile against it: `Ok(false)` when the
+    /// language has no grammar or it is not built, and an error when the grammar does not load or
+    /// a query does not compile.
     pub fn check_syntax(&self) -> Result<bool, SyntaxConfigError> {
         let Some(syntax) = Self::compile_syntax_config(&self.config)? else { return Ok(false) };
         Self::compile_indent_query(syntax.grammar, &self.config)?;
@@ -350,7 +354,8 @@ impl LanguageData {
             .get_or_init(|| {
                 Self::compile_syntax_config(&self.config)
                     .map_err(|err| {
-                        tracing::error!("Failed to compile syntax config: {err:?}");
+                        // Each cause names the language or grammar it is about.
+                        tracing::error!("{}", with_causes(&err));
                     })
                     .ok()
                     .flatten()
@@ -370,7 +375,7 @@ impl LanguageData {
         }
         IndentQuery::new(grammar, text).map(Some).map_err(|e| SyntaxConfigError::CompileIndents {
             name: name.to_string(),
-            error: e.to_string(),
+            source: Box::new(e),
             location: location!(),
         })
     }
@@ -380,7 +385,7 @@ impl LanguageData {
             .get_or_init(|| {
                 let grammar = self.syntax_config()?.grammar;
                 Self::compile_indent_query(grammar, &self.config)
-                    .map_err(|err| tracing::error!("{err:?}"))
+                    .map_err(|err| tracing::error!("{}", with_causes(&err)))
                     .ok()
                     .flatten()
             })
@@ -399,7 +404,7 @@ impl LanguageData {
         TextObjectQuery::new(grammar, text).map(Some).map_err(|e| {
             SyntaxConfigError::CompileTextObjects {
                 name: config.name.clone(),
-                error: e.to_string(),
+                source: Box::new(e),
                 location: location!(),
             }
         })
@@ -410,7 +415,7 @@ impl LanguageData {
             .get_or_init(|| {
                 let grammar = self.syntax_config()?.grammar;
                 Self::compile_textobject_query(grammar, &self.config)
-                    .map_err(|err| tracing::error!("{err:?}"))
+                    .map_err(|err| tracing::error!("{}", with_causes(&err)))
                     .ok()
                     .flatten()
             })
@@ -431,18 +436,29 @@ pub(crate) struct Languages {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum LanguageRegistryError {
-    #[snafu(display("Invalid injection regex for the language '{language}': {error}"))]
+    #[snafu(display("Could not compile the injection regex for the language '{language}'"))]
     #[non_exhaustive]
     InjectionRegex {
         language: String,
-        error: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Invalid file type glob: {source}"))]
+    #[snafu(display("{language} has a file type glob that does not parse"))]
     #[non_exhaustive]
     Globset {
+        language: String,
+        #[snafu(source(from(globset::Error, Box::new)))]
+        source: Box<dyn std::error::Error + Send + Sync>,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    /// Each glob parsed alone, so this is the set of them failing to build.
+    #[snafu(display("Could not combine the file type globs"))]
+    #[non_exhaustive]
+    GlobMatcher {
         #[snafu(source(from(globset::Error, Box::new)))]
         source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
@@ -454,37 +470,33 @@ pub enum LanguageRegistryError {
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum SyntaxConfigError {
-    #[snafu(display("Failed to load grammar"))]
+    #[snafu(transparent)]
     #[non_exhaustive]
-    LoadGrammar {
-        source: keydo_loader::grammar::GrammarRuntimeError,
-        #[snafu(implicit)]
-        location: Location,
-    },
+    LoadGrammar { source: grammar::GrammarRuntimeError },
 
-    #[snafu(display("Failed to compile the queries for '{name}': {error}"))]
+    #[snafu(display("Could not compile the queries for '{name}'"))]
     #[non_exhaustive]
     CompileSyntax {
         name: String,
-        error: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Failed to compile the indent query for '{name}': {error}"))]
+    #[snafu(display("Could not compile the indent query for '{name}'"))]
     #[non_exhaustive]
     CompileIndents {
         name: String,
-        error: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
 
-    #[snafu(display("Failed to compile the text object query for '{name}': {error}"))]
+    #[snafu(display("Could not compile the text object query for '{name}'"))]
     #[non_exhaustive]
     CompileTextObjects {
         name: String,
-        error: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -547,8 +559,10 @@ impl Languages {
                         languages_by_extension.insert(extension.clone(), language);
                     }
                     FileType::Glob(glob) => {
-                        file_type_globs
-                            .push(FileTypeGlob::new(glob.clone(), language).context(GlobsetSnafu)?);
+                        file_type_globs.push(
+                            FileTypeGlob::new(glob.clone(), language)
+                                .context(GlobsetSnafu { language: config.name.clone() })?,
+                        );
                     }
                 }
             }
@@ -564,7 +578,7 @@ impl Languages {
             languages_by_extension,
             languages_by_shebang,
             languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)
-                .context(GlobsetSnafu)?,
+                .context(GlobMatcherSnafu)?,
         })
     }
 

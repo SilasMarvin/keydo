@@ -9,10 +9,10 @@ use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::register_mode;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::Plugged;
-use keydo_core::test::runtime::Recorder;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::Plugged;
+use keydo_core::test::engine::Recorder;
+use keydo_core::test::engine::Stage;
 use keydo_core::transaction::Transaction;
 
 use super::*;
@@ -47,7 +47,7 @@ struct Fixture {
 }
 
 fn fixture_with(plugin: UnicodeInputPlugin, text: &str, language: Option<&str>) -> Fixture {
-    let mut env = runtime::env(EditorConfig::default());
+    let mut env = engine::env(EditorConfig::default());
     let plugged = Plugged::new(plugin, &mut env);
     let configured = env.live_config().load();
     let languages = configured.runtime.languages();
@@ -363,11 +363,10 @@ fn showing_another_buffer_drops_only_what_that_window_typed_in_the_one_it_left()
     fixture.pump();
     assert_eq!(fixture.pending_count(), 2);
 
-    let elsewhere = fixture
-        .stage
-        .env()
-        .buffers()
-        .insert(Buffer::builder().from_rope("elsewhere", "".into()).build().expect("a buffer"));
+    let elsewhere = engine::insert(
+        fixture.stage.env().buffers(),
+        Buffer::builder().from_rope("elsewhere", "".into()).build().expect("a buffer"),
+    );
     fixture.stage.handle(|ctx| ctx.set_active_buffer(elsewhere));
     fixture.pump();
 

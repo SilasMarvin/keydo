@@ -43,7 +43,7 @@ register_action!(CountTodos, TodoCountPlugin::count);
 
 impl TodoCountPlugin {
     fn count(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> anyhow::Result<()> {
-        if let Some(id) = ctx.read_only().active_buffer_id() {
+        if let Some(id) = ctx.active_buffer_id() {
             report(id, ctx.read_only().buffers(), ctx.dispatch());
         }
         Ok(())
@@ -68,9 +68,9 @@ mod tests {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
 
     use super::*;
 
@@ -78,7 +78,7 @@ mod tests {
     fn counts_the_todos_in_the_buffer() {
         let sent = Arc::new(Recorder::default());
         let buffer = Buffer::builder().from_rope("notes", "TODO one\nTODO two\n".into()).build();
-        let env = runtime::env(EditorConfig::default());
+        let env = engine::env(EditorConfig::default());
         let mut stage = Stage::new(env, buffer.unwrap(), sent.clone());
 
         stage.handle(|ctx| TodoCountPlugin.count(&(), ctx)).unwrap();

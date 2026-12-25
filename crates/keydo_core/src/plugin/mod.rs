@@ -1,7 +1,7 @@
 pub mod dispatcher;
 pub mod registrar;
 pub mod requires;
-pub mod wrapper;
+pub(crate) mod wrapper;
 
 /// Dependencies whose types appear in keydo's API, so a plugin uses keydo's copy.
 pub mod deps {
@@ -9,7 +9,6 @@ pub mod deps {
 }
 
 use std::any::Any;
-use std::any::TypeId;
 
 use snafu::Location;
 use snafu::Snafu;
@@ -22,13 +21,13 @@ use crate::context::Global;
 use crate::context::InWindow;
 
 // Type aliases for complex callback types used in plugin event/action handlers
-pub type EventListenerFn<P> = Box<
+pub(crate) type EventListenerFn<P> = Box<
     dyn Fn(&mut P, &(dyn Any + Send + Sync), EventCtx<'_, '_>) -> Result<(), PluginDispatchError>
         + Send
         + Sync,
 >;
 
-pub type ActionHandlerFn<P> = Box<
+pub(crate) type ActionHandlerFn<P> = Box<
     dyn Fn(
             &mut P,
             &(dyn Any + Send + Sync),
@@ -46,7 +45,7 @@ pub(crate) type RequestFn<P> =
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
 pub enum PluginDispatchError {
-    #[snafu(display("Failed to register plugin action"))]
+    #[snafu(display("Could not register the plugin action"))]
     #[non_exhaustive]
     ActionRegistry {
         #[snafu(implicit)]
@@ -54,7 +53,7 @@ pub enum PluginDispatchError {
         source: ActionRegistryError,
     },
 
-    #[snafu(display("Duplicate action handler for {action_id:?}"))]
+    #[snafu(display("Could not register a second handler for `{}`", action_id.as_str()))]
     #[non_exhaustive]
     DuplicateActionHandler {
         #[snafu(implicit)]
@@ -63,27 +62,27 @@ pub enum PluginDispatchError {
     },
 
     #[snafu(display(
-        "Action payload type mismatch for {action_id:?}: expected {expected:?}, got {actual:?}"
+        "Could not run `{}` with a payload that is not a {expected}",
+        action_id.as_str()
     ))]
     #[non_exhaustive]
     ActionPayloadMismatch {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
-        expected: TypeId,
-        actual: TypeId,
+        expected: &'static str,
     },
 
-    #[snafu(display("Plugin event handler failed for event {event_type:?}"))]
+    #[snafu(display("Could not handle {event_name} in a plugin"))]
     #[non_exhaustive]
     EventHandlerFailed {
         #[snafu(implicit)]
         location: Location,
-        event_type: TypeId,
+        event_name: &'static str,
         source: anyhow::Error,
     },
 
-    #[snafu(display("Plugin action handler failed for action {action_id:?}"))]
+    #[snafu(display("Could not run `{}` in its plugin", action_id.as_str()))]
     #[non_exhaustive]
     ActionHandlerFailed {
         #[snafu(implicit)]
@@ -123,11 +122,14 @@ pub enum PluginDispatchError {
 /// The core trait that all Plugins must implement.
 pub trait Plugin: Sized + Send + Sync + 'static {
     /// The plugins this one needs added beside it, as a tuple: `()` for none, `(LspPlugin,)` for
-    /// one; `KeydoBuilder::build` does not compile while any is missing.
+    /// one; [`EditorBuilder::build`](crate::editor::EditorBuilder::build) does not compile while
+    /// any is missing.
     type Requires: requires::PluginSet;
 
-    /// Called when the plugin is being initialized.
-    /// Use the registrar to subscribe to events, etc...
+    /// Registers the plugin's actions, listeners, keys and catalog entries through `registrar`.
+    ///
+    /// Runs while the editor is being built. Return an error for a problem that should stop the
+    /// editor, and log one it can run with as a warning.
     fn setup(
         &mut self,
         _registrar: &mut registrar::PluginRegistrar<'_, Self>,

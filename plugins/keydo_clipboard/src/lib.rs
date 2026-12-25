@@ -8,6 +8,7 @@ mod yank;
 use std::sync::OnceLock;
 use std::thread;
 
+use keydo_stdx::error::with_causes;
 pub use paste::PasteAfter;
 pub use paste::PasteBefore;
 pub use paste::PastePlacement;
@@ -38,7 +39,7 @@ static PROVIDER: OnceLock<ClipboardProvider> = OnceLock::new();
 /// Use `provider` instead of detecting one.
 ///
 /// Only takes effect before the first yank or paste, which resolves the provider for the life of
-/// the process. Call it while building the editor.
+/// the process, and logs a warning otherwise. Call it while building the editor.
 pub fn configure_provider(provider: ClipboardProvider) {
     let name = provider.name().into_owned();
     match PROVIDER.set(provider) {
@@ -62,6 +63,6 @@ pub(crate) fn provider() -> &'static ClipboardProvider {
 /// Run `f` on a named worker thread, logging rather than propagating a spawn failure.
 pub(crate) fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     if let Err(err) = thread::Builder::new().name(name.to_string()).spawn(f) {
-        tracing::error!("Failed to spawn {name}: {err}");
+        tracing::error!("Could not spawn {name}: {}", with_causes(&err));
     }
 }

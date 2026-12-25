@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use anyhow::Context;
 use gen_lsp_types::Position;
 use gen_lsp_types::TextEdit;
 use keydo_core::Tendril;
@@ -35,6 +36,7 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_snippet::Snippet;
 use keydo_snippet::session;
 use keydo_snippet::session::Indenting;
+use keydo_stdx::error::with_causes;
 use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
@@ -100,16 +102,15 @@ pub(crate) fn edited(rope: Rope, line_ending: LineEnding, edits: &[TextEdit]) ->
 /// renamed with nothing to undo.
 pub(crate) fn edited_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<Option<String>> {
     let text = std::fs::read_to_string(path)
-        .map_err(|err| anyhow::anyhow!("could not read {}: {err}", path.display()))?;
+        .with_context(|| format!("Could not read {}", path.display()))?;
     let edited = edited_text(&text, edits)
-        .ok_or_else(|| anyhow::anyhow!("the server's edits do not fit {}", path.display()))?;
+        .ok_or_else(|| anyhow::anyhow!("The server's edits do not fit {}", path.display()))?;
     Ok((edited != text).then_some(edited))
 }
 
 /// Writes what [`edited_file`] worked out.
 pub(crate) fn write_edited(path: &Path, text: &str) -> anyhow::Result<()> {
-    std::fs::write(path, text)
-        .map_err(|err| anyhow::anyhow!("could not write {}: {err}", path.display()))
+    std::fs::write(path, text).with_context(|| format!("Could not write {}", path.display()))
 }
 
 /// One change list with each file's edits gathered into a single set.
@@ -290,7 +291,7 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
         Ok(edits) => edits,
         Err(err) => {
             return Planned::Refused(format!(
-                "could not read the edits for {}: {err}",
+                "Could not read the edits for {}: {err}",
                 target.name()
             ));
         }
@@ -304,7 +305,7 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
         Some((range, Snippet::parse(&last.new_text)))
     });
     let Some(changes) = changes(target.rope.slice(..), target.line_ending, &edits) else {
-        return Planned::Refused(format!("the server's edits do not fit {}", target.name()));
+        return Planned::Refused(format!("The server's edits do not fit {}", target.name()));
     };
     // Sorting keeps edits over one range in order, so the snippet is the last over its own.
     if let Some((range, snippet)) = snippet
@@ -395,10 +396,9 @@ pub(crate) fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> an
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|err| anyhow::anyhow!("could not make {}: {err}", parent.display()))?;
+            .with_context(|| format!("Could not make {}", parent.display()))?;
     }
-    std::fs::write(path, "")
-        .map_err(|err| anyhow::anyhow!("could not create {}: {err}", path.display()))
+    std::fs::write(path, "").with_context(|| format!("Could not create {}", path.display()))
 }
 
 /// Moves a file, returning whether it moved.
@@ -416,11 +416,11 @@ pub(crate) fn rename(
     }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|err| anyhow::anyhow!("could not make {}: {err}", parent.display()))?;
+            .with_context(|| format!("Could not make {}", parent.display()))?;
     }
-    std::fs::rename(from, to).map(|()| true).map_err(|err| {
-        anyhow::anyhow!("could not move {} to {}: {err}", from.display(), to.display())
-    })
+    std::fs::rename(from, to)
+        .map(|()| true)
+        .with_context(|| format!("Could not move {} to {}", from.display(), to.display()))
 }
 
 /// Deletes a file or, when the server says so, a directory.
@@ -440,7 +440,7 @@ pub(crate) fn delete(
     } else {
         std::fs::remove_file(path)
     };
-    result.map_err(|err| anyhow::anyhow!("could not delete {}: {err}", path.display()))
+    result.with_context(|| format!("Could not delete {}", path.display()))
 }
 
 impl LspPlugin {
@@ -497,7 +497,7 @@ impl LspPlugin {
             match edited_file(path, edits) {
                 Ok(Some(text)) => pending_writes.push((path.clone(), text)),
                 Ok(None) => {}
-                Err(err) => blocked.push(err.to_string()),
+                Err(err) => blocked.push(with_causes(&*err)),
             }
         }
         if !blocked.is_empty() {
@@ -522,7 +522,7 @@ impl LspPlugin {
                         if let Some(text) = pending_writes.remove(path.as_path())
                             && let Err(err) = write_edited(path, &text)
                         {
-                            failed.push(err.to_string());
+                            failed.push(with_causes(&*err));
                         }
                         continue;
                     }
@@ -550,7 +550,7 @@ impl LspPlugin {
                             self::changes(buffer.rope().slice(..), buffer.line_ending(), edits)
                         else {
                             failed
-                                .push(format!("the server's edits do not fit {}", path.display()));
+                                .push(format!("The server's edits do not fit {}", path.display()));
                             continue;
                         };
                         let changeset = Transaction::change(buffer.rope(), ranges.into_iter())
@@ -562,13 +562,15 @@ impl LspPlugin {
                             }
                             Err(EditRejected::Empty) => {}
                             Err(EditRejected::Stale { .. }) => failed.push(stale(path)),
-                            Err(err) => failed.push(format!("{}: {err}", path.display())),
+                            Err(err) => {
+                                failed.push(format!("{}: {}", path.display(), with_causes(&err)))
+                            }
                         }
                     }
                 }
                 Change::Create { path, overwrite, ignore_if_exists } => {
                     if let Err(err) = create(path, *overwrite, *ignore_if_exists) {
-                        failed.push(err.to_string());
+                        failed.push(with_causes(&*err));
                     }
                 }
                 Change::Rename { from, to, overwrite, ignore_if_exists } => {
@@ -590,7 +592,7 @@ impl LspPlugin {
                     match rename(&from, to, *overwrite, *ignore_if_exists) {
                         Ok(true) => self.reopen_renamed(to, &moving, ctx),
                         Ok(false) => {}
-                        Err(err) => failed.push(err.to_string()),
+                        Err(err) => failed.push(with_causes(&*err)),
                     }
                 }
                 Change::Delete { path, recursive, ignore_if_not_exists } => {
@@ -599,7 +601,7 @@ impl LspPlugin {
                     let held = buffers.under(&path).into_iter().map(|(id, _)| id).collect();
                     match delete(&path, *recursive, *ignore_if_not_exists) {
                         Ok(()) => self.close_deleted(&path, held, ctx),
-                        Err(err) => failed.push(err.to_string()),
+                        Err(err) => failed.push(with_causes(&*err)),
                     }
                 }
             }
@@ -639,9 +641,13 @@ impl LspPlugin {
         for buffer_id in holding {
             // A removed buffer is closed with the servers when its `BufferClosed` arrives.
             if let Err(err) = ctx.remove_buffer(buffer_id) {
-                tracing::debug!(buffer_id, "deleted file's buffer kept: {err}");
+                tracing::debug!(buffer_id, "deleted file's buffer kept: {}", with_causes(&err));
                 if let Err(err) = self.on_buffer_closed(&buffer_id) {
-                    tracing::error!(buffer_id, "closing a deleted file's buffer: {err}");
+                    tracing::error!(
+                        buffer_id,
+                        "closing a deleted file's buffer: {}",
+                        with_causes(&*err)
+                    );
                 }
             }
         }
@@ -717,9 +723,9 @@ mod tests {
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::buffer::save::SaveTarget;
     use keydo_core::config::EditorConfig;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Stage;
     use keydo_snippet::session::SnippetSession;
 
     use super::*;
@@ -1068,7 +1074,7 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Stage::new(runtime::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink))
+        Stage::new(engine::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink))
     }
 
     /// Applies `edits` like `ApplyEdits`, last a snippet if `snippet`; returns the primary range.
@@ -1394,7 +1400,7 @@ mod tests {
                 Rope::new(),
                 None,
             );
-            let env = runtime::env(EditorConfig::default());
+            let env = engine::env(EditorConfig::default());
             Self { stage: Stage::new(env, scratch, reported.clone()), reported }
         }
 
@@ -1415,7 +1421,7 @@ mod tests {
                 None,
             );
             let id = buffer.id();
-            self.buffers().insert(buffer);
+            engine::insert(self.buffers(), buffer);
             id
         }
 
@@ -1569,7 +1575,7 @@ mod tests {
         let mut bench = Bench::new();
         let moving = bench.open(&from);
         let preview = Buffer::builder().from_file(to.clone()).with_line_range(0..1).build();
-        bench.buffers().insert(preview.expect("a preview"));
+        engine::insert(bench.buffers(), preview.expect("a preview"));
 
         let rename =
             Change::Rename { from, to: to.clone(), overwrite: true, ignore_if_exists: false };
@@ -1891,7 +1897,7 @@ mod tests {
             None,
         );
         let preview_id = preview.id();
-        bench.buffers().insert(preview);
+        engine::insert(bench.buffers(), preview);
 
         let answers = answers(
             &mut bench,

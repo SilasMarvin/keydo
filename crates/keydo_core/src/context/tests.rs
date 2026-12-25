@@ -14,8 +14,8 @@ use crate::context::Of;
 use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
 use crate::event::Event;
-use crate::test::runtime;
-use crate::test::runtime::Stage;
+use crate::test::engine;
+use crate::test::engine::Stage;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::RenderOnly;
 use crate::tui::widget::Renderable;
@@ -64,7 +64,7 @@ impl Ear {
 fn stage(sent: &Arc<Sent>) -> Stage {
     let text = Buffer::builder().scratch("context").build().expect("buffer");
     let sink = Arc::clone(sent) as Arc<dyn DispatchSink>;
-    let mut stage = Stage::new(runtime::env(EditorConfig::default()), text, sink);
+    let mut stage = Stage::new(engine::env(EditorConfig::default()), text, sink);
     stage.settle();
     sent.0.lock().clear();
     stage
@@ -94,7 +94,7 @@ fn a_command_line_that_names_nothing_sends_nothing() {
 }
 
 #[test]
-fn narrowing_to_the_runtime_still_finds_the_calls_window() {
+fn narrowing_to_the_engine_still_finds_the_calls_window() {
     let sent = Arc::new(Sent::default());
     let mut stage = stage(&sent);
 

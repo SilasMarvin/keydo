@@ -15,6 +15,7 @@ use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_stdx::error::with_causes;
 use ropey::Rope;
 use ropey::RopeSlice;
 
@@ -198,13 +199,17 @@ pub fn read_system_clipboard(ctx: &mut CtxMut<'_, Of<Editor>>, target: Clipboard
         }
         Err(ClipboardError::ReadingNotSupported { provider }) => {
             // The normal state of every SSH session, not a failure worth surfacing.
-            tracing::debug!(%provider, "Clipboard provider cannot read; using the local cache");
+            tracing::debug!(
+                "{provider} does not support reading the clipboard; pasting the local cache"
+            );
             cached(ctx.read_only(), target)
         }
         Err(err) => {
             tracing::error!(
                 provider = %provider().name(),
-                "Failed to read the clipboard, using the local cache: {err}"
+                fallback = "the local cache",
+                "Could not read the clipboard: {}",
+                with_causes(&err)
             );
             cached(ctx.read_only(), target)
         }

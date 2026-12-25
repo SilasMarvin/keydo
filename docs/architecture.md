@@ -4,6 +4,30 @@ Keydo runs a Rust program assembled by the editor author. The [starter](../crate
 and [full example](../example_config/src/main.rs) each choose a movement factory, a
 multiplexer, plugins and keymaps. Cargo links those dependencies into the server binary.
 
+## Crates
+
+Each crate owns one concern, so a plugin depends on the API it uses and nothing that serves it.
+
+- [`keydo_core`](../crates/keydo_core) owns the plugin API, the editor model (buffers,
+  windows, widgets, keymaps, actions, events), loading compiled grammars and the
+  [engine](../crates/keydo_core/src/engine.rs) that runs them: the `Engine` event loop with its
+  `EngineHandle`, and the file watcher that reloads buffers changed on disk. Its
+  [`EditorBuilder`](../crates/keydo_core/src/editor.rs) builds the `Editor` an engine runs.
+  It has no transport, so a plugin builds and tests against it alone.
+- [`keydo`](../crates/keydo) owns what an editor binary needs beyond that: the tarpc server and
+  its accept loop, the render diff sent to each client, fetching and building grammars, the
+  health report and installing logging. An editor's `main` depends on it.
+- [`keydo_server_common`](../crates/keydo_server_common) owns the RPC protocol, socket paths,
+  log line format and log file that `keydo` and `kdc` share. It has message types of its own,
+  which `keydo` converts to and from core's, so `kdc` builds without the engine. An action
+  crosses as its command line.
+- [`keydo_loader`](../crates/keydo_loader) owns Keydo's directories and finding a
+  workspace's root, which core, `keydo` and `kdc` all need.
+- [`keydo_stdx`](../crates/keydo_stdx) owns text and system utilities with no Keydo types, which
+  the other crates and several plugins share.
+- [`keydo_cli`](../crates/keydo_cli) is `kdc`: the terminal client, `--setup` with its starter
+  editor, and `--install`.
+
 ## Clients and workspaces
 
 `kdc` selects a workspace from the first file or the current directory and derives a
@@ -21,7 +45,10 @@ The two directions of the RPC protocol are defined in
 - **Server:** a full terminal buffer or a diff, cursor information and terminal writes.
 - **Client:** terminal events.
 
-A tool using `--action` with both `--server` and `--window`
+The `keydo` crate serves them: it accepts each client, connects its callback socket and hands the
+[engine](../crates/keydo_core/src/engine.rs) in `keydo_core` a `WindowClient` that renders, exits
+and writes to the terminal over RPC. The engine owns the loop and knows nothing of sockets; it
+awaits each of those three calls inline. A tool using `--action` with both `--server` and `--window`
 connects to an existing server for a single request.
 
 The workspace lockfile keeps the CLI and example on the same dependencies. An
@@ -162,23 +189,27 @@ the user too.
 ### Stopping the server
 
 When the run loop ends, every buffer's queued save is written on the loop before the server
-stops, since a stopping runtime drops writes yet to start; so is a save still formatting,
+stops, since a stopping tokio runtime drops writes yet to start; so is a save still formatting,
 unformatted. No `then` runs.
 
 ## Registration
 
-The [builder](../crates/keydo/src/builder.rs) assembles an editor in stages.
+The [builder](../crates/keydo_core/src/editor.rs) assembles an editor in stages, and `build`
+returns an `Editor`. `keydo::run` takes the function that builds it, installs the logging
+subscriber, calls it and serves the `Editor` in an `Engine`.
+Logging is installed first, so a warning the builder or a plugin's `setup` logs, such as a missing
+theme with a fallback, reaches the log.
 
-1. `Keydo::builder` sets the leader key and registers linked widget and attachment
+1. `EditorBuilder::new` sets the leader key and registers linked widget and attachment
    actions. The [registration macros](../crates/keydo_core/src/action/macros.rs)
    submit handlers to `inventory` at link time.
 2. `add_plugin` rejects duplicate plugin types. It registers that plugin’s actions
    before calling `Plugin::setup` with a registrar. Setup can install keymaps,
    listeners and rendering providers.
-3. `build` checks mode IDs, action ownership and keymaps and constructs the action
-   search index. The typed builder also requires every plugin named in
-   `Plugin::Requires` at compile time. Calling `unchecked()` moves that requirement
-   to runtime so a configuration can add plugins conditionally.
+3. `build` checks mode IDs, action ownership and keymaps. The typed builder also
+   requires every plugin named in `Plugin::Requires` at compile time. Calling
+   `unchecked()` moves that requirement to runtime so a configuration can add plugins
+   conditionally.
 
 Themes, languages and other named definitions live in a
 [`Catalog`](../crates/keydo_core/src/catalog.rs) per type, which starts with what Keydo
@@ -193,9 +224,9 @@ Plugins register entries for core to call with `register_formatter`, `register_g
 stable identifier reserved for config, made of lowercase words joined by dots, such as
 `lsp.inlay_hints`; a malformed name, or a second registration of one, fails the plugin's setup.
 Core queues a format request as a `DispatchMessage::Request`, and once the current handler
-returns the runner hands it to the plugin's `Formatter` impl, which answers or fails through the
+returns the engine hands it to the plugin's `Formatter` impl, which answers or fails through the
 request's reply, later and from any thread. The result comes back as a `DispatchMessage::OnLoop`:
-a closure core sent itself, which the runner runs on the loop as it would an event. A gutter,
+a closure core sent itself, which the engine runs on its loop as it would an event. A gutter,
 decoration or layout is a value core calls while it lays out or draws; it reads only what the
 plugin published, never the plugin. `build` freezes them in registration order, so drawing takes
 no lock.
@@ -240,17 +271,18 @@ Dispatch checks that the target still exists and can handle the action in its cu
 
 ## Dispatch ordering
 
-Everything reaches the server's main loop as a message on one channel: keys and other terminal
+Everything reaches the engine's loop as a message on one channel: keys and other terminal
 input, `kdc --action` requests, what the file watcher finds, and what code sends with
 `DispatchBus`. Code that handles one message often sends more: picking a completion sends the
 edit, `j k` sends leaving insert mode and then a save, an edit sends `BufferEdited`.
 
 What the bus sends is one of two kinds, and the kind decides the order. An **event** reports what
 has happened (`BufferEdited`, `BufferSaved`; a redraw is ordered as one). An **action** asks for
-something to be done: an action for a window, a server action, a setting change.
+something to be done: an action for a window, a client action, a setting change.
 
-**Guarantees** (enforced in `ServerRunner::run_batch` and `RunnerDispatchSink`), for what code on
-the loop sends — a handler, a settle, a widget's `Drop`, the runner announcing edits:
+**Guarantees** (enforced in the `Engine`'s loop, `Runner::run_batch` and the engine's `ordering`
+module), for what code on the loop sends — a handler, a settle, a widget's `Drop`, the engine
+announcing edits:
 
 - Events are handled in the order sent. Edits reach `BufferEdited` handlers in the order they
   were made.
@@ -267,7 +299,7 @@ the loop sends — a handler, a settle, a widget's `Drop`, the runner announcing
 - What is sent from anywhere else (a spawned task, an LSP reader, a worker thread) is queued
   behind everything already sent, as input is. Such a result was asked for against an earlier
   state and checks it is still current (an epoch, a generation) before it acts.
-- Nothing chooses between the two: where the sending code runs decides. The runner's task holds a
+- Nothing chooses between the two: where the sending code runs decides. The engine's task holds a
   `tokio` task-local naming its loop for its whole life; the sink checks it is its own. A
   `DispatchBus` carries no ordering of its own: a bus stored in a struct and used both on the loop
   and from a worker gets both, and moving a send into `tokio::spawn`, `spawn_blocking` or a thread
@@ -316,16 +348,16 @@ with `DispatchBus::configure`, which is the one way to change the config; code o
 The config and the runtime built for it live in a `keydo_core::live_config::LiveConfig`, an
 `ArcSwap` of a `ConfigSnapshot { config, runtime, revision }`.
 
-**Guarantees** (enforced in `ServerRunner::configure` and `LiveConfig`):
+**Guarantees** (enforced in the `Engine`'s loop, `Runner::configure`, and `LiveConfig`):
 
 - Nothing stores a config or a runtime. A handler context and a frame each load one
   `ConfigSnapshot` when they start, and `ctx.config()` / `ctx.runtime()` read it, so each sees
   one consistent config throughout. Anything that reads later (a preview worker) clones
   `ctx.live_config()` and loads it each time it needs one.
-- Only the runner changes the config: `LiveConfig::new` hands it the one `LiveConfigWriter`. A
-  `SettingChange` is dispatched as an action (see [Dispatch ordering](#dispatch-ordering)) and
-  applied to a copy; config and runtime are stored together and `revision` goes up. A handler
-  does not see its own change; the action sent after it and the input queued behind it do.
+- Only the engine's loop changes the config: `LiveConfig::new` hands it the one `LiveConfigWriter`.
+  A `SettingChange` is dispatched as an action (see [Dispatch ordering](#dispatch-ordering)) and
+  applied to a copy; config and runtime are stored together and `revision` goes up. A handler does
+  not see its own change; the action sent after it and the input queued behind it do.
 - A toggle reads the config it is applied to, so two queued toggles cancel out.
 - Only a theme can fail, by not existing; `GlobalRuntime::with_theme` looks it up first, and
   on a failure the config stays as it was and the user gets a `UserNotification`.

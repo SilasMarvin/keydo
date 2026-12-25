@@ -23,6 +23,7 @@ use std::time::SystemTime;
 use globset::Glob;
 use globset::GlobSet;
 use globset::GlobSetBuilder;
+use keydo_stdx::error::with_causes;
 use notify::Config;
 use notify::ErrorKind;
 use notify::Event;
@@ -63,17 +64,21 @@ pub enum Depth {
 /// A glob pattern that does not parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidGlobError {
-    pattern: String,
-    message: String,
+    source: globset::Error,
 }
 
 impl std::fmt::Display for InvalidGlobError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "invalid glob '{}': {}", self.pattern, self.message)
+        // Globset's own text names the pattern.
+        f.write_str("Invalid glob")
     }
 }
 
-impl std::error::Error for InvalidGlobError {}
+impl std::error::Error for InvalidGlobError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
 
 /// What a watch covers: a root, how far under it, and what to leave out.
 #[derive(Debug, Clone)]
@@ -101,15 +106,12 @@ impl WatchSpec {
         patterns: impl IntoIterator<Item = P>,
     ) -> Result<Self, InvalidGlobError> {
         let patterns: Vec<String> = patterns.into_iter().map(|p| p.as_ref().to_string()).collect();
-        let invalid = |pattern: String, source: globset::Error| InvalidGlobError {
-            pattern,
-            message: source.to_string(),
-        };
+        let invalid = |source: globset::Error| InvalidGlobError { source };
         let mut ignored = GlobSetBuilder::new();
         for pattern in &patterns {
-            ignored.add(Glob::new(pattern).map_err(|source| invalid(pattern.clone(), source))?);
+            ignored.add(Glob::new(pattern).map_err(invalid)?);
         }
-        let ignored = ignored.build().map_err(|source| invalid(patterns.join(", "), source))?;
+        let ignored = ignored.build().map_err(invalid)?;
         Ok(Self { ignored, ..self })
     }
 
@@ -414,7 +416,9 @@ impl Watching {
             Command::Heard(Err(err), _) if matches!(err.kind, ErrorKind::MaxFilesWatch) => {
                 self.limit_reached(&err.paths);
             }
-            Command::Heard(Err(err), _) => tracing::warn!("file watching: {err}"),
+            Command::Heard(Err(err), _) => {
+                tracing::warn!("Could not hear a file change: {}", with_causes(&err))
+            }
             Command::Stop => return ControlFlow::Break(()),
         }
         ControlFlow::Continue(())
@@ -716,19 +720,19 @@ impl Added {
             return true;
         };
         if depth == Depth::Tree && matches!(err.kind, ErrorKind::MaxFilesWatch) {
-            tracing::debug!(?root, "partly watched: {err}");
+            tracing::debug!(?root, "partly watched: {}", with_causes(&err));
             self.limited.push(root.clone());
             self.taken.push((root, depth));
             return true;
         }
         // A tree whose subdirectory went mid-walk is tried again with the roots' next recheck.
         if vanished(&err) && (depth == Depth::Tree || !root.exists()) {
-            tracing::debug!(?root, "not watched yet: {err}");
+            tracing::debug!(?root, "not watched yet: {}", with_causes(&err));
         } else if depth == Depth::Tree {
-            tracing::warn!(?root, "not watched: {err}");
+            tracing::warn!("Could not watch {root:?}: {}", with_causes(&err));
             self.refused.push((root, depth));
         } else {
-            tracing::debug!(?root, "not watched natively: {err}");
+            tracing::debug!(?root, "not watched natively: {}", with_causes(&err));
             self.refused.push((root, depth));
         }
         false
@@ -841,7 +845,7 @@ impl Backends {
                 if *via == Via::Polling
                     && let Err(err) = polling.unwatch(root)
                 {
-                    tracing::debug!(?root, "unwatching: {err}");
+                    tracing::debug!(?root, "unwatching: {}", with_causes(&err));
                 }
             }
         }
@@ -908,7 +912,7 @@ impl Backends {
                     Native::Running { shared, trees: by_tree.then(HashMap::new) }
                 }
                 Err(err) => {
-                    tracing::warn!("native file watching unavailable: {err}");
+                    tracing::warn!("Could not start native file watching: {}", with_causes(&err));
                     Native::Unavailable
                 }
             };
@@ -939,7 +943,7 @@ impl Backends {
         // Removed first: inotify shares one watch per directory between overlapping roots.
         for root in shared_gone {
             if let Err(err) = shared.unwatch(root) {
-                tracing::debug!(?root, "unwatching: {err}");
+                tracing::debug!(?root, "unwatching: {}", with_causes(&err));
             }
         }
         for (root, depth) in shared_added {
@@ -950,7 +954,11 @@ impl Backends {
                 && !sheltered(&root, watched)
             {
                 if let Err(err) = shared.unwatch(&root) {
-                    tracing::debug!(?root, "unwatching what was partly watched: {err}");
+                    tracing::debug!(
+                        ?root,
+                        "unwatching what was partly watched: {}",
+                        with_causes(&err)
+                    );
                 }
                 outcome.cleaned.push(root);
             }
@@ -976,14 +984,14 @@ impl Backends {
             let config = Config::default().with_poll_interval(POLL_INTERVAL);
             match PollWatcher::new(forward(&self.commands), config) {
                 Ok(polling) => self.polling = Some(polling),
-                Err(err) => tracing::error!("file polling unavailable: {err}"),
+                Err(err) => tracing::error!("Could not start file polling: {}", with_causes(&err)),
             }
         }
         let via = match &mut self.polling {
             Some(polling) => match polling.watch(&root, RecursiveMode::NonRecursive) {
                 Ok(()) => Via::Polling,
                 Err(err) => {
-                    tracing::warn!(?root, "not watched: {err}");
+                    tracing::warn!("Could not watch {root:?}: {}", with_causes(&err));
                     Via::Refused
                 }
             },

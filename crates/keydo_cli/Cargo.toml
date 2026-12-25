@@ -14,9 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 keydo_server_common.workspace = true
-keydo_core.workspace = true
 keydo_loader.workspace = true
-keydo_core_actions.workspace = true
+keydo_stdx.workspace = true
 
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
@@ -27,11 +26,15 @@ futures.workspace = true
 crossterm.workspace = true
 clap.workspace = true
 tempfile.workspace = true
-ratatui.workspace = true
+ratatui = { workspace = true, features = ["crossterm"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 libc.workspace = true
 blake3.workspace = true
+shlex.workspace = true
 
 [dev-dependencies]
+# Only to check the command `kdc` opens files with. `kdc` itself must build without the engine.
+keydo_core.workspace = true
+keydo_core_actions.workspace = true
 toml.workspace = true

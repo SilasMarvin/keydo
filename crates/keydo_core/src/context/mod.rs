@@ -3,7 +3,7 @@
 //! Every call into a widget, plugin or part is handed one of two contexts, typed by who the call
 //! is for:
 //!
-//! - [`Ctx`] is what a call reads: the runtime, and its window as the call began. It is `Copy`, and
+//! - [`Ctx`] is what a call reads: the engine, and its window as the call began. It is `Copy`, and
 //!   every read returns a borrow of the call's lifetime, so a read can be kept while the call
 //!   queues writes. Draw calls get only this.
 //! - [`CtxMut`] is what a call reads and queues. It derefs to [`Ctx`].
@@ -63,6 +63,7 @@ use crate::buffer::store::BufferStore;
 use crate::buffer::store::RemoveBufferError;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
+use crate::engine::ServerSnapshot;
 use crate::event::Event;
 use crate::extensions::ExtensionsMut;
 use crate::extensions::ExtensionsRef;
@@ -74,11 +75,12 @@ use crate::live_config::ConfigSnapshot;
 use crate::live_config::LiveConfig;
 use crate::mode::ModeId;
 use crate::multiplexer::ClientEnv;
+use crate::notification::Notification;
+use crate::notification::UserNotification;
 #[cfg(any(test, feature = "test-support"))]
 use crate::provider::Registry;
 use crate::provider::RenderTables;
 use crate::runtime::GlobalRuntime;
-use crate::server::ServerSnapshot;
 use crate::term::TerminalInput;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::Focus;
@@ -104,7 +106,7 @@ use crate::window::handle::Handle;
 use crate::workspace::WorkspaceRoots;
 
 pub mod buffers;
-pub mod factory;
+pub(crate) mod factory;
 pub mod ops;
 #[cfg(test)]
 mod tests;
@@ -119,16 +121,17 @@ pub(crate) mod scope {
     pub trait WindowedSealed {}
     pub trait EventSealed: super::CtxScope {
         /// `ctx` as this scope's, when it is.
-        fn narrow<'c, 'a>(ctx: super::EventCtx<'c, 'a>) -> Option<&'c mut super::CtxMut<'a, Self>>;
+        fn narrow<'c, 'a>(ctx: EventCtx<'c, 'a>) -> Option<&'c mut super::CtxMut<'a, Self>>;
+    }
+
+    /// The context an event's plugin handlers run with, for whichever scope the event has.
+    pub enum EventCtx<'c, 'a> {
+        Global(&'c mut super::CtxMut<'a, super::Global>),
+        InWindow(&'c mut super::CtxMut<'a, super::InWindow>),
     }
 }
 
-/// The context an event's plugin handlers run with, for whichever scope the event has.
-#[doc(hidden)]
-pub enum EventCtx<'c, 'a> {
-    Global(&'c mut CtxMut<'a, Global>),
-    InWindow(&'c mut CtxMut<'a, InWindow>),
-}
+pub(crate) use scope::EventCtx;
 
 impl<'a> EventCtx<'_, 'a> {
     /// The same context, for one more handler.
@@ -190,17 +193,16 @@ impl scope::EventSealed for InWindow {
 impl EventScope for Global {}
 impl EventScope for InWindow {}
 
-// ===== the runtime =====
+// ===== the engine =====
 
-/// Every window the runtime is holding, looked up by id.
-#[doc(hidden)]
-pub trait WindowLookup {
+/// Every window the engine is holding, looked up by id.
+pub(crate) trait WindowLookup {
     fn window(&self, window_id: WindowId) -> Option<&Window>;
 }
 
-/// The runtime's long-lived handles. Plugins never hold one; the runner and the test stage do.
-#[doc(hidden)]
-pub struct RuntimeEnv {
+/// The engine's long-lived handles: the buffers, config, actions and keymaps every context reads.
+/// A context reads these on a plugin's behalf; a test reaches them through `Stage::env`.
+pub struct EngineEnv {
     pub(crate) buffers: BufferReads,
     pub(crate) live_config: LiveConfig,
     pub(crate) actions: Arc<ActionRegistry>,
@@ -213,9 +215,8 @@ pub struct RuntimeEnv {
     pub(crate) roots: WorkspaceRoots,
 }
 
-/// What a [`RuntimeEnv`] is made of.
-#[doc(hidden)]
-pub struct RuntimeParts {
+/// What a [`EngineEnv`] is made of.
+pub(crate) struct EngineParts {
     pub buffers: Arc<BufferStore>,
     pub live_config: LiveConfig,
     pub actions: Arc<ActionRegistry>,
@@ -228,10 +229,9 @@ pub struct RuntimeParts {
     pub cwd: PathBuf,
 }
 
-#[cfg(any(feature = "runner", feature = "test-support", test))]
-impl RuntimeEnv {
-    pub fn new(parts: RuntimeParts) -> Self {
-        let RuntimeParts {
+impl EngineEnv {
+    pub(crate) fn new(parts: EngineParts) -> Self {
+        let EngineParts {
             buffers,
             live_config,
             actions,
@@ -256,31 +256,51 @@ impl RuntimeEnv {
         }
     }
 
-    /// The same runtime reading its config from `live_config`.
-    pub fn with_live_config(self, live_config: LiveConfig) -> Self {
+    /// The same environment reading its config from `live_config`.
+    #[cfg(test)]
+    pub(crate) fn with_live_config(self, live_config: LiveConfig) -> Self {
         Self { live_config, ..self }
     }
 
-    /// The same runtime with `actions` registered.
-    pub fn with_actions(self, actions: ActionRegistry) -> Self {
+    /// The same environment with `actions` registered.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_actions(self, actions: ActionRegistry) -> Self {
         Self { actions: Arc::new(actions), ..self }
     }
 
-    /// Adds `registry`'s render providers after this runtime's, without checking their names
+    /// Adds `registry`'s render providers after this environment's, without checking their names
     /// against those already here.
     ///
     /// # Panics
     ///
-    /// If this runtime's providers `Arc` has been cloned.
+    /// If this environment's providers `Arc` has been cloned.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn add_providers(&mut self, registry: &mut Registry) {
         let render =
-            Arc::get_mut(&mut self.render).expect("nothing else holds the runtime's providers");
+            Arc::get_mut(&mut self.render).expect("nothing else holds the engine's providers");
         render.append(&mut registry.render);
     }
 
-    /// The same runtime rooting a window with no file at `cwd`.
-    pub fn with_cwd(self, cwd: PathBuf) -> Self {
+    /// An environment sharing this one's config, actions, keymaps and providers, with no buffers
+    /// or globals of its own, so a test does not register and index its actions again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn fresh(&self) -> Self {
+        Self::new(EngineParts {
+            buffers: Arc::new(BufferStore::new()),
+            live_config: self.live_config.clone(),
+            actions: Arc::clone(&self.actions),
+            keymaps: Arc::clone(&self.keymaps),
+            render: Arc::clone(&self.render),
+            globals: GlobalExtensions::new(),
+            server_snapshot: self.server_snapshot.clone(),
+            watcher: self.watcher.clone(),
+            cwd: self.cwd.clone(),
+        })
+    }
+
+    /// The same environment rooting a window with no file at `cwd`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_cwd(self, cwd: PathBuf) -> Self {
         Self { cwd, ..self }
     }
 
@@ -300,30 +320,34 @@ impl RuntimeEnv {
         &self.keymaps
     }
 
-    pub fn render(&self) -> &Arc<RenderTables> {
+    #[cfg(test)]
+    pub(crate) fn render(&self) -> &Arc<RenderTables> {
         &self.render
     }
 
-    pub fn globals(&self) -> &GlobalExtensions {
+    #[cfg(test)]
+    pub(crate) fn globals(&self) -> &GlobalExtensions {
         &self.globals
     }
 
-    pub fn server_snapshot(&self) -> &ServerSnapshot {
+    #[cfg(test)]
+    pub(crate) fn server_snapshot(&self) -> &ServerSnapshot {
         &self.server_snapshot
     }
 
-    pub fn watcher(&self) -> &FileWatcher {
+    pub(crate) fn watcher(&self) -> &FileWatcher {
         &self.watcher
     }
 
-    pub fn cwd(&self) -> &Path {
+    #[cfg(test)]
+    pub(crate) fn cwd(&self) -> &Path {
         &self.cwd
     }
 }
 
-/// What one call runs against: the runtime, the config as the call began, and every window.
+/// What one call runs against: the engine, the config as the call began, and every window.
 pub(crate) struct Call<'a> {
-    pub(crate) env: &'a RuntimeEnv,
+    pub(crate) env: &'a EngineEnv,
     pub(crate) configured: Arc<ConfigSnapshot>,
     pub(crate) dispatch: &'a DispatchBus,
     pub(crate) lookup: &'a dyn WindowLookup,
@@ -333,7 +357,7 @@ pub(crate) struct Call<'a> {
 
 impl<'a> Call<'a> {
     pub(crate) fn new(
-        env: &'a RuntimeEnv,
+        env: &'a EngineEnv,
         dispatch: &'a DispatchBus,
         lookup: &'a dyn WindowLookup,
     ) -> Self {
@@ -342,14 +366,14 @@ impl<'a> Call<'a> {
     }
 }
 
-/// A borrow of the call, which every context reads the runtime through.
+/// A borrow of the call, which every context reads the engine through.
 #[derive(Clone, Copy)]
 pub(crate) struct Rt<'a> {
     pub(crate) call: &'a Call<'a>,
 }
 
 impl<'a> Rt<'a> {
-    pub(crate) fn env(self) -> &'a RuntimeEnv {
+    pub(crate) fn env(self) -> &'a EngineEnv {
         self.call.env
     }
 
@@ -413,7 +437,7 @@ pub(crate) struct Effects {
 
 // ===== Ctx =====
 
-/// What a call reads: the runtime, and its window as the call began. See the
+/// What a call reads: the engine, and its window as the call began. See the
 /// [module docs](self).
 pub struct Ctx<'a, S: CtxScope> {
     rt: Rt<'a>,
@@ -712,7 +736,7 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         Ctx::at(self.rt, self.home(), ())
     }
 
-    /// The runtime only; [`Ctx::window_by_id`] still finds this call's window.
+    /// The engine only; [`Ctx::window_by_id`] still finds this call's window.
     pub fn global(self) -> Ctx<'a, Global> {
         Ctx { rt: self.rt, home: self.home, own: () }
     }
@@ -843,14 +867,22 @@ impl<S: CtxScope> CtxMut<'_, S> {
     }
 
     /// Resolves `request` and sends it to run in `window`, after this call. A command line that
-    /// names nothing sends nothing.
+    /// names nothing sends nothing, and one asking for `--help` or `--version` shows the answer as
+    /// information, as the engine does for a request it is sent.
     pub fn dispatch_request_in(
         &self,
         window: WindowId,
         request: ActionRequest,
     ) -> Result<(), ActionRequestError> {
-        if let Some(invocation) = request.resolve(self.actions())? {
-            self.dispatch().dispatch_invocation_in(window, invocation);
+        match request.resolve(self.actions()) {
+            Ok(Some(invocation)) => self.dispatch().dispatch_invocation_in(window, invocation),
+            Ok(None) => {}
+            Err(err) => match err.help() {
+                Some(help) => self
+                    .dispatch()
+                    .dispatch_event::<UserNotification>(Notification::info(help.trim_end())),
+                None => return Err(err),
+            },
         }
         Ok(())
     }
@@ -890,15 +922,35 @@ enum Slot<'a> {
     Focus(&'a mut dyn ErasedFocus),
 }
 
-/// A widget of mount kind `K` taken out for a call, with what the call runs with.
-#[doc(hidden)]
-pub struct Target<'a, K: Mount> {
-    widget: Slot<'a>,
-    rt: Rt<'a>,
-    at: WindowAt<'a>,
-    own: Own<K>,
-    effects: &'a mut Effects,
+/// Public so a sealed trait can name them, and unnameable outside this crate.
+pub(crate) mod seam {
+    use super::Effects;
+    use super::Own;
+    use super::Rt;
+    use super::Slot;
+    use super::WindowAt;
+    use crate::tui::widget::Focus;
+    use crate::tui::widget::Mount;
+    use crate::tui::widget::RenderOnly;
+
+    /// A widget of mount kind `K` taken out for a call, with what the call runs with.
+    pub struct Target<'a, K: Mount> {
+        pub(super) widget: Slot<'a>,
+        pub(super) rt: Rt<'a>,
+        pub(super) at: WindowAt<'a>,
+        pub(super) own: Own<K>,
+        pub(super) effects: &'a mut Effects,
+    }
+
+    /// A widget of either kind taken out for a call.
+    pub enum Taken<'a> {
+        RenderOnly(Target<'a, RenderOnly>),
+        Focus(Target<'a, Focus>),
+    }
 }
+
+pub(crate) use seam::Taken;
+pub(crate) use seam::Target;
 
 impl<'a, K: Mount> Target<'a, K> {
     pub fn id(&self) -> WidgetId {
@@ -963,13 +1015,6 @@ impl<'a> Target<'a, Focus> {
             widget.handle_input(input, self.rt, self.at, self.own, self.effects);
         }
     }
-}
-
-/// A widget of either kind taken out for a call.
-#[doc(hidden)]
-pub enum Taken<'a> {
-    RenderOnly(Target<'a, RenderOnly>),
-    Focus(Target<'a, Focus>),
 }
 
 impl Taken<'_> {

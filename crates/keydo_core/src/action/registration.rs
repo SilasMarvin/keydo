@@ -23,7 +23,7 @@ use crate::plugin::registrar::PluginHandlers;
 
 type RegisterFn = fn(&mut ActionRegistryBuilder, &mut dyn Any) -> anyhow::Result<()>;
 
-/// One action's registration. A plugin action's runs with its plugin's [`PluginHandlers`] as the
+/// One action's registration. A plugin action's runs with its plugin's handler table as the
 /// `dyn Any`; every other's, once, with nothing.
 pub struct Registration {
     plugin: Option<fn() -> TypeId>,
@@ -70,13 +70,13 @@ pub(crate) fn register_plugin<P: Plugin>(
 /// A target registered without a mode: a plugin or an attachment. A widget action is not one,
 /// so `register_action!(A, handler)` for one does not compile.
 pub trait DirectTarget: Sized + sealed::Sealed {
-    #[doc(hidden)]
+    /// The plugin an action of this target belongs to, if it belongs to one.
     const PLUGIN: Option<fn() -> TypeId>;
 
     /// The handler an action of this target is registered with.
     type Handler<Params: 'static>;
 
-    #[doc(hidden)]
+    /// Registers `A` with `handler`, and its plugin's handler table `handlers` when it has one.
     fn register<A: Action<Target = Self>>(
         actions: &mut ActionRegistryBuilder,
         handlers: &mut dyn Any,

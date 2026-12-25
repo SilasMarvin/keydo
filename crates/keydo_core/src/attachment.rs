@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use crate::action::sealed::TargetSealed;
+use crate::action::AttachmentTargetOf;
 use crate::context::CtxMut;
 use crate::context::InWindow;
 use crate::context::Of;
@@ -81,9 +81,8 @@ type AttachmentActionFn = Arc<
 >;
 
 /// An attachment action's handler with its types erased, given the attachment, then its widget.
-#[doc(hidden)]
 #[derive(Clone)]
-pub struct AttachmentActionHandler(AttachmentActionFn);
+pub(crate) struct AttachmentActionHandler(AttachmentActionFn);
 
 impl AttachmentActionHandler {
     pub(crate) fn new(
@@ -100,7 +99,7 @@ impl AttachmentActionHandler {
     }
 
     /// Runs the handler on `attachment` and its `widget`.
-    pub fn call(
+    pub(crate) fn call(
         &self,
         attachment: &mut dyn Any,
         widget: Target<'_, Focus>,
@@ -166,11 +165,6 @@ impl<A: Attachment> std::fmt::Debug for AttachmentHandle<A> {
 
 /// The target of an action that runs on an attachment of type `A` and its widget.
 pub struct AttachmentTarget<A: Attachment>(PhantomData<A>);
-
-#[doc(hidden)]
-pub trait AttachmentTargetOf: TargetSealed {
-    type Attachment: Attachment;
-}
 
 impl<A: Attachment> AttachmentTargetOf for AttachmentTarget<A> {
     type Attachment = A;

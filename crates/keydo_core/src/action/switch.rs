@@ -36,9 +36,9 @@ impl ActionParams for Switch {
                 "on" | "true" => Ok(Self::On),
                 "off" | "false" => Ok(Self::Off),
                 "toggle" => Ok(Self::Toggle),
-                _ => anyhow::bail!("Expected on, off or toggle, not `{word}`"),
+                _ => anyhow::bail!("The switch takes on, off or toggle, not `{word}`"),
             },
-            _ => anyhow::bail!("Expected one of on, off or toggle"),
+            _ => anyhow::bail!("The switch takes one word: on, off or toggle"),
         }
     }
 

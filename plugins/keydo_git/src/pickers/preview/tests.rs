@@ -5,10 +5,10 @@ use std::sync::Arc;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
-use keydo_core::live_config::LiveConfigWriter;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::ConfigWriter;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use keydo_picker::PickerRow;
 use ropey::Rope;
 
@@ -33,14 +33,14 @@ impl PickerItem for File {
 
 struct Fixture {
     stage: Stage,
-    writer: LiveConfigWriter,
+    writer: ConfigWriter,
     preview: GitDiffPreview<File>,
     requests: Receiver<Request>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let (env, writer) = runtime::env_and_writer(EditorConfig::default());
+        let (env, writer) = engine::env_and_writer(EditorConfig::default());
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "diff".into() },
             Rope::from_str("text\n"),

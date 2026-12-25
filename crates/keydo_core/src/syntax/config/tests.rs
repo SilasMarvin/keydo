@@ -5,6 +5,7 @@ use crate::indent::IndentWidth;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
 use crate::syntax::LanguageData;
+use crate::syntax::grammar::get_language;
 use crate::test::skip_without_grammar;
 
 fn bundled(name: &str) -> LanguageConfig {
@@ -77,7 +78,7 @@ fn one_grammar_from_two_sources_is_an_error() {
 
     other.grammar = Some(Grammar::local("rust", "/elsewhere"));
     catalogs.catalog_mut().set(other);
-    let error = catalogs.validate().unwrap_err().to_string();
+    let error = keydo_stdx::error::with_causes(&catalogs.validate().unwrap_err());
     assert!(error.contains("rust and rust-script build the grammar 'rust'"), "{error}");
 }
 
@@ -88,7 +89,7 @@ fn an_empty_comment_token_is_an_error() {
         let mut language = LanguageConfig::new("roc");
         change(&mut language);
         catalogs.catalog_mut().set(language);
-        catalogs.validate().map_err(|error| error.to_string())
+        catalogs.validate().map_err(|error| keydo_stdx::error::with_causes(&error))
     };
     let error = Err("Invalid language: roc has an empty comment token".to_owned());
     assert_eq!(set(|roc| roc.comment_tokens = vec!["#".into(), String::new()]), error);
@@ -196,7 +197,7 @@ fn every_bundled_indent_and_text_object_query_compiles_against_its_grammar() {
         if [indents, textobjects].iter().all(|query| query.as_str().trim().is_empty()) {
             continue;
         }
-        match keydo_loader::grammar::get_language(&grammar.name) {
+        match get_language(&grammar.name) {
             Ok(Some(grammar)) => {
                 let indents = LanguageData::compile_indent_query(grammar, &language).err();
                 let objects = LanguageData::compile_textobject_query(grammar, &language).err();

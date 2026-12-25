@@ -29,6 +29,8 @@ pub(crate) trait Erased<K>: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn widget_type(&self) -> TypeId;
+    /// The widget type's name, for messages.
+    fn widget_name(&self) -> &'static str;
 }
 
 impl<W: Renderable> Erased<W::Mount> for Typed<W> {
@@ -57,6 +59,10 @@ impl<W: Renderable> Erased<W::Mount> for Typed<W> {
 
     fn widget_type(&self) -> TypeId {
         TypeId::of::<W>()
+    }
+
+    fn widget_name(&self) -> &'static str {
+        std::any::type_name::<W>()
     }
 }
 

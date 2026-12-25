@@ -16,7 +16,7 @@ impl DocumentBuilder {
         Self { selection: None, center_on_selection: false, cursor_between_chars: false, buffer }
     }
 
-    pub fn selection(mut self, selection: Selection) -> Self {
+    pub fn with_selection(mut self, selection: Selection) -> Self {
         self.selection = Some(selection);
         self
     }

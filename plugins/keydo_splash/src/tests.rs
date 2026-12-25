@@ -3,26 +3,26 @@ use std::sync::Arc;
 use keydo_core::buffer::core::Buffer as TextBuffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::ThemeConfig;
-use keydo_core::live_config::LiveConfigWriter;
 use keydo_core::plugin::deps::ratatui::buffer::Cell;
 use keydo_core::plugin::deps::ratatui::style::Color;
-use keydo_core::test::runtime;
-use keydo_core::test::runtime::NoopDispatchSink;
-use keydo_core::test::runtime::Stage;
+use keydo_core::test::engine;
+use keydo_core::test::engine::ConfigWriter;
+use keydo_core::test::engine::NoopDispatchSink;
+use keydo_core::test::engine::Stage;
 use keydo_core::theme::NOCTIS_BORDO;
 use keydo_core::theme::TERMINAL;
 
 use super::*;
 
-fn splash() -> (Stage, LiveConfigWriter) {
-    let (env, writer) = runtime::env_and_writer(EditorConfig::default());
+fn splash() -> (Stage, ConfigWriter) {
+    let (env, writer) = engine::env_and_writer(EditorConfig::default());
     let buffer = TextBuffer::builder().scratch("splash").build().expect("scratch buffer");
     let mut stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink));
     stage.handle(|ctx| ctx.set_main::<Splash>(SplashWidget::new()));
     (stage, writer)
 }
 
-fn set_theme(stage: &mut Stage, writer: &mut LiveConfigWriter, name: &str) {
+fn set_theme(stage: &mut Stage, writer: &mut ConfigWriter, name: &str) {
     let snapshot = stage.env().live_config().load();
     let mut config = (*snapshot.config).clone();
     config.theme = ThemeConfig::new(name);

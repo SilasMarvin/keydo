@@ -10,13 +10,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use encoding_rs as encoding;
+use keydo_stdx::error::with_causes;
 use memchr::memchr;
 use memchr::memchr_iter;
 use parking_lot::Mutex;
 use ropey::Rope;
 use ropey::RopeBuilder;
 use ropey::RopeSlice;
-use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
@@ -66,7 +66,7 @@ use crate::window::WindowId;
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum BufferBuilderError {
-    #[snafu(display("Path must be a regular file: {path:?}"))]
+    #[snafu(display("Could not open {path:?}, which is not a regular file"))]
     #[non_exhaustive]
     IrregularFile {
         #[snafu(implicit)]
@@ -78,7 +78,7 @@ pub enum BufferBuilderError {
     #[non_exhaustive]
     ReadingFile { source: FileReadError },
 
-    #[snafu(display("Error converting URL: {url:?} to a local file path"))]
+    #[snafu(display("Could not convert the URL {url} to a local file path"))]
     #[non_exhaustive]
     ConvertingURLToFilePath {
         #[snafu(implicit)]
@@ -87,35 +87,45 @@ pub enum BufferBuilderError {
     },
 }
 
+/// A refresh of the file at `path` that could not finish, and why.
+#[derive(Debug, Snafu)]
+#[snafu(display("Could not refresh {path:?}"))]
+#[non_exhaustive]
+pub struct BufferRefreshError {
+    pub path: PathBuf,
+    pub source: RefreshCause,
+}
+
+/// Why a [`BufferRefreshError`] happened, leaving out the file it names.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
-pub enum BufferRefreshError {
+pub enum RefreshCause {
+    /// The file could not be read.
     #[snafu(transparent)]
     #[non_exhaustive]
-    ReadingFile { source: FileReadError },
+    Reading { source: std::io::Error },
 
-    #[snafu(display("Could not apply what changed on disk: {source}"))]
-    #[snafu(context(suffix(Refresh)))]
+    #[snafu(display("The file is now binary"))]
     #[non_exhaustive]
-    Applying {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: EditRejected,
-    },
+    Binary,
+
+    #[snafu(display("Could not apply what changed on disk"))]
+    #[non_exhaustive]
+    Applying { source: EditRejected },
 }
 
 #[derive(Debug, Snafu, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditRejected {
     /// The changes change nothing.
-    #[snafu(display("the edit changes nothing"))]
+    #[snafu(display("The edit changes nothing"))]
     Empty,
     /// The buffer moved past the epoch the changes were measured at.
-    #[snafu(display("the edit was made against epoch {base_epoch}, but the buffer is at {epoch}"))]
+    #[snafu(display("The edit was made against epoch {base_epoch}, but the buffer is at {epoch}"))]
     #[non_exhaustive]
     Stale { base_epoch: u64, epoch: u64 },
     /// The changes do not fit the rope.
-    #[snafu(display("the edit does not fit the buffer's text"))]
+    #[snafu(display("The edit does not fit the buffer's text"))]
     DoesNotFit,
 }
 
@@ -471,8 +481,7 @@ impl Buffer {
         self.exists
     }
 
-    #[doc(hidden)]
-    pub fn set_exists(&mut self, exists: bool) {
+    pub(crate) fn set_exists(&mut self, exists: bool) {
         self.exists = exists;
     }
 
@@ -686,7 +695,7 @@ impl Buffer {
     /// Applies `changes`, measured at `base_epoch`, as its own undo step that no window made.
     /// Returns the epoch the edit produced; exactly one `BufferEdited` carries that version.
     ///
-    /// Editors showing this buffer keep a selection for the old text until the runner moves
+    /// Editors showing this buffer keep a selection for the old text until the engine moves
     /// them, at the next settle or the end of the unit of work. Code in the same handler must
     /// not read an editor's positions against the new text, set its selection, or open a new
     /// editor on this buffer.
@@ -805,7 +814,7 @@ impl Buffer {
             && let Some(syntax) = state.syntax.as_mut()
             && let Err(err) = syntax.update(self.rope.slice(..), &edits, loader)
         {
-            tracing::error!("{err:?}");
+            tracing::error!("{}", with_causes(&err));
         }
 
         Some(salvage)
@@ -839,14 +848,12 @@ impl Buffer {
     }
 
     /// Drain and return the queued edits, oldest first.
-    #[doc(hidden)]
-    pub fn take_pending_edits(&mut self) -> Vec<super::events::BufferEdit> {
+    pub(crate) fn take_pending_edits(&mut self) -> Vec<super::events::BufferEdit> {
         std::mem::take(&mut self.pending_edits)
     }
 
     /// Whether the buffer is now modified, when that differs from what was last announced.
-    #[doc(hidden)]
-    pub fn take_modified_change(&mut self) -> Option<bool> {
+    pub(crate) fn take_modified_change(&mut self) -> Option<bool> {
         let modified = self.is_modified();
         (modified != self.announced_modified).then(|| {
             self.announced_modified = modified;
@@ -868,9 +875,16 @@ impl Buffer {
         loader: &LanguageRegistry,
     ) -> Result<(), BufferRefreshError> {
         let BufferSource::File { path, .. } = &self.source else { return Ok(()) };
-        let on_disk = OnDisk::read(path)?;
+        let path = path.clone();
+        let fail = |source| BufferRefreshError { path: path.clone(), source };
+        let on_disk = OnDisk::read(&path).map_err(|err| {
+            fail(match err {
+                FileReadError::Reading { source, .. } => RefreshCause::Reading { source },
+                FileReadError::Binary { .. } => RefreshCause::Binary,
+            })
+        })?;
         let reload = Reload::diffed(&self.rope, self.history.mutation_epoch(), on_disk);
-        self.reload(reload, loader).context(ApplyingRefresh)?;
+        self.reload(reload, loader).map_err(|source| fail(RefreshCause::Applying { source }))?;
         Ok(())
     }
 
@@ -991,7 +1005,7 @@ fn language_state(
     let syntax = match Syntax::new(rope.slice(..), language, loader) {
         Ok(syntax) => Some(syntax),
         Err(err) => {
-            tracing::error!("{err:?}");
+            tracing::error!("{}", with_causes(&err));
             None
         }
     };
@@ -1066,7 +1080,7 @@ pub(crate) fn from_reader<R: Read + ?Sized>(
             if invalid {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("Invalid {} input", info.encoding.name()),
+                    format!("The text is not valid {}", info.encoding.name()),
                 ));
             }
             total_read += read;
@@ -1244,6 +1258,7 @@ mod tests {
     use super::EditRejected;
     use super::FileLoad;
     use super::FileReadError;
+    use super::RefreshCause;
     use super::from_reader;
     use crate::catalog::Entry;
     use crate::config::EditorConfig;
@@ -1683,9 +1698,7 @@ mod tests {
 
         file.write_all(b"\0world").expect("overwrite with binary");
         match buffer.refresh_from_disk(&LanguageRegistry::default()) {
-            Err(BufferRefreshError::ReadingFile {
-                source: FileReadError::Binary { .. }, ..
-            }) => {}
+            Err(BufferRefreshError { source: RefreshCause::Binary, .. }) => {}
             other => panic!("expected binary file error, got {other:?}"),
         }
     }

@@ -55,8 +55,8 @@ impl KeymapLayer {
         &self.bindings
     }
 
-    #[doc(hidden)]
-    pub fn push_binding(&mut self, binding: Binding) {
+    #[cfg(test)]
+    pub(crate) fn push_binding(&mut self, binding: Binding) {
         self.bindings.push(binding);
     }
 

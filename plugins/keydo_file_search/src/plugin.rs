@@ -17,6 +17,7 @@ use keydo_picker::PickerInjector;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
+use keydo_stdx::error::with_causes;
 
 use crate::actions::CancelFileSearch;
 use crate::actions::FileSearchPickerMode;
@@ -113,7 +114,10 @@ fn spawn_file_walker(root: PathBuf, injector: PickerInjector<FileSearchItem>) {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(err) => {
-                        tracing::warn!("File search: ignore walk error: {err}");
+                        tracing::warn!(
+                            "Could not list a file for file search: {}",
+                            with_causes(&err)
+                        );
                         continue;
                     }
                 };
@@ -127,5 +131,5 @@ fn spawn_file_walker(root: PathBuf, injector: PickerInjector<FileSearchItem>) {
                 injector_clone.push(item);
             }
         })
-        .expect("failed to spawn file search walker thread");
+        .expect("Could not spawn file search walker thread");
 }

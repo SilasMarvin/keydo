@@ -159,9 +159,8 @@ impl Plugin for HelixMovementPlugin {
         let default_mode = registrar.config().editor_movement.default_mode();
         if default_mode != ModeId::of::<EditorNormal>() {
             tracing::warn!(
-                %default_mode,
-                "HelixMovementPlugin is loaded but GlobalConfig::editor_movement is not \
-                 HelixMovementFactory; insert mode will not work as expected",
+                "GlobalConfig::editor_movement starts in {default_mode}, not \
+                 HelixMovementFactory's mode, so insert mode will not work as expected"
             );
         }
 
@@ -745,16 +744,16 @@ mod test {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
-    use keydo_core::context::RuntimeEnv;
+    use keydo_core::context::EngineEnv;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::notification::Notification;
     use keydo_core::notification::UserNotification;
     use keydo_core::selection::Range;
-    use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
-    use keydo_core::test::runtime::Plugged;
-    use keydo_core::test::runtime::Recorder;
-    use keydo_core::test::runtime::Stage;
+    use keydo_core::test::engine;
+    use keydo_core::test::engine::NoopDispatchSink;
+    use keydo_core::test::engine::Plugged;
+    use keydo_core::test::engine::Recorder;
+    use keydo_core::test::engine::Stage;
     use keydo_core::test::skip_without_grammar;
     use ropey::Rope;
 
@@ -803,10 +802,10 @@ mod test {
         stage_of(buffer.expect("a buffer"))
     }
 
-    fn environment() -> RuntimeEnv {
+    fn environment() -> EngineEnv {
         let mut keymaps = KeymapRegistry::new();
-        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
-        runtime::env_with_movement(EditorConfig::default(), Arc::new(HelixMovementFactory), keymaps)
+        install_default_keymap(engine::default_keys::<HelixMovementPlugin>(&mut keymaps));
+        engine::env_with_movement(EditorConfig::default(), Arc::new(HelixMovementFactory), keymaps)
     }
 
     fn stage_of(buffer: Buffer) -> Stage {
@@ -1038,8 +1037,8 @@ mod test {
     #[test]
     fn a_pair_that_is_not_there_is_reported() {
         let mut keymaps = KeymapRegistry::new();
-        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
-        let env = runtime::env_with_movement(
+        install_default_keymap(engine::default_keys::<HelixMovementPlugin>(&mut keymaps));
+        let env = engine::env_with_movement(
             EditorConfig::default(),
             Arc::new(HelixMovementFactory),
             keymaps,
@@ -1151,8 +1150,8 @@ mod test {
 
     fn rust_stage_of(text: &str, sent: Arc<Recorder>) -> Option<Stage> {
         let mut keymaps = KeymapRegistry::new();
-        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
-        let env = runtime::env_with_movement(
+        install_default_keymap(engine::default_keys::<HelixMovementPlugin>(&mut keymaps));
+        let env = engine::env_with_movement(
             EditorConfig::default(),
             Arc::new(HelixMovementFactory),
             keymaps,
@@ -1304,7 +1303,7 @@ mod test {
     #[test]
     fn default_keymap_installs_without_conflicts() {
         let mut keymaps = KeymapRegistry::new();
-        install_default_keymap(keymaps.default_keys::<HelixMovementPlugin>());
+        install_default_keymap(engine::default_keys::<HelixMovementPlugin>(&mut keymaps));
 
         let layer = &keymaps.layers()[0];
         assert!(!layer.bindings().is_empty());

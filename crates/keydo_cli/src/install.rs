@@ -17,10 +17,10 @@ use crate::utils::expand_home;
 
 #[derive(Debug, Snafu)]
 pub enum InstallError {
-    #[snafu(display("Cannot expand ~ without a home directory"))]
+    #[snafu(display("Could not expand ~ without a home directory"))]
     NoHomeDir,
 
-    #[snafu(display("Cannot resolve {}", path.display()))]
+    #[snafu(display("Could not resolve {}", path.display()))]
     ResolvePath {
         path: PathBuf,
         #[snafu(implicit)]
@@ -28,10 +28,10 @@ pub enum InstallError {
         source: io::Error,
     },
 
-    #[snafu(display("Failed to run cargo {command}"))]
+    #[snafu(display("Could not run cargo {command}"))]
     CargoCommand { command: &'static str, source: io::Error },
 
-    #[snafu(display("cargo {command} failed with {status}"))]
+    #[snafu(display("Could not run cargo {command}, which {}", keydo_stdx::process::ended(*status)))]
     Cargo { command: &'static str, status: ExitStatus },
 }
 
