@@ -236,6 +236,9 @@ impl ActionSearch {
     }
 
     fn build_query(&self, query_l: &str) -> DisjunctionMaxQuery {
+        // Punctuation such as the `:` in `rev:main` is query syntax to the parsers.
+        let words =
+            query_l.replace(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '.'), " ");
         // Priority encoded in scoring:
         // 1) Title and usage token-set (all tokens present, any order), boosted.
         // 2) Title token-set fuzzy, lower boost.
@@ -248,10 +251,10 @@ impl ActionSearch {
         // 9) General parsed content query across title/desc/etc.
         let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(9);
 
-        if let Ok(title_query) = self.title_parser.parse_query(query_l) {
+        if let Ok(title_query) = self.title_parser.parse_query(&words) {
             clauses.push(Box::new(BoostQuery::new(title_query, BOOST_TITLE)));
         }
-        if let Ok(title_fuzzy_query) = self.title_fuzzy_parser.parse_query(query_l) {
+        if let Ok(title_fuzzy_query) = self.title_fuzzy_parser.parse_query(&words) {
             clauses.push(Box::new(BoostQuery::new(title_fuzzy_query, 6.0)));
         }
 
@@ -273,7 +276,7 @@ impl ActionSearch {
             Box::new(FuzzyTermQuery::new(id_short_term, 2, true)),
             BOOST_ID_SHORT_RAW_FUZZY,
         )));
-        if let Ok(id_short_ngram_query) = self.id_short_ngram_parser.parse_query(query_l) {
+        if let Ok(id_short_ngram_query) = self.id_short_ngram_parser.parse_query(&words) {
             clauses.push(Box::new(BoostQuery::new(id_short_ngram_query, 4.0)));
         }
         clauses.push(Box::new(BoostQuery::new(
@@ -285,7 +288,7 @@ impl ActionSearch {
             BOOST_ID_TOKEN_PREFIX,
         )));
 
-        if let Ok(parsed_content) = self.query_parser.parse_query(query_l) {
+        if let Ok(parsed_content) = self.query_parser.parse_query(&words) {
             clauses.push(Box::new(BoostQuery::new(parsed_content, BOOST_CONTENT)));
         }
 
@@ -304,10 +307,7 @@ impl ActionSearch {
         }
         let searcher = self.reader.searcher();
         let limit = limit.max(1);
-        // Punctuation such as the `:` in `rev:main` is query syntax to the parsers.
-        let query_l = query
-            .to_lowercase()
-            .replace(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '.'), " ");
+        let query_l = query.to_lowercase();
         let query_dismax = self.build_query(&query_l);
 
         let top_docs = searcher

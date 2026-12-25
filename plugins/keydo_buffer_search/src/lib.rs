@@ -515,16 +515,16 @@ editor_search_action!(
     search_prev
 );
 editor_search_action!(
-    AddNextMatch,
-    "keydo_buffer_search.add_next_match",
-    "Add Next Match",
+    AddCursorAtNextMatch,
+    "keydo_buffer_search.add_cursor_at_next_match",
+    "Add Cursor at Next Match",
     "Add the next match to the selection as a new cursor.",
     extend_search_next
 );
 editor_search_action!(
-    AddPrevMatch,
-    "keydo_buffer_search.add_prev_match",
-    "Add Previous Match",
+    AddCursorAtPrevMatch,
+    "keydo_buffer_search.add_cursor_at_prev_match",
+    "Add Cursor at Previous Match",
     "Add the previous match to the selection as a new cursor.",
     extend_search_prev
 );
@@ -619,8 +619,8 @@ impl Plugin for BufferSearchPlugin {
 
         layer.bind::<EditorSelect>().action::<OpenSearch>().keys("/");
         layer.bind::<EditorSelect>().action::<OpenSearchBackward>().keys("?");
-        layer.bind::<EditorSelect>().action::<AddNextMatch>().keys("n");
-        layer.bind::<EditorSelect>().action::<AddPrevMatch>().keys("N");
+        layer.bind::<EditorSelect>().action::<AddCursorAtNextMatch>().keys("n");
+        layer.bind::<EditorSelect>().action::<AddCursorAtPrevMatch>().keys("N");
 
         // Multi-cursor regex transforms (normal and select mode).
         layer.bind::<EditorNormal>().action::<SelectRegexMatchesInSelection>().keys("s");

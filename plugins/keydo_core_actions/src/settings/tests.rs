@@ -75,6 +75,6 @@ fn text_takes_one_argument_as_typed() {
 fn comment_continuation_switches_off() {
     let mut config = config();
 
-    assert!(SettingChange::new::<ToggleCommentContinuation>(Switch::Off).apply(&mut config));
+    assert!(SettingChange::new::<ToggleContinueComments>(Switch::Off).apply(&mut config));
     assert!(!config.editor.continue_comments);
 }

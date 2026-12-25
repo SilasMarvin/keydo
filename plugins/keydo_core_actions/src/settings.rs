@@ -208,11 +208,11 @@ impl SettingAction for ToggleIndentGuides {
 
 register_action!(ToggleIndentGuides, set::<ToggleIndentGuides>);
 
-pub struct ToggleCommentContinuation;
+pub struct ToggleContinueComments;
 
-impl Action for ToggleCommentContinuation {
-    const ID: &'static str = "keydo_core_actions.toggle_comment_continuation";
-    const TITLE: &'static str = "Toggle Comment Continuation";
+impl Action for ToggleContinueComments {
+    const ID: &'static str = "keydo_core_actions.toggle_continue_comments";
+    const TITLE: &'static str = "Toggle Continue Comments";
     const DESCRIPTION: &'static str =
         "Start a line opened from a line comment with the comment's token.";
     const CATEGORY: &'static str = CATEGORY;
@@ -220,13 +220,13 @@ impl Action for ToggleCommentContinuation {
     type Target = PluginTarget<CoreActionsPlugin>;
 }
 
-impl SettingAction for ToggleCommentContinuation {
+impl SettingAction for ToggleContinueComments {
     fn apply(switch: &Switch, config: &mut GlobalConfig) -> bool {
         switch.apply(&mut config.editor.continue_comments)
     }
 }
 
-register_action!(ToggleCommentContinuation, set::<ToggleCommentContinuation>);
+register_action!(ToggleContinueComments, set::<ToggleContinueComments>);
 
 #[cfg(test)]
 mod tests;

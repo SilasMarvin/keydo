@@ -39,6 +39,7 @@ macro_rules! editor_action {
 editor_action!(ToggleInlayHints, "test_lsp.toggle_inlay_hints", "Toggle Inlay Hints", Switch);
 editor_action!(ToggleBlame, "test_git.toggle_blame", "Toggle Blame", ());
 editor_action!(SetWrap, "test.set_wrap", "Set Wrap", Switch);
+editor_action!(GotoNextHunk, "test_git.goto_next_hunk", "Go to Next Hunk", ());
 editor_action!(SaveAs, "test.save_as", "Save As", String);
 editor_action!(SetWrapWidth, "test.set_wrap_width", "Set Wrap Width", u16);
 
@@ -156,9 +157,19 @@ fn arguments_after_a_title_are_shown_before_the_action_runs() {
 }
 
 #[test]
-fn words_an_action_does_not_take_are_left_out_of_its_command() {
-    for typed in ["toggle inlay hints sideways", "inlay hnts"] {
-        assert_eq!(completed(typed).as_deref(), Some("test_lsp.toggle_inlay_hints "), "{typed}");
+fn a_part_of_several_ids_is_shown_before_it_runs() {
+    let shown = completed("set_wra 80").expect("nothing ran");
+    assert!(shown.starts_with("test.set_wrap") && shown.ends_with(" 80"), "{shown}");
+}
+
+#[test]
+fn words_after_a_whole_title_are_kept_and_others_only_if_the_action_takes_them() {
+    for (typed, command) in [
+        ("toggle inlay hints sideways", "test_lsp.toggle_inlay_hints sideways"),
+        ("save as my file.txt", "test.save_as my file.txt"),
+        ("inlay hnts", "test_lsp.toggle_inlay_hints "),
+    ] {
+        assert_eq!(completed(typed).as_deref(), Some(command), "{typed}");
     }
 }
 
@@ -171,6 +182,7 @@ fn an_action_found_by_other_words_is_shown_before_it_runs() {
 fn words_that_all_name_an_action_run_it() {
     assert_eq!(completed("toggle inlay hints"), None);
     assert_eq!(completed("hint inlay"), None);
+    assert_eq!(completed("goto next hunk"), None);
 }
 
 #[test]
