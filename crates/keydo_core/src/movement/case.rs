@@ -1,7 +1,8 @@
 //! Pure case-switching transforms on a [`RopeSlice`]
 
-use keydo_core::Tendril;
 use ropey::RopeSlice;
+
+use crate::Tendril;
 
 /// Which case transformation to apply.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

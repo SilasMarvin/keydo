@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use keydo_core::graphemes::char_at_column;
-use keydo_core::graphemes::prev_grapheme_boundary;
-use keydo_core::graphemes::visual_width;
-use keydo_core::line_ending::line_end_char_index;
-use keydo_core::movement::Direction;
-use keydo_core::selection::Range;
-use keydo_core::selection::Selection;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
+
+use crate::graphemes::char_at_column;
+use crate::graphemes::prev_grapheme_boundary;
+use crate::graphemes::visual_width;
+use crate::line_ending::line_end_char_index;
+use crate::movement::Direction;
+use crate::selection::Range;
+use crate::selection::Selection;
 
 /// What a range and its copies have in common, and which lines they can be on: those a multiple of
 /// its height apart.
@@ -33,7 +34,7 @@ impl Track {
 
 /// `selection` with `count` copies of each range on the lines past it in `direction`, in the same
 /// columns, passing over lines too short to have them. The primary range's last copy is primary.
-pub fn copy_selection_on_line(
+pub(crate) fn copy_selection_on_line(
     text: RopeSlice,
     selection: &Selection,
     direction: Direction,

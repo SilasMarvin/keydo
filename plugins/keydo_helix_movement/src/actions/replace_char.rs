@@ -13,7 +13,6 @@ use keydo_core::register_action;
 use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
-use crate::edit::replace_with_char;
 
 /// Replace the char (or count graphemes) under the cursor with the next
 /// typed character. Each char in a non-empty selection becomes one copy.
@@ -35,7 +34,7 @@ const _: () = {
         _ctx: &mut CtxMut<'_, Of<Editor>>,
     ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
         Ok(WidgetActionOutcome::read_char(|editor: &mut Editor, ch, ctx| {
-            replace_with_char(editor, ch, count(ctx.read_only()).into(), ctx.runtime());
+            editor.replace_with_char(ch, count(ctx.read_only()), ctx.runtime());
             Ok(WidgetActionOutcome::done())
         }))
     }

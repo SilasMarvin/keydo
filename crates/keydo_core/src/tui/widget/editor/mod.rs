@@ -7,6 +7,7 @@ mod indenting;
 pub mod movement;
 #[cfg(test)]
 mod screen_tests;
+mod surround;
 
 pub use editor::Editor;
 pub use editor::NoopEditorMovementFactory;

@@ -1,8 +1,8 @@
-use keydo_core::test::plain;
-use keydo_core::test::print;
 use ropey::Rope;
 
 use super::*;
+use crate::test::plain;
+use crate::test::print;
 
 #[track_caller]
 fn check(marked: &str, direction: Direction, count: usize, expected: &str) {

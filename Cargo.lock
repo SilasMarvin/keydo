@@ -2582,7 +2582,6 @@ dependencies = [
  "keydo_snippet",
  "keydo_stdx",
  "ropey",
- "smallvec",
  "tracing",
 ]
 

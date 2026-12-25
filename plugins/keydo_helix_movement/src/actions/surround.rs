@@ -21,7 +21,6 @@ use keydo_core::tui::widget::editor::Editor;
 use super::count;
 use super::list_delimiters;
 use super::modes::exit_select_mode_if_active;
-use crate::surround;
 
 /// Surround each selection with the delimiters the next key names, or with line breaks for Enter.
 pub struct SurroundSelection;
@@ -57,7 +56,7 @@ fn surround_add(
                 (open.to_string(), close.to_string())
             }
         };
-        if surround::add(editor, &open, &close, ctx.runtime()) {
+        if editor.surround_add(&open, &close, ctx.runtime()) {
             exit_select_mode_if_active(ctx);
         }
         Ok(WidgetActionOutcome::done())
@@ -92,7 +91,7 @@ fn surround_replace(
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     Ok(WidgetActionOutcome::choose_key(pairs(), |editor: &mut Editor, pair, ctx| {
-        let count = count(ctx.read_only()).into();
+        let count = count(ctx.read_only());
         // With nothing to replace, the next key is a command again.
         if !has_pair(editor, pair, count, ctx) {
             return Ok(WidgetActionOutcome::done());
@@ -101,7 +100,7 @@ fn surround_replace(
             .or_char("Other Character", |ch| Some(delimiters(ch)));
         Ok(WidgetActionOutcome::choose_key(new, move |editor: &mut Editor, (open, close), ctx| {
             let (open, close) = (open.to_string(), close.to_string());
-            if surround::replace(editor, pair, count, &open, &close, ctx.runtime()) {
+            if editor.surround_replace(pair, count, &open, &close, ctx.runtime()) {
                 exit_select_mode_if_active(ctx);
             }
             Ok(WidgetActionOutcome::done())
@@ -130,9 +129,8 @@ fn surround_delete(
     _ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> anyhow::Result<WidgetActionOutcome<Editor>> {
     Ok(WidgetActionOutcome::choose_key(pairs(), |editor: &mut Editor, pair, ctx| {
-        let count = count(ctx.read_only()).into();
-        if has_pair(editor, pair, count, ctx)
-            && surround::delete(editor, pair, count, ctx.runtime())
+        let count = count(ctx.read_only());
+        if has_pair(editor, pair, count, ctx) && editor.surround_delete(pair, count, ctx.runtime())
         {
             exit_select_mode_if_active(ctx);
         }
@@ -147,8 +145,8 @@ fn pairs() -> KeyChoices<Pair> {
 }
 
 /// Whether any selection has the pair, telling the user when some or all do not.
-fn has_pair(editor: &Editor, pair: Pair, count: usize, ctx: &mut CtxMut<'_, Of<Editor>>) -> bool {
-    let found = surround::count_surrounded(editor, pair, count);
+fn has_pair(editor: &Editor, pair: Pair, count: u16, ctx: &mut CtxMut<'_, Of<Editor>>) -> bool {
+    let found = editor.surrounded_ranges(pair, count);
     let selections = editor.document().selection().len();
     if found < selections {
         let message = if found == 0 {

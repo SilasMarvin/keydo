@@ -2,8 +2,8 @@
 //!
 //! This plugin provides:
 //! - `EditorNormal`, `EditorSelect`, and `EditorInsert` modes for the editor widget.
-//! - The motions, text objects and edits of a selection behind them, for actions of your own:
-//!   [`motion`], [`selection`], [`textobject`], [`surround`] and [`edit`].
+//! - The motions and text objects behind them, for actions of your own: [`motion`] and
+//!   [`textobject`].
 //! - Widget actions for all of them.
 //! - A default keymap layer with helix-style bindings (overridable by higher-priority user layers).
 //! - [`HelixMovementFactory`], the `EditorMovement` provider that handles insert-mode text input
@@ -42,12 +42,7 @@ use keydo_lsp::LspPlugin;
 use ropey::RopeSlice;
 
 pub mod actions;
-pub mod edit;
 pub mod motion;
-pub mod selection;
-pub mod surround;
-#[cfg(test)]
-mod test_stage;
 pub mod textobject;
 
 pub struct EditorNormal;
