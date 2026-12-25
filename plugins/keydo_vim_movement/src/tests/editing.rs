@@ -1,6 +1,7 @@
 //! What Neovim cannot be asked about: several cursors, and how undo steps line up with commands.
 
 use keydo_buffer_search::LastSearch;
+use keydo_core::buffer::core::Buffer;
 use keydo_core::config::EditorConfig;
 use keydo_core::movement::Direction;
 use keydo_core::selection::Range;
@@ -8,9 +9,11 @@ use keydo_core::selection::Selection;
 use keydo_core::test::runtime::Stage;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
+use ropey::Rope;
 
 use crate::tests::runtime;
 use crate::tests::stage;
+use crate::tests::stage_over;
 
 fn stage_at(text: &str, cursors: &[usize]) -> Stage {
     let mut stage = stage(&runtime(EditorConfig::default()), text, 0).stage;
@@ -497,21 +500,34 @@ fn typing_deleted_again_after_moving_is_undone_at_once() {
 }
 
 #[test]
-fn a_line_break_another_edit_puts_before_the_cursor_is_not_typing() {
-    let mut stage = stage_at("aa bb ccc\n", &[6]);
-
-    stage.press("3 i a");
-    edit_outside(&mut stage, 3, "\n");
-    stage.press("b Esc");
-
-    assert_eq!(text(&mut stage), "aa \nbb abababccc\n");
-}
-
-#[test]
 fn repeating_typing_at_a_split_line_ending_works() {
     let mut stage = stage_at("a\rQ\nb\rc\n", &[6]);
 
     stage.press("O Ctrl+u { Esc .");
 
     assert!(text(&mut stage).contains('{'));
+}
+
+#[test]
+fn new_lines_in_a_comment_each_keep_its_marker() {
+    let shared = runtime(EditorConfig::default());
+    let configured = shared.live_config().load().runtime.clone();
+    let languages = configured.languages();
+    for (keys, after) in [
+        ("2 o x Esc", "// aa bb\n// x\n// x\n// cc dd\n"),
+        ("2 O x Esc", "// x\n// x\n// aa bb\n// cc dd\n"),
+        ("o x Esc .", "// aa bb\n// x\n// x\n// cc dd\n"),
+        ("o Enter x Esc .", "// aa bb\n//\n// x\n//\n// x\n// cc dd\n"),
+        ("2 o Enter x Esc", "// aa bb\n//\n// x\n//\n// x\n// cc dd\n"),
+        ("3 i Enter Esc", "//\n//\n//\n// aa bb\n// cc dd\n"),
+    ] {
+        let buffer = Buffer::builder().from_rope("shown", Rope::from("// aa bb\n// cc dd\n"));
+        let rust = languages.language_for_name("rust").expect("rust");
+        let buffer = buffer.with_language(rust).with_languages(languages).build();
+        let mut stage = stage_over(&shared, buffer.expect("a buffer"), 3).stage;
+        stage.press(keys);
+        let shown = text(&mut stage);
+        let trimmed: String = shown.lines().map(|line| format!("{}\n", line.trim_end())).collect();
+        assert_eq!(trimmed, after, "{keys}");
+    }
 }

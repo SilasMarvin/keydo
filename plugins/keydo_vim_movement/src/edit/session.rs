@@ -213,9 +213,10 @@ fn end_insert(
             let ending = buffer.line_ending().as_str();
             let text = Text::new(buffer.rope().slice(..));
             let cursor = editor.document().selection().primary().head;
-            let line = text.line_of(cursor);
-            let indent = text.string(text.line_start(line), text.indent_end(line));
-            let copies = format!("{ending}{indent}{}", typed.text).repeat(more);
+            // What the new line began with, as indentation or a comment's marker.
+            let began = cursor.saturating_sub(typed.text.chars().count());
+            let prefix = text.string(text.line_start(text.line_of(began)), began);
+            let copies = format!("{ending}{prefix}{}", typed.text).repeat(more);
             drop(buffer);
             insert_at_cursors(editor, ctx, &copies);
         }

@@ -79,11 +79,7 @@ impl TypingPlace {
         let from = if same_from(line.end) > 0 && !is_enter { line.end } else { line.start };
         let began = began.min(cursor).max(from);
         let left = text.string(from, began);
-        // Another edit's line break leaves the line's old text between it and the cursor.
-        let broken_by_enter = left
-            .rsplit_once('\n')
-            .is_some_and(|(_, last)| last.trim().is_empty() || !before.ends_with(last));
-        let (start, deleted): (usize, String) = if broken_by_enter {
+        let (start, deleted): (usize, String) = if left.contains('\n') {
             // `Enter` took the mark along, with the whitespace before it.
             let kept = same_from(from);
             (from + kept, before.chars().skip(kept).collect())

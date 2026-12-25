@@ -329,6 +329,7 @@ Different:
 - `g v` selects the same lines and columns as before, wherever edits since have moved the text.
 - `n` repeats the last search made in the buffer, not one made in another.
 - `Enter` in insert mode drops the whitespace before the cursor and keeps what is after it.
+- `Home` and `End` in insert mode do not split the insert when the cursor is already there.
 - `Esc` right after a `c` that left only indentation on the line removes it, not only after `c c`.
 - `J` does not remove comment leaders, and with a count does nothing on the last line.
 - `.` changes nothing when it repeats a change over a search that finds no match.
