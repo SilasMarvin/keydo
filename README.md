@@ -73,6 +73,9 @@ Keydo runs as two binaries.
 Panes share everything in the server, including unsaved edits. Each has its own cursor and
 view.
 
+Keydo is built to work with your [multiplexer](/docs/guides/multiplexers.md). It asks the
+multiplexer to open file pickers, the command palette and new panes.
+
 `kdc` starts the server if the project has none. The server stops when its last pane closes.
 
 [Architecture](/docs/architecture.md) covers the server, plugins and dispatch, and
