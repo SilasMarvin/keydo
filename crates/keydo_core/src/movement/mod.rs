@@ -1,8 +1,8 @@
 //! What movement plugins share: finding brackets and pairs, moving by row, and reshaping and
 //! editing what is selected.
 //!
-//! Something belongs in core when a plugin with another kind of cursor could use it as it is, or
-//! when it needs what only core has, such as the layout of the text. Where a motion by character,
+//! Something belongs in core when more than one kind of movement could use it as it is, or when it
+//! needs what only core has, such as the layout of the text. Where a motion by character,
 //! word or line leaves the selection differs between movements, so each plugin has its own. An
 //! `Editor` applies them with [`transform_selection`] and [`transform_selection_by_row`].
 //!
@@ -34,7 +34,7 @@ pub mod bracket;
 pub mod case;
 pub mod increment;
 pub mod indent;
-pub mod line_copy;
+pub(crate) mod line_copy;
 pub mod pair;
 pub mod vertical;
 

@@ -125,9 +125,11 @@ fn jump_visual(
     text_fmt: &TextFormat,
     annotations: &mut TextAnnotations,
 ) -> usize {
+    // More rows than any text has, with room to add to without overflow.
+    let count = count.min(usize::MAX / 4) as isize;
     let row_off = match dir {
-        Direction::Forward => count as isize,
-        Direction::Backward => -(count as isize),
+        Direction::Forward => count,
+        Direction::Backward => -count,
     };
     char_idx_at_visual_text_offset(slice, pos, row_off, sticky_col, text_fmt, annotations, dir)
 }
@@ -214,6 +216,25 @@ mod tests {
 
         let range = textual(slice, range, Direction::Forward, 1, Movement::Move);
         assert_eq!(range.cursor(slice), slice.line_to_char(2) + 3);
+    }
+
+    #[test]
+    fn the_largest_counts_go_as_far_as_the_text_does() {
+        let rope = Rope::from("one two three four\nfive six seven eight");
+        let slice = rope.slice(..);
+        for format in [soft_wrap_fmt(12), TextFormat::default()] {
+            let to = |pos, dir, count| {
+                let mut annotations = TextAnnotations::default();
+                visual_target(slice, pos, None, dir, count, &format, &mut annotations)
+            };
+            for pos in [9, 16, 30] {
+                for dir in [Direction::Forward, Direction::Backward] {
+                    let end = to(pos, dir, 99);
+                    assert_eq!(to(pos, dir, usize::MAX), end, "{dir:?} from {pos}");
+                    assert_eq!(to(pos, dir, isize::MAX as usize), end, "{dir:?} from {pos}");
+                }
+            }
+        }
     }
 
     #[test]

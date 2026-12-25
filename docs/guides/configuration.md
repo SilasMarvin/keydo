@@ -62,11 +62,16 @@ keys belong to the movement: Helix and Vim bind theirs, and simple movement has 
 
 To write your own, implement `EditorMovementFactory` and `EditorMovement`.
 [`keydo_simple_movement`](../../plugins/keydo_simple_movement/src/lib.rs) is the smaller example.
-The `Editor` has what any movement can use: moving by row, scrolling, and reshaping and editing the
-selection. `keydo_core::movement` finds brackets and pairs. Apply a motion of your own to every
-selection with `Editor::transform_selection`, or `Editor::transform_selection_by_row` when it
-depends on how lines wrap. For Helix's motions and text objects, depend on `keydo_helix_movement`
-and use its `motion` and `textobject` modules.
+The `Editor` can scroll, and reshape and edit the selection. `keydo_core::movement` finds brackets
+and pairs. Apply a motion of your own to every selection with `Editor::transform_selection`, or
+`Editor::transform_selection_by_row` when it depends on how lines wrap.
+
+`Editor::move_line_down` and its other motions by row or page are for a block cursor, which is on a
+character. For a caret between characters, use `visual_target` or `textual_target` from
+`keydo_core::movement::vertical` with `Editor::transform_selection_by_row`.
+
+For Helix's motions and text objects, depend on `keydo_helix_movement` and use its `motion` and
+`textobject` modules.
 
 ## Modes
 

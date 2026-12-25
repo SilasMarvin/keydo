@@ -160,8 +160,8 @@ fn moved(
     Some((on_char(editor, landing.pos), column))
 }
 
-/// Moves a caret's cursor over lines, or over drawn rows, keeping its column. The editor does it,
-/// as columns depend on how text is drawn.
+/// Where a caret's cursor is after moving over lines, or over drawn rows, and the column it keeps.
+/// Columns depend on how text is drawn, so this needs the window's layout.
 pub(crate) fn vertical(
     editor: &mut Editor,
     ctx: &mut EditorCtx<'_>,
@@ -192,6 +192,7 @@ pub(crate) fn vertical(
     let find = if rows { visual_target } else { textual_target };
     let kept = caret.column.map(|col| Position { row: 0, col });
     let mut to = find(text, caret.cursor, kept, direction, lines, format, &mut annotations);
+    // The last row is of the empty line a rope has after a final newline.
     if rows && direction == Direction::Forward && text.char_to_line(to.char_idx) > last_line {
         let back = Direction::Backward;
         to = visual_target(text, to.char_idx, Some(to.kept), back, 1, format, &mut annotations);

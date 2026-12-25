@@ -4,8 +4,15 @@
 //! motions. The rest works for any kind of selection, or needs the layout, indentation or language
 //! that core has.
 //!
+//! What moves by row or page, `goto_line` and `collapse_selection` take the cursor to be a block on
+//! a character. For a caret between characters, apply [`visual_target`] or [`textual_target`] with
+//! [`Editor::transform_selection_by_row`].
+//!
 //! Names follow [`crate::movement`], plus `align_*`/`scroll_*` for operations that move the
 //! viewport instead of the cursor.
+//!
+//! [`textual_target`]: crate::movement::vertical::textual_target
+//! [`visual_target`]: crate::movement::vertical::visual_target
 
 use ratatui::layout::Rect;
 use ropey::RopeSlice;
@@ -71,7 +78,8 @@ impl Editor {
     }
 
     /// [`Self::transform_selection`] for a motion by row, which also needs how the text is drawn in
-    /// `area` in `mode`: its format, and what else is drawn among it.
+    /// `area` in `mode`: its format, and what else is drawn among it. The buffer is locked in the
+    /// same way.
     pub fn transform_selection_by_row(
         &mut self,
         area: Rect,
@@ -1439,6 +1447,14 @@ mod test {
         assert_eq!(range.head, 5, "selection head stays");
     }
 
+    fn test_runtime() -> &'static GlobalRuntime {
+        use std::sync::OnceLock;
+        static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
+        RUNTIME.get_or_init(|| {
+            GlobalRuntime::new(&ThemeConfig::default(), Catalogs::new()).expect("test runtime")
+        })
+    }
+
     #[test]
     fn test_replace_with_char_multi_range_non_empty() {
         // Two 5-char non-empty selections: each char in each selection
@@ -1672,14 +1688,6 @@ mod test {
         let buffer_guard = ed.document.buffer.read();
         assert_eq!(buffer_guard.rope.to_string(), "hello world");
         assert_eq!(buffer_guard.history.current_revision(), base_revision);
-    }
-
-    fn test_runtime() -> &'static GlobalRuntime {
-        use std::sync::OnceLock;
-        static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
-        RUNTIME.get_or_init(|| {
-            GlobalRuntime::new(&ThemeConfig::default(), Catalogs::new()).expect("test runtime")
-        })
     }
 
     #[test]
