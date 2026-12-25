@@ -185,6 +185,7 @@ struct ActionEntry {
     args_help: Option<Tendril>,
     bindings: Vec<BindingInfo>,
     is_plugin: bool,
+    takes_args: bool,
 }
 
 /// How far words typed name an action.
@@ -192,7 +193,7 @@ struct Named<'a> {
     /// What follows the last word that names it.
     rest: &'a str,
     is_by_every_word: bool,
-    /// Whether every word of its title was typed.
+    /// Whether every word of its title or short id was typed, each of them whole.
     is_in_full: bool,
 }
 
@@ -265,7 +266,7 @@ impl CommandPaletteWidget {
         };
 
         let (query, args) = self.split_input();
-        if !self.is_surely_selected(&query, ctx.actions()) {
+        if !self.is_surely_selected(&query) {
             self.complete_action(ctx.actions());
             return Ok(WidgetActionOutcome::done());
         }
@@ -337,10 +338,9 @@ impl CommandPaletteWidget {
 
     /// Whether `query` is enough to run the selected action without showing its command first.
     ///
-    /// It is for an action picked by hand, unless that would drop arguments. Otherwise it has to be
-    /// the action's id, part of no other id, or words that each name the action. One word that
-    /// several actions share is too little.
-    fn is_surely_selected(&self, query: &str, actions: &ActionRegistry) -> bool {
+    /// It is if it gives the action's id or title in full, or could mean no other action. An action
+    /// picked by hand is the one meant, unless some of the words may be arguments it would lose.
+    fn is_surely_selected(&self, query: &str) -> bool {
         let Some(action) = self.selected_action() else { return false };
         let is_only = |is_match: &dyn Fn(&ActionEntry) -> bool| {
             is_match(action) && self.all_actions.iter().filter(|entry| is_match(entry)).count() == 1
@@ -352,16 +352,16 @@ impl CommandPaletteWidget {
                 || is_only(&|entry| entry.id.contains(query));
         }
         let named = action.named_by(query);
-        if !named.is_by_every_word {
-            return self.is_picked && action.args_after(&named, actions).is_empty();
+        if self.is_picked {
+            let is_one_word = !query.contains(char::is_whitespace);
+            return named.is_by_every_word || is_one_word || !action.takes_args;
         }
-        self.is_picked
-            || named.is_in_full
-            || query.contains(char::is_whitespace)
-            || is_only(&|entry| entry.named_by(query).is_by_every_word)
+        named.is_by_every_word
+            && (named.is_in_full || is_only(&|entry| entry.named_by(query).is_by_every_word))
     }
 
-    /// The action whose whole title `query` starts with, unless all of `query` names some action.
+    /// The action whose whole title or short id `query` starts with, unless all of `query` names
+    /// some action.
     fn titled_in_full(&self, query: &str) -> Option<usize> {
         if self.all_actions.iter().any(|action| action.named_by(query).is_by_every_word) {
             return None;
@@ -371,7 +371,8 @@ impl CommandPaletteWidget {
         let title_len = |action: &ActionEntry| {
             let title = action.title.to_lowercase();
             let title: Vec<&str> = title.split(' ').collect();
-            words.starts_with(&title).then_some(title.len())
+            let id: Vec<&str> = action.short_id().split('_').collect();
+            [title, id].iter().filter(|name| words.starts_with(name)).map(Vec::len).max()
         };
         let titled = self.all_actions.iter().enumerate();
         titled
@@ -431,10 +432,17 @@ impl CommandPaletteWidget {
             // An id or title typed in full comes first, whatever else scores as well.
             let exact =
                 self.action_index.get(&query).copied().or_else(|| self.titled_in_full(&query));
-            let found = results
+            let mut found: Vec<usize> = results
                 .into_iter()
                 .filter_map(|result| self.action_index.get(result.action.id.as_str()).copied())
-                .filter(|index| Some(*index) != exact);
+                .filter(|index| Some(*index) != exact)
+                .collect();
+            if !self.is_id(&query) {
+                // The search takes a short word for a typo of almost any other.
+                found.sort_by_key(|index| {
+                    !self.all_actions[*index].named_by(&query).is_by_every_word
+                });
+            }
             exact.into_iter().chain(found).collect()
         };
         self.query = query;
@@ -513,6 +521,10 @@ impl ActionEntry {
     fn named_by<'a>(&self, words: &'a str) -> Named<'a> {
         let title = self.title.to_lowercase();
         let mut title: Vec<&str> = title.split(' ').collect();
+        let typed = words.to_lowercase();
+        let is_typed = |name: &str| typed.split_whitespace().any(|word| word == name);
+        let is_in_full =
+            title.iter().all(|name| is_typed(name)) || self.short_id().split('_').all(is_typed);
         // Words the title spells another way, such as `goto` and `prev`.
         let mut id: Vec<&str> =
             self.short_id().split('_').filter(|word| !title.contains(word)).collect();
@@ -535,7 +547,7 @@ impl ActionEntry {
             }
             rest = left;
         }
-        Named { rest: rest.trim_start(), is_by_every_word, is_in_full: title.is_empty() }
+        Named { rest: rest.trim_start(), is_by_every_word, is_in_full }
     }
 
     fn from_action(
@@ -551,6 +563,7 @@ impl ActionEntry {
             args_help: action.args_help.full.clone(),
             bindings,
             is_plugin,
+            takes_args: action.params_type() != TypeId::of::<()>(),
         }
     }
 }

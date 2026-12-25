@@ -41,6 +41,9 @@ editor_action!(ToggleBlame, "test_git.toggle_blame", "Toggle Blame", ());
 editor_action!(SetWrap, "test.set_wrap", "Set Wrap", Switch);
 editor_action!(GotoNextHunk, "test_git.goto_next_hunk", "Go to Next Hunk", ());
 editor_action!(SaveAs, "test.save_as", "Save As", String);
+editor_action!(SaveBuffer, "test.save_buffer", "Save Buffer", ());
+editor_action!(Undo, "test.undo", "Undo", ());
+editor_action!(UseTabs, "test.use_tabs", "Use Tabs", ());
 editor_action!(SetWrapWidth, "test.set_wrap_width", "Set Wrap Width", u16);
 
 /// A palette opened over an editor, and what it sends.
@@ -254,6 +257,9 @@ fn an_action_picked_by_hand_runs_unless_that_drops_its_arguments() {
     palette = pick("test off", ToggleInlayHints::ID);
     assert!(palette.sent.take_actions().is_empty());
     assert_eq!(palette.text(), "test_lsp.toggle_inlay_hints off");
+
+    palette = pick("toggle off inlay", ToggleInlayHints::ID);
+    assert!(palette.sent.take_actions().is_empty());
 }
 
 #[test]
@@ -267,7 +273,20 @@ fn moving_the_selection_picks_it_until_the_search_changes() {
 }
 
 #[test]
-fn one_word_that_several_actions_share_is_shown_before_one_runs() {
-    assert!(completed("toggle").is_some());
-    assert_eq!(completed("hunk"), None, "only one action has it");
+fn words_that_several_actions_share_are_shown_before_one_runs() {
+    for typed in ["toggle", "u", "set wr"] {
+        assert!(completed(typed).is_some(), "{typed}");
+    }
+    for typed in ["undo", "hunk", "set wrap", "goto next hunk"] {
+        assert_eq!(completed(typed), None, "{typed}");
+    }
+}
+
+#[test]
+fn an_action_that_every_word_names_comes_first() {
+    for (typed, id) in [("save b", SaveBuffer::ID), ("toggle in", ToggleInlayHints::ID)] {
+        let mut palette = Palette::open();
+        palette.edit_to(typed);
+        assert_eq!(palette.selected(), id, "{typed}");
+    }
 }
