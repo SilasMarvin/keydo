@@ -11,6 +11,7 @@ repository.workspace = true
 anyhow.workspace = true
 keydo_buffer_search.workspace = true
 keydo_clipboard.workspace = true
+keydo_command_palette.workspace = true
 keydo_core.workspace = true
 keydo_core_actions.workspace = true
 keydo_flash.workspace = true

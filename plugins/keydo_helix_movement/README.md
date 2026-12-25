@@ -29,10 +29,12 @@ The tables follow the layout of [Helix's keymap](https://docs.helix-editor.com/k
 - [Insert mode](#insert-mode)
 - [Select mode](#select-mode)
 - [Popups](#popups)
+- [Commands](#commands)
 
 ## Normal mode
 
-The editor starts in normal mode. `Esc` returns to it from insert and select mode.
+The editor starts in normal mode. `Esc` returns to it from insert and select mode. `:` opens the
+[command palette](#commands).
 
 ### Movement
 
@@ -385,3 +387,19 @@ These apply while a snippet has tabstops to fill. An open completion list takes 
 | --- | --- | --- |
 | `Tab` | Select the next tabstop | `GotoNextTabstop` |
 | `Shift+Tab` | Select the previous tabstop | `GotoPrevTabstop` |
+
+## Commands
+
+`:` runs `OpenCommandPalette`, which searches every action. These names run one directly:
+
+| Name | Description | Action |
+| --- | --- | --- |
+| `w`, `w!` | Save | `SaveBuffer` |
+| `wa` | Save every file with unsaved changes | `SaveAllBuffers` |
+| `wq`, `wq!`, `x` | Save, then close the window | `SaveAndCloseWindow` |
+| `q`, `q!` | Close the window, without saving | `CloseWindow` |
+
+Anything else, such as `:o`, `:qa` or `:wqa`, is an ordinary search of the palette, so look at what
+it found before pressing `Enter`. Unlike in Helix, `:q` does not stop for unsaved changes, and
+closing the last window loses them. You can
+[add names](../../docs/guides/configuration.md#command-aliases) of your own.

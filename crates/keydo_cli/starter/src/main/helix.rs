@@ -81,7 +81,6 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<Splash>().action::<OpenBufferList>().keys("b");
     layer.bind::<Splash>().action::<CloseWindow>().keys("q");
 
-    layer.bind::<EditorNormal>().action::<OpenCommandPalette>().keys(":");
     layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<OpenBufferList>().keys("Leader b");
