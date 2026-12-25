@@ -32,6 +32,7 @@ pub use redo::Redo;
 pub use refresh::RefreshAll;
 pub use refresh::RefreshBuffer;
 pub use save::SaveAll;
+pub use save::SaveAndClose;
 pub use save::SaveAs;
 pub use save::SaveAsArgs;
 pub use save::SaveBuffer;

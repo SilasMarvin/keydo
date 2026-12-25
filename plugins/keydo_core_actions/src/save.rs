@@ -21,6 +21,8 @@ use keydo_core::tui::widget::editor::Editor;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::CloseWindow;
+use crate::CloseWindowArgs;
 use crate::CoreActionsPlugin;
 
 mod prompt;
@@ -58,6 +60,29 @@ impl Action for SaveBuffer {
 }
 
 register_action!(SaveBuffer, in *, save_buffer);
+
+/// Closing the window waits for the file to be written, and does not happen if that fails.
+pub struct SaveAndClose;
+
+impl Action for SaveAndClose {
+    const ID: &'static str = "keydo_core_actions.save_and_close";
+    const TITLE: &'static str = "Save and Close Window";
+    const DESCRIPTION: &'static str = "Save the focused editor's buffer, then close the window.";
+    const CATEGORY: &'static str = "Core";
+    type Params = ();
+    type Target = WidgetTarget<Editor>;
+}
+
+register_action!(SaveAndClose, in *, save_and_close);
+
+fn save_and_close(
+    editor: &mut Editor,
+    _: &(),
+    ctx: &mut CtxMut<'_, Of<Editor>>,
+) -> anyhow::Result<WidgetActionOutcome<Editor>> {
+    let close = ActionRequest::typed::<CloseWindow>(CloseWindowArgs::default())?;
+    save_buffer(editor, &SaveBufferArgs::then(close).into(), ctx)
+}
 
 pub struct SaveAs;
 

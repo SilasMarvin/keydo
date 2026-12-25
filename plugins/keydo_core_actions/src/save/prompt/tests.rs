@@ -32,6 +32,7 @@ use crate::SaveAs;
 use crate::SaveAsArgs;
 use crate::SaveBufferArgs;
 use crate::save::save_all;
+use crate::save::save_and_close;
 use crate::save::save_as;
 use crate::save::save_buffer;
 
@@ -581,6 +582,21 @@ fn save_then_runs_its_action_only_after_a_successful_write() {
     assert_eq!(f.sink.take_events::<UserNotification>().len(), 1);
     assert!(f.sink.take_actions_of::<CloseWindow>().is_empty());
     assert!(f.buffer().read().is_modified());
+}
+
+#[test]
+fn save_and_close_keeps_the_window_when_the_write_fails() {
+    let mut f = Fixture::new(Some("file"));
+    let path = f.root.join("file");
+    f.stage.type_text("a");
+    joined(|| f.stage.act(|editor: &mut Editor, ctx| save_and_close(editor, &(), ctx))).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "aoriginal");
+    assert_eq!(f.sink.take_actions_of::<CloseWindow>().len(), 1);
+
+    f.stage.type_text("b");
+    fs::write(&path, "outside changes").unwrap();
+    joined(|| f.stage.act(|editor: &mut Editor, ctx| save_and_close(editor, &(), ctx))).unwrap();
+    assert!(f.sink.take_actions_of::<CloseWindow>().is_empty());
 }
 
 #[test]
