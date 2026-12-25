@@ -5,6 +5,8 @@
 //! [`EditorView::edit_by`]. An edit that says nothing of how to make it again, such as a
 //! completion, is recorded as the text it put in at the cursor. Once the cursor has gone back into
 //! what was typed, steps no longer say what happened, and the text it all came to is kept.
+//!
+//! [`EditorView::edit_by`]: crate::tui::widget::editor::movement::EditorView::edit_by
 
 #[cfg(test)]
 mod tests;
