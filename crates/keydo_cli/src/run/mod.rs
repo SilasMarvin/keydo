@@ -57,7 +57,7 @@ use crate::file_arg::FileArg;
 use crate::utils::spawn_detached_keydo_server;
 
 /// How long a server gets to accept connections once `kdc` has started it.
-const SERVER_START_TIMEOUT: Duration = Duration::from_secs(1);
+const SERVER_START_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most a terminal on macOS gets from one read of its pty; Linux allows more. A longer frame
 /// can take several reads, and the terminal can draw between them, so it is sent as a synchronized
@@ -333,10 +333,14 @@ fn start_callback_server(callback_path: &Path) -> Result<mpsc::Receiver<ClientPu
                             );
                             tracing::error!("{message}");
                             let _ = callback.push_tx.send(ClientPush::Fatal(message)).await;
-                            break;
+                            return;
                         }
                     }
                 }
+                // The server waits for `exit` to be answered, so a window it closed has already
+                // queued its `Exit` ahead of this.
+                let message = "The editor server closed the connection".to_string();
+                let _ = callback.push_tx.send(ClientPush::Fatal(message)).await;
             });
         }
     });
