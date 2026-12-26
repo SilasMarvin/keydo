@@ -154,7 +154,7 @@ pub struct Buffer {
     pub(crate) tags: HashSet<&'static str>,
     pub(crate) history: History,
     /// Positions and ranges that track the text. Spliced in the same borrow as `rope`.
-    pub(crate) marks: MarkStore,
+    marks: MarkStore,
     extensions: Extensions,
     /// Edits applied since the last drain, awaiting broadcast as `BufferEdited` events.
     pending_edits: Vec<super::events::BufferEdit>,
@@ -570,6 +570,8 @@ impl Buffer {
     }
 
     pub fn marks_mut(&mut self) -> &mut MarkStore {
+        // The text cannot change while the store is borrowed, so this length stays right.
+        self.marks.text_len = Some(self.rope.len_chars());
         &mut self.marks
     }
 

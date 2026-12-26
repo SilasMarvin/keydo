@@ -57,6 +57,9 @@ struct Namespace {
 
 #[derive(Default)]
 pub struct MarkStore {
+    /// The length, in chars, of the buffer's text when it last lent the store out to be changed.
+    /// `None` outside a buffer, where there is no text to keep marks inside.
+    pub(crate) text_len: Option<usize>,
     namespaces: AHashMap<TypeId, Namespace>,
     /// Monotonic: deriving the next id from the map's length would hand a live namespace's
     /// id to the next registration after a drop.
@@ -80,17 +83,20 @@ impl MarkStore {
             Some(namespace) => namespace.id,
             None => self.allocate_namespace(),
         };
-        self.namespaces
+        let tree = self
+            .namespaces
             .entry(key)
             .or_insert_with(|| Namespace {
                 id,
                 name: N::NAME,
-                tree: Box::new(MarkTree::<N::Payload>::new(N::defaults())),
+                tree: Box::new(MarkTree::<N::Payload>::new(N::NAME, N::defaults())),
             })
             .tree
             .as_any_mut()
             .downcast_mut::<MarkTree<N::Payload>>()
-            .expect("the entry is keyed by TypeId::of::<N>, so it holds N's tree")
+            .expect("the entry is keyed by TypeId::of::<N>, so it holds N's tree");
+        tree.text_len = self.text_len.unwrap_or(usize::MAX);
+        tree
     }
 
     /// Drop a namespace and its marks. Re-registering `N` starts empty, and ids are never

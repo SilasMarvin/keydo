@@ -122,10 +122,20 @@ struct Internal {
 }
 
 /// Marks for one namespace, plus their payloads.
+///
+/// In a buffer, a range given to any method that places a mark is cut short at the end of the text,
+/// and one wholly past it becomes a point there.
 #[derive(Debug)]
 pub struct MarkTree<P> {
     /// Options [`Self::insert`] applies, declared by the owning namespace.
     defaults: MarkOptions,
+    /// The owning namespace's name, for the log.
+    name: &'static str,
+    /// The length, in chars, of the text a mark must lie within. The buffer sets it each time it
+    /// lends the tree out to be changed; a tree outside any buffer has no limit.
+    pub(super) text_len: usize,
+    /// Whether a mark past the end of the text has been logged.
+    warned: bool,
     leaves: Vec<Leaf>,
     internals: Vec<Internal>,
     free_leaves: Vec<LeafIdx>,
@@ -139,9 +149,12 @@ pub struct MarkTree<P> {
 }
 
 impl<P> MarkTree<P> {
-    pub(crate) fn new(defaults: MarkOptions) -> Self {
+    pub(crate) fn new(name: &'static str, defaults: MarkOptions) -> Self {
         Self {
             defaults,
+            name,
+            text_len: usize::MAX,
+            warned: false,
             leaves: vec![Leaf { entries: Vec::new(), parent: None }],
             internals: Vec::new(),
             free_leaves: Vec::new(),
@@ -170,19 +183,29 @@ impl<P> MarkTree<P> {
 
     // ----- Mutation -----
 
+    /// `range`, cut short at the end of the text. Logs only the first, as a bulk load may hold
+    /// many.
+    fn inside(&mut self, range: Range) -> Range {
+        let Self { text_len, name, .. } = *self;
+        if range.end.max(range.start) > text_len && !self.warned {
+            self.warned = true;
+            tracing::warn!(
+                "{name} put a mark at {range:?}, past the end of the text at {text_len}. It was cut \
+                 short, and later ones will not be logged."
+            );
+        }
+        let start = range.start.min(text_len);
+        Range { start, end: range.end.clamp(start, text_len) }
+    }
+
     pub fn insert(&mut self, range: Range, payload: P) -> MarkId {
         self.insert_with(range, self.defaults, payload)
     }
 
     pub fn insert_with(&mut self, range: Range, opts: MarkOptions, payload: P) -> MarkId {
         let id = MarkId::next();
-        self.attach(Placed {
-            id,
-            range: Range { start: range.start, end: range.end.max(range.start) },
-            opts,
-            hidden: false,
-            generation: 0,
-        });
+        let range = self.inside(range);
+        self.attach(Placed { id, range, opts, hidden: false, generation: 0 });
         self.payloads.insert(id, payload);
         self.len += 1;
         id
@@ -217,10 +240,11 @@ impl<P> MarkTree<P> {
         let mut built = Vec::with_capacity(incoming.len());
         for (id, (range, opts, payload)) in ids.zip(incoming) {
             self.payloads.insert(id, payload);
+            let range = self.inside(range);
             built.push(Entry {
                 id,
                 start: range.start as Pos,
-                end: range.end.max(range.start) as Pos,
+                end: range.end as Pos,
                 opts,
                 hidden: false,
                 generation: 0,
@@ -257,7 +281,7 @@ impl<P> MarkTree<P> {
     /// pending salvage entry for it stale so undo will not clobber this placement.
     pub fn relocate(&mut self, id: MarkId, range: Range) -> bool {
         let Some(mut placed) = self.detach(id) else { return false };
-        placed.range = Range { start: range.start, end: range.end.max(range.start) };
+        placed.range = self.inside(range);
         placed.hidden = false;
         placed.generation = placed.generation.wrapping_add(1);
         self.attach(placed);

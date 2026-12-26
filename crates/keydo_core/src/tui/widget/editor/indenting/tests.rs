@@ -518,7 +518,7 @@ fn undoing_an_amended_edit_brings_back_marks_the_amendment_deleted() {
     let Some(mut editor) = editor(None, "|abcd\n") else { return };
     input(&mut editor, TextIntent::Insert("x".into()));
     let cd = keydo_stdx::range::Range { start: 3, end: 5 };
-    let mark = editor.document.buffer.write().marks.get_mut::<Spans>().insert(cd, ());
+    let mark = editor.document.buffer.write().marks_mut().get_mut::<Spans>().insert(cd, ());
     let (txn, epoch) = {
         let buffer = editor.document.buffer.read();
         (
@@ -531,7 +531,7 @@ fn undoing_an_amended_edit_brings_back_marks_the_amendment_deleted() {
     assert!(editor.undo(runtime()));
     let buffer = editor.document.buffer.read();
     assert_eq!(buffer.rope.to_string(), "abcd\n");
-    let range = buffer.marks.resolve(mark).expect("the mark lives").range;
+    let range = buffer.marks().resolve(mark).expect("the mark lives").range;
     assert_eq!(range, keydo_stdx::range::Range { start: 2, end: 4 }, "back over `cd`");
 }
 

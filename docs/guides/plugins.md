@@ -223,9 +223,11 @@ impl MarkNamespace for Bookmarks {
 let id = buffer.marks_mut().get_mut::<Bookmarks>().insert(range, "start here".into());
 ```
 
-`range` is a `keydo_stdx::range::Range`. It counts characters and must lie within the text. Read marks
-back from `buffer.marks().get::<Bookmarks>()`: `get(id)` says where one is now, `payload(id)` what it
-carries, and `overlapping_with(range)` yields both for every mark in a range.
+`range` is a `keydo_stdx::range::Range`. It counts characters, and is cut short where it runs past the
+end of the text. One wholly past the end becomes a point there. The log warns of the first such range
+in each namespace of a buffer. Read marks back from `buffer.marks().get::<Bookmarks>()`: `get(id)`
+says where one is now, `payload(id)` what it carries, and `overlapping_with(range)` yields both for
+every mark in a range.
 
 [`MarkOptions`](../../crates/keydo_core/src/mark/mod.rs) says whether text typed at either end of a
 mark joins it. `when_erased` says what happens once none of the text under a mark is left, whether it
