@@ -1,7 +1,7 @@
 //! Inlay hints: the types and parameter names a server can see but the file does not say.
 //!
-//! A hint is inline text, so it is a layout that every movement measures, and it is held in a
-//! mark so it moves with the text until the next answer replaces it.
+//! A hint is inline text, so it is a layout that every movement measures. It is held in a mark
+//! over the text it describes, so until the next answer it moves with that text and goes with it.
 
 use gen_lsp_types::InlayHint;
 use gen_lsp_types::InlayHintKind;
@@ -12,6 +12,7 @@ use gen_lsp_types::Position;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::Tendril;
 use keydo_core::buffer::store::BufferReads;
+use keydo_core::chars;
 use keydo_core::context::Ctx;
 use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
@@ -19,6 +20,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
+use keydo_core::mark::WhenErased;
 use keydo_core::theme::ui;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::document::formatter::TextFormat;
@@ -27,6 +29,7 @@ use keydo_core::tui::widget::document::layout::LayoutSink;
 use keydo_core::tui::widget::document::provider::DocumentView;
 use keydo_stdx::range::Range;
 use keydo_types::BufferId;
+use ropey::RopeSlice;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -73,17 +76,58 @@ pub struct Hint {
     pub position: Position,
     /// Including the padding the server asked for.
     pub text: String,
-    /// Which neighbour the hint stays with when text is typed at it: a parameter name with the
-    /// argument after it, a type with the name before it.
-    pub stays_with: Assoc,
+    pub describes: Neighbour,
 }
 
-/// A hint anchored in the buffer. The mark carries the position; this carries the rest.
+/// The text a hint describes, which it moves with and is hidden without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Neighbour {
+    /// As a type describes the name before it.
+    Before,
+    /// As a parameter name describes the argument after it.
+    After,
+}
+
+impl Neighbour {
+    /// The word on this side of `at`, or the one character there when it is not in a word. Empty
+    /// only at either end of the text.
+    fn range(self, text: RopeSlice<'_>, at: usize) -> Range {
+        match self {
+            Self::Before if at > 0 => Range { start: chars::word_at(text, at - 1).start, end: at },
+            Self::After if at < text.len_chars() => {
+                Range { start: at, end: chars::word_at(text, at).end.max(at + 1) }
+            }
+            Self::Before | Self::After => Range { start: at, end: at },
+        }
+    }
+
+    fn mark_options(self) -> MarkOptions {
+        let options = MarkOptions::new().with_when_erased(WhenErased::Hide);
+        match self {
+            // More of the name can be typed at its end, where the hint is.
+            Self::Before => options.with_start_assoc(Assoc::After).with_end_assoc(Assoc::AfterWord),
+            Self::After => options.with_start_assoc(Assoc::Before).with_end_assoc(Assoc::Before),
+        }
+    }
+}
+
+/// A hint anchored in the buffer. The mark covers the text it describes; this carries the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anchored {
     pub text: Tendril,
+    pub describes: Neighbour,
     /// The server that said it, so one server's answer replaces only its own hints.
     pub server: ServerKey,
+}
+
+impl Anchored {
+    /// Where the hint is drawn, given the text it describes.
+    fn drawn_at(&self, described: Range) -> usize {
+        match self.describes {
+            Neighbour::Before => described.end,
+            Neighbour::After => described.start,
+        }
+    }
 }
 
 pub struct Hints;
@@ -117,7 +161,7 @@ fn hint_of(hint: InlayHint) -> Option<Hint> {
     Some(Hint {
         position: hint.position,
         text: format!("{}{text}{}", if left { " " } else { "" }, if right { " " } else { "" }),
-        stays_with: if parameter { Assoc::Before } else { Assoc::After },
+        describes: if parameter { Neighbour::After } else { Neighbour::Before },
     })
 }
 
@@ -223,9 +267,13 @@ impl LspPlugin {
                 continue;
             };
             anchored.push((
-                Range { start: char_idx, end: char_idx },
-                MarkOptions::new().with_start_assoc(hint.stays_with),
-                Anchored { text: hint.text.as_str().into(), server: resolved.server.clone() },
+                hint.describes.range(text, char_idx),
+                hint.describes.mark_options(),
+                Anchored {
+                    text: hint.text.as_str().into(),
+                    describes: hint.describes,
+                    server: resolved.server.clone(),
+                },
             ));
         }
         let tree = buffer.marks_mut().get_mut::<Hints>();
@@ -287,7 +335,7 @@ impl LayoutProvider for InlayLayout {
         let style = ui::VIRTUAL_INLAY_HINT;
         let everywhere = Range { start: 0, end: doc.text.len_chars() + 1 };
         for (mark, hint) in tree.overlapping_with(everywhere) {
-            sink.inline_text(mark.range.start, hint.text.clone(), style);
+            sink.inline_text(hint.drawn_at(mark.range), hint.text.clone(), style);
         }
     }
 }
