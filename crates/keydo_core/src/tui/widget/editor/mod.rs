@@ -359,7 +359,7 @@ impl Editor {
     /// which may be several keys ago. Edits before a save or another editor's edit stay apart.
     /// Revisions between the two are no longer ones the buffer goes through.
     pub fn fold_undo_since(&mut self, since: RevisionId) {
-        self.document.buffer.write().history.fold_since(since, self.window);
+        self.document.buffer.write().fold_undo_since(since, self.window);
     }
 
     fn step_history(

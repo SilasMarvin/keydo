@@ -18,7 +18,7 @@ trait AnyMarkTree: Send + Sync {
     fn apply(&mut self, changes: &ChangeSet, salvage: &mut Vec<SalvageEntry>);
     fn restore(&mut self, salvage: &[SalvageEntry]);
     fn get(&self, id: MarkId) -> Option<Mark>;
-    fn len(&self) -> usize;
+    fn held(&self) -> usize;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -36,8 +36,8 @@ impl<P: Send + Sync + 'static> AnyMarkTree for MarkTree<P> {
         MarkTree::get(self, id)
     }
 
-    fn len(&self) -> usize {
-        MarkTree::len(self)
+    fn held(&self) -> usize {
+        MarkTree::held(self)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -100,7 +100,8 @@ impl MarkStore {
     }
 
     /// Resolve an id without naming its namespace. Yields *where*, never *what*: the payload
-    /// cannot be typed without the namespace. Returns `None` for an id minted elsewhere.
+    /// cannot be typed without the namespace. Returns `None` for a hidden
+    /// or removed mark, and for an id minted elsewhere.
     ///
     /// Ids carry no namespace tag, so this scans every namespace with one hash lookup each.
     pub fn resolve(&self, id: MarkId) -> Option<Mark> {
@@ -113,21 +114,12 @@ impl MarkStore {
         NamespaceId::new(self.next_namespace)
     }
 
-    /// Attribution for listings and caps.
+    /// Attribution for listings and caps, counting the marks held, hidden ones included.
     pub fn namespaces(&self) -> impl Iterator<Item = (NamespaceId, &'static str, usize)> + '_ {
-        self.namespaces.values().map(|ns| (ns.id, ns.name, ns.tree.len()))
+        self.namespaces.values().map(|ns| (ns.id, ns.name, ns.tree.held()))
     }
 
-    pub fn len(&self) -> usize {
-        self.namespaces.values().map(|ns| ns.tree.len()).sum()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Map every mark through `changes`, returning salvage for the marks whose mapping was
-    /// lossy.
+    /// Map every mark through `changes`, returning salvage for those the edits touch.
     pub(crate) fn apply(&mut self, changes: &ChangeSet) -> Vec<SalvageEntry> {
         let mut salvage = Vec::new();
         for namespace in self.namespaces.values_mut() {
@@ -147,7 +139,7 @@ impl std::fmt::Debug for MarkStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut list = f.debug_struct("MarkStore");
         for namespace in self.namespaces.values() {
-            list.field(namespace.name, &namespace.tree.len());
+            list.field(namespace.name, &namespace.tree.held());
         }
         list.finish()
     }

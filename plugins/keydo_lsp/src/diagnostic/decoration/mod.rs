@@ -54,9 +54,6 @@ impl DecorationProvider for DiagnosticDecorationProvider {
         };
 
         for (mark, diagnostic) in tree.overlapping_with(visible) {
-            if !mark.is_valid() {
-                continue;
-            }
             for key in diagnostic.text_style_keys() {
                 sink.range_highlight(
                     displayed_span(doc.text, mark.range),
@@ -102,9 +99,6 @@ impl LayoutProvider for DiagnosticLineLayout {
         let mut at_cursor: Option<((Severity, usize, String), &Diagnostic)> = None;
         // The same marks the gutter signs this line for.
         for (mark, diagnostic) in tree.overlapping_with(line_span) {
-            if !mark.is_valid() {
-                continue;
-            }
             let span = displayed_span(doc.text, mark.range);
             // Count the closing edge: the cursor usually sits just past the token it is on.
             if !(span.start..=span.end).contains(&cursor) {
@@ -257,10 +251,7 @@ impl GutterRenderer for DiagnosticGutter {
 fn worst_on_line(doc: DocumentView<'_>, doc_line: usize) -> Option<Severity> {
     let line_range = line_chars(doc.text, doc_line)?;
     let tree = doc.marks.get::<Diagnostics>()?;
-    tree.overlapping_with(line_range)
-        .filter(|(mark, _)| mark.is_valid())
-        .map(|(_, diagnostic)| diagnostic.severity)
-        .min()
+    tree.overlapping_with(line_range).map(|(_, diagnostic)| diagnostic.severity).min()
 }
 
 /// The char range a document line covers, including its newline; the last runs one past the end.

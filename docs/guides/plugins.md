@@ -202,6 +202,46 @@ do the work on a thread and send the result back as an event of your own. The bu
 the meantime, so check that the result still applies. [Dispatch ordering](../architecture.md#dispatch-ordering)
 has the guarantees.
 
+## Marks
+
+A mark is a range of a buffer that moves with the text, for anything that belongs to a place in a
+file: a bookmark, a diagnostic, a review comment. Each kind has a namespace of its own, which gives
+its name, what each mark carries and how its marks behave:
+
+```rust
+struct Bookmarks;
+
+impl MarkNamespace for Bookmarks {
+    const NAME: &'static str = "bookmarks";
+    type Payload = String;
+
+    fn defaults() -> MarkOptions {
+        MarkOptions::new().with_when_erased(WhenErased::Hide)
+    }
+}
+
+let id = buffer.marks_mut().get_mut::<Bookmarks>().insert(range, "start here".into());
+```
+
+`range` is a `keydo_stdx::range::Range`. It counts characters and must lie within the text. Read marks
+back from `buffer.marks().get::<Bookmarks>()`: `get(id)` says where one is now, `payload(id)` what it
+carries, and `overlapping_with(range)` yields both for every mark in a range.
+
+[`MarkOptions`](../../crates/keydo_core/src/mark/mod.rs) says whether text typed at either end of a
+mark joins it. `when_erased` says what happens once none of the text under a mark is left, whether it
+was deleted or replaced:
+
+- **`Keep`**, the default, leaves the mark where the text was.
+- **`Hide`** hides it until undo brings the text back. Use it for what a user made. No query returns a
+  hidden mark; `is_hidden` tells one from a mark that was removed. Remove those you are done with.
+- **`Remove`** removes it, and undo does not bring it back. Use it for what your plugin works out again
+  after an edit.
+
+An edit that replaces the whole file, as some formatters make, erases every mark in it.
+
+A mark with no text under it is never erased. To have one go with its line, cover the whole line and
+its line ending.
+
 ## Testing
 
 `keydo_core` can run a plugin without a terminal. Turn that on for tests:

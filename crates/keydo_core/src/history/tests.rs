@@ -1,5 +1,8 @@
+use keydo_stdx::range::Range;
+
 use super::*;
 use crate::mark::MarkId;
+use crate::mark::MarkOptions;
 
 const TYPIST: WindowId = WindowId::new(1);
 
@@ -300,8 +303,13 @@ fn folding_into_a_redone_revision_drops_its_redo_salvage() {
     let typed = type_into(&mut history, &mut doc, 0, "a", Join::Typing, t0);
     history.commit_undo();
     history.commit_redo();
-    let entry =
-        SalvageEntry { id: MarkId::next(), range: Range { start: 0, end: 0 }, generation: 0 };
+    let entry = SalvageEntry {
+        id: MarkId::next(),
+        range: Range { start: 0, end: 0 },
+        generation: 0,
+        opts: MarkOptions::new(),
+        hidden: false,
+    };
     history.set_redo_salvage(typed, vec![entry]);
 
     assert_eq!(type_into(&mut history, &mut doc, 1, "b", Join::Amend, t0), typed);

@@ -42,6 +42,7 @@ use crate::format;
 use crate::format::PendingFormat;
 use crate::history::History;
 use crate::history::Join;
+use crate::history::RevisionId;
 use crate::history::RevisionSelections;
 use crate::indent::IndentSources;
 use crate::indent::IndentStyle;
@@ -726,7 +727,14 @@ impl Buffer {
         let pre_edit_rope = self.rope.clone();
         let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
         let by = selections.as_ref().map(|own| (own.window, cursor_in(&self.rope, &own.after)));
-        self.history.commit(txn, &pre_edit_rope, selections, salvage, join);
+        let amended = self.history.current_revision();
+        let revision = self.history.commit(txn, &pre_edit_rope, selections, salvage, join);
+        if join == Join::Amend && revision != amended {
+            // It cancelled that revision out, so no undo is left to put back what the two edits did
+            // to the marks, such as hide one that grew over text only they ever held.
+            let restore = self.history.undo_salvage(amended).to_vec();
+            self.marks.restore(&restore);
+        }
         self.record_edit(txn.changes().clone(), by, typed_in);
         Ok(self.history.mutation_epoch())
     }
@@ -738,6 +746,12 @@ impl Buffer {
         ensure!(epoch == base_epoch, StaleSnafu { base_epoch, epoch });
         ensure!(txn.changes().len() == self.rope.len_chars(), DoesNotFitSnafu);
         Ok(())
+    }
+
+    /// Folds the revisions `window` made since `since` into one ([`History::fold_since`]).
+    pub(crate) fn fold_undo_since(&mut self, since: RevisionId, window: WindowId) {
+        let restore = self.history.fold_since(since, window);
+        self.marks.restore(&restore);
     }
 
     /// Undoes the current revision for the editor in `window`, or returns `None` at the root or

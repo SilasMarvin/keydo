@@ -34,7 +34,6 @@ fn target(buffer: &Buffer, primary: Range, goto: Goto) -> Option<Range> {
     // Aligned as the selection will be, to tell when one is selected.
     let mut ranges: Vec<Range> = tree
         .iter()
-        .filter(|mark| mark.is_valid())
         .map(|mark| Range::new(mark.range.start, mark.range.end).grapheme_aligned(text))
         .collect();
     // Of those that start together, only the longest is stopped at.
