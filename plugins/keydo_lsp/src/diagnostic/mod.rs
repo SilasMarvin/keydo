@@ -26,9 +26,9 @@ use keydo_core::context::CtxMut;
 use keydo_core::context::Global;
 use keydo_core::context::InWindow;
 use keydo_core::event::Event;
-use keydo_core::mark::Mark;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
+use keydo_core::mark::WhenErased;
 use keydo_core::theme::StyleKey;
 use keydo_core::theme::ui;
 use keydo_types::BufferId;
@@ -192,8 +192,8 @@ impl MarkNamespace for Diagnostics {
     type Payload = Diagnostic;
 
     fn defaults() -> MarkOptions {
-        // Hide a diagnostic whose text was deleted.
-        MarkOptions::new().with_invalidate(true)
+        // Hide a diagnostic whose text was deleted or replaced.
+        MarkOptions::new().with_when_erased(WhenErased::Hide)
     }
 }
 
@@ -676,16 +676,13 @@ fn counts_in(buffer: &Buffer) -> Counts {
     let Some(tree) = buffer.marks().get::<Diagnostics>() else {
         return Counts::default();
     };
-    counts_of(tree.iter().filter_map(|mark| Some((mark, tree.payload(mark.id)?))))
+    counts_of(tree.iter().filter_map(|mark| tree.payload(mark.id)))
 }
 
 /// Adds up the severities of the diagnostics the buffer is actually showing.
-fn counts_of<'a>(diagnostics: impl IntoIterator<Item = (Mark, &'a Diagnostic)>) -> Counts {
+fn counts_of<'a>(diagnostics: impl IntoIterator<Item = &'a Diagnostic>) -> Counts {
     let mut counts = Counts::default();
-    for (mark, diagnostic) in diagnostics {
-        if !mark.is_valid() {
-            continue;
-        }
+    for diagnostic in diagnostics {
         match diagnostic.severity {
             Severity::Error => counts.errors += 1,
             Severity::Warning => counts.warnings += 1,

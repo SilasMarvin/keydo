@@ -153,7 +153,6 @@ impl SnippetSession {
         let tree = buffer.marks().get::<Tabstops>()?;
         let mut spans = tree
             .iter()
-            .filter(|mark| mark.is_valid())
             .filter(|mark| {
                 tree.payload(mark.id)
                     .is_some_and(|it| *it == TabstopMark { session: self.id, number })
@@ -172,8 +171,7 @@ impl SnippetSession {
         }
         let Some(tree) = buffer.marks().get::<Tabstops>() else { return false };
         tree.iter().any(|mark| {
-            mark.is_valid()
-                && tree.payload(mark.id).is_some_and(|it| it.session == self.id)
+            tree.payload(mark.id).is_some_and(|it| it.session == self.id)
                 && mark.range.start <= cursor
                 && cursor <= mark.range.end
         })

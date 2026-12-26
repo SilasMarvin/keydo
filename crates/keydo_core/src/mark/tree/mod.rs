@@ -5,10 +5,11 @@ use ahash::AHashSet;
 use keydo_stdx::range::Range;
 
 use super::Mark;
-use super::MarkFlags;
 use super::MarkId;
 use super::MarkOptions;
 use super::SalvageEntry;
+use super::WhenErased;
+use super::erased;
 use super::map_ranges;
 use crate::transaction::Change;
 use crate::transaction::ChangeSet;
@@ -45,7 +46,7 @@ struct Entry {
     start: Pos,
     end: Pos,
     opts: MarkOptions,
-    flags: MarkFlags,
+    hidden: bool,
     generation: u32,
 }
 
@@ -55,7 +56,7 @@ struct Placed {
     id: MarkId,
     range: Range,
     opts: MarkOptions,
-    flags: MarkFlags,
+    hidden: bool,
     generation: u32,
 }
 
@@ -65,7 +66,7 @@ impl Entry {
             id: self.id,
             range: Range { start: absolute(self.start, acc), end: absolute(self.end, acc) },
             opts: self.opts,
-            flags: self.flags,
+            hidden: self.hidden,
             generation: self.generation,
         }
     }
@@ -78,13 +79,23 @@ impl Placed {
             start: self.range.start as Pos - acc,
             end: self.range.end as Pos - acc,
             opts: self.opts,
-            flags: self.flags,
+            hidden: self.hidden,
             generation: self.generation,
         }
     }
 
     fn mark(&self) -> Mark {
-        Mark { id: self.id, range: self.range, flags: self.flags }
+        Mark { id: self.id, range: self.range }
+    }
+
+    fn salvage(&self) -> SalvageEntry {
+        SalvageEntry {
+            id: self.id,
+            range: self.range,
+            opts: self.opts,
+            hidden: self.hidden,
+            generation: self.generation,
+        }
     }
 }
 
@@ -123,6 +134,8 @@ pub struct MarkTree<P> {
     leaf_of: AHashMap<MarkId, LeafIdx>,
     payloads: AHashMap<MarkId, P>,
     len: usize,
+    /// How many of those are hidden.
+    hidden: usize,
 }
 
 impl<P> MarkTree<P> {
@@ -137,15 +150,22 @@ impl<P> MarkTree<P> {
             leaf_of: AHashMap::new(),
             payloads: AHashMap::new(),
             len: 0,
+            hidden: 0,
         }
     }
 
+    /// How many marks the queries can yield.
     pub fn len(&self) -> usize {
-        self.len
+        self.len - self.hidden
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
+    }
+
+    /// How many marks the tree holds, hidden ones included.
+    pub(crate) fn held(&self) -> usize {
+        self.len
     }
 
     // ----- Mutation -----
@@ -160,7 +180,7 @@ impl<P> MarkTree<P> {
             id,
             range: Range { start: range.start, end: range.end.max(range.start) },
             opts,
-            flags: MarkFlags::EMPTY,
+            hidden: false,
             generation: 0,
         });
         self.payloads.insert(id, payload);
@@ -202,7 +222,7 @@ impl<P> MarkTree<P> {
                 start: range.start as Pos,
                 end: range.end.max(range.start) as Pos,
                 opts,
-                flags: MarkFlags::EMPTY,
+                hidden: false,
                 generation: 0,
             });
         }
@@ -217,13 +237,14 @@ impl<P> MarkTree<P> {
         self.payloads.remove(&id)
     }
 
-    pub fn retain(&mut self, mut f: impl FnMut(Mark, &P) -> bool) {
+    /// Keeps the marks `f` accepts, asking about hidden ones too.
+    pub fn retain(&mut self, mut f: impl FnMut(MarkId, &P) -> bool) {
         let doomed: Vec<MarkId> = self
             .collect_all()
             .into_iter()
             .filter(|placed| {
                 let payload = self.payloads.get(&placed.id).expect("every mark has a payload");
-                !f(placed.mark(), payload)
+                !f(placed.id, payload)
             })
             .map(|placed| placed.id)
             .collect();
@@ -232,17 +253,29 @@ impl<P> MarkTree<P> {
         }
     }
 
-    /// Explicit reposition. Bumps the mark's generation, which makes any pending salvage
-    /// entry for it stale so undo will not clobber this placement.
+    /// Explicit reposition, which shows a hidden mark. Bumps the mark's generation, which makes any
+    /// pending salvage entry for it stale so undo will not clobber this placement.
     pub fn relocate(&mut self, id: MarkId, range: Range) -> bool {
-        self.reposition(id, range, true, false)
+        let Some(mut placed) = self.detach(id) else { return false };
+        placed.range = Range { start: range.start, end: range.end.max(range.start) };
+        placed.hidden = false;
+        placed.generation = placed.generation.wrapping_add(1);
+        self.attach(placed);
+        true
     }
 
-    /// Changes how mark `id` moves with later edits, leaving it where it is.
+    /// Changes how mark `id` moves with later edits, leaving it where it is. One hidden is shown
+    /// when it is no longer to hide.
     pub fn set_options(&mut self, id: MarkId, opts: MarkOptions) -> bool {
         let Some(&leaf) = self.leaf_of.get(&id) else { return false };
         let entry = self.leaves[leaf.0].entries.iter_mut().find(|entry| entry.id == id);
-        entry.map(|entry| entry.opts = opts).is_some()
+        let entry = entry.expect("the id index names the leaf holding the mark");
+        entry.opts = opts;
+        if entry.hidden && opts.when_erased != WhenErased::Hide {
+            entry.hidden = false;
+            self.hidden -= 1;
+        }
+        true
     }
 
     pub fn clear(&mut self) {
@@ -255,14 +288,25 @@ impl<P> MarkTree<P> {
         self.leaf_of.clear();
         self.payloads.clear();
         self.len = 0;
+        self.hidden = 0;
     }
 
     // ----- Queries -----
+    //
+    // None of these yields a hidden mark.
 
+    /// Where mark `id` is, or `None` when it is hidden or was removed. [`Self::is_hidden`] tells
+    /// the two apart.
     pub fn get(&self, id: MarkId) -> Option<Mark> {
-        Some(self.lookup(id)?.mark())
+        self.lookup(id).filter(|placed| !placed.hidden).map(|placed| placed.mark())
     }
 
+    /// Whether mark `id` is hidden, as [`WhenErased::Hide`] says, rather than shown or removed.
+    pub fn is_hidden(&self, id: MarkId) -> bool {
+        self.lookup(id).is_some_and(|placed| placed.hidden)
+    }
+
+    /// Mark `id`'s payload, which a hidden mark keeps.
     pub fn payload(&self, id: MarkId) -> Option<&P> {
         self.payloads.get(&id)
     }
@@ -275,7 +319,10 @@ impl<P> MarkTree<P> {
     /// in an unspecified order. A zero-width mark at `range.start` is included; one at
     /// `range.end` is not. An empty `range` yields nothing — use [`Self::at`] for a point.
     pub fn overlapping(&self, range: Range) -> impl Iterator<Item = Mark> + '_ {
-        self.overlapping_placed(range).into_iter().map(|placed| placed.mark())
+        self.overlapping_placed(range)
+            .into_iter()
+            .filter(|placed| !placed.hidden)
+            .map(|placed| placed.mark())
     }
 
     /// Fused variant, so a caller wanting both does not make a second call per mark.
@@ -295,7 +342,8 @@ impl<P> MarkTree<P> {
         self.collect_range(pos, pos)
             .into_iter()
             .filter(move |placed| {
-                placed.range.start <= pos
+                !placed.hidden
+                    && placed.range.start <= pos
                     && (pos < placed.range.end || placed.range.start == placed.range.end)
             })
             .map(|placed| placed.mark())
@@ -312,13 +360,12 @@ impl<P> MarkTree<P> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Mark> + '_ {
-        self.collect_all().into_iter().map(|placed| placed.mark())
+        self.collect_all().into_iter().filter(|placed| !placed.hidden).map(|placed| placed.mark())
     }
 
     // ----- Splice -----
 
-    /// Map every mark through `changes`, appending salvage for `undo_restore` marks whose
-    /// mapping was lossy.
+    /// Map every mark through `changes`, appending salvage for those the edits touch.
     ///
     /// Marks the edits touch are remapped individually through `changes`; everything else
     /// only moves, which is one addition per node on the path rather than one per mark.
@@ -338,15 +385,11 @@ impl<P> MarkTree<P> {
             }
         }
 
-        // Capture pre-edit positions before anything moves. A mark spanning two edits would
-        // otherwise be recorded twice, the second time in intermediate coordinates.
+        // Capture marks before anything moves. One spanning two edits would otherwise be recorded
+        // twice, the second time in intermediate coordinates.
         for placed in &touched {
-            if placed.opts.undo_restore && lossy(placed, &edits) {
-                salvage.push(SalvageEntry {
-                    id: placed.id,
-                    range: placed.range,
-                    generation: placed.generation,
-                });
+            if placed.opts.when_erased != WhenErased::Remove {
+                salvage.push(placed.salvage());
             }
             self.detach(placed.id);
         }
@@ -363,21 +406,19 @@ impl<P> MarkTree<P> {
 
         let mut mapped: Vec<Range> = touched.iter().map(|placed| placed.range).collect();
         map_ranges(changes, mapped.iter_mut().zip(&touched).map(|(range, p)| (range, p.opts)));
-        for (placed, range) in touched.into_iter().zip(mapped) {
-            let old = placed.range;
-            // Collapsing to a point means every character between the endpoints is gone. A
-            // mark that was already a point has no range to delete, so it only moves.
-            let erased = old.end > old.start && range.start == range.end;
-            if erased && placed.opts.invalidate && !placed.opts.undo_restore {
-                self.payloads.remove(&placed.id);
-                self.len -= 1;
-                continue;
+        for (mut placed, range) in touched.into_iter().zip(mapped) {
+            if erased(placed.range, &edits) {
+                match placed.opts.when_erased {
+                    WhenErased::Keep => {}
+                    WhenErased::Hide => placed.hidden = true,
+                    WhenErased::Remove => {
+                        self.payloads.remove(&placed.id);
+                        self.len -= 1;
+                        continue;
+                    }
+                }
             }
-            let mut flags = placed.flags;
-            if erased && placed.opts.invalidate {
-                flags.insert(MarkFlags::INVALID);
-            }
-            self.attach(Placed { range, flags, ..placed });
+            self.attach(Placed { range, ..placed });
         }
     }
 
@@ -390,21 +431,14 @@ impl<P> MarkTree<P> {
             if current.generation != entry.generation {
                 continue;
             }
-            self.reposition(entry.id, entry.range, false, true);
+            self.detach(entry.id);
+            self.attach(Placed {
+                range: entry.range,
+                // Its options may have changed since.
+                hidden: entry.hidden && current.opts.when_erased == WhenErased::Hide,
+                ..current
+            });
         }
-    }
-
-    fn reposition(&mut self, id: MarkId, range: Range, bump: bool, revalidate: bool) -> bool {
-        let Some(mut placed) = self.detach(id) else { return false };
-        placed.range = Range { start: range.start, end: range.end.max(range.start) };
-        if bump {
-            placed.generation = placed.generation.wrapping_add(1);
-        }
-        if revalidate {
-            placed.flags.remove(MarkFlags::INVALID);
-        }
-        self.attach(placed);
-        true
     }
 
     // ----- Tree internals -----
@@ -496,6 +530,7 @@ impl<P> MarkTree<P> {
     fn attach(&mut self, placed: Placed) {
         let (leaf, acc) = self.descend(placed.range.start);
         let local = placed.local(acc);
+        self.hidden += usize::from(placed.hidden);
         let entries = &mut self.leaves[leaf.0].entries;
         let at = entries
             .binary_search_by(|probe| (probe.start, probe.id).cmp(&(local.start, local.id)))
@@ -516,7 +551,8 @@ impl<P> MarkTree<P> {
             .position(|entry| entry.id == id)
             .expect("the id index names the leaf holding the mark");
         let local = entries.remove(at);
-        let emptied = entries.is_empty();
+        self.hidden -= usize::from(local.hidden);
+        let emptied = self.leaves[leaf.0].entries.is_empty();
         if emptied && self.leaves[leaf.0].parent.is_some() {
             self.detach_node(NodeRef::Leaf(leaf));
         } else {
@@ -827,7 +863,8 @@ impl<P> MarkTree<P> {
                     .iter()
                     .filter(|entry| {
                         let start = entry.start + acc;
-                        if forward { start > pos as Pos } else { start < pos as Pos }
+                        !entry.hidden
+                            && if forward { start > pos as Pos } else { start < pos as Pos }
                     })
                     .map(|entry| entry.place(acc));
                 if forward { matching.next() } else { matching.next_back() }
@@ -909,6 +946,8 @@ impl<P> MarkTree<P> {
         let mut seen = 0;
         self.check_node(self.root, &mut seen);
         assert_eq!(seen, self.len, "tree holds a different number of marks than `len`");
+        let hidden = self.collect_all().iter().filter(|placed| placed.hidden).count();
+        assert_eq!(hidden, self.hidden, "tree hides a different number of marks than it says");
         assert_eq!(self.leaf_of.len(), self.len, "id index disagrees with the tree");
         assert_eq!(self.payloads.len(), self.len, "payload table disagrees with the tree");
         assert!(self.parent_of(self.root).is_none(), "the root has a parent");
@@ -1002,17 +1041,6 @@ impl<P> MarkTree<P> {
             }
         }
     }
-}
-
-/// Whether the edits destroy information about where a mark was, so mapping it forward
-/// cannot be undone by mapping it back.
-fn lossy(placed: &Placed, edits: &[Change]) -> bool {
-    // Edits are sorted and disjoint, so none before the first that ends at or after the start.
-    let first = edits.partition_point(|(_, to, _)| *to < placed.range.start);
-    edits[first..]
-        .iter()
-        .take_while(|(from, _, _)| *from <= placed.range.end)
-        .any(|(from, to, _)| to > from)
 }
 
 #[cfg(test)]

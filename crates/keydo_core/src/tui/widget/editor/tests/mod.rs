@@ -1116,6 +1116,33 @@ fn undo_restores_a_mark_the_edit_destroyed() {
 }
 
 #[test]
+fn undoing_folded_edits_keeps_a_mark_on_text_they_typed_hidden() {
+    // Typed beside the text, then over it.
+    for (from, to) in [(1, 1), (0, 2)] {
+        let mut editor = editor_with("ab");
+        let since = editor.document.buffer.read().history.current_revision();
+        let typed = [(from, to, Some("XYZ".into()))];
+        let typed = Transaction::change(&rope(&editor), typed.into_iter());
+        assert!(apply(&mut editor, typed));
+        let id = editor.document.buffer.write().marks.get_mut::<TestMarks>().insert_with(
+            keydo_stdx::range::Range { start: from + 1, end: from + 2 },
+            crate::mark::MarkOptions::new().with_when_erased(crate::mark::WhenErased::Hide),
+            (),
+        );
+        let erase = Transaction::change(&rope(&editor), [(from + 1, from + 2, None)].into_iter());
+        assert!(apply(&mut editor, erase));
+        editor.fold_undo_since(since);
+
+        assert!(editor.undo(test_runtime()));
+
+        assert_eq!(rope(&editor).to_string(), "ab");
+        let buffer = editor.document.buffer.read();
+        let tree = buffer.marks.get::<TestMarks>().expect("marks");
+        assert!(tree.is_hidden(id), "typed over {from}..{to}");
+    }
+}
+
+#[test]
 fn redo_restores_a_mark_the_undo_destroyed() {
     // The mark lives inside text the forward edit inserted, so it is the *inversion*
     // that destroys it and redo that has to put it back.

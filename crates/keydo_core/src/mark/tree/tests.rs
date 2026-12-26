@@ -76,8 +76,7 @@ fn splice_agrees_with_mapping_every_mark_directly() {
             let opts = MarkOptions {
                 start_assoc: ASSOCS[rng.random_range(0..ASSOCS.len())],
                 end_assoc: ASSOCS[rng.random_range(0..ASSOCS.len())],
-                invalidate: false,
-                undo_restore: true,
+                ..MarkOptions::default()
             };
             planted.push((tree.insert_with(range, opts, i), range, opts));
         }
@@ -182,8 +181,7 @@ fn salvage_round_trips_over_random_edits() {
             let opts = MarkOptions {
                 start_assoc: ASSOCS[rng.random_range(0..ASSOCS.len())],
                 end_assoc: ASSOCS[rng.random_range(0..ASSOCS.len())],
-                invalidate: false,
-                undo_restore: true,
+                ..MarkOptions::default()
             };
             planted.push((tree.insert_with(range, opts, i), range));
         }
@@ -278,43 +276,116 @@ fn a_removed_mark_is_not_resurrected() {
     tree.check_invariants();
 }
 
-#[test]
-fn collapse_matrix() {
+/// A mark over `3..6` of ten characters once `from..to` is replaced with `insert`.
+fn replaced(
+    opts: MarkOptions,
+    (from, to, insert): (usize, usize, &str),
+) -> (MarkTree<u32>, MarkId) {
     let document = Rope::from("0123456789");
-    let erasure = erase(&document, 2, 8);
+    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let id = tree.insert_with(Range { start: 3, end: 6 }, opts, 7);
+    let insert = (!insert.is_empty()).then(|| insert.into());
+    let changes = Transaction::change(&document, [(from, to, insert)].into_iter());
+    tree.apply(changes.changes(), &mut Vec::new());
+    tree.check_invariants();
+    (tree, id)
+}
 
-    for (invalidate, undo_restore) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut tree = MarkTree::<u32>::new(MarkOptions::default());
-        let opts = MarkOptions { invalidate, undo_restore, ..MarkOptions::default() };
-        let id = tree.insert_with(Range { start: 3, end: 6 }, opts, 0);
+#[test]
+fn erasing_a_marks_text_does_what_its_options_say_whatever_its_gravity() {
+    for edit in [(2, 8, ""), (3, 6, ""), (2, 8, "ab cd"), (3, 8, "ab"), (2, 6, "ab"), (3, 6, "ab")]
+    {
+        for start_assoc in ASSOCS {
+            for end_assoc in ASSOCS {
+                let opts = MarkOptions { start_assoc, end_assoc, ..MarkOptions::default() };
+                let after = |when_erased| replaced(opts.with_when_erased(when_erased), edit);
+                let label = format!("{edit:?} {opts:?}");
 
-        tree.apply(erasure.changes(), &mut Vec::new());
-        tree.check_invariants();
-
-        let label = format!("invalidate={invalidate} undo_restore={undo_restore}");
-        match (invalidate, undo_restore) {
-            (true, false) => assert!(tree.get(id).is_none(), "{label}"),
-            _ => {
+                let (tree, id) = after(WhenErased::Keep);
                 let mark = tree.get(id).expect(&label);
-                assert!(mark.is_point(), "{label}");
-                assert_eq!(mark.flags.contains(MarkFlags::INVALID), invalidate, "{label}");
+                assert!(mark.is_point() || !edit.2.is_empty(), "{label}");
+                let (tree, id) = after(WhenErased::Hide);
+                assert!(tree.get(id).is_none() && tree.is_hidden(id), "{label}");
+                let (tree, id) = after(WhenErased::Remove);
+                assert!(!tree.is_hidden(id) && tree.payload(id).is_none(), "{label}");
             }
         }
     }
 }
 
 #[test]
-fn a_point_mark_never_invalidates() {
+fn a_mark_is_not_erased_while_any_of_its_text_is_left() {
+    for edit in [(2, 5, "ab"), (4, 8, "ab"), (4, 5, ""), (3, 3, "ab"), (6, 6, "ab")] {
+        for when_erased in [WhenErased::Hide, WhenErased::Remove] {
+            let (tree, id) = replaced(MarkOptions::new().with_when_erased(when_erased), edit);
+            assert!(tree.get(id).is_some(), "{edit:?}");
+        }
+    }
+}
+
+#[test]
+fn a_point_is_never_erased() {
     let document = Rope::from("0123456789");
     let mut tree = MarkTree::<u32>::new(MarkOptions::default());
-    let opts = MarkOptions { invalidate: true, ..MarkOptions::default() };
+    let opts = MarkOptions::new().with_when_erased(WhenErased::Hide);
     let id = tree.insert_with(Range { start: 5, end: 5 }, opts, 0);
 
     tree.apply(erase(&document, 2, 8).changes(), &mut Vec::new());
 
-    let mark = tree.get(id).expect("a point has no range to delete, so it only moves");
-    assert!(mark.is_valid());
+    let mark = tree.get(id).expect("a point has no text to lose, so it only moves");
     assert_eq!(mark.range, Range { start: 2, end: 2 });
+}
+
+#[test]
+fn no_query_yields_a_hidden_mark() {
+    let (mut tree, id) =
+        replaced(MarkOptions::new().with_when_erased(WhenErased::Hide), (3, 6, ""));
+    let shown = tree.insert(Range { start: 3, end: 3 }, 8);
+    let everything = Range { start: 0, end: 7 };
+
+    let ids = |marks: &mut dyn Iterator<Item = Mark>| marks.map(|mark| mark.id).collect::<Vec<_>>();
+    assert_eq!(ids(&mut tree.iter()), [shown]);
+    assert_eq!(ids(&mut tree.overlapping(everything)), [shown]);
+    assert_eq!(tree.overlapping_with(everything).map(|(_, payload)| *payload).sum::<u32>(), 8);
+    assert_eq!(ids(&mut tree.at(3)), [shown]);
+    assert_eq!(tree.next_from(2).map(|mark| mark.id), Some(shown));
+    assert_eq!(tree.prev_from(4).map(|mark| mark.id), Some(shown));
+    assert_eq!(tree.len(), 1);
+
+    tree.remove(shown);
+    assert!(tree.is_empty() && tree.next_from(2).is_none() && tree.prev_from(4).is_none());
+    assert_eq!(tree.payload(id), Some(&7), "its owner can still reach it");
+    tree.retain(|_, payload| *payload != 7);
+    assert!(!tree.is_hidden(id));
+    tree.check_invariants();
+}
+
+#[test]
+fn a_cleared_tree_hides_nothing() {
+    let (mut tree, _) = replaced(MarkOptions::new().with_when_erased(WhenErased::Hide), (3, 6, ""));
+
+    tree.clear();
+
+    tree.check_invariants();
+    tree.insert(Range { start: 0, end: 1 }, 0);
+    assert_eq!(tree.len(), 1);
+}
+
+#[test]
+fn placing_a_hidden_mark_or_telling_it_not_to_hide_shows_it() {
+    let hide = MarkOptions::new().with_when_erased(WhenErased::Hide);
+
+    let (mut tree, id) = replaced(hide, (3, 6, ""));
+    assert!(tree.relocate(id, Range { start: 1, end: 2 }));
+    assert_eq!(tree.get(id).map(|mark| mark.range), Some(Range { start: 1, end: 2 }));
+    tree.check_invariants();
+
+    let (mut tree, id) = replaced(hide, (3, 6, ""));
+    assert!(tree.set_options(id, hide));
+    assert!(tree.is_hidden(id), "it still hides");
+    assert!(tree.set_options(id, MarkOptions::new()));
+    assert_eq!(tree.get(id).map(|mark| mark.range), Some(Range { start: 3, end: 3 }));
+    tree.check_invariants();
 }
 
 #[test]

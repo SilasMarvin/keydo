@@ -100,7 +100,6 @@ impl Fixture {
         let everywhere = Range { start: 0, end: guard.rope().len_chars() + 1 };
         let mut shown: Vec<(usize, String)> = tree
             .overlapping_with(everywhere)
-            .filter(|(mark, _)| mark.is_valid())
             .map(|(mark, _)| {
                 (mark.range.start, guard.rope().slice(mark.range.start..mark.range.end).to_string())
             })
@@ -138,6 +137,19 @@ fn a_token_deleted_whole_is_gone() {
 
     fixture.type_over(0, 4, "");
     assert_eq!(fixture.shown(), ["bar"]);
+}
+
+#[test]
+fn a_token_whose_text_is_replaced_waits_for_the_next_answer() {
+    let server = key("rust-analyzer");
+    let mut fixture = fixture("foo bar\n", std::slice::from_ref(&server));
+    let epoch = fixture.epoch();
+    let tokens = fixture.tokens("1", &[(0, 3), (4, 7)]);
+    fixture.answer(&server, 1, epoch, tokens);
+
+    fixture.type_over(0, 3, "qux");
+
+    assert_eq!(fixture.shown(), ["bar"], "what `foo` was may not be what `qux` is");
 }
 
 #[test]

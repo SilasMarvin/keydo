@@ -1,14 +1,12 @@
 use std::time::Duration;
 use std::time::Instant;
 
-use keydo_stdx::range::Range;
 use keydo_types::WindowId;
 use ropey::Rope;
 
 use crate::mark::RevisionSalvage;
 use crate::mark::SalvageEntry;
 use crate::selection::Selection;
-use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 
@@ -217,28 +215,12 @@ impl History {
         salvage: Vec<SalvageEntry>,
     ) {
         let current = &mut self.revisions[self.current];
-        // Undo lands before the revision's first edit, so this edit's salvage is moved back
-        // past it. The first edit's own salvage is replayed last and wins for a mark in both.
-        let back = current.inversion.changes();
-        let mut undo: Vec<SalvageEntry> = salvage
-            .into_iter()
-            .map(|entry| SalvageEntry {
-                range: Range {
-                    start: back.map_pos(entry.range.start, Assoc::Before),
-                    end: back.map_pos(entry.range.end, Assoc::After),
-                },
-                ..entry
-            })
-            .collect();
-        undo.append(&mut current.mark_salvage.undo);
-        current.mark_salvage.undo = undo;
+        current.mark_salvage.fold(salvage, current.inversion.changes());
         current.transaction = current.transaction.clone().compose(transaction);
         current.inversion = inversion.compose(current.inversion.clone());
         if let (Some(own), Some(latest)) = (current.selections.as_mut(), selections) {
             own.after = latest.after;
         }
-        // Captured against the old inversion's text; the new one maps marks back instead.
-        current.mark_salvage.redo.clear();
         if current.transaction.changes().is_empty() {
             self.retract_current();
         }
@@ -247,8 +229,10 @@ impl History {
     /// Folds the revisions `window` made since `since` into the last of them, so one undo takes
     /// back all of them. The current revision, and so the text at it, stays the same one. Stops
     /// short of a revision it may not amend, and of one that another revision, since undone, was
-    /// made from. `since` may itself have been amended away.
-    pub(crate) fn fold_since(&mut self, since: RevisionId, window: WindowId) {
+    /// made from. `since` may itself have been amended away. Returns the marks to put back when the
+    /// revisions cancel out, since no undo will.
+    pub(crate) fn fold_since(&mut self, since: RevisionId, window: WindowId) -> Vec<SalvageEntry> {
+        let mut restore = Vec::new();
         while self.can_amend(window) {
             let parent = self.revisions[self.current].parent;
             let into = &self.revisions[parent.0];
@@ -269,8 +253,13 @@ impl History {
             let inversion = std::mem::take(&mut last.inversion);
             let salvage = std::mem::take(&mut last.mark_salvage.undo);
             let selections = last.selections.take();
+            let folded = self.current;
             self.fold_into_current(transaction, inversion, selections, salvage);
+            if self.current != folded {
+                restore.append(&mut self.revisions[folded].mark_salvage.undo);
+            }
         }
+        restore
     }
 
     /// Steps back from the current revision, a leaf that changes nothing, so the history stands

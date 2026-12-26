@@ -1,7 +1,11 @@
 use std::io::ErrorKind;
 use std::io::Write;
 
+use keydo_stdx::range::Range;
 use keydo_types::WindowId;
+use rand::Rng;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 use ropey::Rope;
 use tempfile::NamedTempFile;
 
@@ -16,14 +20,20 @@ use super::RefreshCause;
 use super::from_reader;
 use crate::catalog::Entry;
 use crate::config::EditorConfig;
+use crate::history::Join;
+use crate::history::RevisionSelections;
 use crate::indent::IndentStyle;
 use crate::indent::Indentation;
 use crate::indent::TabWidth;
 use crate::line_ending::LineEnding;
+use crate::mark::MarkId;
 use crate::mark::MarkNamespace;
+use crate::mark::MarkOptions;
+use crate::mark::WhenErased;
 use crate::selection::Selection;
 use crate::syntax::LanguageRegistry;
 use crate::syntax::config::LanguageConfig;
+use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 
@@ -372,6 +382,208 @@ fn a_modified_change_is_taken_once_per_flip() {
 
     while buffer.undo(WINDOW, &LanguageRegistry::default()).is_some() {}
     assert_eq!(buffer.take_modified_change(), Some(false));
+}
+
+/// Each mark's range, or `None` while it is hidden.
+fn shown(buffer: &Buffer, ids: &[MarkId]) -> Vec<Option<(usize, usize)>> {
+    let tree = buffer.marks.get::<TestMarks>().expect("marks");
+    ids.iter()
+        .map(|id| {
+            let mark = tree.get(*id);
+            assert_ne!(mark.is_some(), tree.is_hidden(*id), "never removed");
+            mark.map(|mark| (mark.range.start, mark.range.end))
+        })
+        .collect()
+}
+
+/// What a mark over `range` of `text` shows before the first of `edits` and after each of them,
+/// then after undoing them one at a time.
+fn shown_through(
+    text: &str,
+    range: Range,
+    opts: MarkOptions,
+    edits: &[(usize, usize, &str)],
+) -> Vec<Option<(usize, usize)>> {
+    let loader = LanguageRegistry::default();
+    let mut buffer =
+        Buffer::builder().from_rope("scratch", Rope::from(text)).build().expect("build");
+    let opts = opts.with_when_erased(WhenErased::Hide);
+    let id = buffer.marks_mut().get_mut::<TestMarks>().insert_with(range, opts, ());
+    let mut seen = shown(&buffer, &[id]);
+    for (from, to, insert) in edits {
+        let insert = (!insert.is_empty()).then(|| (*insert).into());
+        let edit = Transaction::change(&buffer.rope, [(*from, *to, insert)].into_iter());
+        let epoch = buffer.history.mutation_epoch();
+        buffer.apply(edit.changes(), epoch, &loader).expect("applied");
+        seen.extend(shown(&buffer, &[id]));
+    }
+    for _ in edits {
+        assert!(buffer.undo(WINDOW, &loader).is_some());
+        seen.extend(shown(&buffer, &[id]));
+    }
+    seen
+}
+
+#[test]
+fn undoing_an_edit_beside_a_hidden_mark_keeps_it_hidden() {
+    let range = Range { start: 2, end: 4 };
+
+    let seen = shown_through("x(ab)", range, MarkOptions::new(), &[(2, 4, ""), (1, 2, "")]);
+
+    assert_eq!(seen, [Some((2, 4)), None, None, None, Some((2, 4))]);
+}
+
+#[test]
+fn undo_shows_a_mark_that_no_longer_hides() {
+    let loader = LanguageRegistry::default();
+    let mut buffer =
+        Buffer::builder().from_rope("scratch", Rope::from("abcd")).build().expect("build");
+    let opts = MarkOptions::new().with_when_erased(WhenErased::Hide);
+    let id =
+        buffer.marks_mut().get_mut::<TestMarks>().insert_with(Range { start: 1, end: 3 }, opts, ());
+    // The second edit is made beside the mark while it is hidden.
+    for to in [3, 2] {
+        let erase = Transaction::change(&buffer.rope, [(1, to, None)].into_iter());
+        buffer.apply(erase.changes(), buffer.history.mutation_epoch(), &loader).expect("applied");
+    }
+    buffer.marks_mut().get_mut::<TestMarks>().set_options(id, MarkOptions::new());
+
+    assert!(buffer.undo(WINDOW, &loader).is_some());
+    assert_eq!(shown(&buffer, &[id]), [Some((1, 1))]);
+    assert!(buffer.undo(WINDOW, &loader).is_some());
+    assert_eq!(shown(&buffer, &[id]), [Some((1, 3))]);
+}
+
+fn commit(buffer: &mut Buffer, edit: &Transaction, join: Join, loader: &LanguageRegistry) {
+    let selections = RevisionSelections {
+        window: WINDOW,
+        before: Selection::point(0),
+        after: Selection::point(0),
+    };
+    let epoch = buffer.history.mutation_epoch();
+    buffer.commit(edit, epoch, Some(selections), None, join, loader).expect("applied");
+}
+
+#[test]
+fn edits_that_cancel_out_leave_marks_as_they_were() {
+    let loader = LanguageRegistry::default();
+    let grows = MarkOptions::new()
+        .with_start_assoc(Assoc::Before)
+        .with_end_assoc(Assoc::After)
+        .with_when_erased(WhenErased::Hide);
+
+    for second in [Join::Amend, Join::New] {
+        let mut buffer =
+            Buffer::builder().from_rope("scratch", Rope::from("ab")).build().expect("build");
+        let root = buffer.history.current_revision();
+        let point = Range { start: 1, end: 1 };
+        let id = buffer.marks_mut().get_mut::<TestMarks>().insert_with(point, grows, ());
+        // The point grows over the `x`, and is erased with it.
+        for (join, edit) in [(Join::New, (1, 1, Some("x".into()))), (second, (1, 2, None))] {
+            let edit = Transaction::change(&buffer.rope, [edit].into_iter());
+            commit(&mut buffer, &edit, join, &loader);
+        }
+        buffer.fold_undo_since(root, WINDOW);
+
+        assert_eq!(buffer.history.current_revision(), root);
+        assert_eq!(shown(&buffer, &[id]), [Some((1, 1))]);
+    }
+}
+
+#[test]
+fn a_point_that_grew_over_an_edit_is_a_point_again_after_undo() {
+    let grows = MarkOptions::new().with_start_assoc(Assoc::Before).with_end_assoc(Assoc::AfterWord);
+
+    for edit in [(0, 1, "x y"), (0, 0, "x")] {
+        let seen = shown_through("ab", Range { start: 0, end: 0 }, grows, &[edit]);
+        assert_eq!((seen[0], seen[2]), (Some((0, 0)), Some((0, 0))), "{edit:?}");
+    }
+}
+
+#[test]
+fn undo_and_redo_show_the_marks_each_revision_had() {
+    let loader = LanguageRegistry::default();
+    let mut rng = StdRng::seed_from_u64(0x91D0);
+    let gravities = [
+        (Assoc::After, Assoc::Before),
+        (Assoc::After, Assoc::AfterWord),
+        (Assoc::Before, Assoc::Before),
+    ];
+    for round in 0..500 {
+        let mut buffer = Buffer::builder()
+            .from_rope("scratch", Rope::from("let foo = f(bar);\nlet x = 5;\n"))
+            .build()
+            .expect("build");
+        let len = buffer.rope.len_chars();
+        let ids: Vec<MarkId> = (0..8)
+            .map(|at| {
+                let start = rng.random_range(0..len - 3);
+                let range = Range { start, end: start + rng.random_range(0..4) };
+                let (start_assoc, end_assoc) = gravities[at % gravities.len()];
+                let opts = MarkOptions::new()
+                    .with_start_assoc(start_assoc)
+                    .with_end_assoc(end_assoc)
+                    .with_when_erased(WhenErased::Hide);
+                buffer.marks_mut().get_mut::<TestMarks>().insert_with(range, opts, ())
+            })
+            .collect();
+
+        // Each revision and what it shows, the root first.
+        let mut seen = vec![(buffer.history.current_revision(), shown(&buffer, &ids))];
+        for _ in 0..6 {
+            let len = buffer.rope.len_chars();
+            let mut edits = Vec::new();
+            let mut past = 0;
+            for _ in 0..rng.random_range(1..4) {
+                let from = rng.random_range(past.min(len)..=len);
+                let to = rng.random_range(from..=len.min(from + 8));
+                let insert = ["", "x", " = ", "ab\n"][rng.random_range(0..4)];
+                if from < past || (from == to && insert.is_empty()) {
+                    continue;
+                }
+                edits.push((from, to, (!insert.is_empty()).then(|| insert.into())));
+                past = to + 1;
+            }
+            if edits.is_empty() {
+                continue;
+            }
+            let edit = Transaction::change(&buffer.rope, edits.into_iter());
+            let amends = seen.len() > 1 && rng.random_bool(0.3);
+            commit(&mut buffer, &edit, if amends { Join::Amend } else { Join::New }, &loader);
+            if amends {
+                seen.pop();
+            }
+            // An amendment that cancels its revision out goes back to the one before.
+            if seen
+                .last()
+                .is_none_or(|(revision, _)| *revision != buffer.history.current_revision())
+            {
+                seen.push((buffer.history.current_revision(), shown(&buffer, &ids)));
+            }
+        }
+        if rng.random_bool(0.5) {
+            let since = rng.random_range(0..seen.len());
+            buffer.fold_undo_since(seen[since].0, WINDOW);
+            let last = seen.split_off(since + 1).pop();
+            seen.extend(
+                last.filter(|(revision, _)| *revision == buffer.history.current_revision()),
+            );
+        }
+        let revision = buffer.history.current_revision();
+        assert_eq!(seen.last(), Some(&(revision, shown(&buffer, &ids))), "round {round}");
+
+        let mut at = seen.len() - 1;
+        for step in 0..30 {
+            if rng.random_bool(0.5) {
+                if buffer.undo(WINDOW, &loader).is_some() {
+                    at -= 1;
+                }
+            } else if buffer.redo(WINDOW, &loader).is_some() {
+                at += 1;
+            }
+            assert_eq!(shown(&buffer, &ids), seen[at].1, "round {round}, step {step}");
+        }
+    }
 }
 
 #[test]

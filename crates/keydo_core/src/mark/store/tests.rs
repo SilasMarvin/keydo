@@ -5,6 +5,7 @@ use super::*;
 use crate::Tendril;
 use crate::mark::MarkOptions;
 use crate::mark::SalvageEntry;
+use crate::mark::WhenErased;
 use crate::transaction::Transaction;
 
 struct Diagnostics;
@@ -45,7 +46,7 @@ fn a_namespace_declares_the_options_insert_uses() {
         const NAME: &'static str = "test.greedy";
         type Payload = u32;
         fn defaults() -> MarkOptions {
-            MarkOptions { undo_restore: false, ..MarkOptions::default() }
+            MarkOptions::new().with_when_erased(WhenErased::Remove)
         }
     }
 
@@ -57,7 +58,21 @@ fn a_namespace_declares_the_options_insert_uses() {
     let changes = Transaction::change(&document, [(2, 8, None)].into_iter()).changes().clone();
     let salvage = store.apply(&changes);
 
-    assert_eq!(salvage.len(), 1, "only the namespace that opted in is salvaged");
+    assert_eq!(salvage.len(), 1, "a mark that undo does not bring back is not salvaged");
+}
+
+#[test]
+fn the_store_counts_a_hidden_mark_but_does_not_resolve_it() {
+    let document = Rope::from("0123456789");
+    let mut store = MarkStore::new();
+    let opts = MarkOptions::new().with_when_erased(WhenErased::Hide);
+    let range = Range { start: 3, end: 6 };
+    let id = store.get_mut::<Diagnostics>().insert_with(range, opts, 0);
+
+    store.apply(Transaction::change(&document, [(2, 8, None)].into_iter()).changes());
+
+    assert!(store.resolve(id).is_none());
+    assert_eq!(store.namespaces().map(|(_, _, held)| held).sum::<usize>(), 1);
 }
 
 #[test]
@@ -125,7 +140,13 @@ fn a_stale_generation_is_skipped() {
     let mut store = MarkStore::new();
     let id = store.get_mut::<Diagnostics>().insert(Range { start: 3, end: 6 }, 0);
 
-    store.restore(&[SalvageEntry { id, range: Range { start: 0, end: 1 }, generation: 99 }]);
+    store.restore(&[SalvageEntry {
+        id,
+        range: Range { start: 0, end: 1 },
+        opts: MarkOptions::new(),
+        hidden: false,
+        generation: 99,
+    }]);
 
     assert_eq!(store.resolve(id).unwrap().range, Range { start: 3, end: 6 });
 }

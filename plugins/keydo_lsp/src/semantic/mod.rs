@@ -24,6 +24,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Event;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
+use keydo_core::mark::WhenErased;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
@@ -155,13 +156,13 @@ impl MarkNamespace for Tokens {
     type Payload = Scope;
 
     fn defaults() -> MarkOptions {
-        // A word typed at either end is taken in, so a name being typed keeps one colour.
-        // The next answer replaces every token, so history need not keep them.
+        // A word typed at either end is taken in, so a name being typed keeps one colour. A name
+        // replaced in one edit, as by a rename, has the syntax colour until the next answer.
+        // The next answer replaces every token, so undo need not bring them back.
         MarkOptions::new()
             .with_start_assoc(Assoc::BeforeWord)
             .with_end_assoc(Assoc::AfterWord)
-            .with_invalidate(true)
-            .with_undo_restore(false)
+            .with_when_erased(WhenErased::Remove)
     }
 }
 
@@ -439,10 +440,8 @@ impl DecorationProvider for TokenDecoration {
             _ => doc.text.len_chars(),
         };
         for (mark, scope) in tree.overlapping_with(Range { start, end }) {
-            if mark.is_valid() {
-                let range = mark.range.start..mark.range.end;
-                sink.scope_highlight(range, scope.id, scope.merge, TOKEN_PRIORITY);
-            }
+            let range = mark.range.start..mark.range.end;
+            sink.scope_highlight(range, scope.id, scope.merge, TOKEN_PRIORITY);
         }
     }
 }
