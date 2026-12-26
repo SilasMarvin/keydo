@@ -1,10 +1,11 @@
-use std::io::Stdout;
 use std::io::Write;
+use std::io::stdout;
 use std::io::{self};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crossterm::cursor::Hide;
 use crossterm::cursor::MoveTo;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::cursor::Show;
@@ -12,7 +13,11 @@ use crossterm::event::Event;
 use crossterm::event::poll;
 use crossterm::event::read;
 use crossterm::execute;
-use crossterm::style::Print;
+use crossterm::queue;
+use crossterm::terminal::BeginSynchronizedUpdate;
+use crossterm::terminal::Clear;
+use crossterm::terminal::ClearType;
+use crossterm::terminal::EndSynchronizedUpdate;
 use futures::StreamExt;
 use keydo_loader::config::fallback_base_dir;
 use keydo_loader::find_workspace_in;
@@ -31,8 +36,10 @@ use keydo_types::ClientEnv;
 use keydo_types::CursorStyle;
 use keydo_types::ServerId;
 use keydo_types::WindowId;
-use ratatui::Terminal;
-use ratatui::prelude::CrosstermBackend;
+use ratatui::backend::Backend;
+use ratatui::backend::CrosstermBackend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Size;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -51,6 +58,11 @@ use crate::utils::spawn_detached_keydo_server;
 
 /// How long a server gets to accept connections once `kdc` has started it.
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The most a terminal on macOS gets from one read of its pty; Linux allows more. A longer frame
+/// can take several reads, and the terminal can draw between them, so it is sent as a synchronized
+/// update. A shorter one can still be split behind other output, with the cursor hidden meanwhile.
+const ONE_READ: usize = 1024;
 
 #[derive(Debug, Snafu)]
 pub enum RunError {
@@ -167,67 +179,99 @@ impl KeydoClient for ClientCallback {
 
 /// Write server-supplied bytes to this client's terminal.
 ///
-/// Closes any open synchronized update first. [`draw`] has early returns that leave one open, and
-/// a terminal honouring DEC 2026 would buffer an escape until the block ends instead of acting on
-/// it.
-fn write_terminal(state: &mut ClientRenderState, bytes: &[u8]) -> Result<(), RunError> {
-    end_sync(state)?;
-
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(bytes).context(DrawTerminalSnafu)?;
-    stdout.flush().context(DrawTerminalSnafu)?;
-    Ok(())
+/// Closes any open synchronized update first. A resize opens one that lasts until the next frame,
+/// and a terminal honouring DEC 2026 would buffer an escape until the block ends instead of acting
+/// on it.
+fn write_terminal(
+    out: &mut impl Write,
+    state: &mut ClientRenderState,
+    bytes: &[u8],
+) -> Result<(), RunError> {
+    if std::mem::take(&mut state.sync_open) {
+        queue!(out, EndSynchronizedUpdate).context(DrawTerminalSnafu)?;
+    }
+    out.write_all(bytes).context(DrawTerminalSnafu)?;
+    out.flush().context(DrawTerminalSnafu)
 }
 
+/// Brings a terminal of `size` up to date with the server's `render`, in one write.
 fn draw(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    out: &mut impl Write,
     state: &mut ClientRenderState,
+    size: Size,
     render: RenderResult,
 ) -> Result<(), RunError> {
     let RenderResult { payload, cursor } = render;
 
-    match &payload {
+    match payload {
         RenderPayload::Full { buffer } => {
-            state.buffer = Some(buffer.clone());
+            state.screen = Some(buffer);
         }
         RenderPayload::Diff { area, updates } => {
-            let Some(buffer) = state.buffer.as_mut() else {
+            let Some(screen) = state.screen.as_mut() else {
                 tracing::warn!("Dropping render diff: no local buffer initialized");
                 return Ok(());
             };
-            if buffer.area != *area {
+            if screen.area != area {
                 tracing::warn!(
                     "Dropping render diff: area mismatch (local {:?}, diff {:?})",
-                    buffer.area,
+                    screen.area,
                     area
                 );
                 return Ok(());
             }
             for update in updates {
-                if let Some(cell) = buffer.cell_mut((update.x, update.y)) {
-                    *cell = update.cell.clone();
+                if let Some(cell) = screen.cell_mut((update.x, update.y)) {
+                    *cell = update.cell;
                 }
             }
         }
     }
-
-    let Some(buffer) = state.buffer.as_ref() else {
+    let Some(screen) = state.screen.as_ref() else {
         tracing::warn!("Skipping render: no local buffer initialized");
         return Ok(());
     };
 
-    terminal.draw(|frame| paint(frame.buffer_mut(), buffer)).context(DrawTerminalSnafu)?;
+    let mut frame = Vec::new();
+    // Writing a cell moves the terminal's cursor there, so it stays hidden until it is back.
+    queue!(frame, Hide).context(DrawTerminalSnafu)?;
+    if state.shown.area.as_size() != size {
+        queue!(frame, Clear(ClearType::All)).context(DrawTerminalSnafu)?;
+        state.shown = Buffer::empty(size.into());
+    }
+    let mut next = Buffer::empty(state.shown.area);
+    paint(&mut next, screen);
+    CrosstermBackend::new(&mut frame)
+        .draw(state.shown.diff(&next).into_iter())
+        .context(DrawTerminalSnafu)?;
+    if let Some(cursor) = &cursor {
+        queue_cursor(&mut frame, cursor).context(DrawTerminalSnafu)?;
+    }
+    state.shown = next;
 
-    apply_cursor(&cursor)?;
-    state.cursor = cursor;
-    end_sync(state)?;
+    present(out, &mut state.sync_open, frame).context(DrawTerminalSnafu)
+}
 
-    Ok(())
+/// Sends `frame` in one write, ending any synchronized update. One longer than [`ONE_READ`] is sent
+/// as a synchronized update, so that the terminal shows it at once.
+fn present(out: &mut impl Write, sync_open: &mut bool, frame: Vec<u8>) -> io::Result<()> {
+    let was_open = std::mem::take(sync_open);
+    let begin = !was_open && frame.len() > ONE_READ;
+    let mut bytes = Vec::with_capacity(frame.len() + 16);
+    if begin {
+        queue!(bytes, BeginSynchronizedUpdate)?;
+    }
+    bytes.extend(frame);
+    if begin || was_open {
+        queue!(bytes, EndSynchronizedUpdate)?;
+    }
+    out.write_all(&bytes)?;
+    out.flush()
 }
 
 /// Copies the server's `screen` into the terminal's `frame` as far as both reach, leaving the
 /// frame its own size: right after a resize the server's last screen can be for the old size.
-fn paint(frame: &mut ratatui::buffer::Buffer, screen: &ratatui::buffer::Buffer) {
+fn paint(frame: &mut Buffer, screen: &Buffer) {
     let shared = frame.area.intersection(screen.area);
     if shared.is_empty() {
         return;
@@ -239,29 +283,15 @@ fn paint(frame: &mut ratatui::buffer::Buffer, screen: &ratatui::buffer::Buffer) 
     }
 }
 
-/// Terminal synchronized output (DEC 2026). A multiplexer that honours it will not composite
-/// a half-updated pane: everything between begin and end is presented as one frame.
-fn begin_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
-    if !state.sync_open {
-        execute!(std::io::stdout(), Print("\x1b[?2026h")).context(DrawTerminalSnafu)?;
-        state.sync_open = true;
+/// Holds what the terminal shows until the next frame.
+fn begin_sync(out: &mut impl Write, state: &mut ClientRenderState) -> Result<(), RunError> {
+    if !std::mem::replace(&mut state.sync_open, true) {
+        execute!(out, BeginSynchronizedUpdate).context(DrawTerminalSnafu)?;
     }
     Ok(())
 }
 
-fn end_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
-    if state.sync_open {
-        execute!(std::io::stdout(), Print("\x1b[?2026l")).context(DrawTerminalSnafu)?;
-        state.sync_open = false;
-    }
-    Ok(())
-}
-
-fn apply_cursor(cursor: &Option<Cursor>) -> Result<(), RunError> {
-    let Some(cursor) = cursor else {
-        return Ok(());
-    };
-
+fn queue_cursor(out: &mut impl Write, cursor: &Cursor) -> io::Result<()> {
     let style = match (cursor.style, cursor.blink) {
         (CursorStyle::Block, true) => SetCursorStyle::BlinkingBlock,
         (CursorStyle::Block, false) => SetCursorStyle::SteadyBlock,
@@ -270,11 +300,7 @@ fn apply_cursor(cursor: &Option<Cursor>) -> Result<(), RunError> {
         (CursorStyle::Bar, true) => SetCursorStyle::BlinkingBar,
         (CursorStyle::Bar, false) => SetCursorStyle::SteadyBar,
     };
-
-    execute!(std::io::stdout(), Show, style, MoveTo(cursor.x, cursor.y))
-        .context(DrawTerminalSnafu)?;
-
-    Ok(())
+    queue!(out, MoveTo(cursor.x, cursor.y), style, Show)
 }
 
 fn start_callback_server(callback_path: &Path) -> Result<mpsc::Receiver<ClientPush>, RunError> {
@@ -433,12 +459,16 @@ pub async fn dispatch_action_command_line(
     Ok(())
 }
 
+fn terminal_size() -> Result<Size, RunError> {
+    let size = crossterm::terminal::size().whatever_context("Could not read the terminal size")?;
+    Ok(size.into())
+}
+
 pub async fn run(
     server_id: Option<ServerId>,
     files: Option<Vec<FileArg>>,
     action: Option<String>,
     origin_window_id: Option<WindowId>,
-    mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
     let callbacks = tempfile::tempdir().context(CallbackSocketSnafu)?;
     let callback_socket = callbacks.path().join("client.sock");
@@ -455,8 +485,7 @@ pub async fn run(
     // The first poll installs crossterm's SIGWINCH handler, so a resize after the size is measured
     // is queued for the input loop. Rex resizes a new float just after starting its program.
     poll(Duration::ZERO).context(CrosstermEventSnafu)?;
-    let (terminal_width, terminal_height) =
-        crossterm::terminal::size().whatever_context("Could not read the terminal size")?;
+    let Size { width, height } = terminal_size()?;
 
     let mut starting_actions = Vec::new();
     for file in files.iter().flatten() {
@@ -467,8 +496,8 @@ pub async fn run(
     }
     starting_actions.extend(action);
     let init_request = InitRequest {
-        width: terminal_width,
-        height: terminal_height,
+        width,
+        height,
         callback_socket,
         client_env: ClientEnv::from_iter(std::env::vars_os()),
         origin_window_id,
@@ -481,7 +510,7 @@ pub async fn run(
         }
     }
 
-    let mut render_state = ClientRenderState { buffer: None, cursor: None, sync_open: false };
+    let mut render_state = ClientRenderState::default();
 
     // Wait for the first frame specifically: a terminal write can arrive before it (a plugin
     // yanking during setup), and consuming it here as "the initial render" would leave the client
@@ -489,11 +518,11 @@ pub async fn run(
     loop {
         match push_rx.recv().await {
             Some(ClientPush::Render(render)) => {
-                draw(&mut terminal, &mut render_state, render)?;
+                draw(&mut stdout(), &mut render_state, terminal_size()?, render)?;
                 break;
             }
             Some(ClientPush::Terminal(bytes)) => {
-                write_terminal(&mut render_state, &bytes)?;
+                write_terminal(&mut stdout(), &mut render_state, &bytes)?;
             }
             Some(ClientPush::Exit) => return Ok(()),
             Some(ClientPush::Fatal(message)) => {
@@ -534,7 +563,7 @@ pub async fn run(
                 match msg {
                     InputMsg::Event(event) => {
                         if matches!(event, Event::Resize(..)) {
-                            begin_sync(&mut render_state)?;
+                            begin_sync(&mut stdout(), &mut render_state)?;
                         }
                         let res = client
                             .handle_event(context::current(), ClientEvent::Term(event))
@@ -553,10 +582,10 @@ pub async fn run(
             Some(push) = push_rx.recv() => {
                 match push {
                     ClientPush::Render(render) => {
-                        draw(&mut terminal, &mut render_state, render)?;
+                        draw(&mut stdout(), &mut render_state, terminal_size()?, render)?;
                     }
                     ClientPush::Terminal(bytes) => {
-                        write_terminal(&mut render_state, &bytes)?;
+                        write_terminal(&mut stdout(), &mut render_state, &bytes)?;
                     }
                     ClientPush::Exit => break,
                     ClientPush::Fatal(message) => {
@@ -569,9 +598,14 @@ pub async fn run(
 
     Ok(())
 }
+#[derive(Default)]
 struct ClientRenderState {
-    buffer: Option<ratatui::buffer::Buffer>,
-    cursor: Option<Cursor>,
+    /// The server's last screen, which can be for another size than the terminal has.
+    screen: Option<Buffer>,
+    /// What the terminal shows.
+    shown: Buffer,
+    /// Whether a synchronized update (DEC 2026) is open: the terminal shows none of what it is
+    /// sent until the update ends.
     sync_open: bool,
 }
 

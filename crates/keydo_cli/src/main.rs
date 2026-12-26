@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::path::{self};
 
 use clap::Parser;
+use crossterm::cursor::Show;
 use crossterm::event::DisableBracketedPaste;
 use crossterm::event::DisableFocusChange;
 use crossterm::event::EnableBracketedPaste;
@@ -223,8 +224,9 @@ async fn run_command(args: &Args) -> Result<(), Error> {
     };
 
     let _tui_guard = enable_tui()?;
-    let terminal = ratatui::init();
-    let res = run::run(args.server, files, args.action.clone(), args.origin_window, terminal).await;
+    // The client writes its own frames; this only sets the terminal up, and restores it on panic.
+    drop(ratatui::init());
+    let res = run::run(args.server, files, args.action.clone(), args.origin_window).await;
 
     Ok(res?)
 }
@@ -455,6 +457,7 @@ impl Drop for TuiGuard {
         let _ = execute!(
             std::io::stdout(),
             Print("\x1b[?2026l"),
+            Show,
             DisableBracketedPaste,
             DisableFocusChange,
             PopKeyboardEnhancementFlags
@@ -462,7 +465,6 @@ impl Drop for TuiGuard {
         // NOTE: ratatui::restore() handles:
         // - Exiting alternate screen
         // - Disabling raw mode
-        // - Restoring cursor visibility
         // - Restoring original terminal state
         ratatui::restore();
     }
