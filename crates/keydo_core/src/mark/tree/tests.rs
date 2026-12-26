@@ -68,7 +68,7 @@ fn splice_agrees_with_mapping_every_mark_directly() {
         let document = doc(rng.random_range(4..200));
         let len = document.len_chars();
 
-        let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+        let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
         let mut planted = Vec::new();
         for i in 0..rng.random_range(1..40) {
             let start = rng.random_range(0..=len);
@@ -100,7 +100,7 @@ fn splice_keeps_marks_sorted_and_in_bounds() {
     for _ in 0..200 {
         let mut document = doc(rng.random_range(4..300));
         let len = document.len_chars();
-        let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+        let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
         for i in 0..rng.random_range(1..120) {
             let start = rng.random_range(0..=len);
             tree.insert(Range { start, end: rng.random_range(start..=len) }, i);
@@ -126,7 +126,7 @@ fn splice_keeps_marks_sorted_and_in_bounds() {
 #[test]
 fn salvage_restores_marks_across_undo() {
     let document = Rope::from("fn main() { println!(\"hi\"); }");
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let inside = tree.insert(Range { start: 12, end: 26 }, 1);
     let after = tree.insert(Range { start: 27, end: 29 }, 2);
     let before = tree.insert(Range { start: 0, end: 2 }, 3);
@@ -165,7 +165,7 @@ fn salvage_round_trips_over_random_edits() {
             anchors.push(to);
         }
 
-        let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+        let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
         let mut planted = Vec::new();
         for i in 0..rng.random_range(1..30) {
             let pick = |rng: &mut StdRng| {
@@ -214,7 +214,7 @@ fn a_mark_on_a_deletion_boundary_is_salvaged() {
     let document = Rope::from("0123456789abcdefghij");
 
     for (start, end) in [(10, 10), (15, 15), (15, 18), (5, 10)] {
-        let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+        let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
         let id = tree.insert(Range { start, end }, 0);
 
         let forward = erase(&document, 10, 15);
@@ -236,7 +236,7 @@ fn a_mark_on_a_deletion_boundary_is_salvaged() {
 #[test]
 fn a_deliberate_relocate_beats_salvage() {
     let document = Rope::from("0123456789");
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let id = tree.insert(Range { start: 3, end: 6 }, 0);
 
     let forward = erase(&document, 2, 8);
@@ -260,7 +260,7 @@ fn a_deliberate_relocate_beats_salvage() {
 #[test]
 fn a_removed_mark_is_not_resurrected() {
     let document = Rope::from("0123456789");
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let id = tree.insert(Range { start: 3, end: 6 }, 0);
 
     let forward = erase(&document, 2, 8);
@@ -282,7 +282,7 @@ fn replaced(
     (from, to, insert): (usize, usize, &str),
 ) -> (MarkTree<u32>, MarkId) {
     let document = Rope::from("0123456789");
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let id = tree.insert_with(Range { start: 3, end: 6 }, opts, 7);
     let insert = (!insert.is_empty()).then(|| insert.into());
     let changes = Transaction::change(&document, [(from, to, insert)].into_iter());
@@ -326,7 +326,7 @@ fn a_mark_is_not_erased_while_any_of_its_text_is_left() {
 #[test]
 fn a_point_is_never_erased() {
     let document = Rope::from("0123456789");
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let opts = MarkOptions::new().with_when_erased(WhenErased::Hide);
     let id = tree.insert_with(Range { start: 5, end: 5 }, opts, 0);
 
@@ -390,7 +390,7 @@ fn placing_a_hidden_mark_or_telling_it_not_to_hide_shows_it() {
 
 #[test]
 fn overlapping_is_half_open() {
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let at_start = tree.insert(Range { start: 10, end: 10 }, 0);
     let at_end = tree.insert(Range { start: 20, end: 20 }, 1);
     let spanning = tree.insert(Range { start: 5, end: 15 }, 2);
@@ -406,7 +406,7 @@ fn overlapping_is_half_open() {
 
 #[test]
 fn at_includes_points_and_containing_ranges() {
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let point = tree.insert(Range { start: 10, end: 10 }, 0);
     let containing = tree.insert(Range { start: 5, end: 15 }, 1);
     let ending_here = tree.insert(Range { start: 0, end: 10 }, 2);
@@ -419,7 +419,7 @@ fn at_includes_points_and_containing_ranges() {
 
 #[test]
 fn stepping_walks_document_order() {
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     for start in [5usize, 12, 19, 40, 41] {
         tree.insert(Range { start, end: start + 2 }, start as u32);
     }
@@ -433,7 +433,7 @@ fn stepping_walks_document_order() {
 
 #[test]
 fn stepping_survives_a_split() {
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     for i in 0..500u32 {
         tree.insert(Range { start: i as usize * 3, end: i as usize * 3 + 1 }, i);
     }
@@ -448,13 +448,13 @@ fn stepping_survives_a_split() {
 fn bulk_load_and_incremental_insert_agree() {
     let ranges: Vec<Range> = (0..300).map(|i| Range { start: i * 4, end: i * 4 + 2 }).collect();
 
-    let mut incremental = MarkTree::<u32>::new(MarkOptions::default());
+    let mut incremental = MarkTree::<u32>::new("test", MarkOptions::default());
     for (i, range) in ranges.iter().enumerate() {
         incremental.insert(*range, i as u32);
     }
     incremental.check_invariants();
 
-    let mut bulk = MarkTree::<u32>::new(MarkOptions::default());
+    let mut bulk = MarkTree::<u32>::new("test", MarkOptions::default());
     bulk.replace_all(ranges.iter().enumerate().map(|(i, range)| (*range, i as u32)));
     bulk.check_invariants();
 
@@ -467,7 +467,7 @@ fn bulk_load_and_incremental_insert_agree() {
 #[test]
 fn removal_keeps_the_tree_consistent() {
     let mut rng = StdRng::seed_from_u64(0xDEAD);
-    let mut tree = MarkTree::<u32>::new(MarkOptions::default());
+    let mut tree = MarkTree::<u32>::new("test", MarkOptions::default());
     let mut ids: Vec<_> = (0..400u32)
         .map(|i| tree.insert(Range { start: i as usize * 2, end: i as usize * 2 + 1 }, i))
         .collect();

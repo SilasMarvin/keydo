@@ -143,7 +143,7 @@ fn apply_commits_history_marks_and_announces_without_a_window() {
     assert!(epoch > base);
     assert_eq!(buffer.history.current_revision().index(), 1, "its own undo step");
     assert_eq!(
-        buffer.marks.resolve(mark).map(|mark| mark.range),
+        buffer.marks().resolve(mark).map(|mark| mark.range),
         Some(keydo_stdx::range::Range { start: 8, end: 13 })
     );
     let edits = buffer.take_pending_edits();
@@ -191,7 +191,7 @@ fn apply_rejects_changes_that_do_not_fit_and_changes_nothing() {
     assert_eq!(buffer.history.mutation_epoch(), base);
     assert!(buffer.history.at_root());
     assert_eq!(
-        buffer.marks.resolve(mark).map(|mark| mark.range),
+        buffer.marks().resolve(mark).map(|mark| mark.range),
         Some(keydo_stdx::range::Range { start: 1, end: 3 })
     );
     assert!(buffer.take_pending_edits().is_empty());
@@ -386,7 +386,7 @@ fn a_modified_change_is_taken_once_per_flip() {
 
 /// Each mark's range, or `None` while it is hidden.
 fn shown(buffer: &Buffer, ids: &[MarkId]) -> Vec<Option<(usize, usize)>> {
-    let tree = buffer.marks.get::<TestMarks>().expect("marks");
+    let tree = buffer.marks().get::<TestMarks>().expect("marks");
     ids.iter()
         .map(|id| {
             let mark = tree.get(*id);
@@ -422,6 +422,33 @@ fn shown_through(
         seen.extend(shown(&buffer, &[id]));
     }
     seen
+}
+
+#[test]
+fn a_mark_put_past_the_end_of_the_text_is_kept_inside_it() {
+    let loader = LanguageRegistry::default();
+    let mut buffer =
+        Buffer::builder().from_rope("scratch", Rope::from("ab")).build().expect("build");
+    // Out of range as well once the text is longer than when the marks were first asked for.
+    let typed = Transaction::change(&buffer.rope, [(2, 2, Some("cd".into()))].into_iter());
+    buffer.marks_mut().get_mut::<TestMarks>();
+    buffer.apply(typed.changes(), buffer.history.mutation_epoch(), &loader).expect("applied");
+    let (over, past) = (Range { start: 1, end: 9 }, Range { start: 7, end: 9 });
+
+    let marks = buffer.marks_mut().get_mut::<TestMarks>();
+    marks.replace_all([(over, ()), (past, ())]);
+    marks.extend([(over, ()), (past, ())]);
+    let id = marks.insert(Range { start: 0, end: 1 }, ());
+    assert!(marks.relocate(id, past));
+    marks.insert(Range { start: 3, end: 1 }, ());
+
+    let mut ranges: Vec<_> = marks.iter().map(|mark| (mark.range.start, mark.range.end)).collect();
+    ranges.sort_unstable();
+    assert_eq!(ranges, [(1, 4), (1, 4), (3, 3), (4, 4), (4, 4), (4, 4)]);
+
+    let erase = Transaction::change(&buffer.rope, [(0, 4, None)].into_iter());
+    buffer.apply(erase.changes(), buffer.history.mutation_epoch(), &loader).expect("applied");
+    assert!(buffer.undo(WINDOW, &loader).is_some());
 }
 
 #[test]
@@ -610,12 +637,12 @@ fn a_mark_outside_what_a_reload_changes_stays_put() {
     write!(file, "one\ntwo\nthree\n").expect("write temp file");
     let mut buffer = Buffer::builder().from_file(file.path().into()).build().expect("build");
     let three = keydo_stdx::range::Range { start: 8, end: 13 };
-    let mark = buffer.marks.get_mut::<TestMarks>().insert(three, ());
+    let mark = buffer.marks_mut().get_mut::<TestMarks>().insert(three, ());
     std::fs::write(file.path(), "zero\none\ntwo\nthree\n").expect("change it on disk");
 
     buffer.refresh_from_disk(&LanguageRegistry::default()).expect("refresh");
 
-    let range = buffer.marks.resolve(mark).expect("kept").range;
+    let range = buffer.marks().resolve(mark).expect("kept").range;
     assert_eq!(buffer.rope.slice(range.start..range.end).to_string(), "three", "moved with it");
 }
 

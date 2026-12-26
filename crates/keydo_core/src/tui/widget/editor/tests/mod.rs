@@ -1075,13 +1075,13 @@ fn mark_at(editor: &Editor, range: std::ops::Range<usize>) -> crate::mark::MarkI
         .document
         .buffer
         .write()
-        .marks
+        .marks_mut()
         .get_mut::<TestMarks>()
         .insert(keydo_stdx::range::Range { start: range.start, end: range.end }, ())
 }
 
 fn mark_range(editor: &Editor, id: crate::mark::MarkId) -> Option<keydo_stdx::range::Range> {
-    editor.document.buffer.read().marks.resolve(id).map(|mark| mark.range)
+    editor.document.buffer.read().marks().resolve(id).map(|mark| mark.range)
 }
 
 #[test]
@@ -1124,7 +1124,7 @@ fn undoing_folded_edits_keeps_a_mark_on_text_they_typed_hidden() {
         let typed = [(from, to, Some("XYZ".into()))];
         let typed = Transaction::change(&rope(&editor), typed.into_iter());
         assert!(apply(&mut editor, typed));
-        let id = editor.document.buffer.write().marks.get_mut::<TestMarks>().insert_with(
+        let id = editor.document.buffer.write().marks_mut().get_mut::<TestMarks>().insert_with(
             keydo_stdx::range::Range { start: from + 1, end: from + 2 },
             crate::mark::MarkOptions::new().with_when_erased(crate::mark::WhenErased::Hide),
             (),
@@ -1137,7 +1137,7 @@ fn undoing_folded_edits_keeps_a_mark_on_text_they_typed_hidden() {
 
         assert_eq!(rope(&editor).to_string(), "ab");
         let buffer = editor.document.buffer.read();
-        let tree = buffer.marks.get::<TestMarks>().expect("marks");
+        let tree = buffer.marks().get::<TestMarks>().expect("marks");
         assert!(tree.is_hidden(id), "typed over {from}..{to}");
     }
 }

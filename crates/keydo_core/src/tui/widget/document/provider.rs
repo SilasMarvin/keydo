@@ -45,7 +45,7 @@ impl<'a> DocumentView<'a> {
             text: buffer.rope.slice(..),
             epoch: buffer.history.mutation_epoch(),
             cursor,
-            marks: &buffer.marks,
+            marks: buffer.marks(),
             buffer_ext: buffer.extensions(),
             view_ext,
             window,
