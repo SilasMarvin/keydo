@@ -41,6 +41,8 @@ it connects, and the server runs the multiplexer in that environment, since the 
 outlive the pane it was started from. A picker's panes use the environment of the window that
 opened it while that window is open. The server owns the buffer store, plugin instances and
 file watcher. The last disconnection shuts it down even if a buffer has unsaved changes.
+It also stops if no client connects within five seconds, as when the pane that started it closes
+first.
 
 The two directions of the RPC protocol are defined in
 [`keydo_server_common`](../crates/keydo_server_common/src/lib.rs):

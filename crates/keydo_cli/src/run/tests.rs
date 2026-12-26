@@ -183,3 +183,14 @@ fn a_diff_for_another_size_is_dropped() {
     assert!(drawn(&mut state, (9, 1), diff(8, 3), Some(2)).is_empty());
     assert_eq!(state.shown, screen(9, 1, "a"));
 }
+
+#[tokio::test]
+async fn a_server_that_goes_away_ends_the_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("client.sock");
+    let mut pushed = start_callback_server(&socket).unwrap();
+
+    drop(UnixStream::connect(&socket).await.unwrap());
+
+    assert!(matches!(pushed.recv().await, Some(ClientPush::Fatal(_))));
+}

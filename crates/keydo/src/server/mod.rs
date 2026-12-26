@@ -1,6 +1,7 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use futures::StreamExt;
 use keydo_core::action::request::ActionRequest;
@@ -18,6 +19,7 @@ use tarpc::server::Channel;
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 use tokio_serde::formats::MessagePack;
 use tracing::Instrument;
 
@@ -25,10 +27,16 @@ use crate::server::client::RpcWindowClient;
 
 mod client;
 
-/// Serves each client that connects to `listener`, until accepting one fails or every client that
-/// connected has gone.
+/// How long a server waits for its first client. The `kdc` that started it may have gone already,
+/// because its pane closed or the server took too long to start.
+const FIRST_CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Serves each client that connects to `listener`, until accepting one fails, every client that
+/// connected has gone, or none has connected within [`FIRST_CLIENT_TIMEOUT`].
 pub(crate) async fn accept(listener: &UnixListener, engine: &EngineHandle) -> io::Result<()> {
     let mut connections = JoinSet::new();
+    let first_client_timeout = sleep(FIRST_CLIENT_TIMEOUT);
+    tokio::pin!(first_client_timeout);
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -42,6 +50,10 @@ pub(crate) async fn accept(listener: &UnixListener, engine: &EngineHandle) -> io
                 if connections.is_empty() {
                     return Ok(());
                 }
+            }
+            () = &mut first_client_timeout, if connections.is_empty() => {
+                tracing::warn!("Stopping, as no client connected in {FIRST_CLIENT_TIMEOUT:?}");
+                return Ok(());
             }
         }
     }
@@ -164,3 +176,6 @@ impl KeydoServer for RpcServer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
